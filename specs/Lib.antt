@@ -1,0 +1,444 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+from Prim.Native.Nat use suc, zero
+from native.List use get_elem?
+from std.List use map, ◌++◌
+from std.Bool use Bool, false, true
+from RattleOwnership.References use RefValue
+from Rattle.core.specs.Sequences.Search use starts_with
+from Rattle.core.specs.Text.Str use is_utf8
+from RattleGenerated.Prelude use
+    List, None, Option, Some, [], cond, drop, eqb, leb, length, ltb, take, ℕ,
+    ◌&&◌, ◌||◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌∷◌, ◌≤◌
+
+abbrev extend : ℕ → Option (ℕ × ℕ) → Option (ℕ × ℕ)
+extend _ None = None
+extend byte (Some (high, size)) = Some (byte - 128 + 128 * high, size + 1)
+
+-- WebAssembly Core 1.0 §5.2.2, unsigned integers. The limit for uN is 2^N.
+abbrev pub unsigned : ℕ → List ℕ → Option (ℕ × ℕ)
+unsigned _ [] = None
+unsigned limit (byte ∷ rest) =
+    cond (ltb byte 128)
+      (cond (ltb byte limit) (Some (byte, 1)) None)
+      (cond (ltb 128 limit) (extend byte (unsigned (limit / 128) rest)) None)
+
+abbrev pub u32_prefix : List ℕ → Option (ℕ × ℕ)
+u32_prefix = unsigned (2 ^ 32)
+
+abbrev pub Fits : ℕ → ℕ → Option (ℕ × ℕ) → Type 0
+Fits _ _ None = Unit {0}
+Fits limit available (Some (value, size)) = (value < limit) × (0 < size) × (size ≤ available)
+
+abbrev pub read_u32 : List ℕ → Option (ℕ × List ℕ)
+read_u32 input =
+    elim (u32_prefix input) [
+      | None ↦ None
+      | Some (value, width) ↦ Some (value, drop width input)
+    ]
+
+abbrev pub byte_vector : List ℕ → Option (List ℕ × List ℕ)
+byte_vector input =
+    elim (read_u32 input) [
+      | None ↦ None
+      | Some (size, rest) ↦ cond (leb size (length rest)) (Some (take size rest, drop size rest)) None
+    ]
+
+-- WebAssembly Core 1.0 §5.5. The section contents are opaque at this layer.
+abbrev pub after_header : List ℕ → Option (List ℕ)
+after_header input =
+    cond (starts_with eqb input [ 0, 97, 115, 109, 1, 0, 0, 0 ]) (Some (drop 8 input)) None
+
+abbrev Section : Type 0
+Section = ℕ × List ℕ × List ℕ
+
+abbrev pub section : ℕ → List ℕ → Option Section
+section _ [] = None
+section previous (id ∷ rest) =
+    cond (eqb id 0 || (ltb previous id && leb id 11))
+      (elim (byte_vector rest) [
+        | None ↦ None
+        | Some (body, tail) ↦ Some (id, body, tail)
+      ]) None
+
+abbrev pub contents : Option (RefValue (List ℕ)) → Option (List ℕ)
+contents None = None
+contents (Some bytes) = Some bytes.now
+
+pub record Sections : Type 0 where
+    pub count : ℕ
+    pub types : Option (List ℕ)
+    pub imports : Option (List ℕ)
+    pub functions : Option (List ℕ)
+    pub tables : Option (List ℕ)
+    pub memories : Option (List ℕ)
+    pub code : Option (List ℕ)
+
+abbrev Body : Type 0
+Body = Option (RefValue (List ℕ))
+
+abbrev pub parts : ℕ → Body → Body → Body → Body → Body → Body → Sections
+parts n types imports funcs tables memories code = record {
+    count = n; types = contents types; imports = contents imports;
+    functions = contents funcs; tables = contents tables; memories = contents memories;
+    code = contents code;
+}
+
+-- Each section consumes at least one byte, so the file length bounds the scan.
+abbrev pub scan :
+    ℕ → ℕ → ℕ → Option (List ℕ) → Option (List ℕ) → Option (List ℕ) → Option (List ℕ) →
+    Option (List ℕ) → Option (List ℕ) → List ℕ → Option Sections
+scan zero _ _ _ _ _ _ _ _ _ = None
+scan (suc fuel) count previous types imports funcs tables memories code bytes =
+    cond (eqb (length bytes) 0)
+      (Some (record { count = count; types = types; imports = imports; functions = funcs;
+                      tables = tables; memories = memories; code = code }))
+      (elim (section previous bytes) [
+        | None ↦ None
+        | Some (id, body, tail) ↦
+            scan fuel (count + 1) (cond (eqb id 0) previous id)
+              (cond (eqb id 1) (Some body) types) (cond (eqb id 2) (Some body) imports)
+              (cond (eqb id 3) (Some body) funcs) (cond (eqb id 4) (Some body) tables)
+              (cond (eqb id 5) (Some body) memories) (cond (eqb id 10) (Some body) code) tail
+      ])
+
+abbrev pub sections : List ℕ → Option Sections
+sections input =
+    elim (after_header input) [
+      | None ↦ None
+      | Some bytes ↦ scan (suc (length input)) 0 0 None None None None None None bytes
+    ]
+
+abbrev pub count_sections : List ℕ → Option ℕ
+count_sections input = elim (sections input) [ Some found ↦ Some found.count | None ↦ None ]
+
+-- WebAssembly Core 1.0 §§5.3 and 5.5. Each value type occupies one byte.
+abbrev pub value_types : List ℕ → Bool
+value_types [] = true
+value_types (byte ∷ rest) = leb 124 byte && leb byte 127 && value_types rest
+
+abbrev pub vector : List ℕ → Option (List ℕ × List ℕ)
+vector input =
+    elim (byte_vector input) [
+      | None ↦ None
+      | Some (values, tail) ↦ cond (value_types values) (Some (values, tail)) None
+    ]
+
+abbrev pub function : List ℕ → Option (List ℕ × List ℕ × List ℕ)
+function [] = None
+function (tag ∷ rest) =
+    cond (eqb tag 96)
+      (elim (vector rest) [
+        | None ↦ None
+        | Some (params, more) ↦
+            elim (vector more) [
+              | None ↦ None
+              | Some (results, tail) ↦ Some (params, results, tail)
+            ]
+      ]) None
+
+abbrev pub BorrowedSignature : Type 0
+BorrowedSignature = RefValue (List ℕ) × RefValue (List ℕ)
+
+abbrev pub signature : BorrowedSignature → List ℕ × List ℕ
+signature it = (it.0.now, it.1.now)
+
+abbrev pub signatures : List BorrowedSignature → List (List ℕ × List ℕ)
+signatures = map signature
+
+abbrev Signatures : Type 0
+Signatures = List (List ℕ × List ℕ)
+
+abbrev pub functions : ℕ → Signatures → List ℕ → Option Signatures
+functions zero types bytes = cond (eqb (length bytes) 0) (Some types) None
+functions (suc left) types bytes =
+    elim (function bytes) [
+      | None ↦ None
+      | Some (params, results, tail) ↦ functions left (types ++ [ (params, results) ]) tail
+    ]
+
+abbrev pub type_section : List ℕ → Option Signatures
+type_section input =
+    elim (read_u32 input) [
+      | None ↦ None
+      | Some (count, rest) ↦ functions count [] rest
+    ]
+
+-- The arity restriction belongs to validation, separate from the binary grammar.
+abbrev pub single_results : Signatures → Bool
+single_results [] = true
+single_results ((_, results) ∷ rest) = leb (length results) 1 && single_results rest
+
+abbrev pub checked_types : Option (List ℕ) → Option Signatures
+checked_types None = Some []
+checked_types (Some bytes) =
+    elim (type_section bytes) [
+      | None ↦ None
+      | Some types ↦ cond (single_results types) (Some types) None
+    ]
+
+abbrev pub module_types : List ℕ → Option Signatures
+module_types input =
+    elim (sections input) [ None ↦ None | Some found ↦ checked_types found.types ]
+
+-- WebAssembly Core 1.0 §§5.2.4, 5.3 and 5.5. Import names keep their original bytes.
+abbrev pub name : List ℕ → Option (List ℕ × List ℕ)
+name input =
+    elim (byte_vector input) [
+      | None ↦ None
+      | Some (bytes, tail) ↦ cond (is_utf8 bytes) (Some (bytes, tail)) None
+    ]
+
+pub data Descriptor : Type 0 where
+    Func : ℕ → Descriptor
+    Table : ℕ → Option ℕ → Descriptor
+    Memory : ℕ → Option ℕ → Descriptor
+    Global : ℕ → Bool → Descriptor
+
+abbrev pub limits : List ℕ → Option (ℕ × Option ℕ × List ℕ)
+limits [] = None
+limits (flag ∷ rest) =
+    elim (read_u32 rest) [
+      | None ↦ None
+      | Some (low, more) ↦
+          cond (eqb flag 0) (Some (low, None, more))
+            (cond (eqb flag 1)
+              (elim (read_u32 more) [
+                | None ↦ None
+                | Some (high, tail) ↦ Some (low, Some high, tail)
+              ]) None)
+    ]
+
+abbrev pub table : List ℕ → Option (Descriptor × List ℕ)
+table [] = None
+table (element ∷ bytes) =
+    cond (eqb element 112)
+      (elim (limits bytes) [
+        | None ↦ None
+        | Some (low, high, tail) ↦ Some (Table low high, tail)
+      ]) None
+
+abbrev pub memory : List ℕ → Option (Descriptor × List ℕ)
+memory input =
+    elim (limits input) [
+      | None ↦ None
+      | Some (low, high, tail) ↦ Some (Memory low high, tail)
+    ]
+
+abbrev global : List ℕ → Option (Descriptor × List ℕ)
+global (tag ∷ flag ∷ tail) =
+    cond (leb 124 tag && leb tag 127 && leb flag 1) (Some (Global tag (eqb flag 1), tail)) None
+global _ = None
+
+abbrev pub descriptor : List ℕ → Option (Descriptor × List ℕ)
+descriptor [] = None
+descriptor (kind ∷ rest) =
+    cond (eqb kind 0)
+      (elim (read_u32 rest) [ Some (index, tail) ↦ Some (Func index, tail) | None ↦ None ])
+      (cond (eqb kind 1) (table rest)
+        (cond (eqb kind 2) (memory rest) (cond (eqb kind 3) (global rest) None)))
+
+abbrev Import : Type 0
+Import = List ℕ × List ℕ × Descriptor
+
+abbrev BorrowedImport : Type 0
+BorrowedImport = RefValue (List ℕ) × RefValue (List ℕ) × Descriptor
+
+abbrev pub import_value : BorrowedImport → Import
+import_value item = (item.0.now, item.1.now, item.2)
+
+abbrev pub imports : List BorrowedImport → List Import
+imports = map import_value
+
+abbrev pub entry : List ℕ → Option (Import × List ℕ)
+entry input =
+    elim (name input) [
+      | None ↦ None
+      | Some (source, more) ↦
+          elim (name more) [
+            | None ↦ None
+            | Some (field, rest) ↦
+                elim (descriptor rest) [
+                  | None ↦ None
+                  | Some (desc, tail) ↦ Some ((source, field, desc), tail)
+                ]
+          ]
+    ]
+
+abbrev pub entries : ℕ → List Import → List ℕ → Option (List Import)
+entries zero items bytes = cond (eqb (length bytes) 0) (Some items) None
+entries (suc left) items bytes =
+    elim (entry bytes) [
+      | None ↦ None
+      | Some (item, tail) ↦ entries left (items ++ [ item ]) tail
+    ]
+
+abbrev pub import_section : List ℕ → Option (List Import)
+import_section input =
+    elim (read_u32 input) [
+      | None ↦ None
+      | Some (count, rest) ↦ entries count [] rest
+    ]
+
+-- Validation of individual import descriptions, independent of host bindings.
+abbrev pub valid_descriptor : ℕ → Descriptor → Bool
+valid_descriptor n (Func index) = ltb index n
+valid_descriptor _ (Table _ None) = true
+valid_descriptor _ (Table low (Some high)) = leb low high
+valid_descriptor _ (Memory low None) = leb low 65536
+valid_descriptor _ (Memory low (Some high)) = leb low high && leb high 65536
+valid_descriptor _ (Global _ _) = true
+
+abbrev pub valid_imports : ℕ → List Import → Bool
+valid_imports _ [] = true
+valid_imports n (item ∷ rest) = valid_descriptor n item.2 && valid_imports n rest
+
+abbrev pub checked_imports : ℕ → Option (List ℕ) → Option (List Import)
+checked_imports _ None = Some []
+checked_imports n (Some bytes) =
+    elim (import_section bytes) [
+      | None ↦ None
+      | Some items ↦ cond (valid_imports n items) (Some items) None
+    ]
+
+abbrev pub module_imports : List ℕ → Option (List Import)
+module_imports input =
+    elim (sections input) [
+      | None ↦ None
+      | Some found ↦
+          elim (checked_types found.types) [
+            | None ↦ None
+            | Some defined ↦ checked_imports (length defined) found.imports
+          ]
+    ]
+
+-- Section 3 is a vector of type indices. Preserve the index even when
+-- two entries in the type section have identical signatures.
+abbrev Declaration : Type 0
+Declaration = ℕ × (List ℕ × List ℕ)
+
+abbrev pub declaration : ℕ × BorrowedSignature → Declaration
+declaration item = (item.0, signature item.1)
+
+abbrev pub declarations : List (ℕ × BorrowedSignature) → List Declaration
+declarations = map declaration
+
+abbrev pub lookup : Signatures → ℕ → Option (List ℕ × List ℕ)
+lookup = get_elem?
+
+abbrev pub local_functions : Signatures → ℕ → List Declaration → List ℕ → Option (List Declaration)
+local_functions _ zero items bytes = cond (eqb (length bytes) 0) (Some items) None
+local_functions types (suc left) items bytes =
+    elim (read_u32 bytes) [
+      | None ↦ None
+      | Some (index, tail) ↦
+          elim (lookup types index) [
+            | None ↦ None
+            | Some sig ↦ local_functions types left (items ++ [ (index, sig) ]) tail
+          ]
+    ]
+
+abbrev pub function_section : Signatures → List ℕ → Option (List Declaration)
+function_section types input =
+    elim (read_u32 input) [
+      | None ↦ None
+      | Some (count, rest) ↦ local_functions types count [] rest
+    ]
+
+-- Match the two vector counts and walk exactly that many length-delimited bodies.
+-- Body contents, including locals and instructions, remain opaque.
+abbrev pub bodies : ℕ → List ℕ → Bool
+bodies zero bytes = eqb (length bytes) 0
+bodies (suc left) bytes =
+    elim (byte_vector bytes) [
+      | None ↦ false
+      | Some (body, tail) ↦ leb 2 (length body) && bodies left tail
+    ]
+
+abbrev pub code_matches : Option (List ℕ) → ℕ → Bool
+code_matches None expected = eqb expected 0
+code_matches (Some bytes) expected =
+    elim (read_u32 bytes) [
+      | None ↦ false
+      | Some (count, rest) ↦ eqb count expected && bodies count rest
+    ]
+
+abbrev definitions : Signatures → Option (List ℕ) → Option (List Declaration)
+definitions _ None = Some []
+definitions types (Some bytes) = function_section types bytes
+
+abbrev pub module_functions : List ℕ → Option (List Declaration)
+module_functions input =
+    elim (sections input) [
+      | None ↦ None
+      | Some found ↦
+          elim (checked_types found.types) [
+            | None ↦ None
+            | Some types ↦
+                elim (definitions types found.functions) [
+                  | None ↦ None
+                  | Some items ↦ cond (code_matches found.code (length items)) (Some items) None
+                ]
+          ]
+    ]
+
+-- Sections 4 and 5 use the same types as table and memory imports.
+pub data Kind : Type 0 where
+    Tables : Kind
+    Memories : Kind
+
+abbrev read_definition : Kind → List ℕ → Option (Descriptor × List ℕ)
+read_definition Tables = table
+read_definition Memories = memory
+
+abbrev body_for : Kind → Sections → Option (List ℕ)
+body_for Tables found = found.tables
+body_for Memories found = found.memories
+
+abbrev pub definition : Kind → Option (List ℕ) → Option (Option Descriptor)
+definition _ None = Some None
+definition kind (Some bytes) =
+    elim (read_u32 bytes) [
+      | None ↦ None
+      | Some (count, rest) ↦
+          cond (eqb count 0 && eqb (length rest) 0) (Some None)
+            (cond (eqb count 1)
+              (elim (read_definition kind rest) [
+                | None ↦ None
+                | Some (desc, tail) ↦
+                    cond (eqb (length tail) 0 && valid_descriptor 0 desc) (Some (Some desc)) None
+              ]) None)
+    ]
+
+abbrev pub matches : Kind → Descriptor → Bool
+matches Tables (Table _ _) = true
+matches Memories (Memory _ _) = true
+matches _ _ = false
+
+abbrev pub unique : Kind → Bool → List Import → Bool
+unique _ _ [] = true
+unique kind seen (item ∷ rest) =
+    cond (matches kind item.2) (cond seen false (unique kind true rest)) (unique kind seen rest)
+
+abbrev present : Option Descriptor → Bool
+present None = false
+present (Some _) = true
+
+abbrev pub module_definition : List ℕ → Kind → Option (Option Descriptor)
+module_definition input kind =
+    elim (sections input) [
+      | None ↦ None
+      | Some found ↦
+          elim (checked_types found.types) [
+            | None ↦ None
+            | Some defined ↦
+                elim (checked_imports (length defined) found.imports) [
+                  | None ↦ None
+                  | Some items ↦
+                      elim (definition kind (body_for kind found)) [
+                        | None ↦ None
+                        | Some local ↦ cond (unique kind (present local) items) (Some local) None
+                      ]
+                ]
+          ]
+    ]

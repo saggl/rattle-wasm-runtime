@@ -1,0 +1,110 @@
+// SPDX-License-Identifier: Apache-2.0
+
+use crate::leb128::read_u32;
+use std::marker::Model;
+
+#[derive(Clone, Copy, Drop)]
+pub enum Descriptor {
+    Func(u32),
+    Table(u32, Option<u32>),
+    Memory(u32, Option<u32>),
+    Global(u8, bool),
+}
+
+impl Model for Descriptor {
+    ghost Value = { specs.Descriptor };
+    ghost Func = { specs.Func };
+    ghost Table = { specs.Table };
+    ghost Memory = { specs.Memory };
+    ghost Global = { specs.Global };
+}
+
+#[total]
+fn limits(input: &[u8]) -> Option<(u32, Option<u32>, &[u8])>
+    ensures {
+        (elim result [ Some part ↦ Some (part.0, part.1, part.2.now) | None ↦ None ])
+            ≡ specs.limits input.now
+    }
+{
+    let Some((flag, rest)) = input.split_first() else { return None };
+    if *flag > 1 {
+        return None;
+    }
+    let Some((min, rest)) = read_u32(rest) else { return None };
+    if *flag == 0 {
+        return Some((min, None, rest));
+    }
+    let Some((max, tail)) = read_u32(rest) else { return None };
+    Some((min, Some(max), tail))
+}
+
+#[total]
+pub fn table(input: &[u8]) -> Option<(Descriptor, &[u8])>
+    ensures {
+        (elim result [ Some pair ↦ Some (pair.0, pair.1.now) | None ↦ None ])
+            ≡ specs.table input.now
+    }
+{
+    let Some((element, rest)) = input.split_first() else { return None };
+    if *element != 0x70 {
+        return None;
+    }
+    let Some((min, max, tail)) = limits(rest) else { return None };
+    Some((Descriptor::Table(min, max), tail))
+}
+
+#[total]
+pub fn memory(input: &[u8]) -> Option<(Descriptor, &[u8])>
+    ensures {
+        (elim result [ Some pair ↦ Some (pair.0, pair.1.now) | None ↦ None ])
+            ≡ specs.memory input.now
+    }
+{
+    let Some((min, max, tail)) = limits(input) else { return None };
+    Some((Descriptor::Memory(min, max), tail))
+}
+
+#[total]
+pub fn descriptor(input: &[u8]) -> Option<(Descriptor, &[u8])>
+    ensures {
+        (elim result [ Some pair ↦ Some (pair.0, pair.1.now) | None ↦ None ])
+            ≡ specs.descriptor input.now
+    }
+{
+    let Some((kind, rest)) = input.split_first() else { return None };
+    match *kind {
+        0 => {
+            let Some((index, tail)) = read_u32(rest) else { return None };
+            Some((Descriptor::Func(index), tail))
+        }
+        1 => table(rest),
+        2 => memory(rest),
+        3 => {
+            let Some((tag, rest)) = rest.split_first() else { return None };
+            let Some((mutable, tail)) = rest.split_first() else { return None };
+            if *tag < 0x7c || *tag > 0x7f || *mutable > 1 {
+                return None;
+            }
+            Some((Descriptor::Global(*tag, *mutable == 1), tail))
+        }
+        _ => None,
+    }
+}
+
+#[total]
+pub fn valid(desc: Descriptor, type_count: usize) -> bool
+    ensures { result ≡ specs.valid_descriptor type_count desc }
+{
+    match desc {
+        Descriptor::Func(index) => (index as usize) < type_count,
+        Descriptor::Table(min, max) => match max {
+            Some(limit) => min <= limit,
+            None => true,
+        },
+        Descriptor::Memory(min, max) => match max {
+            Some(limit) => min <= limit && limit <= 65536,
+            None => min <= 65536,
+        },
+        Descriptor::Global(_, _) => true,
+    }
+}

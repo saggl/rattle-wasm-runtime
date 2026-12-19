@@ -1,0 +1,56 @@
+// SPDX-License-Identifier: Apache-2.0
+
+/// Decode one WebAssembly u32 prefix and report its length in bytes.
+#[total]
+pub fn decode_u32(input: &[u8]) -> Option<(u32, usize)>
+    ensures value { result ≡ specs.u32_prefix input.now }
+    ensures bounds { specs.Fits (2 ^ 32) (length input.now) result }
+{
+    decode(input, 1u64 << 32)
+}
+
+// Each continuation consumes seven bits of the exclusive upper bound.
+#[total]
+fn decode(input: &[u8], limit: u64) -> Option<(u32, usize)>
+    requires { limit ≤ 2 ^ 32 }
+    ensures value { result ≡ specs.unsigned limit input.now }
+    ensures bounds { specs.Fits limit (length input.now) result }
+{
+    let Some((first, rest)) = input.split_first() else { return None };
+    let byte = *first as u32;
+    if byte < 128 {
+        if byte as u64 >= limit {
+            return None;
+        }
+        return Some((byte, 1));
+    }
+    if limit <= 128 {
+        return None;
+    }
+    let Some((high, size)) = decode(rest, limit / 128) else { return None };
+    Some(((byte - 128) + 128 * high, size + 1))
+}
+
+/// Read one u32, leaving the following bytes untouched.
+#[total]
+pub fn read_u32(input: &[u8]) -> Option<(u32, &[u8])>
+    ensures {
+        (elim result [ Some pair ↦ Some (pair.0, pair.1.now) | None ↦ None ])
+            ≡ specs.read_u32 input.now
+    }
+{
+    let Some((value, width)) = decode_u32(input) else { return None };
+    Some((value, input.split_at(width).1))
+}
+
+/// A u32 byte count followed by exactly that many bytes.
+#[total]
+pub fn byte_vector(input: &[u8]) -> Option<(&[u8], &[u8])>
+    ensures {
+        (elim result [ Some pair ↦ Some (pair.0.now, pair.1.now) | None ↦ None ])
+            ≡ specs.byte_vector input.now
+    }
+{
+    let Some((size, rest)) = read_u32(input) else { return None };
+    rest.split_at_checked(size as usize)
+}

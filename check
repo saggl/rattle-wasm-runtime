@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+set -euo pipefail
+
+build=${1:?pass a build directory with 5 GiB free}
+mkdir -p "$build"
+build=$(realpath "$build")
+cd "$(dirname "$0")"
+work=$(mktemp -d "$build/check.XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
+
+# Keep only the pinned downloads between runs. Never reuse local proof results.
+fetch() {
+    local file=$1 url=$2 sha=$3
+    if [[ ! -f $build/$file ]]; then
+        curl --fail --location --show-error --silent --retry 3 "$url" -o "$work/$file"
+        echo "$sha  $work/$file" | sha256sum --check
+        mv "$work/$file" "$build/$file"
+    else
+        echo "$sha  $build/$file" | sha256sum --check
+    fi
+}
+
+rattle=3237c1496bb7566637d2bacf51c67d8c984d4e56
+spec=977f97014c962f7bd1291fcc6d28b41a924882bf
+archive=rattle-${rattle:0:9}.tar.zst
+fetch "$archive" \
+    "https://github.com/mikamika06/rattleup/releases/download/rattle-${rattle:0:9}/rattle-x86_64-linux.tar.zst" \
+    71fce15c5c67b74e81a5236d9e5d1a3018adb6ad7244cd82bafa6cd810b3d78f
+# Expose only the checked fixtures to the test process.
+mkdir "$work/fixtures"
+fixture() {
+    local file=$1-$spec.wast
+    fetch "$file" "https://raw.githubusercontent.com/WebAssembly/spec/$spec/test/core/$1.wast" "$2"
+    cp "$build/$file" "$work/fixtures/$1.wast"
+}
+fixture binary-leb128 6b50c9e04ddd029f4538a4d2a8ed929a1774a215398f353086a08c8b9cf7159a
+fixture binary ac1071bbc99e1885db61fdc4fe5dc85b9c9173fc57d06b065124fb42b399560a
+fixture utf8-import-module 12fce17e06c8838e8f3a3f404ffb516885a40461cdb61fc7c444f8bcb6182e9c
+fixture utf8-import-field 87b3fd43aeaa30a7a6a83aaf8a5d8d0044c87488078e00f06498bad73e662961
+
+tar --zstd -xf "$build/$archive" -C "$work" --no-same-owner --no-same-permissions
+toolchain=$work/rattle-x86_64-linux
+[[ $(cat "$toolchain/UPSTREAM_COMMIT") == "$rattle" ]]
+
+mkdir "$work/out"
+bwrap --die-with-parent --unshare-all --new-session --clearenv \
+    --setenv HOME /out --setenv TMPDIR /out --setenv PATH /rattle/bin:/usr/bin:/bin \
+    --ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib64 /lib64 \
+    --dev /dev --proc /proc --ro-bind "$toolchain" /rattle --bind "$work/out" /out \
+    --ro-bind "$PWD/src" /project/src --ro-bind "$PWD/specs" /project/specs \
+    --ro-bind "$PWD/proofs" /project/proofs --ro-bind "$PWD/tests" /tests \
+    --ro-bind "$work/fixtures" /fixtures --chdir /project -- bash -ec '
+        rattle-run --name wasm --proved --threads 2 --build-only -o /out/leb128 /project
+        python3 /tests/decoder.py /out/leb128 /fixtures
+    '
+mv -T "$work/out/leb128" "$build/leb128"

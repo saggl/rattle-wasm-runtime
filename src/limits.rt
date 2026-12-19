@@ -1,0 +1,90 @@
+// SPDX-License-Identifier: Apache-2.0
+
+use crate::descriptors::{self, Descriptor};
+use crate::imports::{self, Import};
+use crate::leb128::read_u32;
+use crate::{sections, signatures};
+use std::marker::Model;
+
+#[derive(Clone, Copy, Drop)]
+pub enum Kind {
+    Table,
+    Memory,
+}
+
+impl Model for Kind {
+    ghost Value = { specs.Kind };
+    ghost Table = { specs.Tables };
+    ghost Memory = { specs.Memories };
+}
+
+/// WebAssembly 1.0 permits at most one entry per kind, including imports.
+/// The outer option reports a decoding error, the inner one an absent definition.
+#[total]
+fn definition(kind: Kind, payload: Option<&[u8]>) -> Option<Option<Descriptor>>
+    ensures { result ≡ specs.definition kind (specs.contents payload) }
+{
+    let Some(bytes) = payload else { return Some(None) };
+    let Some((count, rest)) = read_u32(bytes) else { return None };
+    if count == 0 && rest.is_empty() {
+        return Some(None);
+    }
+    if count != 1 {
+        return None;
+    }
+    let entry = match kind {
+        Kind::Table => descriptors::table(rest),
+        Kind::Memory => descriptors::memory(rest),
+    };
+    let Some((desc, tail)) = entry else { return None };
+    if !tail.is_empty() || !descriptors::valid(desc, 0) {
+        return None;
+    }
+    Some(Some(desc))
+}
+
+#[total]
+fn matches(kind: Kind, desc: Descriptor) -> bool
+    ensures { result ≡ specs.matches kind desc }
+{
+    match (kind, desc) {
+        (Kind::Table, Descriptor::Table(_, _)) => true,
+        (Kind::Memory, Descriptor::Memory(_, _)) => true,
+        _ => false,
+    }
+}
+
+#[total]
+fn unique(kind: Kind, items: &[Import<'_>], defined: bool) -> bool
+    ensures { result ≡ specs.unique kind defined (specs.imports items.now) }
+{
+    let mut seen = defined;
+    for item in items {
+        if matches(kind, item.2) {
+            if seen {
+                return false;
+            }
+            seen = true;
+        }
+    }
+    true
+}
+
+/// Return only the local declaration. Imports are displayed by --imports.
+#[total]
+pub fn module_definition(input: &[u8], kind: Kind) -> Option<Option<Descriptor>>
+    ensures { result ≡ specs.module_definition input.now kind }
+{
+    let Some(parts) = sections::scan(input) else { return None };
+    let Some(types) = signatures::checked_types(parts.types) else { return None };
+    let Some(items) = imports::checked_imports(parts.imports, types.len()) else { return None };
+    let payload = match kind {
+        Kind::Table => parts.tables,
+        Kind::Memory => parts.memories,
+    };
+    let Some(local) = definition(kind, payload) else { return None };
+    if !unique(kind, &items, local.is_some()) {
+        return None;
+    }
+    Some(local)
+}

@@ -1,0 +1,101 @@
+// SPDX-License-Identifier: Apache-2.0
+
+use crate::leb128::byte_vector;
+
+/// Return the bytes after the WebAssembly 1.0 preamble.
+#[total]
+pub fn after_header(input: &[u8]) -> Option<&[u8]>
+    ensures {
+        (elim result [ Some rest ↦ Some rest.now | None ↦ None ]) ≡ specs.after_header input.now
+    }
+{
+    if !input.starts_with(b"\0asm\x01\0\0\0") {
+        return None;
+    }
+    Some(input.split_at(8).1)
+}
+
+/// Read one section after the last non-custom ID (initially zero).
+/// Return its ID, the exact payload slice and the remaining input.
+#[total]
+pub fn section(input: &[u8], previous: u8) -> Option<(u8, &[u8], &[u8])>
+    ensures value {
+        (elim result [
+          | Some part ↦ Some (part.0, part.1.now, part.2.now)
+          | None ↦ None
+        ]) ≡ specs.section previous input.now
+    }
+    ensures progress {
+        elim result [ Some part ↦ length part.2.now < length input.now | None ↦ ⊤ ]
+    }
+{
+    let Some((id, rest)) = input.split_first() else { return None };
+    if *id > 11 || (*id != 0 && *id <= previous) {
+        return None;
+    }
+    let Some((payload, tail)) = byte_vector(rest) else { return None };
+    Some((*id, payload, tail))
+}
+
+#[derive(Drop)]
+pub struct Sections<'a> {
+    pub count: usize,
+    pub types: Option<&'a [u8]>,
+    pub imports: Option<&'a [u8]>,
+    pub functions: Option<&'a [u8]>,
+    pub tables: Option<&'a [u8]>,
+    pub memories: Option<&'a [u8]>,
+    pub code: Option<&'a [u8]>,
+}
+
+#[total]
+fn select<'a>(matches: bool, body: &'a [u8], previous: Option<&'a [u8]>) -> Option<&'a [u8]>
+    ensures { specs.contents result ≡ cond matches (Some body.now) (specs.contents previous) }
+{
+    if matches { Some(body) } else { previous }
+}
+
+/// Check every boundary before exposing any payload. The count includes custom sections.
+#[total]
+pub fn scan(input: &[u8]) -> Option<Sections<'_>>
+    ensures {
+        (elim result [
+          | Some parts ↦ Some (specs.parts parts.count parts.types parts.imports parts.functions
+                                         parts.tables parts.memories parts.code)
+          | None ↦ None
+        ]) ≡ specs.sections input.now
+    }
+{
+    let Some(mut remaining) = after_header(input) else { return None };
+    let mut previous = 0;
+    let mut count = 0;
+    let mut types = None;
+    let mut imports = None;
+    let mut functions = None;
+    let mut tables = None;
+    let mut memories = None;
+    let mut code = None;
+    while !remaining.is_empty() {
+        let Some((id, payload, tail)) = section(remaining, previous) else { return None };
+        types = select(id == 1, payload, types);
+        imports = select(id == 2, payload, imports);
+        functions = select(id == 3, payload, functions);
+        tables = select(id == 4, payload, tables);
+        memories = select(id == 5, payload, memories);
+        code = select(id == 10, payload, code);
+        if id != 0 {
+            previous = id;
+        }
+        remaining = tail;
+        count += 1;
+    }
+    Some(Sections { count, types, imports, functions, tables, memories, code })
+}
+
+#[total]
+pub fn count_sections(input: &[u8]) -> Option<usize>
+    ensures { result ≡ specs.count_sections input.now }
+{
+    let Some(parts) = scan(input) else { return None };
+    Some(parts.count)
+}

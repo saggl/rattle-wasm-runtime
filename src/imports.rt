@@ -1,0 +1,95 @@
+// SPDX-License-Identifier: Apache-2.0
+
+use crate::leb128::{byte_vector, read_u32};
+use crate::{sections, signatures};
+use crate::descriptors::{Descriptor, descriptor, valid};
+
+pub type Import<'a> = (&'a str, &'a str, Descriptor);
+
+/// A name's prefix counts UTF-8 bytes, including any embedded zero bytes.
+#[total]
+fn name(input: &[u8]) -> Option<(&str, &[u8])>
+    ensures {
+        (elim result [ Some pair ↦ Some (pair.0.now, pair.1.now) | None ↦ None ])
+            ≡ specs.name input.now
+    }
+{
+    let Some((bytes, tail)) = byte_vector(input) else { return None };
+    let Ok(text) = std::str::from_utf8(bytes) else { return None };
+    Some((text, tail))
+}
+
+#[total]
+fn entry(input: &[u8]) -> Option<(Import<'_>, &[u8])>
+    ensures {
+        (elim result [ Some pair ↦ Some (specs.import_value pair.0, pair.1.now) | None ↦ None ])
+            ≡ specs.entry input.now
+    }
+{
+    let Some((module, rest)) = name(input) else { return None };
+    let Some((field, rest)) = name(rest) else { return None };
+    let Some((desc, tail)) = descriptor(rest) else { return None };
+    Some(((module, field, desc), tail))
+}
+
+/// Decode all entries in the section 2 payload before checking their types.
+#[total]
+pub fn decode(input: &[u8]) -> Option<Vec<Import<'_>>>
+    ensures {
+        (elim result [ Some entries ↦ Some (specs.imports entries) | None ↦ None ])
+            ≡ specs.import_section input.now
+    }
+{
+    let Some((mut left, mut remaining)) = read_u32(input) else { return None };
+    let mut entries = Vec::new();
+    while left != 0 {
+        let Some((item, tail)) = entry(remaining) else { return None };
+        entries.push(item);
+        remaining = tail;
+        left -= 1;
+    }
+    if !remaining.is_empty() {
+        return None;
+    }
+    Some(entries)
+}
+
+#[total]
+fn valid_imports(items: &[Import<'_>], type_count: usize) -> bool
+    ensures { result ≡ specs.valid_imports type_count (specs.imports items.now) }
+{
+    for item in items {
+        if !valid(item.2, type_count) {
+            return false;
+        }
+    }
+    true
+}
+
+#[total]
+pub fn checked_imports(payload: Option<&[u8]>, type_count: usize) -> Option<Vec<Import<'_>>>
+    ensures {
+        (elim result [ Some items ↦ Some (specs.imports items) | None ↦ None ])
+            ≡ specs.checked_imports type_count (specs.contents payload)
+    }
+{
+    let Some(bytes) = payload else { return Some(Vec::new()) };
+    let Some(items) = decode(bytes) else { return None };
+    if !valid_imports(&items, type_count) {
+        return None;
+    }
+    Some(items)
+}
+
+/// Check the type and import sections without resolving or calling the host.
+#[total]
+pub fn module_imports(input: &[u8]) -> Option<Vec<Import<'_>>>
+    ensures {
+        (elim result [ Some items ↦ Some (specs.imports items) | None ↦ None ])
+            ≡ specs.module_imports input.now
+    }
+{
+    let Some(parts) = sections::scan(input) else { return None };
+    let Some(types) = signatures::checked_types(parts.types) else { return None };
+    checked_imports(parts.imports, types.len())
+}

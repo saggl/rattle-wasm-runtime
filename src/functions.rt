@@ -1,0 +1,86 @@
+// SPDX-License-Identifier: Apache-2.0
+
+use crate::leb128::{byte_vector, read_u32};
+use crate::sections;
+use crate::signatures::{self, Signature};
+
+/// Original type index and the parameter and result slices it selects.
+pub type Declaration<'a> = (u32, Signature<'a>);
+
+#[total]
+fn resolve<'a>(types: &[Signature<'a>], index: u32) -> Option<Signature<'a>>
+    ensures {
+        (elim result [ Some sig ↦ Some (specs.signature sig) | None ↦ None ])
+            ≡ specs.lookup (specs.signatures types.now) index
+    }
+{
+    let Some(sig) = types.get(index as usize) else { return None };
+    Some(*sig)
+}
+
+/// Section 3 describes local functions in declaration order. Indices may repeat.
+#[total]
+pub fn decode<'a>(input: &[u8], types: &[Signature<'a>]) -> Option<Vec<Declaration<'a>>>
+    ensures {
+        (elim result [ Some items ↦ Some (specs.declarations items) | None ↦ None ])
+            ≡ specs.function_section (specs.signatures types.now) input.now
+    }
+{
+    let Some((mut left, mut remaining)) = read_u32(input) else { return None };
+    let mut items = Vec::new();
+    while left != 0 {
+        let Some((index, tail)) = read_u32(remaining) else { return None };
+        let Some(sig) = resolve(types, index) else { return None };
+        items.push((index, sig));
+        remaining = tail;
+        left -= 1;
+    }
+    if !remaining.is_empty() {
+        return None;
+    }
+    Some(items)
+}
+
+/// Check section 10 framing. A body needs at least a locals count and an end byte.
+#[total]
+fn code_matches(input: Option<&[u8]>, expected: usize) -> bool
+    ensures { result ≡ specs.code_matches (specs.contents input) expected }
+{
+    let Some(bytes) = input else { return expected == 0 };
+    let Some((mut left, mut remaining)) = read_u32(bytes) else { return false };
+    if left as usize != expected {
+        return false;
+    }
+    while left != 0 {
+        let Some((body, tail)) = byte_vector(remaining) else { return false };
+        if body.len() < 2 {
+            return false;
+        }
+        remaining = tail;
+        left -= 1;
+    }
+    remaining.is_empty()
+}
+
+/// Return local declarations only. Imports have no corresponding code entries.
+#[total]
+pub fn module_functions(input: &[u8]) -> Option<Vec<Declaration<'_>>>
+    ensures {
+        (elim result [ Some items ↦ Some (specs.declarations items) | None ↦ None ])
+            ≡ specs.module_functions input.now
+    }
+{
+    let Some(parts) = sections::scan(input) else { return None };
+    let Some(types) = signatures::checked_types(parts.types) else { return None };
+    let items = match parts.functions {
+        None => Vec::new(),
+        Some(bytes) => {
+            let Some(items) = decode(bytes, &types) else { return None };
+            items
+        }
+    };
+    if !code_matches(parts.code, items.len()) {
+        return None;
+    }
+    Some(items)
+}

@@ -1,0 +1,47 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Lemmas.Text.Str use test_in, test_out
+from Rattle.wasm.crate.needs use
+    functions-decode-loop-left-preserved-goal, functions-resolve-returns-else-get-goal,
+    imports-decode-loop-left-preserved-goal, signatures-decode-loop-left-preserved-goal
+from Rattle.wasm.specs use BorrowedSignature, declaration, import_value, signature, signatures
+from RattleGenerated.Prelude use List, None, Some, refl, ℕ, ◌≡◌
+from Prim.Native.Nat use suc, zero
+from native.List use get_elem?, get_elem?-eq-none
+from std.List use [], map-append, ◌∷◌
+
+-- Looking up a borrowed type and then reading its slices agrees with
+-- looking up the same index in the list of mathematical signatures.
+pub lookup_signature : (types : List BorrowedSignature) (index : ℕ) →
+    get_elem? (signatures types) index ≡
+      (elim (get_elem? types index) [ Some item ↦ Some (signature item) | None ↦ None ])
+lookup_signature [] _ = refl
+lookup_signature (_ ∷ _) zero = refl
+lookup_signature (_ ∷ rest) (suc index) = lookup_signature rest index
+
+pub ruleset default_tactic = (auto, test_in, test_out, lookup_signature)
+
+-- Appending borrowed slices preserves the sequence of decoded signatures.
+pub signatures-decode-loop-left-preserved {𝓁} : signatures-decode-loop-left-preserved-goal {𝓁}
+signatures-decode-loop-left-preserved known =
+    let part = known.in-Some-function.field-0 in
+    grind (auto, map-append signature known.loop-left.types [ (part.0, part.1) ])
+
+pub imports-decode-loop-left-preserved {𝓁} : imports-decode-loop-left-preserved-goal {𝓁}
+imports-decode-loop-left-preserved known =
+    let part = known.in-Some-entry.field-0 in
+    grind (auto, map-append import_value known.loop-left.entries [ part.0 ])
+
+pub functions-decode-loop-left-preserved {𝓁} : functions-decode-loop-left-preserved-goal {𝓁}
+functions-decode-loop-left-preserved known =
+    let index = known.in-Some-read_u32.field-0.0 in
+    let sig = known.in-Some-resolve.field-0 in
+    grind (auto, map-append declaration known.loop-left.items [ (index, sig) ])
+
+pub functions-resolve-returns-else-get {𝓁} : functions-resolve-returns-else-get-goal {𝓁}
+functions-resolve-returns-else-get known =
+    grind (auto, get_elem?-eq-none (signatures known.args.types.now) {n = known.args.index})

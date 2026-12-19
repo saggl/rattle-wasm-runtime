@@ -1,0 +1,175 @@
+// SPDX-License-Identifier: Apache-2.0
+
+mod descriptors;
+mod functions;
+mod imports;
+mod leb128;
+mod limits;
+mod sections;
+mod signatures;
+
+use descriptors::Descriptor;
+use limits::Kind;
+use std::env;
+use std::io::{self, Read, Write};
+
+#[unconfined]
+fn main() -> u8 {
+    let mut args = env::args();
+    let _program = args.next_bytes();
+    let mut input = Vec::new();
+    if let Some(flag) = args.next_bytes() {
+        let show_types = flag == b"--types";
+        let show_imports = flag == b"--imports";
+        let show_functions = flag == b"--functions";
+        let show_tables = flag == b"--tables";
+        let show_memories = flag == b"--memories";
+        if args.next_bytes().is_some()
+            || !(show_types || show_imports || show_functions || show_tables || show_memories
+                || flag == b"--sections")
+        {
+            return 2;
+        }
+        if io::stdin().read_to_end(&mut input).is_err() {
+            return 2;
+        }
+        let output = if show_tables || show_memories {
+            let kind = if show_tables { Kind::Table } else { Kind::Memory };
+            let Some(local) = limits::module_definition(&input, kind) else { return 1 };
+            let Some(desc) = local else { return 0 };
+            print_definition(desc)
+        } else if show_functions {
+            let Some(items) = functions::module_functions(&input) else { return 1 };
+            print_functions(&items)
+        } else if show_imports {
+            let Some(items) = imports::module_imports(&input) else { return 1 };
+            print_imports(&items)
+        } else if show_types {
+            let Some(types) = signatures::module_types(&input) else { return 1 };
+            print_types(&types)
+        } else {
+            let Some(count) = sections::count_sections(&input) else { return 1 };
+            writeln!(io::stdout(), "{}", count)
+        };
+        return if output.is_ok() { 0 } else { 2 };
+    }
+    if io::stdin().take(5).read_to_end(&mut input).is_err() {
+        return 2;
+    }
+    let Some((value, size)) = leb128::decode_u32(&input) else { return 1 };
+    match writeln!(io::stdout(), "{} {}", value, size) {
+        Ok(()) => 0,
+        Err(_) => 2,
+    }
+}
+
+#[unconfined]
+fn print_types(types: &[signatures::Signature<'_>]) -> io::Result<()> {
+    let mut out = io::BufWriter::new(io::stdout());
+    for signature in types {
+        out.write_all(b"(func")?;
+        print_signature(&mut out, *signature)?;
+        out.write_all(b")\n")?;
+    }
+    out.flush()
+}
+
+#[unconfined]
+fn print_functions(items: &[functions::Declaration<'_>]) -> io::Result<()> {
+    let mut out = io::BufWriter::new(io::stdout());
+    for item in items {
+        write!(out, "(func (type {})", item.0)?;
+        print_signature(&mut out, item.1)?;
+        out.write_all(b")\n")?;
+    }
+    out.flush()
+}
+
+#[unconfined]
+fn print_signature(
+    out: &mut io::BufWriter<io::Stdout>,
+    signature: signatures::Signature<'_>,
+) -> io::Result<()> {
+    for (label, values) in [
+        (b" (param".as_slice(), signature.0),
+        (b" (result".as_slice(), signature.1),
+    ] {
+        if !values.is_empty() {
+            out.write_all(label)?;
+            for value in values {
+                out.write_all(b" ")?;
+                out.write_all(value_name(*value))?;
+            }
+            out.write_all(b")")?;
+        }
+    }
+    Ok(())
+}
+
+fn value_name(tag: u8) -> &'static [u8] {
+    match tag {
+        0x7f => b"i32",
+        0x7e => b"i64",
+        0x7d => b"f32",
+        0x7c => b"f64",
+        _ => unreachable!(),
+    }
+}
+
+#[unconfined]
+fn print_imports(items: &[imports::Import<'_>]) -> io::Result<()> {
+    let mut out = io::BufWriter::new(io::stdout());
+    for item in items {
+        out.write_all(b"(import")?;
+        for name in [item.0, item.1] {
+            out.write_all(b" \"")?;
+            for byte in name.as_bytes() {
+                if *byte >= 0x20 && *byte < 0x7f && *byte != b'"' && *byte != b'\\' {
+                    out.write_all(&[*byte])?;
+                } else {
+                    write!(out, "\\{:02x}", *byte)?;
+                }
+            }
+            out.write_all(b"\"")?;
+        }
+        out.write_all(b" ")?;
+        print_descriptor(&mut out, item.2)?;
+        out.write_all(b")\n")?;
+    }
+    out.flush()
+}
+
+#[unconfined]
+fn print_definition(desc: Descriptor) -> io::Result<()> {
+    let mut out = io::BufWriter::new(io::stdout());
+    print_descriptor(&mut out, desc)?;
+    out.write_all(b"\n")?;
+    out.flush()
+}
+
+#[unconfined]
+fn print_descriptor(out: &mut io::BufWriter<io::Stdout>, desc: Descriptor) -> io::Result<()> {
+    match desc {
+        Descriptor::Func(index) => write!(out, "(func (type {}))", index)?,
+        Descriptor::Table(min, max) => {
+            write!(out, "(table {}", min)?;
+            if let Some(limit) = max {
+                write!(out, " {}", limit)?;
+            }
+            out.write_all(b" funcref)")?;
+        }
+        Descriptor::Memory(min, max) => {
+            write!(out, "(memory {}", min)?;
+            if let Some(limit) = max {
+                write!(out, " {}", limit)?;
+            }
+            out.write_all(b")")?;
+        }
+        Descriptor::Global(tag, mutable) => {
+            out.write_all(if mutable { b"(global (mut " } else { b"(global " })?;
+            out.write_all(value_name(tag))?;
+            out.write_all(if mutable { b"))" } else { b")" })?;
+        }
+    }
+    Ok(())
+}

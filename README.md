@@ -1,0 +1,153 @@
+# rattle-wasm-runtime
+
+A research project for a WebAssembly 1.0 interpreter in Rattle. The decoder
+reads unsigned 32-bit LEB128 integers, the module header, section boundaries,
+function signatures, imports and local declarations of functions, tables and
+memories. It also checks the number and byte boundaries of code entries.
+This project cannot yet validate or execute a module. Do not rely on it for
+security isolation.
+
+## Check the decoder
+
+On x86-64-v3 Linux, install Bash, curl, GNU tar and coreutils, zstd, bubblewrap
+with user namespaces enabled, and Python 3. Choose a build directory with
+5 GiB free.
+
+```sh
+./check "$HOME/tmp/rattle-wasm-runtime"
+printf '\345\216\046' | "$HOME/tmp/rattle-wasm-runtime/leb128"
+# 624485 3
+printf '\000asm\001\000\000\000\001\001\000' | "$HOME/tmp/rattle-wasm-runtime/leb128" --sections
+# 1
+printf '\000asm\001\000\000\000\001\006\001\140\001\177\001\176' | "$HOME/tmp/rattle-wasm-runtime/leb128" --types
+# (func (param i32) (result i64))
+printf '\000asm\001\000\000\000\001\004\001\140\000\000\002\011\001\003env\001f\000\000' \
+  | "$HOME/tmp/rattle-wasm-runtime/leb128" --imports
+# (import "env" "f" (func (type 0)))
+printf '\000asm\001\000\000\000\001\005\001\140\001\177\000\003\002\001\000\012\004\001\002\000\013' \
+  | "$HOME/tmp/rattle-wasm-runtime/leb128" --functions
+# (func (type 0) (param i32))
+printf '\000asm\001\000\000\000\004\005\001\160\001\000\003' | "$HOME/tmp/rattle-wasm-runtime/leb128" --tables
+# (table 0 3 funcref)
+printf '\000asm\001\000\000\000\005\004\001\001\001\002' | "$HOME/tmp/rattle-wasm-runtime/leb128" --memories
+# (memory 1 2)
+```
+
+The first run downloads about 925 MB. [The check script](check) pins the
+toolchain and test fixtures by SHA-256, runs the proof checker and tests
+without network access, and installs the executable in the build directory
+only after both pass. Later runs reuse the downloads.
+
+With no arguments, the CLI reads up to five bytes from standard input and
+prints the decimal value and prefix length. It may read past the prefix.
+Use the length from [`decode_u32`](src/leb128.rt) to advance a caller's slice.
+
+All module modes read all of standard input into memory and check the
+header and every section boundary before printing anything.
+
+- `--sections` prints the number of sections, including custom sections.
+  It does not check payloads.
+- `--types` prints one signature per line in type index order. An absent
+  type section or a vector of zero types produces no output. A type section
+  with no bytes is malformed because even a zero count needs an encoding.
+- `--imports` checks the type and import sections and prints one declaration
+  per import, in file order. It escapes quotes, backslashes, control bytes
+  and non-ASCII bytes as two-digit hex escapes. It never loads host code.
+- `--functions` prints each locally defined function's type index and
+  signature in declaration order. It skips imports. A module with no local
+  functions produces no output.
+- `--tables` and `--memories` print the local declaration of the selected
+  kind, if present. Each mode also checks the types and imports. Use
+  `--imports` to see imported declarations.
+
+All modes exit with 0 on success, 1 for malformed or incomplete input at
+the selected layer, and 2 for an I/O error or invalid arguments.
+
+## What is checked
+
+[`specs/Lib.antt`](specs/Lib.antt) transcribes the
+[unsigned integer grammar](https://github.com/WebAssembly/spec/blob/wg-1.0/document/core/binary/values.rst)
+using an exclusive limit of 2ⁿ for `uN`. A continuation divides the limit by
+128. For `u32` the fifth byte must therefore be below 16. Both `02` and
+`82 00` encode 2, consuming one and two bytes respectively.
+
+The [section reader](src/sections.rt) checks the magic bytes and version
+against the [module grammar](https://github.com/WebAssembly/spec/blob/wg-1.0/document/core/binary/modules.rst).
+Standard sections use IDs 1–11 in strictly increasing order.
+Custom sections (ID 0) may repeat anywhere. Each size is a `u32` LEB128
+prefix. The reader returns the ID, a slice of exactly the declared length
+and the remaining bytes, or fails if the payload would exceed the input.
+
+The [type decoder](src/signatures.rt) consumes the entire section 1 payload.
+Each [function type](https://github.com/WebAssembly/spec/blob/wg-1.0/document/core/binary/types.rst)
+starts with `60` in hex, followed by two length-prefixed vectors of
+`i32`, `i64`, `f32` or `f64` tags. The decoder borrows both vectors from
+the payload and appends a signature only after reading both. It never
+reserves storage based on the declared count. The module reader separately
+applies the [1.0 validation rule](https://github.com/WebAssembly/spec/blob/wg-1.0/document/core/valid/types.rst)
+that each signature has at most one result.
+
+The [import decoder](src/imports.rt) reads both length-prefixed names with
+Rattle's UTF-8 checker. It preserves empty names, embedded zeros and duplicate
+imports. It decodes the four [import descriptions](https://github.com/WebAssembly/spec/blob/wg-1.0/document/core/binary/modules.rst#import-section)
+and requires the entries to consume the entire payload. The module reader
+then checks that function type indices exist, table and memory minima do
+not exceed their maxima, and memory limits fit within 65,536 pages. Global
+types use a numeric value tag and a mutability byte of 0 or 1.
+
+The [function decoder](src/functions.rt) reads the vector of type indices in
+[section 3](https://github.com/WebAssembly/spec/blob/wg-1.0/document/core/binary/modules.rst#function-section).
+It rejects indices outside the type section and preserves repeated indices.
+Section 10 must contain one length-prefixed body per local function. An
+absent section counts as zero entries. Both sections must be consumed
+exactly. Each body needs room for at least a locals count and an end byte.
+The decoder does not inspect the bytes inside a body or check the import
+payload in this mode.
+
+The [table and memory decoder](src/limits.rt) checks section 4 or 5 using
+the same [type readers](src/descriptors.rt) as imports. A table must have
+the element type `funcref`. Memory limits count 64 KiB pages. The
+[WebAssembly 1.0 limit](https://github.com/WebAssembly/spec/blob/wg-1.0/document/core/valid/modules.rst)
+is one table and one memory per module, including imports. Each mode checks
+this rule for the selected kind only. Neither mode allocates the declared
+table or memory.
+
+Rattle checks termination without panic and agreement with the AnTT
+specification on success and failure for the decoders, section count,
+signatures, imports and local declarations.
+The integer decoder returns a value in range and a positive length within
+the input. The [loop invariant](proofs/Invariants.antt) bounds the count and
+relates the remaining scan to the original input. Each successful section
+step shortens the remaining input, even for an empty payload. The
+[proofs for borrowed values](proofs/Lib.antt) show that adding each entry
+preserves the sequence of decoded types, imports or functions. A lookup
+proof relates each function's borrowed signature to its declared type index.
+The translation of the written standard into AnTT still requires human review.
+
+[Executable tests](tests/decoder.py) check 61 unsigned fields from
+[binary-leb128.wast](https://github.com/WebAssembly/spec/blob/wg-1.0/test/core/binary-leb128.wast)
+and 32 header cases from [binary.wast](https://github.com/WebAssembly/spec/blob/wg-1.0/test/core/binary.wast).
+The declaration tests reuse 28 integer cases as complete modules and check
+16 section count cases. The two official UTF-8 suites for
+[module](https://github.com/WebAssembly/spec/blob/wg-1.0/test/core/utf8-import-module.wast)
+and [field](https://github.com/WebAssembly/spec/blob/wg-1.0/test/core/utf8-import-field.wast)
+names supply 352 malformed modules.
+Additional cases cover truncation, trailing bytes, every possible fifth
+byte following four `ff` bytes, section ordering, payload lengths, value
+tags, signature order and result arity. The CLI's I/O and text formatting
+are outside the decoder proofs.
+
+The build trusts the [rattleup community distribution](https://github.com/mikamika06/rattleup/releases/tag/rattle-3237c1496),
+including its compiler and prechecked dependencies. Rattle is an unmaintained
+research preview. Its [trusted base and known gaps](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/docs/THREAT_MODEL.md)
+apply, including the assumptions about the machine, scheduling and resource
+exhaustion.
+
+## Development
+
+OpenAI Codex wrote the Rattle implementation, AnTT specifications and proofs,
+tests, build script, CI workflow and documentation.
+
+## License
+
+[Apache License 2.0](LICENSE)

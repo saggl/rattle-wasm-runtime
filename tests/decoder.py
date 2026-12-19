@@ -1,0 +1,354 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Exercise the compiled decoders with fixtures from WebAssembly wg-1.0."""
+
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+
+def run(data, status, output, *args):
+    result = subprocess.run([sys.argv[1], *args], input=data, capture_output=True, timeout=5)
+    if (result.returncode, result.stdout) != (status, output):
+        raise SystemExit(
+            f"{args} {data.hex(' ')} expected {(status, output)}, "
+            f"got {(result.returncode, result.stdout, result.stderr)}"
+        )
+
+
+def check_u32(data, expected):
+    if expected is None:
+        run(data, 1, b"")
+    else:
+        run(data, 0, b"%d %d\n" % expected)
+
+
+def check_sections(data, count):
+    if count is None:
+        run(data, 1, b"", "--sections")
+    else:
+        run(data, 0, b"%d\n" % count, "--sections")
+
+
+def check_declarations(mode, data, expected):
+    if expected is None:
+        run(data, 1, b"", mode)
+    else:
+        run(data, 0, expected, mode)
+
+
+def module_bytes(source):
+    # These pinned cases use only ASCII and escaped bytes in their strings.
+    code = re.sub(r";;.*", "", source).split(")", 1)[0]
+    strings = re.findall(r'"([^"]*)"', code)
+    return re.sub(
+        rb"\\([0-9a-f]{2})", lambda m: bytes([int(m[1], 16)]), "".join(strings).encode("ascii")
+    )
+
+
+def check_u32_suite(source):
+    # In the pinned file the last padded field in each unsigned module is
+    # the subject of the case. A memory minimum may share a string with flags.
+    field = re.compile(r'"(?:\\0[01])?((?:\\[89a-f][0-9a-f])+(?:\\[0-7][0-9a-f]))"')
+    counts = []
+    signatures = imports = functions = memories = 0
+    for section in source.split(";; Unsigned ")[1:]:
+        modules = section.split(";; Signed ")[0].split("(module binary")[1:]
+        malformed = "(assert_malformed" in section
+        counts.append(len(modules))
+        for module in modules:
+            data = bytes.fromhex(field.findall(module)[-1].replace("\\", ""))
+            # All valid cases in this file pad a single seven-bit value.
+            check_u32(data, None if malformed else (data[0] - 128, len(data)))
+            if ";; func type" in module and ";; num params" in module:
+                # The same signature with a padded, overlong or overflowing count.
+                output = None if malformed else b"(func (param i32 i64) (result i32))\n"
+                check_declarations("--types", module_bytes(module), output)
+                signatures += 1
+            if ";; import signature index" in module:
+                output = b'(import "spectest" "print_i32" (func (type 0)))\n'
+                check_declarations("--imports", module_bytes(module), None if malformed else output)
+                imports += 1
+            if ";; function 0 signature index" in module:
+                output = None if malformed else b"(func (type 0))\n"
+                check_declarations("--functions", module_bytes(module), output)
+                functions += 1
+            if ";; minimum 2" in module or ";; no max, minimum 2" in module:
+                output = b"(memory 2 2)\n" if ";; max 2" in module else b"(memory 2)\n"
+                check_declarations("--memories", module_bytes(module), None if malformed else output)
+                memories += 1
+    if counts != [17, 19, 25]:
+        raise SystemExit(f"unexpected unsigned case counts {counts}")
+    cases = signatures, imports, functions, memories
+    if cases != (6, 9, 3, 10):
+        raise SystemExit(f"unexpected LEB128 case counts {cases}")
+    print(f"Passed {sum(counts)} unsigned fields from binary-leb128.wast")
+
+
+def check_headers(source):
+    # The initial group in binary.wast consists of single-line modules
+    # containing ASCII and escaped bytes, sometimes split across strings.
+    cases = source.split(";; call_indirect", 1)[0]
+    counts = [0, 0]
+    for line in cases.splitlines():
+        if not line.startswith("("):
+            continue
+        malformed = line.startswith("(assert_malformed")
+        counts[malformed] += 1
+        check_sections(module_bytes(line), None if malformed else 0)
+    if counts != [4, 28]:
+        raise SystemExit(f"unexpected header case counts {counts}")
+    print(f"Passed {sum(counts)} header cases from binary.wast")
+
+
+fixtures = Path(sys.argv[2])
+check_u32_suite((fixtures / "binary-leb128.wast").read_text())
+for size in range(5):
+    check_u32(b"\x80" * size, None)
+    check_u32(b"\x80" * size + b"\x01\xff", (1 << (7 * size), size + 1))
+check_u32(b"\x00\x80", (0, 1))
+check_u32(b"\x7f\x00", (127, 1))
+check_u32(b"\xe5\x8e\x26\xff", (624485, 3))
+for last in range(256):
+    expected = (((last + 1) << 28) - 1, 5) if last < 16 else None
+    check_u32(b"\xff" * 4 + bytes([last]), expected)
+print("Passed prefix, truncation and all 256 fifth-byte checks")
+
+binary = (fixtures / "binary.wast").read_text()
+check_headers(binary)
+header = b"\0asm\x01\0\0\0"
+custom = b"\x00\x01\x00"
+types = b"\x01\x01\x00"
+data_section = b"\x0b\x01\x00"
+check_sections(header + custom * 2 + types + custom + data_section + custom, 6)
+check_sections(header + b"".join(bytes([i, 1, 0]) for i in range(1, 12)), 11)
+check_sections(header + b"\x01\x81\x80\x80\x80\x00\x00" + custom, 2)
+check_sections(header + b"\x00\x80\x01" + b"\x00" + b"\xff" * 127 + types, 2)
+# The outer reader accepts even an empty payload and must still make progress.
+check_sections(header + b"\x00\x00" * 4096, 4096)
+for bad in (
+    types + types,
+    types + custom + types,
+    data_section + custom + types,
+    b"\x0c\x00",
+    b"\x80\x00\x00",
+    b"\x01",
+    b"\x01\x80",
+    b"\x01\x80\x80\x80\x80\x80\x00",
+    b"\x01\x80\x80\x80\x80\x10",
+    b"\x01\xff\xff\xff\xff\x0f",
+    b"\x01\x02\x00",
+    types + b"\x02",
+):
+    check_sections(header + bad, None)
+run(header, 2, b"", "--unknown")
+run(header, 2, b"", "--sections", "extra")
+print("Passed section order, size, truncation and progress checks")
+
+for name, following, mode, size in (
+    ("Type", "Import", "--types", 3),
+    ("Import", "Table", "--imports", 3),
+    ("Table", "Memory", "--tables", 2),
+    ("Memory", "Global", "--memories", 2),
+):
+    counts = binary.split(f";; {name} count can be zero")[1]
+    counts = counts.split(f";; {following} count can be zero")[0]
+    cases = counts.split("(module binary")[1:]
+    if len(cases) != size:
+        raise SystemExit(f"unexpected {name} case count {len(cases)}")
+    for i, case in enumerate(cases):
+        check_declarations(mode, module_bytes(case), b"" if i == 0 else None)
+print("Passed type, import, table and memory counts and LEB128 fields in their enclosing modules")
+
+check_declarations("--types", header, b"")
+check_declarations("--types", header + custom + data_section, b"")
+payload = b"\x03\x60\x00\x00\x60\x04\x7f\x7e\x7d\x7c\x01\x7c\x60\x00\x01\x7e"
+type_section = b"\x01" + bytes([len(payload)]) + payload
+expected_types = b"(func)\n(func (param i32 i64 f32 f64) (result f64))\n(func (result i64))\n"
+check_declarations("--types", header + custom + type_section + custom + data_section, expected_types)
+check_declarations("--types", header + type_section + types, None)
+check_declarations("--types", header + type_section + b"\x02", None)
+check_declarations("--types", header + b"\x01\x05\x81\x00\x60\x00\x00", b"(func)\n")
+check_declarations(
+    "--types",
+    header + b"\x01\x85\x01\x01\x60\x80\x01" + b"\x7d" * 128 + b"\x00",
+    b"(func (param" + b" f32" * 128 + b"))\n",
+)
+check_declarations("--types", header + b"\x01\x82\x03\x80\x01" + b"\x60\x00\x00" * 128, b"(func)\n" * 128)
+for bad in (
+    b"",
+    b"\x00\x00",
+    b"\xff\xff\xff\xff\x0f",
+    b"\x01\x5f\x00\x00",
+    b"\x01\x60\x01",
+    b"\x01\x60\x01\x7f",
+    b"\x01\x60\x01\x7b\x00",
+    b"\x01\x60\x01\x80\x00",
+    b"\x01\x60\x00\x01\x40",
+    b"\x01\x60\x00\x01",
+    b"\x01\x60\xff\xff\xff\xff\x0f",
+    b"\x02\x60\x00\x00\x60\x00\x02\x7f\x7e",
+):
+    # A missing field must never consume the next section's bytes.
+    module = header + b"\x01" + bytes([len(bad)]) + bad + custom
+    check_sections(module, 2)
+    check_declarations("--types", module, None)
+run(header, 2, b"", "--types", "extra")
+print("Passed signature order, value types, result arity and payload boundary checks")
+
+for part in ("module", "field"):
+    source = (fixtures / f"utf8-import-{part}.wast").read_text()
+    cases = source.split("(module binary")[1:]
+    if len(cases) != 176:
+        raise SystemExit(f"unexpected UTF-8 {part} case count {len(cases)}")
+    for case in cases:
+        check_declarations("--imports", module_bytes(case), None)
+print("Passed 352 malformed UTF-8 import names from wg-1.0")
+
+
+def small_section(section_id, body):
+    # All callers use short payloads with single-byte lengths.
+    assert len(body) < 128
+    return bytes([section_id, len(body)]) + body
+
+
+check_declarations("--imports", header, b"")
+check_declarations("--imports", header + custom + type_section, b"")
+check_declarations("--imports", header + b"\x01\x00", None)
+function = b"\x03env\x01f\x00\x02"
+mixed = small_section(
+    2,
+    b"\x05" + function + function
+    + b"\x00\x01t\x01\x70\x01\x01\x03"
+    + b"\x00\x01m\x02\x00\x80\x80\x04"
+    + b"\x05\x00\x22\x5c\xc3\xa9\x00\x03\x7e\x01"
+)
+check_declarations(
+    "--imports",
+    header + type_section + custom + mixed + custom + data_section,
+    b'(import "env" "f" (func (type 2)))\n' * 2
+    + b'(import "" "t" (table 1 3 funcref))\n'
+    + b'(import "" "m" (memory 65536))\n'
+    + b'(import "\\00\\22\\5c\\c3\\a9" "" (global (mut i64)))\n',
+)
+check_declarations("--imports", header + mixed, None)
+check_declarations("--imports", header + type_section + mixed + b"\x03", None)
+check_declarations("--imports", header + type_section + mixed + mixed, None)
+check_declarations(
+    "--imports",
+    header + small_section(2, b"\x03\x00\x00\x01\x70\x00\x00\x00\x00\x02\x01\x00\x01"
+                            b"\x04test\x04\xf0\x9f\x90\x8d\x03\x7f\x00"),
+    b'(import "" "" (table 0 funcref))\n(import "" "" (memory 0 1))\n'
+    b'(import "test" "\\f0\\9f\\90\\8d" (global i32))\n',
+)
+for bad in (
+    b"",
+    b"\x00\x00",
+    b"\xff\xff\xff\xff\x0f",
+    b"\x01\xff\xff\xff\xff\x0f",
+    b"\x01\x00\x01",
+    b"\x01\x00\x00",
+    b"\x01\x00\x00\x04",
+    b"\x01\x00\x00\x00\x03",  # Out of range for three declared types.
+    b"\x01\x00\x00\x00\x80",
+    b"\x01\x00\x00\x01\x6f\x00\x00",
+    b"\x01\x00\x00\x01\x70\x01\x02\x01",
+    b"\x01\x00\x00\x02\x01\x01",
+    b"\x01\x00\x00\x02\x02\x00",
+    b"\x01\x00\x00\x02\x01\x02\x01",
+    b"\x01\x00\x00\x02\x00\x81\x80\x04",
+    b"\x01\x00\x00\x02\x01\x00\x81\x80\x04",
+    b"\x01\x00\x00\x03\x7b\x00",
+    b"\x01\x00\x00\x03\x7f\x02",
+    b"\x02" + function + b"\x00\x00\x00\x03",
+):
+    module = header + type_section + small_section(2, bad) + custom
+    check_declarations("--types", module, expected_types)
+    check_declarations("--imports", module, None)
+run(header, 2, b"", "--imports", "extra")
+print("Passed import names, descriptor tags, type indices, limits and payload boundaries")
+
+# Section 3 and section 10 have equal vector lengths, with absence counting as zero.
+counts = binary.split(";; Function section has non-zero count")[1].split(";; Type count can be zero")[0]
+cases = counts.split("(module binary")[1:]
+if len(cases) != 6:
+    raise SystemExit(f"unexpected function/code case count {len(cases)}")
+for case in cases:
+    expected = None if "inconsistent lengths" in case else b""
+    check_declarations("--functions", module_bytes(case), expected)
+print("Passed 6 function/code count cases and 3 function type indices from wg-1.0")
+
+check_declarations("--functions", header, b"")
+check_declarations("--functions", header + type_section + mixed, b"")
+# Distinct indices can refer to identical signatures.
+table = bytes.fromhex("01 0b 03 600000 60017f00 600000")
+decls = bytes.fromhex("03 05 04 02 01 00 01")
+code = bytes.fromhex("0a 0d 04") + bytes.fromhex("02 00 0b") * 4
+expected = (
+    b"(func (type 2))\n(func (type 1) (param i32))\n"
+    b"(func (type 0))\n(func (type 1) (param i32))\n"
+)
+check_declarations("--functions", header + table + mixed + custom + decls + custom + code, expected)
+one = bytes.fromhex("03 02 01 00")
+body = bytes.fromhex("0a 04 01 02 00 0b")
+check_declarations("--functions", header + one + body, None)
+check_declarations("--functions", header + table + one + body + b"\x0b", None)
+check_declarations("--functions", header + type_section + one + body + body, None)
+# Padded counts, type index, and body size. An i64.const provides the result.
+check_declarations(
+    "--functions",
+    header + type_section + bytes.fromhex("03 04 8100 8200 0a 08 8100 8400 00 42 00 0b"),
+    b"(func (type 2) (result i64))\n",
+)
+for bad in (
+    b"", b"\x00\x00", b"\x01", b"\x01\x80", b"\x01\x03",
+    b"\x01\xff\xff\xff\xff\x0f", b"\x01\x00\x00", b"\xff\xff\xff\xff\x0f",
+    b"\x01\x80\x80\x80\x80\x80\x00", b"\x01\x80\x80\x80\x80\x10",
+):
+    module = header + table + bytes([3, len(bad)]) + bad + body
+    check_declarations("--types", module, b"(func)\n(func (param i32))\n(func)\n")
+    check_declarations("--functions", module, None)
+for bad in (
+    b"", b"\x01", b"\x01\x00", b"\x01\x01\x0b", b"\x01\x03\x00\x0b",
+    b"\x01\x80", b"\x01\x02\x00\x0b\x00", b"\x01\xff\xff\xff\xff\x0f",
+):
+    check_declarations("--functions", header + table + one + bytes([10, len(bad)]) + bad + custom, None)
+run(header, 2, b"", "--functions", "extra")
+print("Passed local function order, repeated types, index bounds and code entry framing")
+
+# A local declaration and an import each occupy the sole 1.0 slot for that kind.
+table_import = b"\x00\x00\x01\x70\x00\x00"
+memory_import = b"\x00\x00\x02\x00\x00"
+for mode, section_id, element, imported, other, output in (
+    ("--tables", 4, b"\x70", table_import, memory_import, b"(table 0 1 funcref)\n"),
+    ("--memories", 5, b"", memory_import, table_import, b"(memory 0 1)\n"),
+):
+    entry = element + b"\x01\x00\x01"
+    defined = small_section(section_id, b"\x01" + entry)
+    check_declarations(mode, header, b"")
+    check_declarations(mode, header + custom + defined + custom, output)
+    check_declarations(mode, header + small_section(section_id, b"\x81\x00" + entry), output)
+    check_declarations(mode, header + small_section(2, b"\x01" + other) + defined, output)
+    with_import = header + small_section(2, b"\x01" + imported)
+    check_declarations(mode, with_import + small_section(section_id, b"\x00"), b"")
+    check_declarations(mode, with_import + defined, None)
+    check_declarations(mode, header + small_section(2, b"\x02" + imported * 2), None)
+    check_declarations(mode, header + defined + data_section + b"\x00", None)
+    for bad in (
+        b"", b"\x00\x00", b"\x01", b"\x01" + entry + b"\x00", b"\x02" + entry * 2,
+        b"\xff\xff\xff\xff\x0f", b"\x01" + element + b"\x02\x00",
+        b"\x01" + element + b"\x00\x80", b"\x01" + element + b"\x01\x02",
+        b"\x01" + element + b"\x01\x02\x01",
+    ):
+        module = header + small_section(section_id, bad) + custom
+        check_sections(module, 2)
+        check_declarations(mode, module, None)
+    run(header, 2, b"", mode, "extra")
+
+check_declarations("--tables", header + bytes.fromhex("04 04 01 6f 00 00"), None)
+check_declarations("--tables", header + bytes.fromhex("04 08 01 70 00 ff ff ff ff 0f"),
+                   b"(table 4294967295 funcref)\n")
+check_declarations("--memories", header + bytes.fromhex("05 05 01 00 80 80 04"), b"(memory 65536)\n")
+check_declarations("--memories", header + bytes.fromhex("05 05 01 00 81 80 04"), None)
+check_declarations("--memories", header + bytes.fromhex("05 06 01 01 00 81 80 04"), None)
+print("Passed table and memory declarations, limits and import conflicts")

@@ -1,0 +1,91 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc
+from RattleGenerated.Prelude use List, length, ℕ, ◌+◌, ◌-◌, ◌≤◌, ◌≡◌
+from Rattle.wasm.crate.given use
+    functions-decode-given, functions-code_matches-given,
+    imports-decode-given, imports-valid_imports-given, limits-unique-given,
+    sections-scan-given, signatures-value_types-given, signatures-decode-given, signatures-single_results-given
+from Rattle.wasm.specs use
+    declarations, local_functions, function_section, bodies, code_matches, contents,
+    entries, imports, import_section, valid_imports, unique,
+    sections, scan, value_types, functions, type_section, signatures, single_results
+from RattleOwnership.References use RefValue
+
+abbrev pub leb128-decode-size : RefValue (List ℕ) → ℕ → ℕ
+leb128-decode-size _ limit = limit
+
+abbrev pub sections-scan {𝓁} : sections-scan-given {𝓁, _}
+sections-scan = record {
+  loop-remaining = λ now.
+      (now.count + length now.remaining.now ≤ length now.input.now)
+      × (scan (suc (length now.input.now - now.count))
+           now.count now.previous (contents now.types) (contents now.imports)
+           (contents now.functions) (contents now.tables) (contents now.memories)
+           (contents now.code) now.remaining.now
+         ≡ sections now.input.now);
+  loop-remaining-measure = λ now. length now.remaining;
+}
+
+abbrev pub signatures-value_types {𝓁} : signatures-value_types-given {𝓁, _}
+signatures-value_types = record {
+  loop-byte = λ now. value_types now.byte-iterator ≡ value_types now.input.now;
+  loop-byte-measure = λ now. length now.byte-iterator;
+}
+
+abbrev pub signatures-decode {𝓁} : signatures-decode-given {𝓁, _}
+signatures-decode = record {
+  loop-left = λ now.
+      functions now.left (signatures now.types) now.remaining.now
+        ≡ type_section now.input.now;
+  loop-left-measure = λ now. now.left;
+}
+
+abbrev pub signatures-single_results {𝓁} : signatures-single_results-given {𝓁, _}
+signatures-single_results = record {
+  loop-signature = λ now.
+      single_results (signatures now.signature-iterator)
+        ≡ single_results (signatures now.types.now);
+  loop-signature-measure = λ now. length now.signature-iterator;
+}
+
+abbrev pub imports-decode {𝓁} : imports-decode-given {𝓁, _}
+imports-decode = record {
+  loop-left = λ now.
+      entries now.left (imports now.entries) now.remaining.now ≡ import_section now.input.now;
+  loop-left-measure = λ now. now.left;
+}
+
+abbrev pub imports-valid_imports {𝓁} : imports-valid_imports-given {𝓁, _}
+imports-valid_imports = record {
+  loop-item = λ now.
+      valid_imports now.type_count (imports now.item-iterator)
+        ≡ valid_imports now.type_count (imports now.items.now);
+  loop-item-measure = λ now. length now.item-iterator;
+}
+
+abbrev pub functions-decode {𝓁} : functions-decode-given {𝓁, _}
+functions-decode = record {
+  loop-left = λ now.
+      local_functions (signatures now.types.now) now.left (declarations now.items) now.remaining.now
+        ≡ function_section (signatures now.types.now) now.input.now;
+  loop-left-measure = λ now. now.left;
+}
+
+abbrev pub functions-code_matches {𝓁} : functions-code_matches-given {𝓁, _}
+functions-code_matches = record {
+  loop-left = λ now.
+      bodies now.left now.remaining.now ≡ code_matches (contents now.input) now.expected;
+  loop-left-measure = λ now. now.left;
+}
+
+abbrev pub limits-unique {𝓁} : limits-unique-given {𝓁, _}
+limits-unique = record {
+  loop-item = λ now.
+      unique now.kind now.seen (imports now.item-iterator)
+        ≡ unique now.kind now.defined (imports now.items.now);
+  loop-item-measure = λ now. length now.item-iterator;
+}

@@ -1,0 +1,121 @@
+// SPDX-License-Identifier: Apache-2.0
+
+use crate::leb128::{byte_vector, read_u32};
+use crate::sections;
+
+/// Parameter and result tags, in declaration order.
+pub type Signature<'a> = (&'a [u8], &'a [u8]);
+
+/// Numeric value types in WebAssembly 1.0 are single bytes 0x7c through 0x7f.
+#[total]
+fn value_types(input: &[u8]) -> bool
+    ensures { result ≡ specs.value_types input.now }
+{
+    for byte in input {
+        if *byte < 0x7c || *byte > 0x7f {
+            return false;
+        }
+    }
+    true
+}
+
+#[total]
+fn vector(input: &[u8]) -> Option<(&[u8], &[u8])>
+    ensures {
+        (elim result [ Some pair ↦ Some (pair.0.now, pair.1.now) | None ↦ None ])
+            ≡ specs.vector input.now
+    }
+{
+    let Some((values, tail)) = byte_vector(input) else { return None };
+    if !value_types(values) {
+        return None;
+    }
+    Some((values, tail))
+}
+
+/// Read one function type, returning its parameters, results and remaining bytes.
+#[total]
+fn function(input: &[u8]) -> Option<(&[u8], &[u8], &[u8])>
+    ensures {
+        (elim result [
+          | Some part ↦ Some (part.0.now, part.1.now, part.2.now)
+          | None ↦ None
+        ]) ≡ specs.function input.now
+    }
+{
+    let Some((tag, rest)) = input.split_first() else { return None };
+    if *tag != 0x60 {
+        return None;
+    }
+    let Some((params, rest)) = vector(rest) else { return None };
+    let Some((results, tail)) = vector(rest) else { return None };
+    Some((params, results, tail))
+}
+
+/// Decode the complete payload of section 1. Both vectors borrow the input.
+#[total]
+pub fn decode(input: &[u8]) -> Option<Vec<Signature<'_>>>
+    ensures {
+        (elim result [
+          | Some types ↦ Some (specs.signatures types)
+          | None ↦ None
+        ]) ≡ specs.type_section input.now
+    }
+{
+    let Some((mut left, mut remaining)) = read_u32(input) else { return None };
+    let mut types = Vec::new();
+    while left != 0 {
+        let Some((params, results, tail)) = function(remaining) else { return None };
+        types.push((params, results));
+        remaining = tail;
+        left -= 1;
+    }
+    if !remaining.is_empty() {
+        return None;
+    }
+    Some(types)
+}
+
+/// Core 1.0 validation restricts the result vector to zero or one element.
+#[total]
+fn single_results(types: &[Signature<'_>]) -> bool
+    ensures { result ≡ specs.single_results (specs.signatures types.now) }
+{
+    for signature in types {
+        if signature.1.len() > 1 {
+            return false;
+        }
+    }
+    true
+}
+
+#[total]
+pub fn checked_types(payload: Option<&[u8]>) -> Option<Vec<Signature<'_>>>
+    ensures {
+        (elim result [
+          | Some types ↦ Some (specs.signatures types)
+          | None ↦ None
+        ]) ≡ specs.checked_types (specs.contents payload)
+    }
+{
+    let Some(bytes) = payload else { return Some(Vec::new()) };
+    let Some(types) = decode(bytes) else { return None };
+    if !single_results(&types) {
+        return None;
+    }
+    Some(types)
+}
+
+/// Check section boundaries and return the module's WebAssembly 1.0 signatures.
+#[total]
+pub fn module_types(input: &[u8]) -> Option<Vec<Signature<'_>>>
+    ensures {
+        (elim result [
+          | Some types ↦ Some (specs.signatures types)
+          | None ↦ None
+        ]) ≡ specs.module_types input.now
+    }
+{
+    let Some(parts) = sections::scan(input) else { return None };
+    checked_types(parts.types)
+}
