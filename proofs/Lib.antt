@@ -14,7 +14,7 @@ from Rattle.wasm.crate.needs use
     exports-decode-loop-left-preserved-goal, globals-decode-loop-left-preserved-goal,
     imports-decode-loop-left-preserved-goal, signatures-decode-loop-left-preserved-goal
 from Rattle.wasm.specs use
-    element_value, data_value, code_value, instruction,
+    element_value, data_value, code_value, immediate, immediate_rule, instruction,
     BorrowedSignature, declaration, declarations, export_value, global_value, import_value, signature, signatures
 from RattleGenerated.Prelude use List, None, Some, refl, ℕ, ◌≡◌
 from Prim.Native.Nat use suc, zero
@@ -37,7 +37,12 @@ lookup_declaration [] _ = refl
 lookup_declaration (_ ∷ _) zero = refl
 lookup_declaration (_ ∷ rest) (suc index) = lookup_declaration rest index
 
-pub ruleset default_tactic = (auto, test_in, test_out, lookup_signature, lookup_declaration)
+pub immediate_eq : (opcode : ℕ) (bytes : List ℕ) (limit : ℕ) →
+    immediate opcode bytes limit ≡ immediate_rule opcode bytes limit
+unfolding immediate
+immediate_eq _ _ _ = refl
+
+pub ruleset default_tactic = (auto, test_in, test_out, lookup_signature, lookup_declaration, immediate_eq)
 
 -- Prove progress separately so the payload proof only needs the facts about this section.
 pub sections-scan-loop-remaining-preserved {𝓁} : sections-scan-loop-remaining-preserved-goal {𝓁}

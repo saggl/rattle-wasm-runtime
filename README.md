@@ -29,9 +29,9 @@ printf '\000asm\001\000\000\000\001\004\001\140\000\000\002\011\001\003env\001f\
 printf '\000asm\001\000\000\000\001\005\001\140\001\177\000\003\002\001\000\012\004\001\002\000\013' \
   | "$HOME/tmp/rattle-wasm-runtime/leb128" --functions
 # (func (type 0) (param i32))
-printf '\000asm\001\000\000\000\001\004\001\140\000\000\003\002\001\000\012\015\001\013\001\001\177\101\052\041\000\040\000\032\013' \
+printf '\000asm\001\000\000\000\001\007\001\140\002\177\177\001\177\003\002\001\000\007\007\001\003add\000\000\012\011\001\007\000\040\000\040\001\152\013' \
   | "$HOME/tmp/rattle-wasm-runtime/leb128" --code
-# (code (local 1 i32) (i32.const 2a) (local.set 0) (local.get 0) (drop) (end))
+# (code (local.get 0) (local.get 1) (i32.add) (end))
 printf '\000asm\001\000\000\000\004\005\001\160\001\000\003' | "$HOME/tmp/rattle-wasm-runtime/leb128" --tables
 # (table 0 3 funcref)
 printf '\000asm\001\000\000\000\005\004\001\001\001\002' | "$HOME/tmp/rattle-wasm-runtime/leb128" --memories
@@ -149,8 +149,11 @@ first in the local index space. Each body must end exactly at its declared
 boundary with an `end` opcode. A byte equal to `0x0b` inside an immediate
 does not terminate the expression.
 
-The supported [instructions](https://github.com/WebAssembly/spec/blob/wg-1.0/document/core/binary/instructions.rst)
-are `i32.const`, `i64.const`, `f32.const`, `f64.const`, `local.get`, `local.set`,
+The decoder supports all WebAssembly 1.0 [numeric instructions](https://github.com/WebAssembly/spec/blob/wg-1.0/document/core/binary/instructions.rst#numeric-instructions).
+Four constants carry immediate bytes. The other 123 operations, from
+`i32.eqz` through `f64.reinterpret_i64`, each occupy one byte. These include
+integer and floating-point arithmetic, comparisons, bit operations and
+conversions. Other supported instructions are `local.get`, `local.set`,
 `local.tee`, `drop`, `select`, `unreachable`, `nop`, `return` and the final `end`.
 This mode checks local indices and immediate encodings. It does not check
 operand stack types, function results or unrelated sections. For example,
@@ -234,6 +237,12 @@ to binary. In temporary copies, the tests spell four table references as
 them. The tests check declarations only. This includes the valid declarations
 of a start function that traps and 26 modules whose segments fail to fit
 at instantiation.
+
+For numeric instructions, WABT assembles the first module from each of
+nine official test files. The tests compare the decoded operator names
+and local indices against the original text for all 123 functions. They
+do not run the arithmetic assertions.
+
 Additional cases cover truncation, trailing bytes, every possible fifth
 byte following four `ff` bytes, section ordering, payload lengths, value
 tags, signature order and result arity. The CLI's I/O and text formatting

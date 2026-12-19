@@ -63,6 +63,11 @@ fn immediate(opcode: u8, input: &[u8], params: usize, locals: u32) -> Option<usi
     if opcode == 0 || opcode == 1 || opcode == 0x0f || opcode == 0x1a || opcode == 0x1b {
         return Some(0);
     }
+    // Core 1.0 numeric instructions from i32.eqz through f64.reinterpret_i64
+    // take their operands from the stack and have no immediate bytes.
+    if opcode >= 0x45 && opcode <= 0xbf {
+        return Some(0);
+    }
     if opcode >= 0x20 && opcode <= 0x22 {
         let Some((index, size)) = decode_u32(input) else { return None };
         if !sections::in_bounds(index, params, locals as usize) {

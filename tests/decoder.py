@@ -386,17 +386,22 @@ for bad in (
     "02 ffffffff0f 7f 01 7e 0b", "00 01", "00 0b 0b", "00 0b 00", "00 ff 0b",
     "00 41 0b", "00 42 80", "00 43 00 00 00 0b", "00 44 00000000000000 0b",
     "00 20 00 0b", "01 01 7e 21 01 0b", "01 00 7f 22 00 0b", "00 20 8080808010 0b",
-    "01 ffffffff0f 7f 20 ffffffff0f 0b",
+    "01 ffffffff0f 7f 20 ffffffff0f 0b", "00 bf",
+    # Sign extensions and saturating conversions came after WebAssembly 1.0.
+    "00 c0 0b", "00 c4 0b", "00 fc 00 0b",
 ):
     check_declarations("--code", code_module(b"\x00\x0b", bytes.fromhex(bad)), None)
 # A truncated constant cannot consume the next body's size or contents.
 check_declarations("--code", code_module(b"\x00\x41\x80", b"\x00\x0b"), None)
 # Operand stack typing belongs to the validator.
 check_declarations("--code", code_module(b"\x00\x1a\x0b"), b"(code (drop) (end))\n")
-# Framing still works on a valid instruction outside the current decoder subset.
 addition = code_module(bytes.fromhex("00 4101 4102 6a 1a 0b"))
 check_declarations("--functions", addition, b"(func (type 0))\n")
-check_declarations("--code", addition, None)
+check_declarations("--code", addition, b"(code (i32.const 01) (i32.const 02) (i32.add) (drop) (end))\n")
+# Framing still works on a valid instruction outside the current decoder subset.
+block = code_module(bytes.fromhex("00 0240 0b 0b"))
+check_declarations("--functions", block, b"(func (type 0))\n")
+check_declarations("--code", block, None)
 run(header, 2, b"", "--code", "extra")
 print("Passed compressed locals, local indices, instruction immediates and exact body boundaries")
 
@@ -547,9 +552,9 @@ run(header, 2, b"", "--exports", "extra")
 print("Passed export names, aliases, declaration checks and all four index spaces")
 
 
-def script_modules(name):
-    source = fixtures / f"{name}.wast"
+def script_modules(name, text=None):
     output = Path(sys.argv[1]).parent
+    source = fixtures / f"{name}.wast"
     if name in ("elem", "data"):
         # Current WABT reads the 1.0 target name as a segment name.
         kind, target = ("table", "$t") if name == "elem" else ("memory", "$m")
@@ -557,12 +562,34 @@ def script_modules(name):
         text = source.read_text()
         if text.count(original) != 4:
             raise SystemExit(f"unexpected {kind} references in {name}.wast")
+        text = text.replace(original, f"({name} ({kind} {target}) ")
+    if text is not None:
         source = output / source.name
-        source.write_text(text.replace(original, f"({name} ({kind} {target}) "))
+        source.write_text(text)
     script = output / f"{name}.json"
     subprocess.run([sys.argv[3], source, "-o", script], check=True, timeout=10)
     commands = json.loads(script.read_text())["commands"]
     return [(c["type"], (output / c["filename"]).read_bytes()) for c in commands if "filename" in c]
+
+
+# Each first module exports one function per operation, with one or two local.get
+# operands. Assemble the module alone so the execution assertions stay out of scope.
+operations = set()
+for name in ("i32", "i64", "f32", "f64", "f32_bitwise", "f64_bitwise", "f32_cmp", "f64_cmp", "conversions"):
+    source = (fixtures / f"{name}.wast").read_text().split("\n)", 1)[0] + "\n)"
+    [(case, data)] = script_modules(name, source)
+    operators = re.findall(r"\(([if]\d+\.\w+) \(local\.get \$x\)( \(local\.get \$y\))?\)", source)
+    if case != "module" or len(operators) != source.count("(func "):
+        raise SystemExit(f"unexpected numeric functions in {name}.wast")
+    expected = []
+    for operator, binary_op in operators:
+        operations.add(operator)
+        args = "(local.get 0) (local.get 1)" if binary_op else "(local.get 0)"
+        expected.append(f"(code {args} ({operator}) (end))\n")
+    check_declarations("--code", data, "".join(expected).encode())
+if len(operations) != 123:
+    raise SystemExit(f"unexpected numeric operator count {len(operations)}")
+print("Passed all 123 numeric operators without immediates from the WebAssembly 1.0 modules")
 
 
 # The last start.wast module traps only when instantiated. Its declaration is valid.

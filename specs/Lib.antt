@@ -900,9 +900,10 @@ locals input =
       | Some (count, rest) ↦ local_groups count [] 0 rest
     ]
 
-abbrev pub immediate : ℕ → List ℕ → ℕ → Option ℕ
-immediate opcode bytes limit =
-    cond (eqb opcode 0 || eqb opcode 1 || eqb opcode 15 || eqb opcode 26 || eqb opcode 27)
+abbrev pub immediate_rule : ℕ → List ℕ → ℕ → Option ℕ
+immediate_rule opcode bytes limit =
+    cond (eqb opcode 0 || eqb opcode 1 || eqb opcode 15 || eqb opcode 26 || eqb opcode 27
+          || (leb 69 opcode && leb opcode 191))
       (Some 0)
       (cond (leb 32 opcode && leb opcode 34)
         (elim (u32_prefix bytes) [
@@ -910,6 +911,10 @@ immediate opcode bytes limit =
           | Some (index, size) ↦ cond (ltb index limit) (Some size) None
         ])
         (elim (numeric opcode bytes) [ None ↦ None | Some pair ↦ Some pair.1 ]))
+
+-- The expression loop needs the immediate width, independent of how each opcode encodes it.
+unfoldable pub immediate : ℕ → List ℕ → ℕ → Option ℕ
+immediate = immediate_rule
 
 abbrev Instruction : Type 0
 Instruction = ℕ × List ℕ
