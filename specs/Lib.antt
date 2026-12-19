@@ -912,20 +912,30 @@ memarg bytes =
           ]
     ]
 
+-- Core 1.0 §§5.4.1 and 5.4.3. Calls and variable instructions carry a u32 index.
+abbrev pub has_index : ℕ → Bool
+has_index opcode = eqb opcode 16 || eqb opcode 17 || (leb 32 opcode && leb opcode 36)
+
+abbrev pub reserved_zero : List ℕ → ℕ → Option ℕ
+reserved_zero bytes prefix =
+    elim (drop prefix bytes) [ zero ∷ _ ↦ Some (prefix + 1) | _ ↦ None ]
+
 abbrev pub immediate_rule : ℕ → List ℕ → ℕ → Option ℕ
 immediate_rule opcode bytes limit =
     cond (eqb opcode 0 || eqb opcode 1 || eqb opcode 15 || eqb opcode 26 || eqb opcode 27
           || (leb 69 opcode && leb opcode 191))
       (Some 0)
-      (cond (leb 32 opcode && leb opcode 34)
+      (cond (has_index opcode)
         (elim (u32_prefix bytes) [
           | None ↦ None
-          | Some (index, size) ↦ cond (ltb index limit) (Some size) None
+          | Some (index, size) ↦
+              cond (eqb opcode 17) (reserved_zero bytes size)
+                (cond (leb 32 opcode && leb opcode 34 && leb limit index) None (Some size))
         ])
         (cond (leb 40 opcode && leb opcode 62)
           (elim (memarg bytes) [ None ↦ None | Some arg ↦ Some arg.2 ])
           (cond (eqb opcode 63 || eqb opcode 64)
-            (elim bytes [ zero ∷ _ ↦ Some 1 | _ ↦ None ])
+            (reserved_zero bytes 0)
             (elim (numeric opcode bytes) [ None ↦ None | Some pair ↦ Some pair.1 ]))))
 
 -- The expression loop needs the immediate width, independent of how each opcode encodes it.

@@ -248,8 +248,7 @@ fn print_constant(
     out: &mut io::BufWriter<io::Stdout>, tag: u8, opcode: u8, bytes: &[u8],
 ) -> io::Result<()> {
     if opcode == 0x23 {
-        let Some((index, _)) = leb128::decode_u32(bytes) else { unreachable!() };
-        write!(out, "global.get {}", index)?;
+        print_index(out, opcode, bytes)?;
     } else {
         out.write_all(value_name(tag))?;
         out.write_all(b".const ")?;
@@ -346,20 +345,32 @@ static NUMERIC_NAMES: [&'static str; 123] = [
 ];
 
 #[unconfined]
+fn print_index(
+    out: &mut io::BufWriter<io::Stdout>, opcode: u8, bytes: &[u8],
+) -> io::Result<()> {
+    let Some((index, _)) = leb128::decode_u32(bytes) else { unreachable!() };
+    let name = match opcode {
+        0x10 => "call",
+        0x11 => return write!(out, "call_indirect (type {})", index),
+        0x20 => "local.get",
+        0x21 => "local.set",
+        0x22 => "local.tee",
+        0x23 => "global.get",
+        0x24 => "global.set",
+        _ => unreachable!(),
+    };
+    write!(out, "{} {}", name, index)
+}
+
+#[unconfined]
 fn print_instruction(
     out: &mut io::BufWriter<io::Stdout>, opcode: u8, bytes: &[u8],
 ) -> io::Result<()> {
     if opcode >= 0x45 && opcode <= 0xbf {
         return out.write_all(NUMERIC_NAMES[(opcode - 0x45) as usize].as_bytes());
     }
-    if opcode >= 0x20 && opcode <= 0x22 {
-        let Some((index, _)) = leb128::decode_u32(bytes) else { unreachable!() };
-        let name = match opcode {
-            0x20 => "local.get",
-            0x21 => "local.set",
-            _ => "local.tee",
-        };
-        return write!(out, "{} {}", name, index);
+    if code::has_index(opcode) {
+        return print_index(out, opcode, bytes);
     }
     if opcode >= 0x28 && opcode <= 0x3e {
         let Some((align, offset, _)) = code::memarg(bytes) else { unreachable!() };

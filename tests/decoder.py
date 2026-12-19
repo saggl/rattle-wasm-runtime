@@ -352,10 +352,10 @@ def code_module(*bodies, type_index=0):
     return header + table + declarations + small_section(10, bytes([len(bodies)]) + entries) + custom
 
 
-reserved = binary.split(";; memory.grow reserved", 1)[1].split(";; No more than 2^32 locals.", 1)[0]
+reserved = binary.split(";; call_indirect reserved", 1)[1].split(";; No more than 2^32 locals.", 1)[0]
 cases = reserved.split("(module binary")[1:]
-if len(cases) != 10:
-    raise SystemExit(f"unexpected memory reserved byte case count {len(cases)}")
+if len(cases) != 15:
+    raise SystemExit(f"unexpected reserved byte case count {len(cases)}")
 for case in cases:
     check_declarations("--code", module_bytes(case), None)
 
@@ -381,6 +381,12 @@ check_declarations(
 check_declarations(
     "--code", code_module(bytes.fromhex("00 43 0b000080 1a 44 010000000000f87f 1a 0b")),
     b"(code (f32.const 0b000080) (drop) (f64.const 010000000000f87f) (drop) (end))\n",
+)
+# Only local indices are bounded by the current function. A padded type index
+# in call_indirect still needs its own literal zero before the next opcode.
+check_declarations(
+    "--code", code_module(bytes.fromhex("00 23 0b 24 ffffffff0f 10 8001 11 8180808000 00 01 0b")),
+    b"(code (global.get 11) (global.set 4294967295) (call 128) (call_indirect (type 1)) (nop) (end))\n",
 )
 # Both fields may be padded, and the next instruction starts after the offset.
 check_declarations(
@@ -410,6 +416,8 @@ for bad in (
     "00 20 00 0b", "01 01 7e 21 01 0b", "01 00 7f 22 00 0b", "00 20 8080808010 0b",
     "01 ffffffff0f 7f 20 ffffffff0f 0b", "00 bf",
     "00 28", "00 28 80", "00 36 02", "00 36 02 80", "00 28 00 0b", "00 3f", "00 40",
+    "00 10 80", "00 11 00", "00 11 00 0b", "00 11 00 00", "00 23", "00 24 80",
+    "00 10 8080808010 0b", "00 11 808080808000 00 0b", "00 23 8080808010 0b", "00 24 808080808000 0b",
     # Sign extensions and saturating conversions came after WebAssembly 1.0.
     "00 c0 0b", "00 c4 0b", "00 fc 00 0b",
 ):
@@ -643,6 +651,37 @@ for case, data in modules:
         expected += b"(code (local.get 0) (memory.grow) (drop) (end))\n"
     check_declarations("--code", data, expected)
 print("Passed all 25 memory instructions from align.wast and memory_size.wast")
+
+
+# Function bodies decode independently of linking and instantiation. The
+# named functions, globals and types in linking.wast resolve to these indices.
+modules = script_modules("linking")
+expected_code = [
+    b"(code (call 1) (end))\n(code (i32.const 02) (end))\n",
+    b"(code (call 0) (end))\n(code (call 3) (end))\n(code (i32.const 03) (end))\n",
+    b"", b"", b"",
+    b"(code (global.get 0) (end))\n(code (global.get 1) (end))\n"
+    b"(code (local.get 0) (global.set 1) (end))\n",
+    b"(code (global.get 2) (end))\n",
+    b"", b"",
+    b"(code (i32.const 04) (end))\n(code (i32.const 7c) (end))\n"
+    b"(code (local.get 0) (call_indirect (type 0)) (end))\n",
+    b"(code (i32.const 05) (end))\n(code (local.get 0) (call 0) (end))\n"
+    b"(code (local.get 0) (call_indirect (type 1)) (end))\n",
+    b"(code (i32.const 06) (end))\n(code (local.get 0) (call_indirect (type 0)) (end))\n",
+    b"(code (end))\n", b"", b"", b"(code (end))\n",
+    *([b"(code (i32.const 00) (end))\n"] * 3),
+    *([b"(code (local.get 0) (i32.load8_u align_log2=0 offset=0) (end))\n"] * 3),
+    b"", b"", b"(code (local.get 0) (memory.grow) (end))\n", b"", b"", b"(code (end))\n",
+    b"(code (i32.const 00) (i32.load8_u align_log2=0 offset=0) (end))\n"
+    b"(code (i32.const 00) (call_indirect (type 0)) (end))\n",
+    b"(code (i32.const adbd03) (end))\n(code (unreachable) (end))\n",
+]
+if len(modules) != len(expected_code):
+    raise SystemExit(f"unexpected linking.wast module count {len(modules)}")
+for (_, data), expected in zip(modules, expected_code):
+    check_declarations("--code", data, expected)
+print(f"Passed function bodies in all {len(modules)} modules from linking.wast")
 
 
 # The last start.wast module traps only when instantiated. Its declaration is valid.
