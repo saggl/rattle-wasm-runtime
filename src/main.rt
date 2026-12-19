@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
 mod descriptors;
-mod elements;
 mod exports;
 mod functions;
 mod globals;
@@ -9,6 +8,7 @@ mod imports;
 mod leb128;
 mod limits;
 mod sections;
+mod segments;
 mod signatures;
 mod start;
 
@@ -30,19 +30,24 @@ fn main() -> u8 {
         let show_exports = flag == b"--exports";
         let show_start = flag == b"--start";
         let show_elements = flag == b"--elements";
+        let show_data = flag == b"--data";
         let show_tables = flag == b"--tables";
         let show_memories = flag == b"--memories";
         if args.next_bytes().is_some()
             || !(show_types || show_imports || show_functions || show_tables || show_memories
-                || show_globals || show_exports || show_start || show_elements || flag == b"--sections")
+                || show_globals || show_exports || show_start || show_elements || show_data
+                || flag == b"--sections")
         {
             return 2;
         }
         if io::stdin().read_to_end(&mut input).is_err() {
             return 2;
         }
-        let output = if show_elements {
-            let Some(items) = elements::module_elements(&input) else { return 1 };
+        let output = if show_data {
+            let Some(items) = segments::module_data(&input) else { return 1 };
+            print_data(&items)
+        } else if show_elements {
+            let Some(items) = segments::module_elements(&input) else { return 1 };
             print_elements(&items)
         } else if show_start {
             let Some(start) = start::module_start(&input) else { return 1 };
@@ -138,9 +143,9 @@ fn value_name(tag: u8) -> &'static [u8] {
 }
 
 #[unconfined]
-fn print_name(out: &mut io::BufWriter<io::Stdout>, name: &str) -> io::Result<()> {
+fn print_quoted(out: &mut io::BufWriter<io::Stdout>, bytes: &[u8]) -> io::Result<()> {
     out.write_all(b" \"")?;
-    for byte in name.as_bytes() {
+    for byte in bytes {
         if *byte >= 0x20 && *byte < 0x7f && *byte != b'"' && *byte != b'\\' {
             out.write_all(&[*byte])?;
         } else {
@@ -155,8 +160,8 @@ fn print_imports(items: &[imports::Import<'_>]) -> io::Result<()> {
     let mut out = io::BufWriter::new(io::stdout());
     for item in items {
         out.write_all(b"(import")?;
-        print_name(&mut out, item.0)?;
-        print_name(&mut out, item.1)?;
+        print_quoted(&mut out, item.0.as_bytes())?;
+        print_quoted(&mut out, item.1.as_bytes())?;
         out.write_all(b" ")?;
         print_descriptor(&mut out, item.2)?;
         out.write_all(b")\n")?;
@@ -169,7 +174,7 @@ fn print_exports(items: &[exports::Export<'_>]) -> io::Result<()> {
     let mut out = io::BufWriter::new(io::stdout());
     for item in items {
         out.write_all(b"(export")?;
-        print_name(&mut out, item.0)?;
+        print_quoted(&mut out, item.0.as_bytes())?;
         let kind = match item.1 {
             0 => "func",
             1 => "table",
@@ -251,7 +256,7 @@ fn print_constant(
 }
 
 #[unconfined]
-fn print_elements(items: &[elements::Element<'_>]) -> io::Result<()> {
+fn print_elements(items: &[segments::Element<'_>]) -> io::Result<()> {
     let mut out = io::BufWriter::new(io::stdout());
     for item in items {
         write!(out, "(elem {} (", item.0)?;
@@ -260,6 +265,19 @@ fn print_elements(items: &[elements::Element<'_>]) -> io::Result<()> {
         for index in &item.3 {
             write!(out, " {}", *index)?;
         }
+        out.write_all(b")\n")?;
+    }
+    out.flush()
+}
+
+#[unconfined]
+fn print_data(items: &[segments::Data<'_>]) -> io::Result<()> {
+    let mut out = io::BufWriter::new(io::stdout());
+    for item in items {
+        write!(out, "(data {} (", item.0)?;
+        print_constant(&mut out, 0x7f, item.1, item.2)?;
+        out.write_all(b")")?;
+        print_quoted(&mut out, item.3)?;
         out.write_all(b")\n")?;
     }
     out.flush()

@@ -52,7 +52,7 @@ def check_u32_suite(source):
     # the subject of the case. A memory minimum may share a string with flags.
     field = re.compile(r'"(?:\\0[01])?((?:\\[89a-f][0-9a-f])+(?:\\[0-7][0-9a-f]))"')
     counts = []
-    signatures = imports = functions = memories = exports = elements = 0
+    signatures = imports = functions = memories = exports = elements = data_segments = 0
     for section in source.split(";; Unsigned ")[1:]:
         modules = section.split(";; Signed ")[0].split("(module binary")[1:]
         malformed = "(assert_malformed" in section
@@ -86,10 +86,14 @@ def check_u32_suite(source):
                 output = None if malformed else b"(elem 0 (i32.const 00))\n"
                 check_declarations("--elements", module_bytes(module), output)
                 elements += 1
+            if ";; Memory index 0" in module:
+                output = None if malformed else b'(data 0 (i32.const 00) "")\n'
+                check_declarations("--data", module_bytes(module), output)
+                data_segments += 1
     if counts != [17, 19, 25]:
         raise SystemExit(f"unexpected unsigned case counts {counts}")
-    cases = signatures, imports, functions, memories, exports, elements
-    if cases != (6, 9, 3, 10, 6, 3):
+    cases = signatures, imports, functions, memories, exports, elements, data_segments
+    if cases != (6, 9, 3, 10, 6, 3, 3):
         raise SystemExit(f"unexpected LEB128 case counts {cases}")
     print(f"Passed {sum(counts)} unsigned fields from binary-leb128.wast")
 
@@ -162,6 +166,7 @@ for name, following, mode, size in (
     ("Global", "Export", "--globals", 3),
     ("Export", "elem segment", "--exports", 3),
     ("elem segment", "data segment", "--elements", 3),
+    ("data segment", "br_table target", "--data", 5),
 ):
     counts = binary.split(f"\n;; {name} count can be", 1)[1]
     counts = counts.split(f"\n;; {following} count can be", 1)[0]
@@ -455,13 +460,15 @@ print("Passed export names, aliases, declaration checks and all four index space
 def script_modules(name):
     source = fixtures / f"{name}.wast"
     output = Path(sys.argv[1]).parent
-    if name == "elem":
-        # In 1.0, $t names the target table. Current WABT reads it as a segment name.
+    if name in ("elem", "data"):
+        # Current WABT reads the 1.0 target name as a segment name.
+        kind, target = ("table", "$t") if name == "elem" else ("memory", "$m")
+        original = f"({name} {target} "
         text = source.read_text()
-        if text.count("(elem $t ") != 4:
-            raise SystemExit("unexpected table references in elem.wast")
-        source = output / "elem.wast"
-        source.write_text(text.replace("(elem $t ", "(elem (table $t) "))
+        if text.count(original) != 4:
+            raise SystemExit(f"unexpected {kind} references in {name}.wast")
+        source = output / source.name
+        source.write_text(text.replace(original, f"({name} ({kind} {target}) "))
     script = output / f"{name}.json"
     subprocess.run([sys.argv[3], source, "-o", script], check=True, timeout=10)
     commands = json.loads(script.read_text())["commands"]
@@ -512,6 +519,18 @@ run(header, 2, b"", "--start", "extra")
 print("Passed start section boundaries, import ordering, index and signature checks")
 
 
+def check_segments(name, mode, examples, unlinkable):
+    modules = script_modules(name)
+    placement_failures = sum(case == "assert_unlinkable" for case, _ in modules)
+    if len(modules) != len(examples) or placement_failures != unlinkable:
+        raise SystemExit(f"unexpected {name}.wast cases")
+    for (case, data), expected in zip(modules, examples):
+        if (case == "assert_invalid") != (expected is None):
+            raise SystemExit(f"unexpected {name}.wast assertion {case}")
+        check_declarations(mode, data, expected)
+    print(f"Passed segment declarations in all {len(modules)} modules from {name}.wast")
+
+
 def elem(offset, *indices):
     expr = "global.get 0" if offset is None else f"i32.const {offset:02x}"
     return (f"(elem 0 ({expr})" + "".join(f" {i}" for i in indices) + ")\n").encode()
@@ -533,14 +552,7 @@ examples = [
     *([None] * 6),
     *[elem(a, 0) + elem(b, 1) for a, b in ((9, 9), (9, 9), (8, 9), (7, 8), (8, 9))],
 ]
-modules = script_modules("elem")
-if len(modules) != len(examples) or sum(case == "assert_unlinkable" for case, _ in modules) != 12:
-    raise SystemExit("unexpected elem.wast cases")
-for (case, data), expected in zip(modules, examples):
-    if (case == "assert_invalid") != (expected is None):
-        raise SystemExit(f"unexpected elem.wast assertion {case}")
-    check_declarations("--elements", data, expected)
-print(f"Passed element declarations in all {len(modules)} modules from elem.wast")
+check_segments("elem", "--elements", examples, unlinkable=12)
 
 check_declarations("--elements", header, b"")
 check_declarations("--elements", header + small_section(9, b"\x00"), b"")
@@ -564,13 +576,70 @@ for bad in (
     "01 00 41000b 00 00", "02 00 41000b 00 00 41000b 01 04",
 ):
     check_declarations("--elements", prefix + small_section(9, bytes.fromhex(bad)) + custom + two_bodies, None)
-offset = small_section(9, bytes.fromhex("01 00 23000b 00"))
-for desc in ("7f01", "7e00"):
-    source = small_section(2, bytes.fromhex("01 0000 03 " + desc))
-    check_declarations("--elements", header + source + table_zero + offset, None)
-local_global = small_section(6, bytes.fromhex("01 7f00 41000b"))
-check_declarations("--elements", header + table_zero + local_global + offset, None)
 check_declarations("--elements", prefix + segments, None)  # Missing code.
 check_declarations("--elements", prefix + segments + segments + two_bodies, None)
 run(header, 2, b"", "--elements", "extra")
 print("Passed element table, offset, function index and segment boundary checks")
+
+
+def data_segment(offset, payload=""):
+    expr = "global.get 0" if offset is None else f"i32.const {offset}"
+    return f'(data 0 ({expr}) "{payload}")\n'.encode()
+
+
+empty = data_segment("00")
+first = data_segment("00", "a")
+second = data_segment("01", "a")
+from_global = data_segment(None, "a")
+examples = [
+    (empty + data_segment("01", "abcd") + empty + data_segment("00", "abc")) * 3,
+    first, first,
+    first + data_segment("03", "b") + data_segment("e400", "cde")
+    + data_segment("05", "x") + data_segment("03", "c"),
+    first + data_segment("01", "b") + data_segment("02", "cde")
+    + data_segment("03", "f") + data_segment("02", "g") + data_segment("01", "h"),
+    *([from_global] * 4),
+    *([first + data_segment("ffff03", "b")] * 2),
+    data_segment("ffff07", "a"),
+    empty, empty, empty, data_segment("808004"), empty, empty, empty,
+    first, first, from_global, from_global, second, second,
+    # These declarations are valid even though the segments won't fit at instantiation.
+    first, first, first, data_segment("01"), data_segment("01"), from_global,
+    *[data_segment(offset, "a") for offset in ("808004", "808008", "7f", "9c7f") for _ in range(2)],
+    *([None] * 6),
+]
+check_segments("data", "--data", examples, unlinkable=14)
+
+memory_zero = small_section(5, bytes.fromhex("01 00 01"))
+empty_data = small_section(11, bytes.fromhex("01 00 41000b 00"))
+check_declarations("--data", header, b"")
+check_declarations("--data", header + custom + data_section + custom, b"")
+check_declarations("--data", header + memory_zero + empty_data, empty)
+check_declarations("--data", header + table_zero + empty_data, None)
+check_declarations("--data", imported + memory_zero + empty_data, None)
+# Padded counts, embedded zero, invalid UTF-8, and an offset using the second imported global.
+source = small_section(2, bytes.fromhex("03 0000037f01 0000020000 0000037f00"))
+payload = small_section(11, bytes.fromhex("8200 00 2381000b 8600 6100ff225c0a 00 4180000b 00"))
+check_declarations(
+    "--data", header + source + custom + payload + custom,
+    b'(data 0 (global.get 1) "a\\00\\ff\\22\\5c\\0a")\n(data 0 (i32.const 8000) "")\n',
+)
+for bad in (
+    "", "00 00", "01", "01 01 41000b 00", "01 00 41", "01 00 4100 00",
+    "01 00 4180808080080b 00", "01 00 41000b", "01 00 41000b 80",
+    "01 00 41000b ffffffff0f", "01 00 41000b 8080808010", "01 00 41000b 808080808000",
+    "02 00 41000b 01 61 00 41000b 01",
+):
+    check_declarations("--data", header + memory_zero + small_section(11, bytes.fromhex(bad)) + custom, None)
+check_declarations("--data", header + memory_zero + empty_data + empty_data, None)
+run(header, 2, b"", "--data", "extra")
+print("Passed data memory, offset, arbitrary bytes and payload boundary checks")
+
+# Both segment kinds allow global.get only for an immutable imported i32.
+local_global = small_section(6, bytes.fromhex("01 7f00 41000b"))
+for mode, section_id, target in (("--elements", 9, table_zero), ("--data", 11, memory_zero)):
+    offset = small_section(section_id, bytes.fromhex("01 00 23000b 00"))
+    for desc in ("7f01", "7e00"):
+        source = small_section(2, bytes.fromhex("01 0000 03 " + desc))
+        check_declarations(mode, header + source + target + offset, None)
+    check_declarations(mode, header + target + local_global + offset, None)

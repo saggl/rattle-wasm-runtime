@@ -4,7 +4,7 @@ A research project for a WebAssembly 1.0 interpreter in Rattle. The decoder
 reads unsigned 32-bit LEB128 integers, the module header, section boundaries,
 function signatures, imports and local declarations of functions, tables,
 memories and globals. It checks exports, the start function signature,
-element segments, and the number and byte boundaries of code entries.
+element and data segments, and the number and byte boundaries of code entries.
 This project cannot yet validate or execute a module. Do not rely on it for
 security isolation.
 
@@ -43,6 +43,9 @@ printf '\000asm\001\000\000\000\001\004\001\140\000\000\003\002\001\000\010\001\
 printf '\000asm\001\000\000\000\004\004\001\160\000\001\011\006\001\000\101\000\013\000' \
   | "$HOME/tmp/rattle-wasm-runtime/leb128" --elements
 # (elem 0 (i32.const 00))
+printf '\000asm\001\000\000\000\005\003\001\000\001\013\011\001\000\101\000\013\003Hi\000' \
+  | "$HOME/tmp/rattle-wasm-runtime/leb128" --data
+# (data 0 (i32.const 00) "Hi\00")
 ```
 
 The first run downloads about 930 MB. [The check script](check) pins the
@@ -83,6 +86,9 @@ header and every section boundary before printing anything.
   function indices in file order. As with `--globals`, constant immediates
   are hexadecimal bytes. Indices are decimal. An absent section or an
   empty segment vector produces no output.
+- `--data` prints each segment's memory index, offset and quoted payload.
+  The payload can contain any bytes. It uses the same hex escapes as
+  `--imports`. An empty payload prints as `""`.
 
 All modes exit with 0 on success, 1 for malformed, incomplete or invalid input at
 the selected layer, and 2 for an I/O error or invalid arguments.
@@ -158,42 +164,51 @@ counts imported functions first, skipping other kinds of imports, then
 local functions in declaration order. The [start function](https://github.com/WebAssembly/spec/blob/wg-1.0/document/core/valid/modules.rst#start-function)
 must exist and take no parameters and return no results (`[] → []`).
 
-The [element decoder](src/elements.rt) reads [section 9](https://github.com/WebAssembly/spec/blob/wg-1.0/document/core/binary/modules.rst#element-section).
-Every segment must reference table 0, either imported or defined locally.
-Even an empty segment requires a table. The offset must be an `i32.const`
-or a `global.get` of an immutable imported `i32`. Each function index must
-refer to an imported or local function. [Validation](https://github.com/WebAssembly/spec/blob/wg-1.0/document/core/valid/modules.rst#element-segments)
-allows repeated indices and overlapping segments. Checking that a segment
-fits the actual table requires instantiation, which the decoder does not perform.
+The [segment decoder](src/segments.rt) checks the target and offset of
+each segment, even when its payload is empty. The target must be imported
+or defined locally. The offset must be an `i32.const` or a `global.get` of
+an immutable imported `i32`.
+
+- [Element segments](https://github.com/WebAssembly/spec/blob/wg-1.0/document/core/binary/modules.rst#element-section)
+  in section 9 reference table 0. Each function index must refer to an
+  imported or local function. Indices may repeat.
+- [Data segments](https://github.com/WebAssembly/spec/blob/wg-1.0/document/core/binary/modules.rst#data-section)
+  in section 11 reference memory 0. Each byte count must fit within
+  the section. The decoder borrows the payload directly from the input.
+
+Segments may overlap. Checking whether they fit the actual table or
+memory requires instantiation, which the decoder does not perform.
 
 Rattle checks termination without panic and agreement with the AnTT
 specification on success and failure for the decoders, section count,
-signatures, imports, local declarations, exports, start function and element segments.
+signatures, imports, local declarations, exports, start function and segments.
 The integer decoder returns a value in range and a positive length within
 the input. The [loop invariant](proofs/Invariants.antt) bounds the count and
 relates the remaining scan to the original input. Each successful section
 step shortens the remaining input, even for an empty payload. The
 [proofs for borrowed values](proofs/Lib.antt) show that adding each entry
 preserves the sequence of decoded types, imports, functions, globals,
-exports or element segments. Lookup proofs relate the borrowed type and
+exports or segments. Lookup proofs relate the borrowed type and
 function tables to the signatures and declarations in the specification.
 The translation of the written standard into AnTT still requires human review.
 
 [Executable tests](tests/decoder.py) check 61 unsigned fields from
 [binary-leb128.wast](https://github.com/WebAssembly/spec/blob/wg-1.0/test/core/binary-leb128.wast)
 and 32 header cases from [binary.wast](https://github.com/WebAssembly/spec/blob/wg-1.0/test/core/binary.wast).
-The declaration tests reuse 37 integer cases as complete modules and check
-25 section count cases. The two official UTF-8 suites for
+The declaration tests reuse 40 integer cases as complete modules and check
+30 section count and size cases. The two official UTF-8 suites for
 [module](https://github.com/WebAssembly/spec/blob/wg-1.0/test/core/utf8-import-module.wast)
 and [field](https://github.com/WebAssembly/spec/blob/wg-1.0/test/core/utf8-import-field.wast)
 names supply 352 malformed modules.
 The tests use [WABT's wast2json](https://github.com/WebAssembly/wabt/releases/tag/1.0.42)
-to convert nine modules from [start.wast](https://github.com/WebAssembly/spec/blob/wg-1.0/test/core/start.wast)
-and 41 from [elem.wast](https://github.com/WebAssembly/spec/blob/wg-1.0/test/core/elem.wast)
-to binary. In a temporary copy, the tests spell four WebAssembly 1.0 table
-references as `(table $t)` so WABT recognizes them. The tests check declarations
-only. This includes the valid declarations of a start function that traps
-and 12 modules whose element segments fail to fit at instantiation.
+to convert nine modules from [start.wast](https://github.com/WebAssembly/spec/blob/wg-1.0/test/core/start.wast),
+41 from [elem.wast](https://github.com/WebAssembly/spec/blob/wg-1.0/test/core/elem.wast)
+and 45 from [data.wast](https://github.com/WebAssembly/spec/blob/wg-1.0/test/core/data.wast)
+to binary. In temporary copies, the tests spell four table references as
+`(table $t)` and four memory references as `(memory $m)` so WABT recognizes
+them. The tests check declarations only. This includes the valid declarations
+of a start function that traps and 26 modules whose segments fail to fit
+at instantiation.
 Additional cases cover truncation, trailing bytes, every possible fifth
 byte following four `ff` bytes, section ordering, payload lengths, value
 tags, signature order and result arity. The CLI's I/O and text formatting

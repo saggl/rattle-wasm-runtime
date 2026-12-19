@@ -78,29 +78,30 @@ pub record Sections : Type 0 where
     pub start : Option (List ℕ)
     pub elements : Option (List ℕ)
     pub code : Option (List ℕ)
+    pub data_segments : Option (List ℕ)
 
 abbrev Body : Type 0
 Body = Option (RefValue (List ℕ))
 
-abbrev pub parts : ℕ → Body → Body → Body → Body → Body → Body → Body → Body → Body → Body → Sections
-parts n types imports funcs tables memories globals exports start elements code = record {
+abbrev pub parts : ℕ → Body → Body → Body → Body → Body → Body → Body → Body → Body → Body → Body → Sections
+parts n types imports funcs tables memories globals exports start elements code segments = record {
     count = n; types = contents types; imports = contents imports;
     functions = contents funcs; tables = contents tables; memories = contents memories;
     globals = contents globals; exports = contents exports; start = contents start;
-    elements = contents elements; code = contents code;
+    elements = contents elements; code = contents code; data_segments = contents segments;
 }
 
 -- Each section consumes at least one byte, so the file length bounds the scan.
 abbrev pub scan :
     ℕ → ℕ → ℕ → Option (List ℕ) → Option (List ℕ) → Option (List ℕ) → Option (List ℕ) →
     Option (List ℕ) → Option (List ℕ) → Option (List ℕ) → Option (List ℕ) → Option (List ℕ) →
-    Option (List ℕ) → List ℕ → Option Sections
-scan zero _ _ _ _ _ _ _ _ _ _ _ _ _ = None
-scan (suc fuel) count previous types imports funcs tables memories globals exports start elements code bytes =
+    Option (List ℕ) → Option (List ℕ) → List ℕ → Option Sections
+scan zero _ _ _ _ _ _ _ _ _ _ _ _ _ _ = None
+scan (suc fuel) count previous types imports funcs tables memories globals exports start elements code segments bytes =
     cond (eqb (length bytes) 0)
       (Some (record { count = count; types = types; imports = imports; functions = funcs;
                       tables = tables; memories = memories; globals = globals; exports = exports;
-                      start = start; elements = elements; code = code }))
+                      start = start; elements = elements; code = code; data_segments = segments }))
       (elim (section previous bytes) [
         | None ↦ None
         | Some (id, body, tail) ↦
@@ -109,14 +110,15 @@ scan (suc fuel) count previous types imports funcs tables memories globals expor
               (cond (eqb id 3) (Some body) funcs) (cond (eqb id 4) (Some body) tables)
               (cond (eqb id 5) (Some body) memories) (cond (eqb id 6) (Some body) globals)
               (cond (eqb id 7) (Some body) exports) (cond (eqb id 8) (Some body) start)
-              (cond (eqb id 9) (Some body) elements) (cond (eqb id 10) (Some body) code) tail
+              (cond (eqb id 9) (Some body) elements) (cond (eqb id 10) (Some body) code)
+              (cond (eqb id 11) (Some body) segments) tail
       ])
 
 abbrev pub sections : List ℕ → Option Sections
 sections input =
     elim (after_header input) [
       | None ↦ None
-      | Some bytes ↦ scan (suc (length input)) 0 0 None None None None None None None None None None bytes
+      | Some bytes ↦ scan (suc (length input)) 0 0 None None None None None None None None None None None bytes
     ]
 
 abbrev pub count_sections : List ℕ → Option ℕ
@@ -702,7 +704,20 @@ module_start input =
           ]
     ]
 
--- Section 9. Each segment targets the single funcref table, with a constant i32 offset.
+-- Sections 9 and 11. The target must exist and the offset must be a constant i32.
+abbrev pub segment_header : List ℕ → List ℕ → Bool → Option (ℕ × ℕ × List ℕ × List ℕ)
+segment_header input tags present =
+    elim (read_u32 input) [
+      | None ↦ None
+      | Some (index, rest) ↦
+          cond (present && eqb index 0)
+            (elim (constant 127 rest tags) [
+              | None ↦ None
+              | Some (opcode, bytes, remaining) ↦ Some (index, opcode, bytes, remaining)
+            ]) None
+    ]
+
+-- Section 9. The payload is a vector of function indices.
 abbrev Element : Type 0
 Element = ℕ × ℕ × List ℕ × List ℕ
 
@@ -733,18 +748,13 @@ function_indices input limit =
 
 abbrev pub element_entry : List ℕ → List ℕ → Bool → ℕ → Option (Element × List ℕ)
 element_entry input tags has_table limit =
-    elim (read_u32 input) [
+    elim (segment_header input tags has_table) [
       | None ↦ None
-      | Some (table, rest) ↦
-          cond (has_table && eqb table 0)
-            (elim (constant 127 rest tags) [
-              | None ↦ None
-              | Some (opcode, bytes, remaining) ↦
-                  elim (function_indices remaining limit) [
-                    | None ↦ None
-                    | Some (funcs, tail) ↦ Some ((table, opcode, bytes, funcs), tail)
-                  ]
-            ]) None
+      | Some (table, opcode, bytes, rest) ↦
+          elim (function_indices rest limit) [
+            | None ↦ None
+            | Some (funcs, tail) ↦ Some ((table, opcode, bytes, funcs), tail)
+          ]
     ]
 
 abbrev pub element_entries :
@@ -789,6 +799,69 @@ module_elements input =
                   | Some items ↦ checked_elements items
                       (checked_functions types found.functions found.code)
                       (checked_definition Tables found.tables items) found.elements
+                ]
+          ]
+    ]
+
+-- Section 11. The payload is a byte vector with no text encoding requirement.
+abbrev DataSegment : Type 0
+DataSegment = ℕ × ℕ × List ℕ × List ℕ
+
+abbrev BorrowedData : Type 0
+BorrowedData = ℕ × ℕ × RefValue (List ℕ) × RefValue (List ℕ)
+
+abbrev pub data_value : BorrowedData → DataSegment
+data_value item = (item.0, item.1, item.2.now, item.3.now)
+
+abbrev pub data_segments : List BorrowedData → List DataSegment
+data_segments = map data_value
+
+abbrev pub data_entry : List ℕ → List ℕ → Bool → Option (DataSegment × List ℕ)
+data_entry input tags has_memory =
+    elim (segment_header input tags has_memory) [
+      | None ↦ None
+      | Some (memory, opcode, bytes, rest) ↦
+          elim (byte_vector rest) [
+            | None ↦ None
+            | Some (payload, tail) ↦ Some ((memory, opcode, bytes, payload), tail)
+          ]
+    ]
+
+abbrev pub data_entries : ℕ → List DataSegment → List ℕ → List ℕ → Bool → Option (List DataSegment)
+data_entries zero items bytes _ _ = cond (eqb (length bytes) 0) (Some items) None
+data_entries (suc left) items bytes tags has_memory =
+    elim (data_entry bytes tags has_memory) [
+      | None ↦ None
+      | Some (item, tail) ↦ data_entries left (items ++ [ item ]) tail tags has_memory
+    ]
+
+abbrev pub data_section : List ℕ → List ℕ → Bool → Option (List DataSegment)
+data_section input tags has_memory =
+    elim (read_u32 input) [
+      | None ↦ None
+      | Some (count, rest) ↦ data_entries count [] rest tags has_memory
+    ]
+
+abbrev checked_data :
+    List Import → Option (Option Descriptor) → Option (List ℕ) → Option (List DataSegment)
+checked_data _ None _ = None
+checked_data _ (Some _) None = Some []
+checked_data items (Some memory) (Some bytes) =
+    let counts = import_counts (0, 0, 0, 0) items in
+    data_section bytes (sources [] items) (present memory || ltb 0 counts.2)
+
+abbrev pub module_data : List ℕ → Option (List DataSegment)
+module_data input =
+    elim (sections input) [
+      | None ↦ None
+      | Some found ↦
+          elim (checked_types found.types) [
+            | None ↦ None
+            | Some types ↦
+                elim (checked_imports (length types) found.imports) [
+                  | None ↦ None
+                  | Some items ↦ checked_data items
+                      (checked_definition Memories found.memories items) found.data_segments
                 ]
           ]
     ]

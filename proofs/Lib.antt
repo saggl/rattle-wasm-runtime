@@ -6,13 +6,14 @@ mod proofs ⦃this_target : ThisTarget⦄ where
 from Rattle.core.specs.Lemmas.Auto use auto
 from Rattle.core.specs.Lemmas.Text.Str use test_in, test_out
 from Rattle.wasm.crate.needs use
-    elements-decode-loop-left-preserved-goal,
+    sections-scan-loop-remaining-preserved-goal,
+    segments-decode_elements-loop-left-preserved-goal, segments-decode_data-loop-left-preserved-goal,
     functions-decode-loop-left-preserved-goal, functions-resolve-returns-else-get-goal,
     functions-signature_at-returns-else-get-goal,
     exports-decode-loop-left-preserved-goal, globals-decode-loop-left-preserved-goal,
     imports-decode-loop-left-preserved-goal, signatures-decode-loop-left-preserved-goal
 from Rattle.wasm.specs use
-    element_value,
+    element_value, data_value,
     BorrowedSignature, declaration, declarations, export_value, global_value, import_value, signature, signatures
 from RattleGenerated.Prelude use List, None, Some, refl, ℕ, ◌≡◌
 from Prim.Native.Nat use suc, zero
@@ -36,6 +37,17 @@ lookup_declaration (_ ∷ _) zero = refl
 lookup_declaration (_ ∷ rest) (suc index) = lookup_declaration rest index
 
 pub ruleset default_tactic = (auto, test_in, test_out, lookup_signature, lookup_declaration)
+
+-- Prove progress separately so the payload proof only needs the facts about this section.
+pub sections-scan-loop-remaining-preserved {𝓁} : sections-scan-loop-remaining-preserved-goal {𝓁}
+sections-scan-loop-remaining-preserved known =
+    (grind_qf, grind_qf only (
+        known.loop-remaining.invariant, known.loop-remaining-test.is, known.is_empty.ensures,
+        known.section-id.ensures, known.in-Some-section.is, known.count.is, known.next_id-previous.ensures,
+        known.select-types.ensures, known.select-imports.ensures, known.select-functions.ensures,
+        known.select-tables.ensures, known.select-memories.ensures, known.select-globals.ensures,
+        known.select-exports.ensures, known.select-start.ensures, known.select-elements.ensures,
+        known.select-code.ensures, known.select-data_segments.ensures))
 
 -- Appending borrowed slices preserves the sequence of decoded signatures.
 pub signatures-decode-loop-left-preserved {𝓁} : signatures-decode-loop-left-preserved-goal {𝓁}
@@ -72,7 +84,12 @@ exports-decode-loop-left-preserved known =
     let part = known.in-Some-entry.field-0 in
     grind (auto, map-append export_value known.loop-left.items [ part.0 ])
 
-pub elements-decode-loop-left-preserved {𝓁} : elements-decode-loop-left-preserved-goal {𝓁}
-elements-decode-loop-left-preserved known =
-    let part = known.in-Some-entry.field-0 in
+pub segments-decode_elements-loop-left-preserved {𝓁} : segments-decode_elements-loop-left-preserved-goal {𝓁}
+segments-decode_elements-loop-left-preserved known =
+    let part = known.in-Some-element_entry.field-0 in
     grind (auto, map-append element_value known.loop-left.items [ part.0 ])
+
+pub segments-decode_data-loop-left-preserved {𝓁} : segments-decode_data-loop-left-preserved-goal {𝓁}
+segments-decode_data-loop-left-preserved known =
+    let part = known.in-Some-data_entry.field-0 in
+    grind (auto, map-append data_value known.loop-left.items [ part.0 ])
