@@ -1,31 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::descriptors::Descriptor;
-use crate::imports::{self, Import};
+use crate::imports::{self, Counts};
 use crate::leb128::read_u32;
 use crate::limits::{self, Kind};
 use crate::{functions, globals, sections, signatures};
 
 /// Name, external kind and index in that kind's index space.
 pub type Export<'a> = (&'a str, u8, u32);
-// Counts in external kind order (function, table, memory, global).
-type Counts = (usize, usize, usize, usize);
-
-#[total]
-fn imported(items: &[Import<'_>]) -> Counts
-    ensures { result ≡ specs.import_counts (0, 0, 0, 0) (specs.imports items.now) }
-{
-    let mut counts = (0usize, 0usize, 0usize, 0usize);
-    for item in items {
-        match item.2 {
-            Descriptor::Func(_) => counts.0 += 1,
-            Descriptor::Table(_, _) => counts.1 += 1,
-            Descriptor::Memory(_, _) => counts.2 += 1,
-            Descriptor::Global(_, _) => counts.3 += 1,
-        }
-    }
-    counts
-}
 
 #[total]
 fn fresh(items: &[Export<'_>], name: &str) -> bool
@@ -50,9 +31,7 @@ fn fits(kind: u8, index: u32, imports: Counts, locals: Counts) -> bool
         3 => (imports.3, locals.3),
         _ => return false,
     };
-    let i = index as usize;
-    // Avoid adding two potentially large counts.
-    i < import_count || i - import_count < local_count
+    imports::in_bounds(index, import_count, local_count)
 }
 
 #[total]
@@ -112,5 +91,5 @@ pub fn module_exports(input: &[u8]) -> Option<Vec<Export<'_>>>
     let Some(globals) = globals::checked_globals(parts.globals, &items) else { return None };
     let Some(bytes) = parts.exports else { return Some(Vec::new()) };
     let locals = (functions.len(), table.is_some() as usize, memory.is_some() as usize, globals.len());
-    decode(bytes, imported(&items), locals)
+    decode(bytes, imports::counts(&items), locals)
 }

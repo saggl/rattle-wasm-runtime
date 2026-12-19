@@ -11,7 +11,7 @@ pub type Global<'a> = (u8, bool, u8, &'a [u8]);
 /// Mutable imports occupy an index but cannot supply a constant value.
 /// Zero is outside the range of numeric value tags.
 #[total]
-fn sources(items: &[Import<'_>]) -> Vec<u8>
+pub fn sources(items: &[Import<'_>]) -> Vec<u8>
     ensures { result ≡ specs.sources [] (specs.imports items.now) }
 {
     let mut tags = Vec::new();
@@ -52,6 +52,24 @@ fn width(tag: u8, opcode: u8, input: &[u8], tags: &[u8]) -> Option<usize>
     None
 }
 
+/// Read one typed constant expression and retain its exact immediate bytes.
+#[total]
+pub fn constant<'a>(tag: u8, input: &'a [u8], tags: &[u8]) -> Option<(u8, &'a [u8], &'a [u8])>
+    ensures {
+        (elim result [ Some part ↦ Some (part.0, part.1.now, part.2.now) | None ↦ None ])
+            ≡ specs.constant tag input.now tags.now
+    }
+{
+    let Some((opcode, rest)) = input.split_first() else { return None };
+    let Some(size) = width(tag, *opcode, rest, tags) else { return None };
+    let Some((bytes, rest)) = rest.split_at_checked(size) else { return None };
+    let Some((end, tail)) = rest.split_first() else { return None };
+    if *end != 0x0b {
+        return None;
+    }
+    Some((*opcode, bytes, tail))
+}
+
 #[total]
 fn entry<'a>(input: &'a [u8], tags: &[u8]) -> Option<(Global<'a>, &'a [u8])>
     ensures {
@@ -62,14 +80,8 @@ fn entry<'a>(input: &'a [u8], tags: &[u8]) -> Option<(Global<'a>, &'a [u8])>
     let Some((Descriptor::Global(tag, mutable), rest)) = descriptors::global(input) else {
         return None;
     };
-    let Some((opcode, rest)) = rest.split_first() else { return None };
-    let Some(size) = width(tag, *opcode, rest, tags) else { return None };
-    let Some((bytes, rest)) = rest.split_at_checked(size) else { return None };
-    let Some((end, tail)) = rest.split_first() else { return None };
-    if *end != 0x0b {
-        return None;
-    }
-    Some(((tag, mutable, *opcode, bytes), tail))
+    let Some((opcode, bytes, tail)) = constant(tag, rest, tags) else { return None };
+    Some(((tag, mutable, opcode, bytes), tail))
 }
 
 #[total]

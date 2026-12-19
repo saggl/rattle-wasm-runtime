@@ -44,6 +44,7 @@ fixture() {
 fixture binary-leb128 6b50c9e04ddd029f4538a4d2a8ed929a1774a215398f353086a08c8b9cf7159a
 fixture binary ac1071bbc99e1885db61fdc4fe5dc85b9c9173fc57d06b065124fb42b399560a
 fixture start cf2d9a9ed9411f5f44b9fbdd4a9f863eb118479e53a9563fe65523a3c41848ce
+fixture elem 3ea6284065f7b904519a0a316f09bb9a7e797f9109e5c9394925d1e88f306b24
 fixture utf8-import-module 12fce17e06c8838e8f3a3f404ffb516885a40461cdb61fc7c444f8bcb6182e9c
 fixture utf8-import-field 87b3fd43aeaa30a7a6a83aaf8a5d8d0044c87488078e00f06498bad73e662961
 
@@ -60,8 +61,7 @@ bwrap --die-with-parent --unshare-all --new-session --clearenv \
     --ro-bind "$PWD/proofs" /project/proofs --ro-bind "$PWD/tests" /tests \
     --ro-bind "$work/wabt-$wabt/bin/wast2json" /wast2json \
     --ro-bind "$work/fixtures" /fixtures --chdir /project -- bash -ec '
-        /wast2json /fixtures/start.wast -o /out/start.json
         rattle-run --name wasm --proved --threads 2 --build-only -o /out/leb128 /project
-        python3 /tests/decoder.py /out/leb128 /fixtures /out/start.json
+        python3 /tests/decoder.py /out/leb128 /fixtures /wast2json
     '
 mv -T "$work/out/leb128" "$build/leb128"

@@ -76,29 +76,31 @@ pub record Sections : Type 0 where
     pub globals : Option (List ℕ)
     pub exports : Option (List ℕ)
     pub start : Option (List ℕ)
+    pub elements : Option (List ℕ)
     pub code : Option (List ℕ)
 
 abbrev Body : Type 0
 Body = Option (RefValue (List ℕ))
 
-abbrev pub parts : ℕ → Body → Body → Body → Body → Body → Body → Body → Body → Body → Sections
-parts n types imports funcs tables memories globals exports start code = record {
+abbrev pub parts : ℕ → Body → Body → Body → Body → Body → Body → Body → Body → Body → Body → Sections
+parts n types imports funcs tables memories globals exports start elements code = record {
     count = n; types = contents types; imports = contents imports;
     functions = contents funcs; tables = contents tables; memories = contents memories;
-    globals = contents globals; exports = contents exports; start = contents start; code = contents code;
+    globals = contents globals; exports = contents exports; start = contents start;
+    elements = contents elements; code = contents code;
 }
 
 -- Each section consumes at least one byte, so the file length bounds the scan.
 abbrev pub scan :
     ℕ → ℕ → ℕ → Option (List ℕ) → Option (List ℕ) → Option (List ℕ) → Option (List ℕ) →
     Option (List ℕ) → Option (List ℕ) → Option (List ℕ) → Option (List ℕ) → Option (List ℕ) →
-    List ℕ → Option Sections
-scan zero _ _ _ _ _ _ _ _ _ _ _ _ = None
-scan (suc fuel) count previous types imports funcs tables memories globals exports start code bytes =
+    Option (List ℕ) → List ℕ → Option Sections
+scan zero _ _ _ _ _ _ _ _ _ _ _ _ _ = None
+scan (suc fuel) count previous types imports funcs tables memories globals exports start elements code bytes =
     cond (eqb (length bytes) 0)
       (Some (record { count = count; types = types; imports = imports; functions = funcs;
                       tables = tables; memories = memories; globals = globals; exports = exports;
-                      start = start; code = code }))
+                      start = start; elements = elements; code = code }))
       (elim (section previous bytes) [
         | None ↦ None
         | Some (id, body, tail) ↦
@@ -107,14 +109,14 @@ scan (suc fuel) count previous types imports funcs tables memories globals expor
               (cond (eqb id 3) (Some body) funcs) (cond (eqb id 4) (Some body) tables)
               (cond (eqb id 5) (Some body) memories) (cond (eqb id 6) (Some body) globals)
               (cond (eqb id 7) (Some body) exports) (cond (eqb id 8) (Some body) start)
-              (cond (eqb id 10) (Some body) code) tail
+              (cond (eqb id 9) (Some body) elements) (cond (eqb id 10) (Some body) code) tail
       ])
 
 abbrev pub sections : List ℕ → Option Sections
 sections input =
     elim (after_header input) [
       | None ↦ None
-      | Some bytes ↦ scan (suc (length input)) 0 0 None None None None None None None None None bytes
+      | Some bytes ↦ scan (suc (length input)) 0 0 None None None None None None None None None None bytes
     ]
 
 abbrev pub count_sections : List ℕ → Option ℕ
@@ -514,9 +516,9 @@ global_value item = (item.0, item.1, item.2, item.3.now)
 abbrev pub globals : List BorrowedGlobal → List Definition
 globals = map global_value
 
-abbrev initializer : ℕ → Bool → List ℕ → List ℕ → Option (Definition × List ℕ)
-initializer _ _ [] _ = None
-initializer tag mutable (opcode ∷ bytes) tags =
+abbrev pub constant : ℕ → List ℕ → List ℕ → Option (ℕ × List ℕ × List ℕ)
+constant _ [] _ = None
+constant tag (opcode ∷ bytes) tags =
     elim (width tag opcode bytes tags) [
       | None ↦ None
       | Some size ↦
@@ -524,14 +526,18 @@ initializer tag mutable (opcode ∷ bytes) tags =
             (elim (drop size bytes) [
               | [] ↦ None
               | end ∷ tail ↦ cond (eqb end 11)
-                  (Some ((tag, mutable, opcode, take size bytes), tail)) None
+                  (Some (opcode, take size bytes, tail)) None
             ]) None
     ]
 
 abbrev pub global_entry : List ℕ → List ℕ → Option (Definition × List ℕ)
 global_entry input tags =
     elim (global input) [
-      | Some (Global tag mutable, rest) ↦ initializer tag mutable rest tags
+      | Some (Global tag mutable, rest) ↦
+          elim (constant tag rest tags) [
+            | None ↦ None
+            | Some (opcode, bytes, tail) ↦ Some ((tag, mutable, opcode, bytes), tail)
+          ]
       | _ ↦ None
     ]
 
@@ -692,6 +698,97 @@ module_start input =
                         | None ↦ None
                         | Some locals ↦ checked_start types items locals found.start
                       ]
+                ]
+          ]
+    ]
+
+-- Section 9. Each segment targets the single funcref table, with a constant i32 offset.
+abbrev Element : Type 0
+Element = ℕ × ℕ × List ℕ × List ℕ
+
+abbrev BorrowedElement : Type 0
+BorrowedElement = ℕ × ℕ × RefValue (List ℕ) × List ℕ
+
+abbrev pub element_value : BorrowedElement → Element
+element_value item = (item.0, item.1, item.2.now, item.3)
+
+abbrev pub elements : List BorrowedElement → List Element
+elements = map element_value
+
+abbrev pub indices : ℕ → List ℕ → List ℕ → ℕ → Option (List ℕ × List ℕ)
+indices zero items bytes _ = Some (items, bytes)
+indices (suc left) items bytes limit =
+    elim (read_u32 bytes) [
+      | None ↦ None
+      | Some (index, tail) ↦
+          cond (ltb index limit) (indices left (items ++ [ index ]) tail limit) None
+    ]
+
+abbrev pub function_indices : List ℕ → ℕ → Option (List ℕ × List ℕ)
+function_indices input limit =
+    elim (read_u32 input) [
+      | None ↦ None
+      | Some (count, rest) ↦ indices count [] rest limit
+    ]
+
+abbrev pub element_entry : List ℕ → List ℕ → Bool → ℕ → Option (Element × List ℕ)
+element_entry input tags has_table limit =
+    elim (read_u32 input) [
+      | None ↦ None
+      | Some (table, rest) ↦
+          cond (has_table && eqb table 0)
+            (elim (constant 127 rest tags) [
+              | None ↦ None
+              | Some (opcode, bytes, remaining) ↦
+                  elim (function_indices remaining limit) [
+                    | None ↦ None
+                    | Some (funcs, tail) ↦ Some ((table, opcode, bytes, funcs), tail)
+                  ]
+            ]) None
+    ]
+
+abbrev pub element_entries :
+    ℕ → List Element → List ℕ → List ℕ → Bool → ℕ → Option (List Element)
+element_entries zero items bytes _ _ _ = cond (eqb (length bytes) 0) (Some items) None
+element_entries (suc left) items bytes tags has_table limit =
+    elim (element_entry bytes tags has_table limit) [
+      | None ↦ None
+      | Some (item, tail) ↦ element_entries left (items ++ [ item ]) tail tags has_table limit
+    ]
+
+abbrev pub element_section : List ℕ → List ℕ → Bool → ℕ → Option (List Element)
+element_section input tags has_table limit =
+    elim (read_u32 input) [
+      | None ↦ None
+      | Some (count, rest) ↦ element_entries count [] rest tags has_table limit
+    ]
+
+abbrev checked_elements :
+    List Import → Option (List Declaration) → Option (Option Descriptor) → Option (List ℕ) →
+    Option (List Element)
+checked_elements items (Some funcs) (Some table) payload =
+    elim payload [
+      | None ↦ Some []
+      | Some bytes ↦
+          let counts = import_counts (0, 0, 0, 0) items in
+          element_section bytes (sources [] items) (present table || ltb 0 counts.1)
+                          (counts.0 + length funcs)
+    ]
+checked_elements _ _ _ _ = None
+
+abbrev pub module_elements : List ℕ → Option (List Element)
+module_elements input =
+    elim (sections input) [
+      | None ↦ None
+      | Some found ↦
+          elim (checked_types found.types) [
+            | None ↦ None
+            | Some types ↦
+                elim (checked_imports (length types) found.imports) [
+                  | None ↦ None
+                  | Some items ↦ checked_elements items
+                      (checked_functions types found.functions found.code)
+                      (checked_definition Tables found.tables items) found.elements
                 ]
           ]
     ]

@@ -6,6 +6,34 @@ use crate::descriptors::{Descriptor, descriptor, valid};
 
 pub type Import<'a> = (&'a str, &'a str, Descriptor);
 
+// Counts in external kind order (function, table, memory, global).
+pub type Counts = (usize, usize, usize, usize);
+
+#[total]
+pub fn counts(items: &[Import<'_>]) -> Counts
+    ensures { result ≡ specs.import_counts (0, 0, 0, 0) (specs.imports items.now) }
+{
+    let mut counts = (0usize, 0usize, 0usize, 0usize);
+    for item in items {
+        match item.2 {
+            Descriptor::Func(_) => counts.0 += 1,
+            Descriptor::Table(_, _) => counts.1 += 1,
+            Descriptor::Memory(_, _) => counts.2 += 1,
+            Descriptor::Global(_, _) => counts.3 += 1,
+        }
+    }
+    counts
+}
+
+#[total]
+pub fn in_bounds(index: u32, import_count: usize, local_count: usize) -> bool
+    ensures { result ≡ ltb index (import_count + local_count) }
+{
+    let i = index as usize;
+    // Avoid adding two potentially large counts.
+    i < import_count || i - import_count < local_count
+}
+
 #[total]
 fn entry(input: &[u8]) -> Option<(Import<'_>, &[u8])>
     ensures {

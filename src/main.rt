@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 mod descriptors;
+mod elements;
 mod exports;
 mod functions;
 mod globals;
@@ -28,18 +29,22 @@ fn main() -> u8 {
         let show_globals = flag == b"--globals";
         let show_exports = flag == b"--exports";
         let show_start = flag == b"--start";
+        let show_elements = flag == b"--elements";
         let show_tables = flag == b"--tables";
         let show_memories = flag == b"--memories";
         if args.next_bytes().is_some()
             || !(show_types || show_imports || show_functions || show_tables || show_memories
-                || show_globals || show_exports || show_start || flag == b"--sections")
+                || show_globals || show_exports || show_start || show_elements || flag == b"--sections")
         {
             return 2;
         }
         if io::stdin().read_to_end(&mut input).is_err() {
             return 2;
         }
-        let output = if show_start {
+        let output = if show_elements {
+            let Some(items) = elements::module_elements(&input) else { return 1 };
+            print_elements(&items)
+        } else if show_start {
             let Some(start) = start::module_start(&input) else { return 1 };
             let Some(index) = start else { return 0 };
             writeln!(io::stdout(), "(start {})", index)
@@ -221,18 +226,41 @@ fn print_globals(items: &[globals::Global<'_>]) -> io::Result<()> {
         if item.1 {
             out.write_all(b")")?;
         }
-        if item.2 == 0x23 {
-            let Some((index, _)) = leb128::decode_u32(item.3) else { unreachable!() };
-            writeln!(out, " global.get {}", index)?;
-        } else {
-            out.write_all(b" ")?;
-            out.write_all(value_name(item.0))?;
-            out.write_all(b".const ")?;
-            for byte in item.3 {
-                write!(out, "{:02x}", *byte)?;
-            }
-            out.write_all(b"\n")?;
+        out.write_all(b" ")?;
+        print_constant(&mut out, item.0, item.2, item.3)?;
+        out.write_all(b"\n")?;
+    }
+    out.flush()
+}
+
+#[unconfined]
+fn print_constant(
+    out: &mut io::BufWriter<io::Stdout>, tag: u8, opcode: u8, bytes: &[u8],
+) -> io::Result<()> {
+    if opcode == 0x23 {
+        let Some((index, _)) = leb128::decode_u32(bytes) else { unreachable!() };
+        write!(out, "global.get {}", index)?;
+    } else {
+        out.write_all(value_name(tag))?;
+        out.write_all(b".const ")?;
+        for byte in bytes {
+            write!(out, "{:02x}", *byte)?;
         }
+    }
+    Ok(())
+}
+
+#[unconfined]
+fn print_elements(items: &[elements::Element<'_>]) -> io::Result<()> {
+    let mut out = io::BufWriter::new(io::stdout());
+    for item in items {
+        write!(out, "(elem {} (", item.0)?;
+        print_constant(&mut out, 0x7f, item.1, item.2)?;
+        out.write_all(b")")?;
+        for index in &item.3 {
+            write!(out, " {}", *index)?;
+        }
+        out.write_all(b")\n")?;
     }
     out.flush()
 }

@@ -52,7 +52,7 @@ def check_u32_suite(source):
     # the subject of the case. A memory minimum may share a string with flags.
     field = re.compile(r'"(?:\\0[01])?((?:\\[89a-f][0-9a-f])+(?:\\[0-7][0-9a-f]))"')
     counts = []
-    signatures = imports = functions = memories = exports = 0
+    signatures = imports = functions = memories = exports = elements = 0
     for section in source.split(";; Unsigned ")[1:]:
         modules = section.split(";; Signed ")[0].split("(module binary")[1:]
         malformed = "(assert_malformed" in section
@@ -82,10 +82,14 @@ def check_u32_suite(source):
                 output = None if malformed else b'(export "f1" (func 0))\n'
                 check_declarations("--exports", module_bytes(module), output)
                 exports += 1
+            if ";; Table index 0" in module:
+                output = None if malformed else b"(elem 0 (i32.const 00))\n"
+                check_declarations("--elements", module_bytes(module), output)
+                elements += 1
     if counts != [17, 19, 25]:
         raise SystemExit(f"unexpected unsigned case counts {counts}")
-    cases = signatures, imports, functions, memories, exports
-    if cases != (6, 9, 3, 10, 6):
+    cases = signatures, imports, functions, memories, exports, elements
+    if cases != (6, 9, 3, 10, 6, 3):
         raise SystemExit(f"unexpected LEB128 case counts {cases}")
     print(f"Passed {sum(counts)} unsigned fields from binary-leb128.wast")
 
@@ -157,15 +161,16 @@ for name, following, mode, size in (
     ("Memory", "Global", "--memories", 2),
     ("Global", "Export", "--globals", 3),
     ("Export", "elem segment", "--exports", 3),
+    ("elem segment", "data segment", "--elements", 3),
 ):
-    counts = binary.split(f";; {name} count can be")[1]
-    counts = counts.split(f";; {following} count can be")[0]
+    counts = binary.split(f"\n;; {name} count can be", 1)[1]
+    counts = counts.split(f"\n;; {following} count can be", 1)[0]
     cases = counts.split("(module binary")[1:]
     if len(cases) != size:
         raise SystemExit(f"unexpected {name} case count {len(cases)}")
     for i, case in enumerate(cases):
         check_declarations(mode, module_bytes(case), b"" if i == 0 else None)
-print("Passed type, import, table, memory, global and export counts and LEB128 fields in modules")
+print("Passed section counts and LEB128 fields in their enclosing modules")
 
 check_declarations("--types", header, b"")
 check_declarations("--types", header + custom + data_section, b"")
@@ -446,18 +451,33 @@ for bad in (
 run(header, 2, b"", "--exports", "extra")
 print("Passed export names, aliases, declaration checks and all four index spaces")
 
+
+def script_modules(name):
+    source = fixtures / f"{name}.wast"
+    output = Path(sys.argv[1]).parent
+    if name == "elem":
+        # In 1.0, $t names the target table. Current WABT reads it as a segment name.
+        text = source.read_text()
+        if text.count("(elem $t ") != 4:
+            raise SystemExit("unexpected table references in elem.wast")
+        source = output / "elem.wast"
+        source.write_text(text.replace("(elem $t ", "(elem (table $t) "))
+    script = output / f"{name}.json"
+    subprocess.run([sys.argv[3], source, "-o", script], check=True, timeout=10)
+    commands = json.loads(script.read_text())["commands"]
+    return [(c["type"], (output / c["filename"]).read_bytes()) for c in commands if "filename" in c]
+
+
 # The last start.wast module traps only when instantiated. Its declaration is valid.
-script = Path(sys.argv[3])
-commands = json.loads(script.read_text())["commands"]
-modules = [command for command in commands if "filename" in command]
+modules = script_modules("start")
 indices = [None, None, None, 2, 2, 1, 1, 0, 0]
 if len(modules) != len(indices):
     raise SystemExit(f"unexpected start.wast module count {len(modules)}")
-for case, index in zip(modules, indices):
-    if (case["type"] == "assert_invalid") != (index is None):
+for (case, data), index in zip(modules, indices):
+    if (case == "assert_invalid") != (index is None):
         raise SystemExit(f"unexpected start.wast assertion {case}")
     expected = None if index is None else b"(start %d)\n" % index
-    check_declarations("--start", (script.parent / case["filename"]).read_bytes(), expected)
+    check_declarations("--start", data, expected)
 print("Passed start declarations in all 9 modules from start.wast")
 
 check_declarations("--start", header, b"")
@@ -490,3 +510,67 @@ for index in range(5):
 check_declarations("--start", imported + start, None)  # Imported function returns i64.
 run(header, 2, b"", "--start", "extra")
 print("Passed start section boundaries, import ordering, index and signature checks")
+
+
+def elem(offset, *indices):
+    expr = "global.get 0" if offset is None else f"i32.const {offset:02x}"
+    return (f"(elem 0 ({expr})" + "".join(f" {i}" for i in indices) + ")\n").encode()
+
+
+# Offsets here are the original immediate bytes. The 12 unlinkable modules have
+# valid declarations, even when the segments will not fit at instantiation.
+examples = [
+    (elem(0) + elem(0, 0, 0)) * 6,
+    elem(0, 0), elem(0, 0),
+    b"".join(elem(n, 0) for n in (0, 3, 7, 5, 3)),
+    b"".join(elem(n, 0) for n in (9, 3, 7, 3, 5)),
+    elem(None, 0), elem(None, 0),
+    elem(7, 0) + elem(9, 1), elem(9, 0), elem(9, 0),
+    elem(0), elem(0), elem(0), elem(20),
+    elem(0, 0), elem(0, 0), elem(1, 0), elem(1, 0),
+    elem(0, 0), elem(0, 0), elem(0, 0), elem(1),
+    *[elem(n, 0) for n in (10, 10, 10, 10, 0x7f, 0x7f, 0x76, 0x76)],
+    *([None] * 6),
+    *[elem(a, 0) + elem(b, 1) for a, b in ((9, 9), (9, 9), (8, 9), (7, 8), (8, 9))],
+]
+modules = script_modules("elem")
+if len(modules) != len(examples) or sum(case == "assert_unlinkable" for case, _ in modules) != 12:
+    raise SystemExit("unexpected elem.wast cases")
+for (case, data), expected in zip(modules, examples):
+    if (case == "assert_invalid") != (expected is None):
+        raise SystemExit(f"unexpected elem.wast assertion {case}")
+    check_declarations("--elements", data, expected)
+print(f"Passed element declarations in all {len(modules)} modules from elem.wast")
+
+check_declarations("--elements", header, b"")
+check_declarations("--elements", header + small_section(9, b"\x00"), b"")
+table_zero = small_section(4, bytes.fromhex("01 70 00 01"))
+empty_segment = small_section(9, bytes.fromhex("01 00 41000b 00"))
+check_declarations("--elements", header + table_zero + empty_segment, elem(0))
+check_declarations("--elements", header + empty_segment, None)
+check_declarations("--elements", imported + table_zero + empty_segment, None)
+# Two imported functions and two locals share the function index space.
+prefix = header + table + interleaved + two_locals + table_zero + custom
+segments = small_section(9, bytes.fromhex("02 00 2380000b 03 03 00 8100 00 4180000b 01 02"))
+check_declarations(
+    "--elements", prefix + segments + custom + two_bodies,
+    b"(elem 0 (global.get 0) 3 0 1)\n(elem 0 (i32.const 8000) 2)\n",
+)
+for bad in (
+    "", "00 00", "01", "01 01 41000b 00", "01 00 41", "01 00 4100 00",
+    "01 00 4180808080080b 00", "01 00 23010b 00", "01 00 41000b",
+    "01 00 41000b 01", "01 00 41000b 02 00", "01 00 41000b 01 04",
+    "01 00 41000b 01 ffffffff0f", "01 00 41000b 01 8080808010",
+    "01 00 41000b 00 00", "02 00 41000b 00 00 41000b 01 04",
+):
+    check_declarations("--elements", prefix + small_section(9, bytes.fromhex(bad)) + custom + two_bodies, None)
+offset = small_section(9, bytes.fromhex("01 00 23000b 00"))
+for desc in ("7f01", "7e00"):
+    source = small_section(2, bytes.fromhex("01 0000 03 " + desc))
+    check_declarations("--elements", header + source + table_zero + offset, None)
+local_global = small_section(6, bytes.fromhex("01 7f00 41000b"))
+check_declarations("--elements", header + table_zero + local_global + offset, None)
+check_declarations("--elements", prefix + segments, None)  # Missing code.
+check_declarations("--elements", prefix + segments + segments + two_bodies, None)
+run(header, 2, b"", "--elements", "extra")
+print("Passed element table, offset, function index and segment boundary checks")
