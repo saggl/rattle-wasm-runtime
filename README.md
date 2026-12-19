@@ -77,8 +77,11 @@ header and every section boundary before printing anything.
   functions produces no output.
 - `--code` prints one body per local function. Local groups show a decimal
   count and value type. Local indices are decimal. Constants show the
-  original immediate bytes in hexadecimal. Unsupported instructions cause
-  the entire command to fail with exit status 1 and no output.
+  original immediate bytes in hexadecimal. Loads and stores show the
+  alignment exponent and byte offset in decimal. For example,
+  `(i32.load align_log2=2 offset=12)` requests four-byte alignment.
+  Unsupported instructions cause the entire command to fail with exit
+  status 1 and no output.
 - `--tables` and `--memories` print the local declaration of the selected
   kind, if present. Each mode also checks the types and imports. Use
   `--imports` to see imported declarations.
@@ -153,7 +156,16 @@ The decoder supports all WebAssembly 1.0 [numeric instructions](https://github.c
 Four constants carry immediate bytes. The other 123 operations, from
 `i32.eqz` through `f64.reinterpret_i64`, each occupy one byte. These include
 integer and floating-point arithmetic, comparisons, bit operations and
-conversions. Other supported instructions are `local.get`, `local.set`,
+conversions.
+
+All 25 WebAssembly 1.0 [memory instructions](https://github.com/WebAssembly/spec/blob/wg-1.0/document/core/binary/instructions.rst#memory-instructions)
+are supported. The 14 loads and nine stores encode the alignment exponent
+and offset as two unsigned LEB128 integers. Both may use padding within
+the five-byte limit for a `u32`. The reserved byte after `memory.size` or
+`memory.grow` must be exactly `00`. Checking that memory exists and that
+the alignment fits the access width belongs to module validation.
+
+Other supported instructions are `local.get`, `local.set`,
 `local.tee`, `drop`, `select`, `unreachable`, `nop`, `return` and the final `end`.
 This mode checks local indices and immediate encodings. It does not check
 operand stack types, function results or unrelated sections. For example,
@@ -209,7 +221,8 @@ specification on success and failure for the decoders, section count,
 signatures, imports, local declarations, exports, start function, segments
 and the supported function bodies.
 The integer decoder returns a value in range and a positive length within
-the input. The [loop invariant](proofs/Invariants.antt) bounds the count and
+the input. A successful load or store argument consumes at least two bytes
+and fits within the remaining input. The [loop invariant](proofs/Invariants.antt) bounds the count and
 relates the remaining scan to the original input. Each successful section
 step shortens the remaining input, even for an empty payload. The
 [proofs for borrowed values](proofs/Lib.antt) show that adding each entry
@@ -221,9 +234,11 @@ The translation of the written standard into AnTT still requires human review.
 [Executable tests](tests/decoder.py) check 61 unsigned and 20 signed fields from
 [binary-leb128.wast](https://github.com/WebAssembly/spec/blob/wg-1.0/test/core/binary-leb128.wast)
 and 32 header cases from [binary.wast](https://github.com/WebAssembly/spec/blob/wg-1.0/test/core/binary.wast).
-The declaration tests reuse 43 unsigned cases as complete modules and check
-30 section count and size cases. The code tests also cover the two official
-local count cases, six function/code count cases and all 20 signed constants
+The tests reuse 55 unsigned cases as complete modules, including 12 with
+malformed load or store arguments. They also check 10 invalid encodings of
+the reserved byte for `memory.size` and `memory.grow` and 30 section count
+and size cases. The code tests cover the two official local count cases,
+six function/code count cases and all 20 signed constants
 in both global initializers and function bodies. The two official UTF-8 suites for
 [module](https://github.com/WebAssembly/spec/blob/wg-1.0/test/core/utf8-import-module.wast)
 and [field](https://github.com/WebAssembly/spec/blob/wg-1.0/test/core/utf8-import-field.wast)
@@ -242,6 +257,12 @@ For numeric instructions, WABT assembles the first module from each of
 nine official test files. The tests compare the decoded operator names
 and local indices against the original text for all 123 functions. They
 do not run the arithmetic assertions.
+
+For memory instructions, WABT assembles the first 23 modules from
+[align.wast](https://github.com/WebAssembly/spec/blob/wg-1.0/test/core/align.wast)
+and all six from [memory_size.wast](https://github.com/WebAssembly/spec/blob/wg-1.0/test/core/memory_size.wast).
+The decoder reads the bodies of the two modules with invalid result types.
+It does not allocate or access linear memory.
 
 Additional cases cover truncation, trailing bytes, every possible fifth
 byte following four `ff` bytes, section ordering, payload lengths, value

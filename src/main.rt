@@ -308,6 +308,15 @@ fn print_code(items: &[code::Body<'_>]) -> io::Result<()> {
     out.flush()
 }
 
+// Core 1.0 loads and stores in opcode order (0x28–0x3e).
+static MEMORY_NAMES: [&'static str; 23] = [
+    "i32.load", "i64.load", "f32.load", "f64.load",
+    "i32.load8_s", "i32.load8_u", "i32.load16_s", "i32.load16_u",
+    "i64.load8_s", "i64.load8_u", "i64.load16_s", "i64.load16_u", "i64.load32_s", "i64.load32_u",
+    "i32.store", "i64.store", "f32.store", "f64.store",
+    "i32.store8", "i32.store16", "i64.store8", "i64.store16", "i64.store32",
+];
+
 // Core 1.0 numeric instructions without immediates, in opcode order (0x45–0xbf).
 static NUMERIC_NAMES: [&'static str; 123] = [
     "i32.eqz", "i32.eq", "i32.ne", "i32.lt_s", "i32.lt_u", "i32.gt_s", "i32.gt_u", "i32.le_s",
@@ -352,12 +361,19 @@ fn print_instruction(
         };
         return write!(out, "{} {}", name, index);
     }
+    if opcode >= 0x28 && opcode <= 0x3e {
+        let Some((align, offset, _)) = code::memarg(bytes) else { unreachable!() };
+        let name = MEMORY_NAMES[(opcode - 0x28) as usize];
+        return write!(out, "{} align_log2={} offset={}", name, align, offset);
+    }
     match opcode {
         0x00 => out.write_all(b"unreachable"),
         0x01 => out.write_all(b"nop"),
         0x0f => out.write_all(b"return"),
         0x1a => out.write_all(b"drop"),
         0x1b => out.write_all(b"select"),
+        0x3f => out.write_all(b"memory.size"),
+        0x40 => out.write_all(b"memory.grow"),
         _ => {
             let Some((tag, _)) = code::numeric(opcode, bytes) else { unreachable!() };
             print_constant(out, tag, opcode, bytes)

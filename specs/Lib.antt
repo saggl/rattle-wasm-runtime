@@ -900,6 +900,18 @@ locals input =
       | Some (count, rest) ↦ local_groups count [] 0 rest
     ]
 
+-- Core 1.0 §5.4.4. Both fields of a memory argument are unsigned 32-bit integers.
+abbrev pub memarg : List ℕ → Option (ℕ × ℕ × ℕ)
+memarg bytes =
+    elim (u32_prefix bytes) [
+      | None ↦ None
+      | Some (align, first) ↦
+          elim (u32_prefix (drop first bytes)) [
+            | None ↦ None
+            | Some (offset, second) ↦ Some (align, offset, first + second)
+          ]
+    ]
+
 abbrev pub immediate_rule : ℕ → List ℕ → ℕ → Option ℕ
 immediate_rule opcode bytes limit =
     cond (eqb opcode 0 || eqb opcode 1 || eqb opcode 15 || eqb opcode 26 || eqb opcode 27
@@ -910,7 +922,11 @@ immediate_rule opcode bytes limit =
           | None ↦ None
           | Some (index, size) ↦ cond (ltb index limit) (Some size) None
         ])
-        (elim (numeric opcode bytes) [ None ↦ None | Some pair ↦ Some pair.1 ]))
+        (cond (leb 40 opcode && leb opcode 62)
+          (elim (memarg bytes) [ None ↦ None | Some arg ↦ Some arg.2 ])
+          (cond (eqb opcode 63 || eqb opcode 64)
+            (elim bytes [ zero ∷ _ ↦ Some 1 | _ ↦ None ])
+            (elim (numeric opcode bytes) [ None ↦ None | Some pair ↦ Some pair.1 ]))))
 
 -- The expression loop needs the immediate width, independent of how each opcode encodes it.
 unfoldable pub immediate : ℕ → List ℕ → ℕ → Option ℕ

@@ -55,6 +55,17 @@ fn locals(input: &[u8]) -> Option<(Vec<Local>, u32, &[u8])>
     Some((groups, total, remaining))
 }
 
+/// A load or store's alignment exponent, byte offset and encoded width.
+#[total]
+pub fn memarg(input: &[u8]) -> Option<(u32, u32, usize)>
+    ensures value { result ≡ specs.memarg input.now }
+    ensures fits { elim result [ None ↦ ⊤ | Some arg ↦ (2 ≤ arg.2) × (arg.2 ≤ length input.now) ] }
+{
+    let Some((align, first)) = decode_u32(input) else { return None };
+    let Some((offset, second)) = decode_u32(input.split_at(first).1) else { return None };
+    Some((align, offset, first + second))
+}
+
 #[total]
 fn immediate(opcode: u8, input: &[u8], params: usize, locals: u32) -> Option<usize>
     ensures { result ≡ specs.immediate opcode input.now (params + locals) }
@@ -74,6 +85,18 @@ fn immediate(opcode: u8, input: &[u8], params: usize, locals: u32) -> Option<usi
             return None;
         }
         return Some(size);
+    }
+    if opcode >= 0x28 && opcode <= 0x3e {
+        let Some((_, _, size)) = memarg(input) else { return None };
+        return Some(size);
+    }
+    // memory.size and memory.grow require a literal zero byte in Core 1.0.
+    if opcode == 0x3f || opcode == 0x40 {
+        let Some((reserved, _)) = input.split_first() else { return None };
+        if *reserved != 0 {
+            return None;
+        }
+        return Some(1);
     }
     let Some((_, size)) = numeric(opcode, input) else { return None };
     Some(size)

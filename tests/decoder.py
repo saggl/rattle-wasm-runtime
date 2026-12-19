@@ -53,7 +53,7 @@ def check_u32_suite(source):
     field = re.compile(r'"(?:\\0[01])?((?:\\[89a-f][0-9a-f])+(?:\\[0-7][0-9a-f]))"')
     counts = []
     signatures = imports = functions = memories = exports = elements = data_segments = 0
-    code_counts = 0
+    code_counts = memargs = 0
     for section in source.split(";; Unsigned ")[1:]:
         modules = section.split(";; Signed ")[0].split("(module binary")[1:]
         malformed = "(assert_malformed" in section
@@ -79,6 +79,10 @@ def check_u32_suite(source):
                 output = None if malformed else b"(code (end))\n"
                 check_declarations("--code", module_bytes(module), output)
                 code_counts += 1
+            if ";; alignment " in module:
+                # These cases have an overlong or overflowing alignment or offset.
+                check_declarations("--code", module_bytes(module), None)
+                memargs += 1
             if ";; minimum 2" in module or ";; no max, minimum 2" in module:
                 output = b"(memory 2 2)\n" if ";; max 2" in module else b"(memory 2)\n"
                 check_declarations("--memories", module_bytes(module), None if malformed else output)
@@ -97,8 +101,8 @@ def check_u32_suite(source):
                 data_segments += 1
     if counts != [17, 19, 25]:
         raise SystemExit(f"unexpected unsigned case counts {counts}")
-    cases = signatures, imports, functions, memories, exports, elements, data_segments, code_counts
-    if cases != (6, 9, 3, 10, 6, 3, 3, 3):
+    cases = signatures, imports, functions, memories, exports, elements, data_segments, code_counts, memargs
+    if cases != (6, 9, 3, 10, 6, 3, 3, 3, 12):
         raise SystemExit(f"unexpected LEB128 case counts {cases}")
     print(f"Passed {sum(counts)} unsigned fields from binary-leb128.wast")
 
@@ -348,6 +352,13 @@ def code_module(*bodies, type_index=0):
     return header + table + declarations + small_section(10, bytes([len(bodies)]) + entries) + custom
 
 
+reserved = binary.split(";; memory.grow reserved", 1)[1].split(";; No more than 2^32 locals.", 1)[0]
+cases = reserved.split("(module binary")[1:]
+if len(cases) != 10:
+    raise SystemExit(f"unexpected memory reserved byte case count {len(cases)}")
+for case in cases:
+    check_declarations("--code", module_bytes(case), None)
+
 local_cases = binary.split(";; No more than 2^32 locals.")[1].split(";; Function section has")[0]
 too_many, zero_groups = local_cases.split("(module binary")[1:]
 check_declarations("--code", module_bytes(too_many), None)
@@ -371,6 +382,17 @@ check_declarations(
     "--code", code_module(bytes.fromhex("00 43 0b000080 1a 44 010000000000f87f 1a 0b")),
     b"(code (f32.const 0b000080) (drop) (f64.const 010000000000f87f) (drop) (end))\n",
 )
+# Both fields may be padded, and the next instruction starts after the offset.
+check_declarations(
+    "--code", code_module(bytes.fromhex("00 28 8200 8b00 3e 00 ffffffff0f 0b")),
+    b"(code (i32.load align_log2=2 offset=11) (i64.store32 align_log2=0 offset=4294967295) (end))\n",
+)
+# Natural alignment and the presence of a memory are validation rules.
+# The first 0x0b is the offset, the second is the end.
+check_declarations(
+    "--code", code_module(bytes.fromhex("00 2d ffffffff0f 0b 0b")),
+    b"(code (i32.load8_u align_log2=4294967295 offset=11) (end))\n",
+)
 # A vector with the largest legal count must stay compressed.
 check_declarations(
     "--code", code_module(bytes.fromhex("01 ffffffff0f 7c 20 feffffff0f 1a 0b")),
@@ -387,6 +409,7 @@ for bad in (
     "00 41 0b", "00 42 80", "00 43 00 00 00 0b", "00 44 00000000000000 0b",
     "00 20 00 0b", "01 01 7e 21 01 0b", "01 00 7f 22 00 0b", "00 20 8080808010 0b",
     "01 ffffffff0f 7f 20 ffffffff0f 0b", "00 bf",
+    "00 28", "00 28 80", "00 36 02", "00 36 02 80", "00 28 00 0b", "00 3f", "00 40",
     # Sign extensions and saturating conversions came after WebAssembly 1.0.
     "00 c0 0b", "00 c4 0b", "00 fc 00 0b",
 ):
@@ -590,6 +613,36 @@ for name in ("i32", "i64", "f32", "f64", "f32_bitwise", "f64_bitwise", "f32_cmp"
 if len(operations) != 123:
     raise SystemExit(f"unexpected numeric operator count {len(operations)}")
 print("Passed all 123 numeric operators without immediates from the WebAssembly 1.0 modules")
+
+
+# The first group in align.wast uses every load and store at its natural alignment.
+source = (fixtures / "align.wast").read_text().split("(assert_malformed", 1)[0]
+modules = script_modules("align", source)
+accesses = re.findall(r"\(([if]\d+\.\w+) align=(\d+)", source)
+if len(modules) != 23 or len(accesses) != 23 or len({op for op, _ in accesses}) != 23:
+    raise SystemExit("unexpected load and store cases in align.wast")
+ones = {"i32": "01", "i64": "01", "f32": "0000803f", "f64": "000000000000f03f"}
+for (case, data), (op, alignment) in zip(modules, accesses):
+    if case != "module":
+        raise SystemExit(f"unexpected align.wast assertion {case}")
+    access = f"({op} align_log2={int(alignment).bit_length() - 1} offset=0)"
+    if ".store" in op:
+        value_type = op[:3]
+        access = f"({value_type}.const {ones[value_type]}) {access}"
+    else:
+        access += " (drop)"
+    check_declarations("--code", data, f"(code (i32.const 00) {access} (end))\n".encode())
+
+# The last two bodies decode even though their result types are invalid.
+modules = script_modules("memory_size")
+if [case for case, _ in modules] != ["module"] * 4 + ["assert_invalid"] * 2:
+    raise SystemExit("unexpected memory_size.wast cases")
+for case, data in modules:
+    expected = b"(code (memory.size) (end))\n"
+    if case == "module":
+        expected += b"(code (local.get 0) (memory.grow) (drop) (end))\n"
+    check_declarations("--code", data, expected)
+print("Passed all 25 memory instructions from align.wast and memory_size.wast")
 
 
 # The last start.wast module traps only when instantiated. Its declaration is valid.
