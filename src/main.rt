@@ -9,6 +9,7 @@ mod leb128;
 mod limits;
 mod sections;
 mod signatures;
+mod start;
 
 use descriptors::Descriptor;
 use limits::Kind;
@@ -26,18 +27,23 @@ fn main() -> u8 {
         let show_functions = flag == b"--functions";
         let show_globals = flag == b"--globals";
         let show_exports = flag == b"--exports";
+        let show_start = flag == b"--start";
         let show_tables = flag == b"--tables";
         let show_memories = flag == b"--memories";
         if args.next_bytes().is_some()
             || !(show_types || show_imports || show_functions || show_tables || show_memories
-                || show_globals || show_exports || flag == b"--sections")
+                || show_globals || show_exports || show_start || flag == b"--sections")
         {
             return 2;
         }
         if io::stdin().read_to_end(&mut input).is_err() {
             return 2;
         }
-        let output = if show_exports {
+        let output = if show_start {
+            let Some(start) = start::module_start(&input) else { return 1 };
+            let Some(index) = start else { return 0 };
+            writeln!(io::stdout(), "(start {})", index)
+        } else if show_exports {
             let Some(items) = exports::module_exports(&input) else { return 1 };
             print_exports(&items)
         } else if show_globals {

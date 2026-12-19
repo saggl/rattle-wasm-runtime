@@ -7,9 +7,11 @@ from Rattle.core.specs.Lemmas.Auto use auto
 from Rattle.core.specs.Lemmas.Text.Str use test_in, test_out
 from Rattle.wasm.crate.needs use
     functions-decode-loop-left-preserved-goal, functions-resolve-returns-else-get-goal,
+    functions-signature_at-returns-else-get-goal,
     exports-decode-loop-left-preserved-goal, globals-decode-loop-left-preserved-goal,
     imports-decode-loop-left-preserved-goal, signatures-decode-loop-left-preserved-goal
-from Rattle.wasm.specs use BorrowedSignature, declaration, export_value, global_value, import_value, signature, signatures
+from Rattle.wasm.specs use
+    BorrowedSignature, declaration, declarations, export_value, global_value, import_value, signature, signatures
 from RattleGenerated.Prelude use List, None, Some, refl, ℕ, ◌≡◌
 from Prim.Native.Nat use suc, zero
 from native.List use get_elem?, get_elem?-eq-none
@@ -24,7 +26,14 @@ lookup_signature [] _ = refl
 lookup_signature (_ ∷ _) zero = refl
 lookup_signature (_ ∷ rest) (suc index) = lookup_signature rest index
 
-pub ruleset default_tactic = (auto, test_in, test_out, lookup_signature)
+pub lookup_declaration : (items : List (ℕ × BorrowedSignature)) (index : ℕ) →
+    get_elem? (declarations items) index ≡
+      (elim (get_elem? items index) [ Some item ↦ Some (declaration item) | None ↦ None ])
+lookup_declaration [] _ = refl
+lookup_declaration (_ ∷ _) zero = refl
+lookup_declaration (_ ∷ rest) (suc index) = lookup_declaration rest index
+
+pub ruleset default_tactic = (auto, test_in, test_out, lookup_signature, lookup_declaration)
 
 -- Appending borrowed slices preserves the sequence of decoded signatures.
 pub signatures-decode-loop-left-preserved {𝓁} : signatures-decode-loop-left-preserved-goal {𝓁}
@@ -46,6 +55,10 @@ functions-decode-loop-left-preserved known =
 pub functions-resolve-returns-else-get {𝓁} : functions-resolve-returns-else-get-goal {𝓁}
 functions-resolve-returns-else-get known =
     grind (auto, get_elem?-eq-none (signatures known.args.types.now) {n = known.args.index})
+
+pub functions-signature_at-returns-else-get {𝓁} : functions-signature_at-returns-else-get-goal {𝓁}
+functions-signature_at-returns-else-get known =
+    grind (auto, get_elem?-eq-none (declarations known.args.locals.now) {n = known.loop-item.remaining})
 
 pub globals-decode-loop-left-preserved {𝓁} : globals-decode-loop-left-preserved-goal {𝓁}
 globals-decode-loop-left-preserved known =

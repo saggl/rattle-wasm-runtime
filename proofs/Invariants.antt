@@ -8,13 +8,13 @@ from RattleGenerated.Prelude use List, [], length, ℕ, ◌+◌, ◌-◌, ◌≤
 from Rattle.wasm.crate.given use
     globals-decode-given, globals-sources-given,
     exports-decode-given, exports-imported-given, exports-fresh-given,
-    functions-decode-given, functions-code_matches-given,
+    functions-decode-given, functions-code_matches-given, functions-signature_at-given,
     imports-decode-given, imports-valid_imports-given, limits-unique-given,
     sections-scan-given, signatures-value_types-given, signatures-decode-given, signatures-single_results-given
 from Rattle.wasm.specs use
     globals, sources, global_entries, global_section,
     exports, fresh, import_counts, export_entries, export_section,
-    declarations, local_functions, function_section, bodies, code_matches, contents,
+    declarations, local_functions, function_section, function_type, bodies, code_matches, contents,
     entries, imports, import_section, valid_imports, unique,
     sections, scan, value_types, functions, type_section, signatures, single_results
 from RattleOwnership.References use RefValue
@@ -29,7 +29,8 @@ sections-scan = record {
       × (scan (suc (length now.input.now - now.count))
            now.count now.previous (contents now.types) (contents now.imports)
            (contents now.functions) (contents now.tables) (contents now.memories)
-           (contents now.globals) (contents now.exports) (contents now.code) now.remaining.now
+           (contents now.globals) (contents now.exports) (contents now.start) (contents now.code)
+           now.remaining.now
          ≡ sections now.input.now);
   loop-remaining-measure = λ now. length now.remaining;
 }
@@ -68,6 +69,16 @@ imports-valid_imports = record {
   loop-item = λ now.
       valid_imports now.type_count (imports now.item-iterator)
         ≡ valid_imports now.type_count (imports now.items.now);
+  loop-item-measure = λ now. length now.item-iterator;
+}
+
+abbrev pub functions-signature_at {𝓁} : functions-signature_at-given {𝓁, _}
+functions-signature_at = record {
+  loop-item = λ now.
+      function_type (signatures now.types.now) (imports now.item-iterator)
+                    (declarations now.locals.now) now.remaining
+        ≡ function_type (signatures now.types.now) (imports now.imports.now)
+                        (declarations now.locals.now) now.index;
   loop-item-measure = λ now. length now.item-iterator;
 }
 

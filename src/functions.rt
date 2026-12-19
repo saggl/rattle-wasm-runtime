@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
+use crate::descriptors::Descriptor;
+use crate::imports::Import;
 use crate::leb128::{byte_vector, read_u32};
 use crate::sections;
 use crate::signatures::{self, Signature};
@@ -16,6 +18,30 @@ fn resolve<'a>(types: &[Signature<'a>], index: u32) -> Option<Signature<'a>>
 {
     let Some(sig) = types.get(index as usize) else { return None };
     Some(*sig)
+}
+
+/// Only function imports precede local declarations in the function index space.
+#[total]
+pub fn signature_at<'a>(
+    types: &[Signature<'a>], imports: &[Import<'_>], locals: &[Declaration<'a>], index: u32,
+) -> Option<Signature<'a>>
+    ensures {
+        (elim result [ Some sig ↦ Some (specs.signature sig) | None ↦ None ])
+            ≡ specs.function_type (specs.signatures types.now) (specs.imports imports.now)
+                                  (specs.declarations locals.now) index
+    }
+{
+    let mut remaining = index;
+    for item in imports {
+        if let Descriptor::Func(type_index) = item.2 {
+            if remaining == 0 {
+                return resolve(types, type_index);
+            }
+            remaining -= 1;
+        }
+    }
+    let Some(local) = locals.get(remaining as usize) else { return None };
+    Some(local.1)
 }
 
 /// Section 3 describes local functions in declaration order. Indices may repeat.

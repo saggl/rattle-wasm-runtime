@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: Apache-2.0
+
+use crate::leb128::read_u32;
+use crate::{functions, imports, sections, signatures};
+
+/// Section 8 contains one function index. Absence is distinct from an empty payload.
+#[total]
+pub fn module_start(input: &[u8]) -> Option<Option<u32>>
+    ensures { result ≡ specs.module_start input.now }
+{
+    let Some(parts) = sections::scan(input) else { return None };
+    let Some(types) = signatures::checked_types(parts.types) else { return None };
+    let Some(items) = imports::checked_imports(parts.imports, types.len()) else { return None };
+    let Some(locals) = functions::checked_functions(parts.functions, parts.code, &types)
+        else { return None };
+    let Some(bytes) = parts.start else { return Some(None) };
+    let Some((index, rest)) = read_u32(bytes) else { return None };
+    if !rest.is_empty() {
+        return None;
+    }
+    let Some((params, results)) = functions::signature_at(&types, &items, &locals, index)
+        else { return None };
+    if !params.is_empty() || !results.is_empty() {
+        return None;
+    }
+    Some(Some(index))
+}

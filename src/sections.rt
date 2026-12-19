@@ -47,6 +47,7 @@ pub struct Sections<'a> {
     pub memories: Option<&'a [u8]>,
     pub globals: Option<&'a [u8]>,
     pub exports: Option<&'a [u8]>,
+    pub start: Option<&'a [u8]>,
     pub code: Option<&'a [u8]>,
 }
 
@@ -70,7 +71,8 @@ pub fn scan(input: &[u8]) -> Option<Sections<'_>>
     ensures {
         (elim result [
           | Some parts ↦ Some (specs.parts parts.count parts.types parts.imports parts.functions
-                                         parts.tables parts.memories parts.globals parts.exports parts.code)
+                                         parts.tables parts.memories parts.globals parts.exports
+                                         parts.start parts.code)
           | None ↦ None
         ]) ≡ specs.sections input.now
     }
@@ -85,6 +87,7 @@ pub fn scan(input: &[u8]) -> Option<Sections<'_>>
     let mut memories = None;
     let mut globals = None;
     let mut exports = None;
+    let mut start = None;
     let mut code = None;
     while !remaining.is_empty() {
         let Some((id, payload, tail)) = section(remaining, previous) else { return None };
@@ -95,12 +98,13 @@ pub fn scan(input: &[u8]) -> Option<Sections<'_>>
         memories = select(id == 5, payload, memories);
         globals = select(id == 6, payload, globals);
         exports = select(id == 7, payload, exports);
+        start = select(id == 8, payload, start);
         code = select(id == 10, payload, code);
         previous = next_id(id, previous);
         remaining = tail;
         count += 1;
     }
-    Some(Sections { count, types, imports, functions, tables, memories, globals, exports, code })
+    Some(Sections { count, types, imports, functions, tables, memories, globals, exports, start, code })
 }
 
 #[total]

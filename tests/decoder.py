@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Exercise the compiled decoders with fixtures from WebAssembly wg-1.0."""
 
+import json
 from pathlib import Path
 import re
 import subprocess
@@ -444,3 +445,48 @@ for bad in (
     check_declarations("--exports", bad, None)
 run(header, 2, b"", "--exports", "extra")
 print("Passed export names, aliases, declaration checks and all four index spaces")
+
+# The last start.wast module traps only when instantiated. Its declaration is valid.
+script = Path(sys.argv[3])
+commands = json.loads(script.read_text())["commands"]
+modules = [command for command in commands if "filename" in command]
+indices = [None, None, None, 2, 2, 1, 1, 0, 0]
+if len(modules) != len(indices):
+    raise SystemExit(f"unexpected start.wast module count {len(modules)}")
+for case, index in zip(modules, indices):
+    if (case["type"] == "assert_invalid") != (index is None):
+        raise SystemExit(f"unexpected start.wast assertion {case}")
+    expected = None if index is None else b"(start %d)\n" % index
+    check_declarations("--start", (script.parent / case["filename"]).read_bytes(), expected)
+print("Passed start declarations in all 9 modules from start.wast")
+
+check_declarations("--start", header, b"")
+check_declarations("--start", imported + one + body, b"")
+start = small_section(8, b"\x00")
+local = header + table + one
+check_declarations("--start", local + custom + start + custom + body, b"(start 0)\n")
+check_declarations("--start", local + small_section(8, b"\x80\x80\x80\x80\x00") + body, b"(start 0)\n")
+for bad in ("", "80", "8080808010", "808080808000", "ffffffff0f", "00 00", "01"):
+    check_declarations("--start", local + small_section(8, bytes.fromhex(bad)) + custom + body, None)
+for bad in (
+    header + start, local + start, local + start + start + body, local + body + start,
+    local + start + body + b"\x0b", header + mixed + start, header + one + start + body,
+    local,  # Check the code count even without a start section.
+):
+    check_declarations("--start", bad, None)
+
+# Only functions consume indices. The first imported and first local function
+# each take an i32. The second of each kind has the required empty signature.
+interleaved = small_section(
+    2, bytes.fromhex("04 0000 037f00 0000 0001 0000 020000 0000 0002"),
+)
+two_locals = small_section(3, b"\x02\x01\x00")
+two_bodies = small_section(10, bytes.fromhex("02 02000b 02000b"))
+for index in range(5):
+    target = small_section(8, bytes([index]))
+    expected = b"(start %d)\n" % index if index in (1, 3) else None
+    module = header + table + interleaved + two_locals + target + two_bodies
+    check_declarations("--start", module, expected)
+check_declarations("--start", imported + start, None)  # Imported function returns i64.
+run(header, 2, b"", "--start", "extra")
+print("Passed start section boundaries, import ordering, index and signature checks")

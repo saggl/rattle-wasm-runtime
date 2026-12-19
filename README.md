@@ -3,14 +3,14 @@
 A research project for a WebAssembly 1.0 interpreter in Rattle. The decoder
 reads unsigned 32-bit LEB128 integers, the module header, section boundaries,
 function signatures, imports and local declarations of functions, tables,
-memories and globals. It checks export names and indices as well as the
-number and byte boundaries of code entries.
+memories and globals. It checks export names and indices, the start function
+signature, and the number and byte boundaries of code entries.
 This project cannot yet validate or execute a module. Do not rely on it for
 security isolation.
 
 ## Check the decoder
 
-On x86-64-v3 Linux, install Bash, curl, GNU tar and coreutils, zstd, bubblewrap
+On x86-64-v3 Linux, install Bash, curl, GNU tar and coreutils, gzip, zstd, bubblewrap
 with user namespaces enabled, and Python 3. Choose a build directory with
 5 GiB free.
 
@@ -37,10 +37,13 @@ printf '\000asm\001\000\000\000\006\006\001\177\001\101\052\013' | "$HOME/tmp/ra
 printf '\000asm\001\000\000\000\005\003\001\000\001\007\005\001\001m\002\000' \
   | "$HOME/tmp/rattle-wasm-runtime/leb128" --exports
 # (export "m" (memory 0))
+printf '\000asm\001\000\000\000\001\004\001\140\000\000\003\002\001\000\010\001\000\012\004\001\002\000\013' \
+  | "$HOME/tmp/rattle-wasm-runtime/leb128" --start
+# (start 0)
 ```
 
-The first run downloads about 925 MB. [The check script](check) pins the
-toolchain and test fixtures by SHA-256, runs the proof checker and tests
+The first run downloads about 930 MB. [The check script](check) pins the
+toolchain, test tools and fixtures by SHA-256, runs the proof checker and tests
 without network access, and installs the executable in the build directory
 only after both pass. Later runs reuse the downloads.
 
@@ -71,8 +74,10 @@ header and every section boundary before printing anything.
 - `--exports` checks the declarations above and prints each export's name,
   kind and index in file order. Names use the same escapes as `--imports`.
   An absent export section or an empty export vector produces no output.
+- `--start` checks the types, imports, local functions and code framing,
+  then prints the start function index if present. It never calls the function.
 
-All modes exit with 0 on success, 1 for malformed or incomplete input at
+All modes exit with 0 on success, 1 for malformed, incomplete or invalid input at
 the selected layer, and 2 for an I/O error or invalid arguments.
 
 ## What is checked
@@ -140,17 +145,23 @@ including the empty name. The decoder compares the original UTF-8 bytes
 without normalization. It checks each name against all earlier names, so
 the number of comparisons grows quadratically with the number of exports.
 
+The [start decoder](src/start.rt) requires [section 8](https://github.com/WebAssembly/spec/blob/wg-1.0/document/core/binary/modules.rst#start-section)
+to contain exactly one unsigned function index when present. The index
+counts imported functions first, skipping other kinds of imports, then
+local functions in declaration order. The [start function](https://github.com/WebAssembly/spec/blob/wg-1.0/document/core/valid/modules.rst#start-function)
+must exist and take no parameters and return no results (`[] → []`).
+
 Rattle checks termination without panic and agreement with the AnTT
 specification on success and failure for the decoders, section count,
-signatures, imports, local declarations and exports.
+signatures, imports, local declarations, exports and start function.
 The integer decoder returns a value in range and a positive length within
 the input. The [loop invariant](proofs/Invariants.antt) bounds the count and
 relates the remaining scan to the original input. Each successful section
 step shortens the remaining input, even for an empty payload. The
 [proofs for borrowed values](proofs/Lib.antt) show that adding each entry
 preserves the sequence of decoded types, imports, functions, globals or
-exports. A lookup proof relates each function's borrowed signature to its
-declared type index.
+exports. Lookup proofs relate the borrowed type and function tables to the
+signatures and declarations in the specification.
 The translation of the written standard into AnTT still requires human review.
 
 [Executable tests](tests/decoder.py) check 61 unsigned fields from
@@ -161,6 +172,10 @@ The declaration tests reuse 34 integer cases as complete modules and check
 [module](https://github.com/WebAssembly/spec/blob/wg-1.0/test/core/utf8-import-module.wast)
 and [field](https://github.com/WebAssembly/spec/blob/wg-1.0/test/core/utf8-import-field.wast)
 names supply 352 malformed modules.
+The tests use [WABT's wast2json](https://github.com/WebAssembly/wabt/releases/tag/1.0.42)
+to convert all nine modules from [start.wast](https://github.com/WebAssembly/spec/blob/wg-1.0/test/core/start.wast)
+to binary. They check the start declarations only. The final module has a
+valid declaration and traps during instantiation, which is outside this decoder.
 Additional cases cover truncation, trailing bytes, every possible fifth
 byte following four `ff` bytes, section ordering, payload lengths, value
 tags, signature order and result arity. The CLI's I/O and text formatting

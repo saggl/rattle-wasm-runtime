@@ -75,27 +75,30 @@ pub record Sections : Type 0 where
     pub memories : Option (List ℕ)
     pub globals : Option (List ℕ)
     pub exports : Option (List ℕ)
+    pub start : Option (List ℕ)
     pub code : Option (List ℕ)
 
 abbrev Body : Type 0
 Body = Option (RefValue (List ℕ))
 
-abbrev pub parts : ℕ → Body → Body → Body → Body → Body → Body → Body → Body → Sections
-parts n types imports funcs tables memories globals exports code = record {
+abbrev pub parts : ℕ → Body → Body → Body → Body → Body → Body → Body → Body → Body → Sections
+parts n types imports funcs tables memories globals exports start code = record {
     count = n; types = contents types; imports = contents imports;
     functions = contents funcs; tables = contents tables; memories = contents memories;
-    globals = contents globals; exports = contents exports; code = contents code;
+    globals = contents globals; exports = contents exports; start = contents start; code = contents code;
 }
 
 -- Each section consumes at least one byte, so the file length bounds the scan.
 abbrev pub scan :
     ℕ → ℕ → ℕ → Option (List ℕ) → Option (List ℕ) → Option (List ℕ) → Option (List ℕ) →
-    Option (List ℕ) → Option (List ℕ) → Option (List ℕ) → Option (List ℕ) → List ℕ → Option Sections
-scan zero _ _ _ _ _ _ _ _ _ _ _ = None
-scan (suc fuel) count previous types imports funcs tables memories globals exports code bytes =
+    Option (List ℕ) → Option (List ℕ) → Option (List ℕ) → Option (List ℕ) → Option (List ℕ) →
+    List ℕ → Option Sections
+scan zero _ _ _ _ _ _ _ _ _ _ _ _ = None
+scan (suc fuel) count previous types imports funcs tables memories globals exports start code bytes =
     cond (eqb (length bytes) 0)
       (Some (record { count = count; types = types; imports = imports; functions = funcs;
-                      tables = tables; memories = memories; globals = globals; exports = exports; code = code }))
+                      tables = tables; memories = memories; globals = globals; exports = exports;
+                      start = start; code = code }))
       (elim (section previous bytes) [
         | None ↦ None
         | Some (id, body, tail) ↦
@@ -103,14 +106,15 @@ scan (suc fuel) count previous types imports funcs tables memories globals expor
               (cond (eqb id 1) (Some body) types) (cond (eqb id 2) (Some body) imports)
               (cond (eqb id 3) (Some body) funcs) (cond (eqb id 4) (Some body) tables)
               (cond (eqb id 5) (Some body) memories) (cond (eqb id 6) (Some body) globals)
-              (cond (eqb id 7) (Some body) exports) (cond (eqb id 10) (Some body) code) tail
+              (cond (eqb id 7) (Some body) exports) (cond (eqb id 8) (Some body) start)
+              (cond (eqb id 10) (Some body) code) tail
       ])
 
 abbrev pub sections : List ℕ → Option Sections
 sections input =
     elim (after_header input) [
       | None ↦ None
-      | Some bytes ↦ scan (suc (length input)) 0 0 None None None None None None None None bytes
+      | Some bytes ↦ scan (suc (length input)) 0 0 None None None None None None None None None bytes
     ]
 
 abbrev pub count_sections : List ℕ → Option ℕ
@@ -329,6 +333,18 @@ declarations = map declaration
 
 abbrev pub lookup : Signatures → ℕ → Option (List ℕ × List ℕ)
 lookup = get_elem?
+
+-- A function index selects an imported function first, then a local declaration.
+abbrev pub function_type : Signatures → List Import → List Declaration → ℕ → Option (List ℕ × List ℕ)
+function_type _ [] locals index =
+    elim (get_elem? locals index) [ Some item ↦ Some item.1 | None ↦ None ]
+function_type types (item ∷ rest) locals index =
+    elim item.2 [
+      | Func n ↦ cond (eqb index 0) (lookup types n) (function_type types rest locals (index - 1))
+      | Table _ _ ↦ function_type types rest locals index
+      | Memory _ _ ↦ function_type types rest locals index
+      | Global _ _ ↦ function_type types rest locals index
+    ]
 
 abbrev pub local_functions : Signatures → ℕ → List Declaration → List ℕ → Option (List Declaration)
 local_functions _ zero items bytes = cond (eqb (length bytes) 0) (Some items) None
@@ -641,6 +657,41 @@ module_exports input =
                       (checked_definition Tables found.tables items)
                       (checked_definition Memories found.memories items)
                       (checked_globals found.globals items) found.exports
+                ]
+          ]
+    ]
+
+-- Section 8 and Core 1.0 §3.4. The start function must exist and have type [] → [].
+abbrev checked_start :
+    Signatures → List Import → List Declaration → Option (List ℕ) → Option (Option ℕ)
+checked_start _ _ _ None = Some None
+checked_start types items locals (Some bytes) =
+    elim (read_u32 bytes) [
+      | None ↦ None
+      | Some (index, rest) ↦
+          cond (eqb (length rest) 0)
+            (elim (function_type types items locals index) [
+              | None ↦ None
+              | Some (params, results) ↦
+                  cond (eqb (length params) 0 && eqb (length results) 0) (Some (Some index)) None
+            ]) None
+    ]
+
+abbrev pub module_start : List ℕ → Option (Option ℕ)
+module_start input =
+    elim (sections input) [
+      | None ↦ None
+      | Some found ↦
+          elim (checked_types found.types) [
+            | None ↦ None
+            | Some types ↦
+                elim (checked_imports (length types) found.imports) [
+                  | None ↦ None
+                  | Some items ↦
+                      elim (checked_functions types found.functions found.code) [
+                        | None ↦ None
+                        | Some locals ↦ checked_start types items locals found.start
+                      ]
                 ]
           ]
     ]
