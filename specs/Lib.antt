@@ -72,41 +72,43 @@ pub record Sections : Type 0 where
     pub functions : Option (List ℕ)
     pub tables : Option (List ℕ)
     pub memories : Option (List ℕ)
+    pub globals : Option (List ℕ)
     pub code : Option (List ℕ)
 
 abbrev Body : Type 0
 Body = Option (RefValue (List ℕ))
 
-abbrev pub parts : ℕ → Body → Body → Body → Body → Body → Body → Sections
-parts n types imports funcs tables memories code = record {
+abbrev pub parts : ℕ → Body → Body → Body → Body → Body → Body → Body → Sections
+parts n types imports funcs tables memories globals code = record {
     count = n; types = contents types; imports = contents imports;
     functions = contents funcs; tables = contents tables; memories = contents memories;
-    code = contents code;
+    globals = contents globals; code = contents code;
 }
 
 -- Each section consumes at least one byte, so the file length bounds the scan.
 abbrev pub scan :
     ℕ → ℕ → ℕ → Option (List ℕ) → Option (List ℕ) → Option (List ℕ) → Option (List ℕ) →
-    Option (List ℕ) → Option (List ℕ) → List ℕ → Option Sections
-scan zero _ _ _ _ _ _ _ _ _ = None
-scan (suc fuel) count previous types imports funcs tables memories code bytes =
+    Option (List ℕ) → Option (List ℕ) → Option (List ℕ) → List ℕ → Option Sections
+scan zero _ _ _ _ _ _ _ _ _ _ = None
+scan (suc fuel) count previous types imports funcs tables memories globals code bytes =
     cond (eqb (length bytes) 0)
       (Some (record { count = count; types = types; imports = imports; functions = funcs;
-                      tables = tables; memories = memories; code = code }))
+                      tables = tables; memories = memories; globals = globals; code = code }))
       (elim (section previous bytes) [
         | None ↦ None
         | Some (id, body, tail) ↦
             scan fuel (count + 1) (cond (eqb id 0) previous id)
               (cond (eqb id 1) (Some body) types) (cond (eqb id 2) (Some body) imports)
               (cond (eqb id 3) (Some body) funcs) (cond (eqb id 4) (Some body) tables)
-              (cond (eqb id 5) (Some body) memories) (cond (eqb id 10) (Some body) code) tail
+              (cond (eqb id 5) (Some body) memories) (cond (eqb id 6) (Some body) globals)
+              (cond (eqb id 10) (Some body) code) tail
       ])
 
 abbrev pub sections : List ℕ → Option Sections
 sections input =
     elim (after_header input) [
       | None ↦ None
-      | Some bytes ↦ scan (suc (length input)) 0 0 None None None None None None bytes
+      | Some bytes ↦ scan (suc (length input)) 0 0 None None None None None None None bytes
     ]
 
 abbrev pub count_sections : List ℕ → Option ℕ
@@ -225,7 +227,7 @@ memory input =
       | Some (low, high, tail) ↦ Some (Memory low high, tail)
     ]
 
-abbrev global : List ℕ → Option (Descriptor × List ℕ)
+abbrev pub global : List ℕ → Option (Descriptor × List ℕ)
 global (tag ∷ flag ∷ tail) =
     cond (leb 124 tag && leb tag 127 && leb flag 1) (Some (Global tag (eqb flag 1), tail)) None
 global _ = None
@@ -438,6 +440,106 @@ module_definition input kind =
                       elim (definition kind (body_for kind found)) [
                         | None ↦ None
                         | Some local ↦ cond (unique kind (present local) items) (Some local) None
+                      ]
+                ]
+          ]
+    ]
+
+abbrev pub signed_width : ℕ → ℕ → List ℕ → Option ℕ
+signed_width _ _ [] = None
+signed_width left bound (byte ∷ rest) =
+    cond (ltb byte 128)
+      (cond (ltb 1 left || ltb byte bound || leb (128 - bound) byte) (Some 1) None)
+      (cond (ltb 1 left)
+        (elim (signed_width (left - 1) bound rest) [ None ↦ None | Some n ↦ Some (n + 1) ]) None)
+
+-- Section 6. Only immutable imports are available to global.get.
+abbrev pub sources : List ℕ → List Import → List ℕ
+sources tags [] = tags
+sources tags (item ∷ rest) =
+    elim item.2 [
+      | Global tag mutable ↦ sources (tags ++ [ cond mutable 0 tag ]) rest
+      | Func _ ↦ sources tags rest
+      | Table _ _ ↦ sources tags rest
+      | Memory _ _ ↦ sources tags rest
+    ]
+
+abbrev pub width : ℕ → ℕ → List ℕ → List ℕ → Option ℕ
+width tag opcode bytes tags =
+    cond (eqb opcode 35)
+      (elim (u32_prefix bytes) [
+        | None ↦ None
+        | Some (index, size) ↦
+            cond (ltb 0 tag && ltb index (length tags) && (elim (get_elem? tags index) [ Some value ↦ eqb value tag | None ↦ false ]))
+              (Some size) None
+      ])
+      (cond (eqb opcode 65 && eqb tag 127) (signed_width 5 8 bytes)
+        (cond (eqb opcode 66 && eqb tag 126) (signed_width 10 1 bytes)
+          (cond (eqb opcode 67 && eqb tag 125) (Some 4)
+            (cond (eqb opcode 68 && eqb tag 124) (Some 8) None))))
+
+abbrev Definition : Type 0
+Definition = ℕ × Bool × ℕ × List ℕ
+
+abbrev BorrowedGlobal : Type 0
+BorrowedGlobal = ℕ × Bool × ℕ × RefValue (List ℕ)
+
+abbrev pub global_value : BorrowedGlobal → Definition
+global_value item = (item.0, item.1, item.2, item.3.now)
+
+abbrev pub globals : List BorrowedGlobal → List Definition
+globals = map global_value
+
+abbrev initializer : ℕ → Bool → List ℕ → List ℕ → Option (Definition × List ℕ)
+initializer _ _ [] _ = None
+initializer tag mutable (opcode ∷ bytes) tags =
+    elim (width tag opcode bytes tags) [
+      | None ↦ None
+      | Some size ↦
+          cond (leb size (length bytes))
+            (elim (drop size bytes) [
+              | [] ↦ None
+              | end ∷ tail ↦ cond (eqb end 11)
+                  (Some ((tag, mutable, opcode, take size bytes), tail)) None
+            ]) None
+    ]
+
+abbrev pub global_entry : List ℕ → List ℕ → Option (Definition × List ℕ)
+global_entry input tags =
+    elim (global input) [
+      | Some (Global tag mutable, rest) ↦ initializer tag mutable rest tags
+      | _ ↦ None
+    ]
+
+abbrev pub global_entries : ℕ → List Definition → List ℕ → List ℕ → Option (List Definition)
+global_entries zero items bytes _ = cond (eqb (length bytes) 0) (Some items) None
+global_entries (suc left) items bytes tags =
+    elim (global_entry bytes tags) [
+      | None ↦ None
+      | Some (item, tail) ↦ global_entries left (items ++ [ item ]) tail tags
+    ]
+
+abbrev pub global_section : List ℕ → List ℕ → Option (List Definition)
+global_section input tags =
+    elim (read_u32 input) [
+      | None ↦ None
+      | Some (count, rest) ↦ global_entries count [] rest tags
+    ]
+
+abbrev pub module_globals : List ℕ → Option (List Definition)
+module_globals input =
+    elim (sections input) [
+      | None ↦ None
+      | Some found ↦
+          elim (checked_types found.types) [
+            | None ↦ None
+            | Some defined ↦
+                elim (checked_imports (length defined) found.imports) [
+                  | None ↦ None
+                  | Some items ↦
+                      elim found.globals [
+                        | None ↦ Some []
+                        | Some bytes ↦ global_section bytes (sources [] items)
                       ]
                 ]
           ]

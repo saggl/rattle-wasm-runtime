@@ -45,6 +45,7 @@ pub struct Sections<'a> {
     pub functions: Option<&'a [u8]>,
     pub tables: Option<&'a [u8]>,
     pub memories: Option<&'a [u8]>,
+    pub globals: Option<&'a [u8]>,
     pub code: Option<&'a [u8]>,
 }
 
@@ -55,13 +56,20 @@ fn select<'a>(matches: bool, body: &'a [u8], previous: Option<&'a [u8]>) -> Opti
     if matches { Some(body) } else { previous }
 }
 
+#[total]
+fn next_id(id: u8, previous: u8) -> u8
+    ensures { result ≡ cond (eqb id 0) previous id }
+{
+    if id == 0 { previous } else { id }
+}
+
 /// Check every boundary before exposing any payload. The count includes custom sections.
 #[total]
 pub fn scan(input: &[u8]) -> Option<Sections<'_>>
     ensures {
         (elim result [
           | Some parts ↦ Some (specs.parts parts.count parts.types parts.imports parts.functions
-                                         parts.tables parts.memories parts.code)
+                                         parts.tables parts.memories parts.globals parts.code)
           | None ↦ None
         ]) ≡ specs.sections input.now
     }
@@ -74,6 +82,7 @@ pub fn scan(input: &[u8]) -> Option<Sections<'_>>
     let mut functions = None;
     let mut tables = None;
     let mut memories = None;
+    let mut globals = None;
     let mut code = None;
     while !remaining.is_empty() {
         let Some((id, payload, tail)) = section(remaining, previous) else { return None };
@@ -82,14 +91,13 @@ pub fn scan(input: &[u8]) -> Option<Sections<'_>>
         functions = select(id == 3, payload, functions);
         tables = select(id == 4, payload, tables);
         memories = select(id == 5, payload, memories);
+        globals = select(id == 6, payload, globals);
         code = select(id == 10, payload, code);
-        if id != 0 {
-            previous = id;
-        }
+        previous = next_id(id, previous);
         remaining = tail;
         count += 1;
     }
-    Some(Sections { count, types, imports, functions, tables, memories, code })
+    Some(Sections { count, types, imports, functions, tables, memories, globals, code })
 }
 
 #[total]

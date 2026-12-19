@@ -4,12 +4,14 @@ from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Prim.Native.Nat use suc
-from RattleGenerated.Prelude use List, length, ℕ, ◌+◌, ◌-◌, ◌≤◌, ◌≡◌
+from RattleGenerated.Prelude use List, [], length, ℕ, ◌+◌, ◌-◌, ◌≤◌, ◌≡◌
 from Rattle.wasm.crate.given use
+    globals-decode-given, globals-sources-given,
     functions-decode-given, functions-code_matches-given,
     imports-decode-given, imports-valid_imports-given, limits-unique-given,
     sections-scan-given, signatures-value_types-given, signatures-decode-given, signatures-single_results-given
 from Rattle.wasm.specs use
+    globals, sources, global_entries, global_section,
     declarations, local_functions, function_section, bodies, code_matches, contents,
     entries, imports, import_section, valid_imports, unique,
     sections, scan, value_types, functions, type_section, signatures, single_results
@@ -25,7 +27,7 @@ sections-scan = record {
       × (scan (suc (length now.input.now - now.count))
            now.count now.previous (contents now.types) (contents now.imports)
            (contents now.functions) (contents now.tables) (contents now.memories)
-           (contents now.code) now.remaining.now
+           (contents now.globals) (contents now.code) now.remaining.now
          ≡ sections now.input.now);
   loop-remaining-measure = λ now. length now.remaining;
 }
@@ -88,4 +90,22 @@ limits-unique = record {
       unique now.kind now.seen (imports now.item-iterator)
         ≡ unique now.kind now.defined (imports now.items.now);
   loop-item-measure = λ now. length now.item-iterator;
+}
+
+abbrev pub leb128-signed_width-size : RefValue (List ℕ) → ℕ → ℕ → ℕ
+leb128-signed_width-size _ left _ = left
+
+abbrev pub globals-sources {𝓁} : globals-sources-given {𝓁, _}
+globals-sources = record {
+  loop-item = λ now.
+      sources now.tags (imports now.item-iterator) ≡ sources [] (imports now.items.now);
+  loop-item-measure = λ now. length now.item-iterator;
+}
+
+abbrev pub globals-decode {𝓁} : globals-decode-given {𝓁, _}
+globals-decode = record {
+  loop-left = λ now.
+      global_entries now.left (globals now.items) now.remaining.now now.tags.now
+        ≡ global_section now.input.now now.tags.now;
+  loop-left-measure = λ now. now.left;
 }

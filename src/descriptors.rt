@@ -65,6 +65,21 @@ pub fn memory(input: &[u8]) -> Option<(Descriptor, &[u8])>
 }
 
 #[total]
+pub fn global(input: &[u8]) -> Option<(Descriptor, &[u8])>
+    ensures {
+        (elim result [ Some pair ↦ Some (pair.0, pair.1.now) | None ↦ None ])
+            ≡ specs.global input.now
+    }
+{
+    let Some((tag, rest)) = input.split_first() else { return None };
+    let Some((mutable, tail)) = rest.split_first() else { return None };
+    if *tag < 0x7c || *tag > 0x7f || *mutable > 1 {
+        return None;
+    }
+    Some((Descriptor::Global(*tag, *mutable == 1), tail))
+}
+
+#[total]
 pub fn descriptor(input: &[u8]) -> Option<(Descriptor, &[u8])>
     ensures {
         (elim result [ Some pair ↦ Some (pair.0, pair.1.now) | None ↦ None ])
@@ -79,14 +94,7 @@ pub fn descriptor(input: &[u8]) -> Option<(Descriptor, &[u8])>
         }
         1 => table(rest),
         2 => memory(rest),
-        3 => {
-            let Some((tag, rest)) = rest.split_first() else { return None };
-            let Some((mutable, tail)) = rest.split_first() else { return None };
-            if *tag < 0x7c || *tag > 0x7f || *mutable > 1 {
-                return None;
-            }
-            Some((Descriptor::Global(*tag, *mutable == 1), tail))
-        }
+        3 => global(rest),
         _ => None,
     }
 }

@@ -1,0 +1,108 @@
+// SPDX-License-Identifier: Apache-2.0
+
+use crate::descriptors::{self, Descriptor};
+use crate::imports::{self, Import};
+use crate::leb128::{decode_u32, read_u32, signed_width};
+use crate::{sections, signatures};
+
+/// Value type, mutability, initializer opcode and exact immediate bytes.
+pub type Global<'a> = (u8, bool, u8, &'a [u8]);
+
+/// Mutable imports occupy an index but cannot supply a constant value.
+/// Zero is outside the range of numeric value tags.
+#[total]
+fn sources(items: &[Import<'_>]) -> Vec<u8>
+    ensures { result ≡ specs.sources [] (specs.imports items.now) }
+{
+    let mut tags = Vec::new();
+    for item in items {
+        if let Descriptor::Global(tag, mutable) = item.2 {
+            tags.push(if mutable { 0 } else { tag });
+        }
+    }
+    tags
+}
+
+#[total]
+fn width(tag: u8, opcode: u8, input: &[u8], tags: &[u8]) -> Option<usize>
+    ensures { result ≡ specs.width tag opcode input.now tags.now }
+{
+    if opcode == 0x23 {
+        let Some((index, size)) = decode_u32(input) else { return None };
+        if tag == 0 || index as usize >= tags.len() {
+            return None;
+        }
+        if tags[index as usize] != tag {
+            return None;
+        }
+        return Some(size);
+    }
+    if opcode == 0x41 && tag == 0x7f {
+        return signed_width(input, 5, 8);
+    }
+    if opcode == 0x42 && tag == 0x7e {
+        return signed_width(input, 10, 1);
+    }
+    if opcode == 0x43 && tag == 0x7d {
+        return Some(4);
+    }
+    if opcode == 0x44 && tag == 0x7c {
+        return Some(8);
+    }
+    None
+}
+
+#[total]
+fn entry<'a>(input: &'a [u8], tags: &[u8]) -> Option<(Global<'a>, &'a [u8])>
+    ensures {
+        (elim result [ Some pair ↦ Some (specs.global_value pair.0, pair.1.now) | None ↦ None ])
+            ≡ specs.global_entry input.now tags.now
+    }
+{
+    let Some((Descriptor::Global(tag, mutable), rest)) = descriptors::global(input) else {
+        return None;
+    };
+    let Some((opcode, rest)) = rest.split_first() else { return None };
+    let Some(size) = width(tag, *opcode, rest, tags) else { return None };
+    let Some((bytes, rest)) = rest.split_at_checked(size) else { return None };
+    let Some((end, tail)) = rest.split_first() else { return None };
+    if *end != 0x0b {
+        return None;
+    }
+    Some(((tag, mutable, *opcode, bytes), tail))
+}
+
+#[total]
+fn decode<'a>(input: &'a [u8], tags: &[u8]) -> Option<Vec<Global<'a>>>
+    ensures {
+        (elim result [ Some items ↦ Some (specs.globals items) | None ↦ None ])
+            ≡ specs.global_section input.now tags.now
+    }
+{
+    let Some((mut left, mut remaining)) = read_u32(input) else { return None };
+    let mut items = Vec::new();
+    while left != 0 {
+        let Some((item, tail)) = entry(remaining, tags) else { return None };
+        items.push(item);
+        remaining = tail;
+        left -= 1;
+    }
+    if !remaining.is_empty() {
+        return None;
+    }
+    Some(items)
+}
+
+#[total]
+pub fn module_globals(input: &[u8]) -> Option<Vec<Global<'_>>>
+    ensures {
+        (elim result [ Some items ↦ Some (specs.globals items) | None ↦ None ])
+            ≡ specs.module_globals input.now
+    }
+{
+    let Some(parts) = sections::scan(input) else { return None };
+    let Some(types) = signatures::checked_types(parts.types) else { return None };
+    let Some(items) = imports::checked_imports(parts.imports, types.len()) else { return None };
+    let Some(bytes) = parts.globals else { return Some(Vec::new()) };
+    decode(bytes, &sources(&items))
+}

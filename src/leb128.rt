@@ -54,3 +54,25 @@ pub fn byte_vector(input: &[u8]) -> Option<(&[u8], &[u8])>
     let Some((size, rest)) = read_u32(input) else { return None };
     rest.split_at_checked(size as usize)
 }
+
+/// Width of a signed LEB128 immediate. In the last permitted byte the
+/// unused high bits must all equal the sign bit.
+#[total]
+pub fn signed_width(input: &[u8], left: u8, bound: u8) -> Option<usize>
+    requires { (0 < left) × (bound ≤ 64) }
+    ensures value { result ≡ specs.signed_width left bound input.now }
+    ensures fits { elim result [ None ↦ ⊤ | Some width ↦ width ≤ length input.now ] }
+{
+    let Some((byte, rest)) = input.split_first() else { return None };
+    if *byte < 128 {
+        if left == 1 && *byte >= bound && *byte < 128 - bound {
+            return None;
+        }
+        return Some(1);
+    }
+    if left == 1 {
+        return None;
+    }
+    let Some(width) = signed_width(rest, left - 1, bound) else { return None };
+    Some(width + 1)
+}

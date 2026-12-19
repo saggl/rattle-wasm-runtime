@@ -2,6 +2,7 @@
 
 mod descriptors;
 mod functions;
+mod globals;
 mod imports;
 mod leb128;
 mod limits;
@@ -22,10 +23,11 @@ fn main() -> u8 {
         let show_types = flag == b"--types";
         let show_imports = flag == b"--imports";
         let show_functions = flag == b"--functions";
+        let show_globals = flag == b"--globals";
         let show_tables = flag == b"--tables";
         let show_memories = flag == b"--memories";
         if args.next_bytes().is_some()
-            || !(show_types || show_imports || show_functions || show_tables || show_memories
+            || !(show_types || show_imports || show_functions || show_tables || show_memories || show_globals
                 || flag == b"--sections")
         {
             return 2;
@@ -33,7 +35,10 @@ fn main() -> u8 {
         if io::stdin().read_to_end(&mut input).is_err() {
             return 2;
         }
-        let output = if show_tables || show_memories {
+        let output = if show_globals {
+            let Some(items) = globals::module_globals(&input) else { return 1 };
+            print_globals(&items)
+        } else if show_tables || show_memories {
             let kind = if show_tables { Kind::Table } else { Kind::Memory };
             let Some(local) = limits::module_definition(&input, kind) else { return 1 };
             let Some(desc) = local else { return 0 };
@@ -172,4 +177,29 @@ fn print_descriptor(out: &mut io::BufWriter<io::Stdout>, desc: Descriptor) -> io
         }
     }
     Ok(())
+}
+
+#[unconfined]
+fn print_globals(items: &[globals::Global<'_>]) -> io::Result<()> {
+    let mut out = io::BufWriter::new(io::stdout());
+    for item in items {
+        out.write_all(if item.1 { b"(mut " } else { b"" })?;
+        out.write_all(value_name(item.0))?;
+        if item.1 {
+            out.write_all(b")")?;
+        }
+        if item.2 == 0x23 {
+            let Some((index, _)) = leb128::decode_u32(item.3) else { unreachable!() };
+            writeln!(out, " global.get {}", index)?;
+        } else {
+            out.write_all(b" ")?;
+            out.write_all(value_name(item.0))?;
+            out.write_all(b".const ")?;
+            for byte in item.3 {
+                write!(out, "{:02x}", *byte)?;
+            }
+            out.write_all(b"\n")?;
+        }
+    }
+    out.flush()
 }

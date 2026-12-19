@@ -2,8 +2,8 @@
 
 A research project for a WebAssembly 1.0 interpreter in Rattle. The decoder
 reads unsigned 32-bit LEB128 integers, the module header, section boundaries,
-function signatures, imports and local declarations of functions, tables and
-memories. It also checks the number and byte boundaries of code entries.
+function signatures, imports and local declarations of functions, tables,
+memories and globals. It also checks the number and byte boundaries of code entries.
 This project cannot yet validate or execute a module. Do not rely on it for
 security isolation.
 
@@ -31,6 +31,8 @@ printf '\000asm\001\000\000\000\004\005\001\160\001\000\003' | "$HOME/tmp/rattle
 # (table 0 3 funcref)
 printf '\000asm\001\000\000\000\005\004\001\001\001\002' | "$HOME/tmp/rattle-wasm-runtime/leb128" --memories
 # (memory 1 2)
+printf '\000asm\001\000\000\000\006\006\001\177\001\101\052\013' | "$HOME/tmp/rattle-wasm-runtime/leb128" --globals
+# (mut i32) i32.const 2a
 ```
 
 The first run downloads about 925 MB. [The check script](check) pins the
@@ -59,6 +61,9 @@ header and every section boundary before printing anything.
 - `--tables` and `--memories` print the local declaration of the selected
   kind, if present. Each mode also checks the types and imports. Use
   `--imports` to see imported declarations.
+- `--globals` prints each local global's type, mutability and initializer.
+  Numeric constants show the original immediate bytes in hexadecimal, in
+  file order. A `global.get` shows the imported global index in decimal.
 
 All modes exit with 0 on success, 1 for malformed or incomplete input at
 the selected layer, and 2 for an I/O error or invalid arguments.
@@ -112,6 +117,14 @@ is one table and one memory per module, including imports. Each mode checks
 this rule for the selected kind only. Neither mode allocates the declared
 table or memory.
 
+The [global decoder](src/globals.rt) checks section 6 against the
+[constant expression rules](https://github.com/WebAssembly/spec/blob/wg-1.0/document/core/valid/instructions.rst#constant-expressions).
+Each initializer must supply one value of the declared type and end with
+`0b`. A `global.get` may reference only an immutable imported global.
+The reader checks signed LEB128 length and sign extension for integer
+constants and preserves all floating-point bit patterns. It does not
+evaluate initializers.
+
 Rattle checks termination without panic and agreement with the AnTT
 specification on success and failure for the decoders, section count,
 signatures, imports and local declarations.
@@ -120,7 +133,7 @@ the input. The [loop invariant](proofs/Invariants.antt) bounds the count and
 relates the remaining scan to the original input. Each successful section
 step shortens the remaining input, even for an empty payload. The
 [proofs for borrowed values](proofs/Lib.antt) show that adding each entry
-preserves the sequence of decoded types, imports or functions. A lookup
+preserves the sequence of decoded types, imports, functions or globals. A lookup
 proof relates each function's borrowed signature to its declared type index.
 The translation of the written standard into AnTT still requires human review.
 
@@ -128,7 +141,7 @@ The translation of the written standard into AnTT still requires human review.
 [binary-leb128.wast](https://github.com/WebAssembly/spec/blob/wg-1.0/test/core/binary-leb128.wast)
 and 32 header cases from [binary.wast](https://github.com/WebAssembly/spec/blob/wg-1.0/test/core/binary.wast).
 The declaration tests reuse 28 integer cases as complete modules and check
-16 section count cases. The two official UTF-8 suites for
+19 section count cases. The two official UTF-8 suites for
 [module](https://github.com/WebAssembly/spec/blob/wg-1.0/test/core/utf8-import-module.wast)
 and [field](https://github.com/WebAssembly/spec/blob/wg-1.0/test/core/utf8-import-field.wast)
 names supply 352 malformed modules.

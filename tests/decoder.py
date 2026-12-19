@@ -150,15 +150,16 @@ for name, following, mode, size in (
     ("Import", "Table", "--imports", 3),
     ("Table", "Memory", "--tables", 2),
     ("Memory", "Global", "--memories", 2),
+    ("Global", "Export", "--globals", 3),
 ):
     counts = binary.split(f";; {name} count can be zero")[1]
-    counts = counts.split(f";; {following} count can be zero")[0]
+    counts = counts.split(f";; {following} count can be")[0]
     cases = counts.split("(module binary")[1:]
     if len(cases) != size:
         raise SystemExit(f"unexpected {name} case count {len(cases)}")
     for i, case in enumerate(cases):
         check_declarations(mode, module_bytes(case), b"" if i == 0 else None)
-print("Passed type, import, table and memory counts and LEB128 fields in their enclosing modules")
+print("Passed type, import, table, memory and global counts and LEB128 fields in their enclosing modules")
 
 check_declarations("--types", header, b"")
 check_declarations("--types", header + custom + data_section, b"")
@@ -352,3 +353,37 @@ check_declarations("--memories", header + bytes.fromhex("05 05 01 00 80 80 04"),
 check_declarations("--memories", header + bytes.fromhex("05 05 01 00 81 80 04"), None)
 check_declarations("--memories", header + bytes.fromhex("05 06 01 01 00 81 80 04"), None)
 print("Passed table and memory declarations, limits and import conflicts")
+
+check_declarations("--globals", header, b"")
+constants = bytes.fromhex(
+    "04 7f 00 41 ff7f 0b 7e 01 42 00 0b "
+    "7d 00 43 0b000080 0b 7c 01 44 010000000000f87f 0b"
+)
+check_declarations(
+    "--globals", header + custom + small_section(6, constants) + data_section,
+    b"i32 i32.const ff7f\n(mut i64) i64.const 00\n"
+    b"f32 f32.const 0b000080\n(mut f64) f64.const 010000000000f87f\n",
+)
+# Ignore non-global imports in the index space. Mutable globals still occupy a slot.
+prefix = header + small_section(2, bytes.fromhex("03 0000037f01 0000020000 0000037e00"))
+check_declarations("--globals", prefix + small_section(6, bytes.fromhex("01 7e01 23 8100 0b")),
+                   b"(mut i64) global.get 1\n")
+for bad in (
+    "", "00 00", "01 7f02 4100 0b", "01 7b00 4100 0b", "01 7f00 4200 0b",
+    "01 7f00 4100", "01 7f00 0b", "01 7f00 4100 4101 0b", "01 7f00 6a 0b",
+    "01 7d00 43000000 0b", "01 7c00 4400000000000000 0b",
+    "01 7f00 2300 0b", "01 7f00 2301 0b", "01 7e00 2302 0b",
+    "02 7f00 4100 0b 7f00 2302 0b", "01 7f00 238080808010 0b",
+):
+    check_declarations("--globals", prefix + small_section(6, bytes.fromhex(bad)) + custom, None)
+for tag, opcode, size, bound in ((127, 65, 5, 8), (126, 66, 10, 1)):
+    name = b"i32" if tag == 127 else b"i64"
+    for last in (0, bound - 1, bound, 127 - bound, 128 - bound, 127, 128):
+        encoded = b"\x80" * (size - 1) + bytes([last])
+        body = bytes([1, tag, 0, opcode]) + encoded + b"\x0b"
+        expected = None
+        if last < bound or 128 - bound <= last < 128:
+            expected = name + b" " + name + b".const " + encoded.hex().encode() + b"\n"
+        check_declarations("--globals", header + small_section(6, body), expected)
+run(header, 2, b"", "--globals", "extra")
+print("Passed global initializers, signed LEB128 boundaries and imported global references")
