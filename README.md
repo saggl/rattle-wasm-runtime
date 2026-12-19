@@ -4,7 +4,8 @@ A research project for a WebAssembly 1.0 interpreter in Rattle. The decoder
 reads unsigned 32-bit LEB128 integers, the module header, section boundaries,
 function signatures, imports and local declarations of functions, tables,
 memories and globals. It checks exports, the start function signature,
-element and data segments, and the number and byte boundaries of code entries.
+element and data segments, and the byte boundaries of code entries. It also
+decodes local variables and a subset of function body instructions.
 This project cannot yet validate or execute a module. Do not rely on it for
 security isolation.
 
@@ -28,6 +29,9 @@ printf '\000asm\001\000\000\000\001\004\001\140\000\000\002\011\001\003env\001f\
 printf '\000asm\001\000\000\000\001\005\001\140\001\177\000\003\002\001\000\012\004\001\002\000\013' \
   | "$HOME/tmp/rattle-wasm-runtime/leb128" --functions
 # (func (type 0) (param i32))
+printf '\000asm\001\000\000\000\001\004\001\140\000\000\003\002\001\000\012\015\001\013\001\001\177\101\052\041\000\040\000\032\013' \
+  | "$HOME/tmp/rattle-wasm-runtime/leb128" --code
+# (code (local 1 i32) (i32.const 2a) (local.set 0) (local.get 0) (drop) (end))
 printf '\000asm\001\000\000\000\004\005\001\160\001\000\003' | "$HOME/tmp/rattle-wasm-runtime/leb128" --tables
 # (table 0 3 funcref)
 printf '\000asm\001\000\000\000\005\004\001\001\001\002' | "$HOME/tmp/rattle-wasm-runtime/leb128" --memories
@@ -71,6 +75,10 @@ header and every section boundary before printing anything.
 - `--functions` prints each locally defined function's type index and
   signature in declaration order. It skips imports. A module with no local
   functions produces no output.
+- `--code` prints one body per local function. Local groups show a decimal
+  count and value type. Local indices are decimal. Constants show the
+  original immediate bytes in hexadecimal. Unsupported instructions cause
+  the entire command to fail with exit status 1 and no output.
 - `--tables` and `--memories` print the local declaration of the selected
   kind, if present. Each mode also checks the types and imports. Use
   `--imports` to see imported declarations.
@@ -90,7 +98,7 @@ header and every section boundary before printing anything.
   The payload can contain any bytes. It uses the same hex escapes as
   `--imports`. An empty payload prints as `""`.
 
-All modes exit with 0 on success, 1 for malformed, incomplete or invalid input at
+All modes exit with 0 on success, 1 for invalid or unsupported input at
 the selected layer, and 2 for an I/O error or invalid arguments.
 
 ## What is checked
@@ -131,8 +139,22 @@ It rejects indices outside the type section and preserves repeated indices.
 Section 10 must contain one length-prefixed body per local function. An
 absent section counts as zero entries. Both sections must be consumed
 exactly. Each body needs room for at least a locals count and an end byte.
-The decoder does not inspect the bytes inside a body or check the import
-payload in this mode.
+In `--functions` mode the decoder skips the body contents and the import payload.
+
+The [code decoder](src/code.rt) reads [section 10](https://github.com/WebAssembly/spec/blob/wg-1.0/document/core/binary/modules.rst#code-section)
+using the type and function sections. It keeps local declarations grouped,
+including groups of size zero. The total must be below 2³². A large count
+never causes the decoder to allocate a slot for each local. Parameters come
+first in the local index space. Each body must end exactly at its declared
+boundary with an `end` opcode. A byte equal to `0x0b` inside an immediate
+does not terminate the expression.
+
+The supported [instructions](https://github.com/WebAssembly/spec/blob/wg-1.0/document/core/binary/instructions.rst)
+are `i32.const`, `i64.const`, `f32.const`, `f64.const`, `local.get`, `local.set`,
+`local.tee`, `drop`, `select`, `unreachable`, `nop`, `return` and the final `end`.
+This mode checks local indices and immediate encodings. It does not check
+operand stack types, function results or unrelated sections. For example,
+a `drop` on an empty stack can decode successfully. No instructions execute.
 
 The [table and memory decoder](src/limits.rt) checks section 4 or 5 using
 the same [type readers](src/descriptors.rt) as imports. A table must have
@@ -181,22 +203,25 @@ memory requires instantiation, which the decoder does not perform.
 
 Rattle checks termination without panic and agreement with the AnTT
 specification on success and failure for the decoders, section count,
-signatures, imports, local declarations, exports, start function and segments.
+signatures, imports, local declarations, exports, start function, segments
+and the supported function bodies.
 The integer decoder returns a value in range and a positive length within
 the input. The [loop invariant](proofs/Invariants.antt) bounds the count and
 relates the remaining scan to the original input. Each successful section
 step shortens the remaining input, even for an empty payload. The
 [proofs for borrowed values](proofs/Lib.antt) show that adding each entry
 preserves the sequence of decoded types, imports, functions, globals,
-exports or segments. Lookup proofs relate the borrowed type and
-function tables to the signatures and declarations in the specification.
+exports, segments, instructions or bodies. Lookup proofs relate the borrowed
+type and function tables to the signatures and declarations in the specification.
 The translation of the written standard into AnTT still requires human review.
 
-[Executable tests](tests/decoder.py) check 61 unsigned fields from
+[Executable tests](tests/decoder.py) check 61 unsigned and 20 signed fields from
 [binary-leb128.wast](https://github.com/WebAssembly/spec/blob/wg-1.0/test/core/binary-leb128.wast)
 and 32 header cases from [binary.wast](https://github.com/WebAssembly/spec/blob/wg-1.0/test/core/binary.wast).
-The declaration tests reuse 40 integer cases as complete modules and check
-30 section count and size cases. The two official UTF-8 suites for
+The declaration tests reuse 43 unsigned cases as complete modules and check
+30 section count and size cases. The code tests also cover the two official
+local count cases, six function/code count cases and all 20 signed constants
+in both global initializers and function bodies. The two official UTF-8 suites for
 [module](https://github.com/WebAssembly/spec/blob/wg-1.0/test/core/utf8-import-module.wast)
 and [field](https://github.com/WebAssembly/spec/blob/wg-1.0/test/core/utf8-import-field.wast)
 names supply 352 malformed modules.

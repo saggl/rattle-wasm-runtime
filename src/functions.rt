@@ -89,6 +89,19 @@ fn code_matches(input: Option<&[u8]>, expected: usize) -> bool
 }
 
 #[total]
+pub fn definitions<'a>(
+    payload: Option<&[u8]>, types: &[Signature<'a>],
+) -> Option<Vec<Declaration<'a>>>
+    ensures {
+        (elim result [ Some items ↦ Some (specs.declarations items) | None ↦ None ])
+            ≡ specs.definitions (specs.signatures types.now) (specs.contents payload)
+    }
+{
+    let Some(bytes) = payload else { return Some(Vec::new()) };
+    decode(bytes, types)
+}
+
+#[total]
 pub fn checked_functions<'a>(
     payload: Option<&[u8]>, code: Option<&[u8]>, types: &[Signature<'a>],
 ) -> Option<Vec<Declaration<'a>>>
@@ -97,13 +110,7 @@ pub fn checked_functions<'a>(
             ≡ specs.checked_functions (specs.signatures types.now) (specs.contents payload) (specs.contents code)
     }
 {
-    let items = match payload {
-        None => Vec::new(),
-        Some(bytes) => {
-            let Some(items) = decode(bytes, types) else { return None };
-            items
-        }
-    };
+    let Some(items) = definitions(payload, types) else { return None };
     if !code_matches(code, items.len()) {
         return None;
     }

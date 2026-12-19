@@ -53,6 +53,7 @@ def check_u32_suite(source):
     field = re.compile(r'"(?:\\0[01])?((?:\\[89a-f][0-9a-f])+(?:\\[0-7][0-9a-f]))"')
     counts = []
     signatures = imports = functions = memories = exports = elements = data_segments = 0
+    code_counts = 0
     for section in source.split(";; Unsigned ")[1:]:
         modules = section.split(";; Signed ")[0].split("(module binary")[1:]
         malformed = "(assert_malformed" in section
@@ -74,6 +75,10 @@ def check_u32_suite(source):
                 output = None if malformed else b"(func (type 0))\n"
                 check_declarations("--functions", module_bytes(module), output)
                 functions += 1
+            if ";; num functions" in module:
+                output = None if malformed else b"(code (end))\n"
+                check_declarations("--code", module_bytes(module), output)
+                code_counts += 1
             if ";; minimum 2" in module or ";; no max, minimum 2" in module:
                 output = b"(memory 2 2)\n" if ";; max 2" in module else b"(memory 2)\n"
                 check_declarations("--memories", module_bytes(module), None if malformed else output)
@@ -92,8 +97,8 @@ def check_u32_suite(source):
                 data_segments += 1
     if counts != [17, 19, 25]:
         raise SystemExit(f"unexpected unsigned case counts {counts}")
-    cases = signatures, imports, functions, memories, exports, elements, data_segments
-    if cases != (6, 9, 3, 10, 6, 3, 3):
+    cases = signatures, imports, functions, memories, exports, elements, data_segments, code_counts
+    if cases != (6, 9, 3, 10, 6, 3, 3, 3):
         raise SystemExit(f"unexpected LEB128 case counts {cases}")
     print(f"Passed {sum(counts)} unsigned fields from binary-leb128.wast")
 
@@ -115,7 +120,8 @@ def check_headers(source):
 
 
 fixtures = Path(sys.argv[2])
-check_u32_suite((fixtures / "binary-leb128.wast").read_text())
+leb128 = (fixtures / "binary-leb128.wast").read_text()
+check_u32_suite(leb128)
 for size in range(5):
     check_u32(b"\x80" * size, None)
     check_u32(b"\x80" * size + b"\x01\xff", (1 << (7 * size), size + 1))
@@ -293,6 +299,7 @@ if len(cases) != 6:
 for case in cases:
     expected = None if "inconsistent lengths" in case else b""
     check_declarations("--functions", module_bytes(case), expected)
+    check_declarations("--code", module_bytes(case), expected)
 print("Passed 6 function/code count cases and 3 function type indices from wg-1.0")
 
 check_declarations("--functions", header, b"")
@@ -312,11 +319,9 @@ check_declarations("--functions", header + one + body, None)
 check_declarations("--functions", header + table + one + body + b"\x0b", None)
 check_declarations("--functions", header + type_section + one + body + body, None)
 # Padded counts, type index, and body size. An i64.const provides the result.
-check_declarations(
-    "--functions",
-    header + type_section + bytes.fromhex("03 04 8100 8200 0a 08 8100 8400 00 42 00 0b"),
-    b"(func (type 2) (result i64))\n",
-)
+padded = header + type_section + bytes.fromhex("03 04 8100 8200 0a 08 8100 8400 00 42 00 0b")
+check_declarations("--functions", padded, b"(func (type 2) (result i64))\n")
+check_declarations("--code", padded, b"(code (i64.const 00) (end))\n")
 for bad in (
     b"", b"\x00\x00", b"\x01", b"\x01\x80", b"\x01\x03",
     b"\x01\xff\xff\xff\xff\x0f", b"\x01\x00\x00", b"\xff\xff\xff\xff\x0f",
@@ -325,13 +330,75 @@ for bad in (
     module = header + table + bytes([3, len(bad)]) + bad + body
     check_declarations("--types", module, b"(func)\n(func (param i32))\n(func)\n")
     check_declarations("--functions", module, None)
+    check_declarations("--code", module, None)
 for bad in (
     b"", b"\x01", b"\x01\x00", b"\x01\x01\x0b", b"\x01\x03\x00\x0b",
     b"\x01\x80", b"\x01\x02\x00\x0b\x00", b"\x01\xff\xff\xff\xff\x0f",
 ):
-    check_declarations("--functions", header + table + one + bytes([10, len(bad)]) + bad + custom, None)
+    module = header + table + one + small_section(10, bad) + custom
+    check_declarations("--functions", module, None)
+    check_declarations("--code", module, None)
 run(header, 2, b"", "--functions", "extra")
 print("Passed local function order, repeated types, index bounds and code entry framing")
+
+
+def code_module(*bodies, type_index=0):
+    declarations = small_section(3, bytes([len(bodies)]) + bytes([type_index]) * len(bodies))
+    entries = b"".join(bytes([len(item)]) + item for item in bodies)
+    return header + table + declarations + small_section(10, bytes([len(bodies)]) + entries) + custom
+
+
+local_cases = binary.split(";; No more than 2^32 locals.")[1].split(";; Function section has")[0]
+too_many, zero_groups = local_cases.split("(module binary")[1:]
+check_declarations("--code", module_bytes(too_many), None)
+check_declarations(
+    "--code", module_bytes(zero_groups), b"(code (local 0 i32) (local 0 i64) (local 2 f32) (end))\n",
+)
+check_declarations("--code", header, b"")
+check_declarations("--code", header + type_section + mixed, b"")
+check_declarations("--code", header + one + body, None)
+check_declarations("--code", header + table + mixed + decls + code, b"(code (end))\n" * 4)
+check_declarations(
+    "--code", code_module(
+        bytes.fromhex("8100 8100 7f 2000 228100 2101 0b"),
+        bytes.fromhex("00 41 0b 41 ff7f 4101 1b 1a 01 0f 00 0b"), type_index=1,
+    ),
+    b"(code (local 1 i32) (local.get 0) (local.tee 1) (local.set 1) (end))\n"
+    b"(code (i32.const 0b) (i32.const ff7f) (i32.const 01) (select) (drop) "
+    b"(nop) (return) (unreachable) (end))\n",
+)
+check_declarations(
+    "--code", code_module(bytes.fromhex("00 43 0b000080 1a 44 010000000000f87f 1a 0b")),
+    b"(code (f32.const 0b000080) (drop) (f64.const 010000000000f87f) (drop) (end))\n",
+)
+# A vector with the largest legal count must stay compressed.
+check_declarations(
+    "--code", code_module(bytes.fromhex("01 ffffffff0f 7c 20 feffffff0f 1a 0b")),
+    b"(code (local 4294967295 f64) (local.get 4294967294) (drop) (end))\n",
+)
+# The parameter is part of the index space but is not in the local declaration vector.
+check_declarations(
+    "--code", code_module(bytes.fromhex("01 ffffffff0f 7c 20 ffffffff0f 1a 0b"), type_index=1),
+    b"(code (local 4294967295 f64) (local.get 4294967295) (drop) (end))\n",
+)
+for bad in (
+    "80 80", "01 00", "01 00 7b 0b", "01 00 80 0b", "01 8080808010 7f 0b",
+    "02 ffffffff0f 7f 01 7e 0b", "00 01", "00 0b 0b", "00 0b 00", "00 ff 0b",
+    "00 41 0b", "00 42 80", "00 43 00 00 00 0b", "00 44 00000000000000 0b",
+    "00 20 00 0b", "01 01 7e 21 01 0b", "01 00 7f 22 00 0b", "00 20 8080808010 0b",
+    "01 ffffffff0f 7f 20 ffffffff0f 0b",
+):
+    check_declarations("--code", code_module(b"\x00\x0b", bytes.fromhex(bad)), None)
+# A truncated constant cannot consume the next body's size or contents.
+check_declarations("--code", code_module(b"\x00\x41\x80", b"\x00\x0b"), None)
+# Operand stack typing belongs to the validator.
+check_declarations("--code", code_module(b"\x00\x1a\x0b"), b"(code (drop) (end))\n")
+# Framing still works on a valid instruction outside the current decoder subset.
+addition = code_module(bytes.fromhex("00 4101 4102 6a 1a 0b"))
+check_declarations("--functions", addition, b"(func (type 0))\n")
+check_declarations("--code", addition, None)
+run(header, 2, b"", "--code", "extra")
+print("Passed compressed locals, local indices, instruction immediates and exact body boundaries")
 
 # A local declaration and an import each occupy the sole 1.0 slot for that kind.
 table_import = b"\x00\x00\x01\x70\x00\x00"
@@ -392,15 +459,38 @@ for bad in (
     "02 7f00 4100 0b 7f00 2302 0b", "01 7f00 238080808010 0b",
 ):
     check_declarations("--globals", prefix + small_section(6, bytes.fromhex(bad)) + custom, None)
+
+
+def check_integer_constant(module, instruction, valid):
+    name = b"i32" if instruction[0] == 0x41 else b"i64"
+    text = name + b".const " + instruction[1:].hex().encode()
+    check_declarations("--globals", module, name + b" " + text + b"\n" if valid else None)
+    code = code_module(b"\x00" + instruction + b"\x1a\x0b")
+    check_declarations("--code", code, b"(code (" + text + b") (drop) (end))\n" if valid else None)
+
+
+# The pinned signed cases each contain one immutable global. Reuse its exact
+# constant instruction in a function, with a drop to give the body type [] -> [].
+signed_counts = []
+for section in leb128.split(";; Signed ")[1:]:
+    cases = section.split(";; Unsigned ")[0]
+    valid = "(assert_malformed" not in cases
+    modules = cases.split("(module binary")[1:]
+    signed_counts.append(len(modules))
+    for case in modules:
+        module = module_bytes(case)
+        check_integer_constant(module, module[len(header) + 5:-1], valid)
+if signed_counts != [8, 4, 8]:
+    raise SystemExit(f"unexpected signed case counts {signed_counts}")
+print(f"Passed {sum(signed_counts)} signed constants from binary-leb128.wast in globals and code")
+
 for tag, opcode, size, bound in ((127, 65, 5, 8), (126, 66, 10, 1)):
-    name = b"i32" if tag == 127 else b"i64"
     for last in (0, bound - 1, bound, 127 - bound, 128 - bound, 127, 128):
         encoded = b"\x80" * (size - 1) + bytes([last])
-        initializer = bytes([1, tag, 0, opcode]) + encoded + b"\x0b"
-        expected = None
-        if last < bound or 128 - bound <= last < 128:
-            expected = name + b" " + name + b".const " + encoded.hex().encode() + b"\n"
-        check_declarations("--globals", header + small_section(6, initializer), expected)
+        instruction = bytes([opcode]) + encoded
+        initializer = bytes([1, tag, 0]) + instruction + b"\x0b"
+        valid = last < bound or 128 - bound <= last < 128
+        check_integer_constant(header + small_section(6, initializer), instruction, valid)
 run(header, 2, b"", "--globals", "extra")
 print("Passed global initializers, signed LEB128 boundaries and imported global references")
 

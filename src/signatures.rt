@@ -8,11 +8,18 @@ pub type Signature<'a> = (&'a [u8], &'a [u8]);
 
 /// Numeric value types in WebAssembly 1.0 are single bytes 0x7c through 0x7f.
 #[total]
+pub fn value_type(tag: u8) -> bool
+    ensures { result ≡ specs.value_type tag }
+{
+    tag >= 0x7c && tag <= 0x7f
+}
+
+#[total]
 fn value_types(input: &[u8]) -> bool
     ensures { result ≡ specs.value_types input.now }
 {
     for byte in input {
-        if *byte < 0x7c || *byte > 0x7f {
+        if !value_type(*byte) {
             return false;
         }
     }

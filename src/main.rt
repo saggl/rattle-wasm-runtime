@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
+mod code;
 mod descriptors;
 mod exports;
 mod functions;
@@ -26,6 +27,7 @@ fn main() -> u8 {
         let show_types = flag == b"--types";
         let show_imports = flag == b"--imports";
         let show_functions = flag == b"--functions";
+        let show_code = flag == b"--code";
         let show_globals = flag == b"--globals";
         let show_exports = flag == b"--exports";
         let show_start = flag == b"--start";
@@ -36,14 +38,17 @@ fn main() -> u8 {
         if args.next_bytes().is_some()
             || !(show_types || show_imports || show_functions || show_tables || show_memories
                 || show_globals || show_exports || show_start || show_elements || show_data
-                || flag == b"--sections")
+                || show_code || flag == b"--sections")
         {
             return 2;
         }
         if io::stdin().read_to_end(&mut input).is_err() {
             return 2;
         }
-        let output = if show_data {
+        let output = if show_code {
+            let Some(items) = code::module_code(&input) else { return 1 };
+            print_code(&items)
+        } else if show_data {
             let Some(items) = segments::module_data(&input) else { return 1 };
             print_data(&items)
         } else if show_elements {
@@ -281,4 +286,50 @@ fn print_data(items: &[segments::Data<'_>]) -> io::Result<()> {
         out.write_all(b")\n")?;
     }
     out.flush()
+}
+
+#[unconfined]
+fn print_code(items: &[code::Body<'_>]) -> io::Result<()> {
+    let mut out = io::BufWriter::new(io::stdout());
+    for item in items {
+        out.write_all(b"(code")?;
+        for group in &item.0 {
+            write!(out, " (local {} ", group.0)?;
+            out.write_all(value_name(group.1))?;
+            out.write_all(b")")?;
+        }
+        for op in &item.1 {
+            out.write_all(b" (")?;
+            print_instruction(&mut out, op.0, op.1)?;
+            out.write_all(b")")?;
+        }
+        out.write_all(b" (end))\n")?;
+    }
+    out.flush()
+}
+
+#[unconfined]
+fn print_instruction(
+    out: &mut io::BufWriter<io::Stdout>, opcode: u8, bytes: &[u8],
+) -> io::Result<()> {
+    if opcode >= 0x20 && opcode <= 0x22 {
+        let Some((index, _)) = leb128::decode_u32(bytes) else { unreachable!() };
+        let name = match opcode {
+            0x20 => "local.get",
+            0x21 => "local.set",
+            _ => "local.tee",
+        };
+        return write!(out, "{} {}", name, index);
+    }
+    match opcode {
+        0x00 => out.write_all(b"unreachable"),
+        0x01 => out.write_all(b"nop"),
+        0x0f => out.write_all(b"return"),
+        0x1a => out.write_all(b"drop"),
+        0x1b => out.write_all(b"select"),
+        _ => {
+            let Some((tag, _)) = code::numeric(opcode, bytes) else { unreachable!() };
+            print_constant(out, tag, opcode, bytes)
+        }
+    }
 }

@@ -125,9 +125,12 @@ abbrev pub count_sections : List ℕ → Option ℕ
 count_sections input = elim (sections input) [ Some found ↦ Some found.count | None ↦ None ]
 
 -- WebAssembly Core 1.0 §§5.3 and 5.5. Each value type occupies one byte.
+abbrev pub value_type : ℕ → Bool
+value_type byte = leb 124 byte && leb byte 127
+
 abbrev pub value_types : List ℕ → Bool
 value_types [] = true
-value_types (byte ∷ rest) = leb 124 byte && leb byte 127 && value_types rest
+value_types (byte ∷ rest) = value_type byte && value_types rest
 
 abbrev pub vector : List ℕ → Option (List ℕ × List ℕ)
 vector input =
@@ -239,7 +242,7 @@ memory input =
 
 abbrev pub global : List ℕ → Option (Descriptor × List ℕ)
 global (tag ∷ flag ∷ tail) =
-    cond (leb 124 tag && leb tag 127 && leb flag 1) (Some (Global tag (eqb flag 1), tail)) None
+    cond (value_type tag && leb flag 1) (Some (Global tag (eqb flag 1), tail)) None
 global _ = None
 
 abbrev pub descriptor : List ℕ → Option (Descriptor × List ℕ)
@@ -387,7 +390,7 @@ code_matches (Some bytes) expected =
       | Some (count, rest) ↦ eqb count expected && bodies count rest
     ]
 
-abbrev definitions : Signatures → Option (List ℕ) → Option (List Declaration)
+abbrev pub definitions : Signatures → Option (List ℕ) → Option (List Declaration)
 definitions _ None = Some []
 definitions types (Some bytes) = function_section types bytes
 
@@ -481,6 +484,16 @@ signed_width left bound (byte ∷ rest) =
       (cond (ltb 1 left)
         (elim (signed_width (left - 1) bound rest) [ None ↦ None | Some n ↦ Some (n + 1) ]) None)
 
+-- Numeric constants are shared by initializers and function bodies.
+abbrev pub numeric : ℕ → List ℕ → Option (ℕ × ℕ)
+numeric opcode bytes =
+    cond (eqb opcode 65)
+      (elim (signed_width 5 8 bytes) [ None ↦ None | Some n ↦ Some (127, n) ])
+      (cond (eqb opcode 66)
+        (elim (signed_width 10 1 bytes) [ None ↦ None | Some n ↦ Some (126, n) ])
+        (cond (eqb opcode 67) (Some (125, 4))
+          (cond (eqb opcode 68) (Some (124, 8)) None)))
+
 -- Section 6. Only immutable imports are available to global.get.
 abbrev pub sources : List ℕ → List Import → List ℕ
 sources tags [] = tags
@@ -501,10 +514,10 @@ width tag opcode bytes tags =
             cond (ltb 0 tag && ltb index (length tags) && (elim (get_elem? tags index) [ Some value ↦ eqb value tag | None ↦ false ]))
               (Some size) None
       ])
-      (cond (eqb opcode 65 && eqb tag 127) (signed_width 5 8 bytes)
-        (cond (eqb opcode 66 && eqb tag 126) (signed_width 10 1 bytes)
-          (cond (eqb opcode 67 && eqb tag 125) (Some 4)
-            (cond (eqb opcode 68 && eqb tag 124) (Some 8) None))))
+      (elim (numeric opcode bytes) [
+        | None ↦ None
+        | Some (actual, size) ↦ cond (eqb tag actual) (Some size) None
+      ])
 
 abbrev Definition : Type 0
 Definition = ℕ × Bool × ℕ × List ℕ
@@ -862,6 +875,124 @@ module_data input =
                   | None ↦ None
                   | Some items ↦ checked_data items
                       (checked_definition Memories found.memories items) found.data_segments
+                ]
+          ]
+    ]
+
+-- Section 10. Groups are kept in wire order without expanding repeated types.
+abbrev Local : Type 0
+Local = ℕ × ℕ
+
+abbrev pub local_groups : ℕ → List Local → ℕ → List ℕ → Option (List Local × ℕ × List ℕ)
+local_groups zero groups total bytes = Some (groups, total, bytes)
+local_groups (suc left) groups total bytes =
+    elim (read_u32 bytes) [
+      | Some (count, tag ∷ tail) ↦
+          cond (value_type tag && ltb (total + count) (2 ^ 32))
+            (local_groups left (groups ++ [ (count, tag) ]) (total + count) tail) None
+      | _ ↦ None
+    ]
+
+abbrev pub locals : List ℕ → Option (List Local × ℕ × List ℕ)
+locals input =
+    elim (read_u32 input) [
+      | None ↦ None
+      | Some (count, rest) ↦ local_groups count [] 0 rest
+    ]
+
+abbrev pub immediate : ℕ → List ℕ → ℕ → Option ℕ
+immediate opcode bytes limit =
+    cond (eqb opcode 0 || eqb opcode 1 || eqb opcode 15 || eqb opcode 26 || eqb opcode 27)
+      (Some 0)
+      (cond (leb 32 opcode && leb opcode 34)
+        (elim (u32_prefix bytes) [
+          | None ↦ None
+          | Some (index, size) ↦ cond (ltb index limit) (Some size) None
+        ])
+        (elim (numeric opcode bytes) [ None ↦ None | Some pair ↦ Some pair.1 ]))
+
+abbrev Instruction : Type 0
+Instruction = ℕ × List ℕ
+
+abbrev BorrowedInstruction : Type 0
+BorrowedInstruction = ℕ × RefValue (List ℕ)
+
+abbrev pub instruction : BorrowedInstruction → Instruction
+instruction item = (item.0, item.1.now)
+
+abbrev pub instructions : List BorrowedInstruction → List Instruction
+instructions = map instruction
+
+-- Each opcode consumes at least one byte, including the final end.
+abbrev pub expression_steps : ℕ → List Instruction → List ℕ → ℕ → Option (List Instruction)
+expression_steps zero _ _ _ = None
+expression_steps (suc _) _ [] _ = None
+expression_steps (suc fuel) items (opcode ∷ rest) limit =
+    cond (eqb opcode 11)
+      (cond (eqb (length rest) 0) (Some items) None)
+      (elim (immediate opcode rest limit) [
+        | None ↦ None
+        | Some size ↦ cond (leb size (length rest))
+            (expression_steps fuel (items ++ [ (opcode, take size rest) ]) (drop size rest) limit) None
+      ])
+
+abbrev pub expression : List ℕ → ℕ → Option (List Instruction)
+expression input limit = expression_steps (suc (length input)) [] input limit
+
+abbrev Code : Type 0
+Code = List Local × List Instruction
+
+abbrev BorrowedCode : Type 0
+BorrowedCode = List Local × List BorrowedInstruction
+
+abbrev pub code_value : BorrowedCode → Code
+code_value item = (item.0, instructions item.1)
+
+abbrev pub code_values : List BorrowedCode → List Code
+code_values = map code_value
+
+abbrev pub code_entry : List ℕ → ℕ → Option (Code × List ℕ)
+code_entry input params =
+    elim (byte_vector input) [
+      | None ↦ None
+      | Some (bytes, tail) ↦
+          elim (locals bytes) [
+            | None ↦ None
+            | Some (groups, total, rest) ↦
+                elim (expression rest (params + total)) [
+                  | None ↦ None
+                  | Some items ↦ Some ((groups, items), tail)
+                ]
+          ]
+    ]
+
+abbrev pub code_entries : List Declaration → List Code → List ℕ → Option (List Code)
+code_entries [] items bytes = cond (eqb (length bytes) 0) (Some items) None
+code_entries (func ∷ rest) items bytes =
+    elim (code_entry bytes (length func.1.0)) [
+      | None ↦ None
+      | Some (item, tail) ↦ code_entries rest (items ++ [ item ]) tail
+    ]
+
+abbrev pub code_section : Option (List ℕ) → List Declaration → Option (List Code)
+code_section None funcs = cond (eqb (length funcs) 0) (Some []) None
+code_section (Some bytes) funcs =
+    elim (read_u32 bytes) [
+      | None ↦ None
+      | Some (count, rest) ↦ cond (eqb count (length funcs)) (code_entries funcs [] rest) None
+    ]
+
+abbrev pub module_code : List ℕ → Option (List Code)
+module_code input =
+    elim (sections input) [
+      | None ↦ None
+      | Some found ↦
+          elim (checked_types found.types) [
+            | None ↦ None
+            | Some types ↦
+                elim (definitions types found.functions) [
+                  | None ↦ None
+                  | Some funcs ↦ code_section found.code funcs
                 ]
           ]
     ]

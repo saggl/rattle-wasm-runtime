@@ -6,6 +6,7 @@ mod proofs ⦃this_target : ThisTarget⦄ where
 from Rattle.core.specs.Lemmas.Auto use auto
 from Rattle.core.specs.Lemmas.Text.Str use test_in, test_out
 from Rattle.wasm.crate.needs use
+    code-decode-loop-func-preserved-goal, code-instructions-loop-remaining-preserved-goal,
     sections-scan-loop-remaining-preserved-goal,
     segments-decode_elements-loop-left-preserved-goal, segments-decode_data-loop-left-preserved-goal,
     functions-decode-loop-left-preserved-goal, functions-resolve-returns-else-get-goal,
@@ -13,11 +14,11 @@ from Rattle.wasm.crate.needs use
     exports-decode-loop-left-preserved-goal, globals-decode-loop-left-preserved-goal,
     imports-decode-loop-left-preserved-goal, signatures-decode-loop-left-preserved-goal
 from Rattle.wasm.specs use
-    element_value, data_value,
+    element_value, data_value, code_value, instruction,
     BorrowedSignature, declaration, declarations, export_value, global_value, import_value, signature, signatures
 from RattleGenerated.Prelude use List, None, Some, refl, ℕ, ◌≡◌
 from Prim.Native.Nat use suc, zero
-from native.List use get_elem?, get_elem?-eq-none
+from native.List use get_elem?, get_elem?-eq-none, length-append
 from std.List use [], map-append, ◌∷◌
 
 -- Looking up a borrowed type and then reading its slices agrees with
@@ -93,3 +94,17 @@ pub segments-decode_data-loop-left-preserved {𝓁} : segments-decode_data-loop-
 segments-decode_data-loop-left-preserved known =
     let part = known.in-Some-data_entry.field-0 in
     grind (auto, map-append data_value known.loop-left.items [ part.0 ])
+
+-- Each append consumes one step and preserves the exact bytes of the immediate.
+pub code-instructions-loop-remaining-preserved {𝓁} : code-instructions-loop-remaining-preserved-goal {𝓁}
+code-instructions-loop-remaining-preserved known =
+    let opcode = known.in-Some.field-0.0.now in
+    let bytes = known.in-Some-split_at_checked.field-0.0 in
+    let items = known.loop-remaining.items in
+    (grind auto, grind_qf (length-append items [ (opcode, bytes) ],
+                           map-append instruction items [ (opcode, bytes) ]))
+
+pub code-decode-loop-func-preserved {𝓁} : code-decode-loop-func-preserved-goal {𝓁}
+code-decode-loop-func-preserved known =
+    let part = known.in-Some-body.field-0 in
+    grind (auto, map-append code_value known.loop-func.items [ part.0 ])

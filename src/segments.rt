@@ -39,7 +39,7 @@ fn indices(input: &[u8], imported: usize, local: usize) -> Option<(Vec<u32>, &[u
     let mut items = Vec::new();
     while left != 0 {
         let Some((index, tail)) = read_u32(remaining) else { return None };
-        if !imports::in_bounds(index, imported, local) {
+        if !sections::in_bounds(index, imported, local) {
             return None;
         }
         items.push(index);

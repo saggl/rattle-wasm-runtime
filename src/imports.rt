@@ -26,15 +26,6 @@ pub fn counts(items: &[Import<'_>]) -> Counts
 }
 
 #[total]
-pub fn in_bounds(index: u32, import_count: usize, local_count: usize) -> bool
-    ensures { result ≡ ltb index (import_count + local_count) }
-{
-    let i = index as usize;
-    // Avoid adding two potentially large counts.
-    i < import_count || i - import_count < local_count
-}
-
-#[total]
 fn entry(input: &[u8]) -> Option<(Import<'_>, &[u8])>
     ensures {
         (elim result [ Some pair ↦ Some (specs.import_value pair.0, pair.1.now) | None ↦ None ])

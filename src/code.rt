@@ -1,0 +1,156 @@
+// SPDX-License-Identifier: Apache-2.0
+
+use crate::functions::{self, Declaration};
+use crate::leb128::{byte_vector, decode_u32, read_u32, signed_width};
+use crate::{sections, signatures};
+
+/// Keep local groups compressed and retain the original instruction immediate bytes.
+pub type Local = (u32, u8);
+pub type Instruction<'a> = (u8, &'a [u8]);
+pub type Body<'a> = (Vec<Local>, Vec<Instruction<'a>>);
+
+/// A constant's value type and immediate width. The caller checks fixed-width bounds.
+#[total]
+pub fn numeric(opcode: u8, input: &[u8]) -> Option<(u8, usize)>
+    ensures { result ≡ specs.numeric opcode input.now }
+{
+    if opcode == 0x41 {
+        let Some(n) = signed_width(input, 5, 8) else { return None };
+        return Some((0x7f, n));
+    }
+    if opcode == 0x42 {
+        let Some(n) = signed_width(input, 10, 1) else { return None };
+        return Some((0x7e, n));
+    }
+    if opcode == 0x43 {
+        return Some((0x7d, 4));
+    }
+    if opcode == 0x44 {
+        return Some((0x7c, 8));
+    }
+    None
+}
+
+#[total]
+fn locals(input: &[u8]) -> Option<(Vec<Local>, u32, &[u8])>
+    ensures {
+        (elim result [ Some part ↦ Some (part.0, part.1, part.2.now) | None ↦ None ])
+            ≡ specs.locals input.now
+    }
+{
+    let Some((mut left, mut remaining)) = read_u32(input) else { return None };
+    let mut groups = Vec::new();
+    let mut total = 0u32;
+    while left != 0 {
+        let Some((count, rest)) = read_u32(remaining) else { return None };
+        let Some((tag, tail)) = rest.split_first() else { return None };
+        if !signatures::value_type(*tag) || count > 0xffff_ffff - total {
+            return None;
+        }
+        groups.push((count, *tag));
+        total += count;
+        remaining = tail;
+        left -= 1;
+    }
+    Some((groups, total, remaining))
+}
+
+#[total]
+fn immediate(opcode: u8, input: &[u8], params: usize, locals: u32) -> Option<usize>
+    ensures { result ≡ specs.immediate opcode input.now (params + locals) }
+{
+    // unreachable, nop, return, drop, select
+    if opcode == 0 || opcode == 1 || opcode == 0x0f || opcode == 0x1a || opcode == 0x1b {
+        return Some(0);
+    }
+    if opcode >= 0x20 && opcode <= 0x22 {
+        let Some((index, size)) = decode_u32(input) else { return None };
+        if !sections::in_bounds(index, params, locals as usize) {
+            return None;
+        }
+        return Some(size);
+    }
+    let Some((_, size)) = numeric(opcode, input) else { return None };
+    Some(size)
+}
+
+/// Only an end opcode at the body boundary terminates a flat expression.
+#[total]
+fn instructions(input: &[u8], params: usize, total: u32) -> Option<Vec<Instruction<'_>>>
+    ensures {
+        (elim result [ Some items ↦ Some (specs.instructions items) | None ↦ None ])
+            ≡ specs.expression input.now (params + total)
+    }
+{
+    let mut remaining = input;
+    let mut items = Vec::new();
+    while !remaining.is_empty() {
+        let Some((opcode, rest)) = remaining.split_first() else { return None };
+        if *opcode == 0x0b {
+            if !rest.is_empty() {
+                return None;
+            }
+            return Some(items);
+        }
+        let Some(size) = immediate(*opcode, rest, params, total) else { return None };
+        let Some((bytes, tail)) = rest.split_at_checked(size) else { return None };
+        items.push((*opcode, bytes));
+        remaining = tail;
+    }
+    None
+}
+
+#[total]
+fn body(input: &[u8], params: usize) -> Option<(Body<'_>, &[u8])>
+    ensures {
+        (elim result [ Some pair ↦ Some (specs.code_value pair.0, pair.1.now) | None ↦ None ])
+            ≡ specs.code_entry input.now params
+    }
+{
+    let Some((bytes, tail)) = byte_vector(input) else { return None };
+    let Some((groups, total, rest)) = locals(bytes) else { return None };
+    let Some(items) = instructions(rest, params, total) else { return None };
+    Some(((groups, items), tail))
+}
+
+#[total]
+fn decode<'a>(input: Option<&'a [u8]>, funcs: &[Declaration<'_>]) -> Option<Vec<Body<'a>>>
+    ensures {
+        (elim result [ Some items ↦ Some (specs.code_values items) | None ↦ None ])
+            ≡ specs.code_section (specs.contents input) (specs.declarations funcs.now)
+    }
+{
+    let Some(bytes) = input else {
+        if funcs.is_empty() {
+            return Some(Vec::new());
+        }
+        return None;
+    };
+    let Some((count, mut remaining)) = read_u32(bytes) else { return None };
+    if count as usize != funcs.len() {
+        return None;
+    }
+    let mut items = Vec::new();
+    for func in funcs {
+        let Some((item, tail)) = body(remaining, func.1.0.len()) else { return None };
+        items.push(item);
+        remaining = tail;
+    }
+    if !remaining.is_empty() {
+        return None;
+    }
+    Some(items)
+}
+
+#[total]
+pub fn module_code(input: &[u8]) -> Option<Vec<Body<'_>>>
+    ensures {
+        (elim result [ Some items ↦ Some (specs.code_values items) | None ↦ None ])
+            ≡ specs.module_code input.now
+    }
+{
+    let Some(parts) = sections::scan(input) else { return None };
+    let Some(types) = signatures::checked_types(parts.types) else { return None };
+    let Some(funcs) = functions::definitions(parts.functions, &types) else { return None };
+    decode(parts.code, &funcs)
+}

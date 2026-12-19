@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::leb128::read_u32;
+use crate::signatures::value_type;
 use std::marker::Model;
 
 #[derive(Clone, Copy, Drop)]
@@ -73,7 +74,7 @@ pub fn global(input: &[u8]) -> Option<(Descriptor, &[u8])>
 {
     let Some((tag, rest)) = input.split_first() else { return None };
     let Some((mutable, tail)) = rest.split_first() else { return None };
-    if *tag < 0x7c || *tag > 0x7f || *mutable > 1 {
+    if !value_type(*tag) || *mutable > 1 {
         return None;
     }
     Some((Descriptor::Global(*tag, *mutable == 1), tail))

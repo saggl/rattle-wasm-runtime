@@ -31,7 +31,7 @@ fn fits(kind: u8, index: u32, imports: Counts, locals: Counts) -> bool
         3 => (imports.3, locals.3),
         _ => return false,
     };
-    imports::in_bounds(index, import_count, local_count)
+    sections::in_bounds(index, import_count, local_count)
 }
 
 #[total]

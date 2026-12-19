@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
+use crate::code::numeric;
 use crate::descriptors::{self, Descriptor};
 use crate::imports::{self, Import};
-use crate::leb128::{decode_u32, read_u32, signed_width};
+use crate::leb128::{decode_u32, read_u32};
 use crate::{sections, signatures};
 
 /// Value type, mutability, initializer opcode and exact immediate bytes.
@@ -37,19 +38,11 @@ fn width(tag: u8, opcode: u8, input: &[u8], tags: &[u8]) -> Option<usize>
         }
         return Some(size);
     }
-    if opcode == 0x41 && tag == 0x7f {
-        return signed_width(input, 5, 8);
+    let Some((actual, size)) = numeric(opcode, input) else { return None };
+    if actual != tag {
+        return None;
     }
-    if opcode == 0x42 && tag == 0x7e {
-        return signed_width(input, 10, 1);
-    }
-    if opcode == 0x43 && tag == 0x7d {
-        return Some(4);
-    }
-    if opcode == 0x44 && tag == 0x7c {
-        return Some(8);
-    }
-    None
+    Some(size)
 }
 
 /// Read one typed constant expression and retain its exact immediate bytes.
