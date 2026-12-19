@@ -359,6 +359,15 @@ if len(cases) != 15:
 for case in cases:
     check_declarations("--code", module_bytes(case), None)
 
+tables = binary.split(";; br_table target count can be zero", 1)[1].split("(module binary")[1:]
+empty_table, too_few, too_many = tables
+check_declarations(
+    "--code", module_bytes(empty_table),
+    b"(code (block) (i32.const 01) (if) (i32.const 01) (br_table 2) (end) (end) (end))\n",
+)
+for case in (too_few, too_many):
+    check_declarations("--code", module_bytes(case), None)
+
 local_cases = binary.split(";; No more than 2^32 locals.")[1].split(";; Function section has")[0]
 too_many, zero_groups = local_cases.split("(module binary")[1:]
 check_declarations("--code", module_bytes(too_many), None)
@@ -418,6 +427,14 @@ for bad in (
     "00 28", "00 28 80", "00 36 02", "00 36 02 80", "00 28 00 0b", "00 3f", "00 40",
     "00 10 80", "00 11 00", "00 11 00 0b", "00 11 00 00", "00 23", "00 24 80",
     "00 10 8080808010 0b", "00 11 808080808000 00 0b", "00 23 8080808010 0b", "00 24 808080808000 0b",
+    # Missing, invalid or post-1.0 block types, unclosed frames and misplaced else.
+    "00 02", "00 03 7b 0b 0b", "00 04 00 0b 0b", "00 02 ff7f 0b 0b",
+    "00 0240 0b", "00 0240 0340 0b 0b", "00 0440 05 0b", "00 05 0b",
+    "00 0240 05 0b 0b", "00 0440 0340 05 0b 0b 0b", "00 0440 05 05 0b 0b",
+    # Truncated or overflowing branch labels, counts and defaults.
+    "00 0c 80", "00 0d 8080808010 0b", "00 0e", "00 0e 00 0b", "00 0e 01 00 80",
+    "00 0e ffffffff0f 00 0b", "00 0e 8080808010 00 0b", "00 0e 01 8080808010 00 0b",
+    "00 0e 00 808080808000 0b",
     # Sign extensions and saturating conversions came after WebAssembly 1.0.
     "00 c0 0b", "00 c4 0b", "00 fc 00 0b",
 ):
@@ -429,10 +446,23 @@ check_declarations("--code", code_module(b"\x00\x1a\x0b"), b"(code (drop) (end))
 addition = code_module(bytes.fromhex("00 4101 4102 6a 1a 0b"))
 check_declarations("--functions", addition, b"(func (type 0))\n")
 check_declarations("--code", addition, b"(code (i32.const 01) (i32.const 02) (i32.add) (drop) (end))\n")
-# Framing still works on a valid instruction outside the current decoder subset.
 block = code_module(bytes.fromhex("00 0240 0b 0b"))
 check_declarations("--functions", block, b"(func (type 0))\n")
-check_declarations("--code", block, None)
+check_declarations("--code", block, b"(code (block) (end) (end))\n")
+# Framing can skip a block with a type index, which came after Core 1.0.
+indexed_block = code_module(bytes.fromhex("00 0200 0b 0b"))
+check_declarations("--functions", indexed_block, b"(func (type 0))\n")
+check_declarations("--code", indexed_block, None)
+# Only the innermost if can accept an else. Closing it restores the outer if.
+check_declarations(
+    "--code", code_module(bytes.fromhex("00 047f 0440 05 0b 05 0340 0c00 0b 0b 0b")),
+    b"(code (if (result i32)) (if) (else) (end) (else) (loop) (br 0) (end) (end) (end))\n",
+)
+# A label byte of 0x0b is data. The default comes after all counted targets.
+check_declarations(
+    "--code", code_module(bytes.fromhex("00 0d 8100 0e 8200 8000 0b ffffffff0f 01 0b")),
+    b"(code (br_if 1) (br_table 0 11 4294967295) (nop) (end))\n",
+)
 run(header, 2, b"", "--code", "extra")
 print("Passed compressed locals, local indices, instruction immediates and exact body boundaries")
 
@@ -682,6 +712,25 @@ if len(modules) != len(expected_code):
 for (_, data), expected in zip(modules, expected_code):
     check_declarations("--code", data, expected)
 print(f"Passed function bodies in all {len(modules)} modules from linking.wast")
+
+
+# Compare the ordered control instructions, including result types and every
+# branch label. Type errors and unknown labels still have valid encodings.
+control = rb"(?:block|loop|if|else|end|br|br_if|br_table)\b"
+for name, count in (("block", 128), ("loop", 13), ("if", 53), ("br", 21), ("br_if", 30), ("br_table", 22)):
+    modules = script_modules(name)
+    binaries = [data for case, data in modules if case in ("module", "assert_invalid")]
+    if len(binaries) != count:
+        raise SystemExit(f"unexpected {name}.wast binary count {len(binaries)}")
+    for i, data in enumerate(binaries):
+        dump = subprocess.check_output([sys.argv[4], "-d", "-"], input=data, timeout=5)
+        decoded = subprocess.check_output([sys.argv[1], "--code"], input=data, timeout=5)
+        decoded = re.sub(rb" \(result ([if]\d+)\)", rb" \1", decoded)
+        expected = re.findall(rb"\| +(" + control + rb".*)", dump)
+        actual = re.findall(rb"\((" + control + rb"[^()]*)\)", decoded)
+        if not expected or actual != expected:
+            raise SystemExit(f"control instructions differ from WABT in {name}.wast binary {i}")
+    print(f"Matched WABT control instructions in {count} binaries from {name}.wast")
 
 
 # The last start.wast module traps only when instantiated. Its declaration is valid.

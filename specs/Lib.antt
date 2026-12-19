@@ -912,31 +912,58 @@ memarg bytes =
           ]
     ]
 
--- Core 1.0 §§5.4.1 and 5.4.3. Calls and variable instructions carry a u32 index.
+-- Core 1.0 §5.4.1. Even an empty vector is followed by a default label.
+abbrev pub branch_targets : ℕ → ℕ → List ℕ → Option ℕ
+branch_targets zero size bytes =
+    elim (u32_prefix bytes) [ None ↦ None | Some pair ↦ Some (size + pair.1) ]
+branch_targets (suc left) size bytes =
+    elim (u32_prefix bytes) [
+      | None ↦ None
+      | Some (_, width) ↦ branch_targets left (size + width) (drop width bytes)
+    ]
+
+abbrev pub branch_table : List ℕ → Option ℕ
+branch_table bytes =
+    elim (u32_prefix bytes) [
+      | None ↦ None
+      | Some (count, size) ↦ branch_targets count size (drop size bytes)
+    ]
+
+-- Simple branches, calls and variable instructions carry a u32 index.
 abbrev pub has_index : ℕ → Bool
-has_index opcode = eqb opcode 16 || eqb opcode 17 || (leb 32 opcode && leb opcode 36)
+has_index opcode = eqb opcode 12 || eqb opcode 13 || eqb opcode 16 || eqb opcode 17
+                   || (leb 32 opcode && leb opcode 36)
 
 abbrev pub reserved_zero : List ℕ → ℕ → Option ℕ
 reserved_zero bytes prefix =
     elim (drop prefix bytes) [ zero ∷ _ ↦ Some (prefix + 1) | _ ↦ None ]
 
+abbrev index_width : ℕ → List ℕ → ℕ → Option ℕ
+index_width opcode bytes limit =
+    elim (u32_prefix bytes) [
+      | None ↦ None
+      | Some (index, size) ↦
+          cond (eqb opcode 17) (reserved_zero bytes size)
+            (cond (leb 32 opcode && leb opcode 34 && leb limit index) None (Some size))
+    ]
+
 abbrev pub immediate_rule : ℕ → List ℕ → ℕ → Option ℕ
 immediate_rule opcode bytes limit =
-    cond (eqb opcode 0 || eqb opcode 1 || eqb opcode 15 || eqb opcode 26 || eqb opcode 27
-          || (leb 69 opcode && leb opcode 191))
+    cond (eqb opcode 0 || eqb opcode 1 || eqb opcode 5 || eqb opcode 11
+          || eqb opcode 15 || eqb opcode 26 || eqb opcode 27 || (leb 69 opcode && leb opcode 191))
       (Some 0)
-      (cond (has_index opcode)
-        (elim (u32_prefix bytes) [
-          | None ↦ None
-          | Some (index, size) ↦
-              cond (eqb opcode 17) (reserved_zero bytes size)
-                (cond (leb 32 opcode && leb opcode 34 && leb limit index) None (Some size))
+      (cond (leb 2 opcode && leb opcode 4)
+        (elim bytes [
+          | [] ↦ None
+          | tag ∷ _ ↦ cond (eqb tag 64 || value_type tag) (Some 1) None
         ])
-        (cond (leb 40 opcode && leb opcode 62)
-          (elim (memarg bytes) [ None ↦ None | Some arg ↦ Some arg.2 ])
-          (cond (eqb opcode 63 || eqb opcode 64)
-            (reserved_zero bytes 0)
-            (elim (numeric opcode bytes) [ None ↦ None | Some pair ↦ Some pair.1 ]))))
+        (cond (eqb opcode 14) (branch_table bytes)
+          (cond (has_index opcode) (index_width opcode bytes limit)
+            (cond (leb 40 opcode && leb opcode 62)
+              (elim (memarg bytes) [ None ↦ None | Some arg ↦ Some arg.2 ])
+              (cond (eqb opcode 63 || eqb opcode 64)
+                (reserved_zero bytes 0)
+                (elim (numeric opcode bytes) [ None ↦ None | Some pair ↦ Some pair.1 ]))))))
 
 -- The expression loop needs the immediate width, independent of how each opcode encodes it.
 unfoldable pub immediate : ℕ → List ℕ → ℕ → Option ℕ
@@ -954,21 +981,40 @@ instruction item = (item.0, item.1.now)
 abbrev pub instructions : List BorrowedInstruction → List Instruction
 instructions = map instruction
 
+-- The top frame is true only for an if that has not yet reached an else.
+abbrev pub nest_rule : ℕ → List Bool → Option (List Bool)
+nest_rule opcode frames =
+    let top = length frames - 1 in
+    cond (leb 2 opcode && leb opcode 4) (Some (frames ++ [ eqb opcode 4 ]))
+      (cond (eqb opcode 5)
+        (elim (get_elem? frames top) [
+          | Some true ↦ Some (take top frames ++ [ false ])
+          | _ ↦ None
+        ])
+        (cond (eqb opcode 11) (Some (take top frames)) (Some frames)))
+
+unfoldable pub nest : ℕ → List Bool → Option (List Bool)
+nest = nest_rule
+
 -- Each opcode consumes at least one byte, including the final end.
-abbrev pub expression_steps : ℕ → List Instruction → List ℕ → ℕ → Option (List Instruction)
-expression_steps zero _ _ _ = None
-expression_steps (suc _) _ [] _ = None
-expression_steps (suc fuel) items (opcode ∷ rest) limit =
-    cond (eqb opcode 11)
+abbrev pub expression_steps : ℕ → List Instruction → List Bool → List ℕ → ℕ → Option (List Instruction)
+expression_steps zero _ _ _ _ = None
+expression_steps (suc _) _ _ [] _ = None
+expression_steps (suc fuel) items frames (opcode ∷ rest) limit =
+    cond (eqb opcode 11 && eqb (length frames) 0)
       (cond (eqb (length rest) 0) (Some items) None)
       (elim (immediate opcode rest limit) [
         | None ↦ None
         | Some size ↦ cond (leb size (length rest))
-            (expression_steps fuel (items ++ [ (opcode, take size rest) ]) (drop size rest) limit) None
+            (elim (nest opcode frames) [
+              | None ↦ None
+              | Some next ↦ expression_steps fuel (items ++ [ (opcode, take size rest) ])
+                                next (drop size rest) limit
+            ]) None
       ])
 
 abbrev pub expression : List ℕ → ℕ → Option (List Instruction)
-expression input limit = expression_steps (suc (length input)) [] input limit
+expression input limit = expression_steps (suc (length input)) [] [] input limit
 
 abbrev Code : Type 0
 Code = List Local × List Instruction

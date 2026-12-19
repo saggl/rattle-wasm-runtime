@@ -6,7 +6,7 @@ mod invariants ⦃this_target : ThisTarget⦄ where
 from Prim.Native.Nat use suc
 from RattleGenerated.Prelude use List, [], length, ℕ, ◌+◌, ◌-◌, ◌≤◌, ◌≡◌
 from Rattle.wasm.crate.given use
-    code-locals-given, code-instructions-given, code-decode-given,
+    code-locals-given, code-branch_table-given, code-instructions-given, code-decode-given,
     segments-indices-given, segments-decode_elements-given, segments-decode_data-given,
     globals-decode-given, globals-sources-given,
     exports-decode-given, imports-counts-given, exports-fresh-given,
@@ -14,7 +14,8 @@ from Rattle.wasm.crate.given use
     imports-decode-given, imports-valid_imports-given, limits-unique-given,
     sections-scan-given, signatures-value_types-given, signatures-decode-given, signatures-single_results-given
 from Rattle.wasm.specs use
-    locals, local_groups, expression, expression_steps, instructions, code_values, code_entries, code_section,
+    branch_table, branch_targets, locals, local_groups, expression, expression_steps, instructions,
+    code_values, code_entries, code_section,
     data_segments, data_entries, data_section,
     elements, indices, function_indices, element_entries, element_section,
     globals, sources, global_entries, global_section,
@@ -184,12 +185,20 @@ code-locals = record {
   loop-left-measure = λ now. now.left;
 }
 
+abbrev pub code-branch_table {𝓁} : code-branch_table-given {𝓁, _}
+code-branch_table = record {
+  loop-left = λ now.
+      (now.size + length now.remaining.now ≡ length now.input.now)
+      × (branch_targets now.left now.size now.remaining.now ≡ branch_table now.input.now);
+  loop-left-measure = λ now. now.left;
+}
+
 abbrev pub code-instructions {𝓁} : code-instructions-given {𝓁, _}
 code-instructions = record {
   loop-remaining = λ now.
       (length now.items + length now.remaining.now ≤ length now.input.now)
       × (expression_steps (suc (length now.input.now - length now.items))
-            (instructions now.items) now.remaining.now (now.params + now.total)
+            (instructions now.items) now.frames now.remaining.now (now.params + now.total)
           ≡ expression now.input.now (now.params + now.total));
   loop-remaining-measure = λ now. length now.remaining;
 }

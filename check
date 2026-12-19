@@ -27,12 +27,13 @@ archive=rattle-${rattle:0:9}.tar.zst
 fetch "$archive" \
     "https://github.com/mikamika06/rattleup/releases/download/rattle-${rattle:0:9}/rattle-x86_64-linux.tar.zst" \
     71fce15c5c67b74e81a5236d9e5d1a3018adb6ad7244cd82bafa6cd810b3d78f
-# Convert the official text modules to binary inside the test sandbox.
+# Assemble and disassemble the official modules inside the test sandbox.
 wabt=1.0.42
 tools=wabt-$wabt-linux-x64.tar.gz
 fetch "$tools" "https://github.com/WebAssembly/wabt/releases/download/$wabt/$tools" \
     84895407a6bbb80e918f33b16b2fb2206021c150b6bc9ff6f761263a745ab131
-tar -xzf "$build/$tools" -C "$work" --no-same-owner --no-same-permissions "wabt-$wabt/bin/wast2json"
+tar -xzf "$build/$tools" -C "$work" --no-same-owner --no-same-permissions \
+    "wabt-$wabt/bin/wast2json" "wabt-$wabt/bin/wasm-objdump"
 
 # Expose only the checked fixtures to the test process.
 mkdir "$work/fixtures"
@@ -46,6 +47,12 @@ fixture binary ac1071bbc99e1885db61fdc4fe5dc85b9c9173fc57d06b065124fb42b399560a
 fixture align d38fe221eec7df11c3867fc4e54f41e751ef4c913446f4249a56aa885ed50812
 fixture memory_size 71570412caf937a389127b7ffd104efe24b89d0ccd1202d48bcf04f50bd62f76
 fixture linking 4428e0ebb12381a510162708397e8cd8a5cfb98991503c27b8e8ff1e150ec264
+fixture block fb9fd8373cc0f30f97187728cffae4fc7ecef94b3f23d8aefdde1a7d90f9627e
+fixture loop 43b801fad2087bc6bae76985df92991ceb512aceac1e76564da76a1e59077d47
+fixture if deef2a86a0c12f7470d20ec66eaf6a454693d20ed3d1d49e04fa6a661805bea7
+fixture br 3dbcba922f2445f933de6d3df7c7f2480d4e09c1217f1fe63c03d43d664e1277
+fixture br_if 2522acbb63a62767e98d1dbbe324c205e78865f7fca80be5cbbf6d6b6a2a0ef2
+fixture br_table 4f3620de81ea0984202180b13270467df6390117007ce614ab9940d1f25d05a3
 fixture start cf2d9a9ed9411f5f44b9fbdd4a9f863eb118479e53a9563fe65523a3c41848ce
 fixture elem 3ea6284065f7b904519a0a316f09bb9a7e797f9109e5c9394925d1e88f306b24
 fixture data 67b2437663ff58511c16ddc720a260266dba00c7b015c301e438db36e64d258d
@@ -73,8 +80,9 @@ bwrap --die-with-parent --unshare-all --new-session --clearenv \
     --ro-bind "$PWD/src" /project/src --ro-bind "$PWD/specs" /project/specs \
     --ro-bind "$PWD/proofs" /project/proofs --ro-bind "$PWD/tests" /tests \
     --ro-bind "$work/wabt-$wabt/bin/wast2json" /wast2json \
+    --ro-bind "$work/wabt-$wabt/bin/wasm-objdump" /wasm-objdump \
     --ro-bind "$work/fixtures" /fixtures --chdir /project -- bash -ec '
         rattle-run --name wasm --proved --threads 2 --build-only -o /out/leb128 /project
-        python3 /tests/decoder.py /out/leb128 /fixtures /wast2json
+        python3 /tests/decoder.py /out/leb128 /fixtures /wast2json /wasm-objdump
     '
 mv -T "$work/out/leb128" "$build/leb128"

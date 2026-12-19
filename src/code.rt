@@ -66,12 +66,31 @@ pub fn memarg(input: &[u8]) -> Option<(u32, u32, usize)>
     Some((align, offset, first + second))
 }
 
-/// Calls and variable instructions start with an unsigned index.
+/// A branch table has a vector of labels followed by a mandatory default.
+#[total]
+fn branch_table(input: &[u8]) -> Option<usize>
+    ensures value { result ≡ specs.branch_table input.now }
+    ensures fits { elim result [ None ↦ ⊤ | Some size ↦ size ≤ length input.now ] }
+{
+    let Some((mut left, mut size)) = decode_u32(input) else { return None };
+    let mut remaining = input.split_at(size).1;
+    while left != 0 {
+        let Some((_, width)) = decode_u32(remaining) else { return None };
+        remaining = remaining.split_at(width).1;
+        size += width;
+        left -= 1;
+    }
+    let Some((_, width)) = decode_u32(remaining) else { return None };
+    Some(size + width)
+}
+
+/// Simple branches, calls and variable instructions start with an unsigned index.
 #[total]
 pub fn has_index(opcode: u8) -> bool
     ensures { result ≡ specs.has_index opcode }
 {
-    opcode == 0x10 || opcode == 0x11 || (opcode >= 0x20 && opcode <= 0x24)
+    opcode == 0x0c || opcode == 0x0d || opcode == 0x10 || opcode == 0x11
+        || (opcode >= 0x20 && opcode <= 0x24)
 }
 
 /// Core 1.0 requires one literal zero after the type index of call_indirect
@@ -92,9 +111,20 @@ fn reserved_zero(input: &[u8], prefix: usize) -> Option<usize>
 fn immediate(opcode: u8, input: &[u8], params: usize, locals: u32) -> Option<usize>
     ensures { result ≡ specs.immediate opcode input.now (params + locals) }
 {
-    // unreachable, nop, return, drop, select
-    if opcode == 0 || opcode == 1 || opcode == 0x0f || opcode == 0x1a || opcode == 0x1b {
+    // unreachable, nop, else, end, return, drop, select
+    if opcode == 0 || opcode == 1 || opcode == 5 || opcode == 0x0b
+        || opcode == 0x0f || opcode == 0x1a || opcode == 0x1b {
         return Some(0);
+    }
+    if opcode >= 2 && opcode <= 4 {
+        let Some((tag, _)) = input.split_first() else { return None };
+        if *tag != 0x40 && !signatures::value_type(*tag) {
+            return None;
+        }
+        return Some(1);
+    }
+    if opcode == 0x0e {
+        return branch_table(input);
     }
     // Core 1.0 numeric instructions from i32.eqz through f64.reinterpret_i64
     // take their operands from the stack and have no immediate bytes.
@@ -122,7 +152,26 @@ fn immediate(opcode: u8, input: &[u8], params: usize, locals: u32) -> Option<usi
     Some(size)
 }
 
-/// Only an end opcode at the body boundary terminates a flat expression.
+/// Each open construct records whether it can still accept an else.
+#[total]
+fn nest(opcode: u8, mut frames: Vec<bool>) -> Option<Vec<bool>>
+    ensures { result ≡ specs.nest opcode frames }
+{
+    if opcode >= 2 && opcode <= 4 {
+        frames.push(opcode == 4);
+    } else if opcode == 5 {
+        let Some(can_else) = frames.pop() else { return None };
+        if !can_else {
+            return None;
+        }
+        frames.push(false);
+    } else if opcode == 0x0b {
+        let _ = frames.pop();
+    }
+    Some(frames)
+}
+
+/// Only an end outside all nested constructs can terminate the function.
 #[total]
 fn instructions(input: &[u8], params: usize, total: u32) -> Option<Vec<Instruction<'_>>>
     ensures {
@@ -132,9 +181,10 @@ fn instructions(input: &[u8], params: usize, total: u32) -> Option<Vec<Instructi
 {
     let mut remaining = input;
     let mut items = Vec::new();
+    let mut frames = Vec::new();
     while !remaining.is_empty() {
         let Some((opcode, rest)) = remaining.split_first() else { return None };
-        if *opcode == 0x0b {
+        if *opcode == 0x0b && frames.is_empty() {
             if !rest.is_empty() {
                 return None;
             }
@@ -142,6 +192,8 @@ fn instructions(input: &[u8], params: usize, total: u32) -> Option<Vec<Instructi
         }
         let Some(size) = immediate(*opcode, rest, params, total) else { return None };
         let Some((bytes, tail)) = rest.split_at_checked(size) else { return None };
+        let Some(next) = nest(*opcode, frames) else { return None };
+        frames = next;
         items.push((*opcode, bytes));
         remaining = tail;
     }

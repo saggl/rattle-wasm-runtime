@@ -4,8 +4,8 @@ A research project for a WebAssembly 1.0 interpreter in Rattle. The decoder
 reads unsigned 32-bit LEB128 integers, the module header, section boundaries,
 function signatures, imports and local declarations of functions, tables,
 memories and globals. It checks exports, the start function signature,
-element and data segments, and the byte boundaries of code entries. It also
-decodes local variables and a subset of function body instructions.
+element and data segments, and the byte boundaries of code entries. It
+decodes local variables and all WebAssembly 1.0 instruction families.
 This project cannot yet validate or execute a module. Do not rely on it for
 security isolation.
 
@@ -81,8 +81,10 @@ header and every section boundary before printing anything.
   Constants show the original immediate bytes in hexadecimal. Loads and
   stores show the alignment exponent and byte offset in decimal. For example,
   `(i32.load align_log2=2 offset=12)` requests four-byte alignment.
-  Unsupported instructions cause the entire command to fail with exit
-  status 1 and no output.
+  Control instructions appear in byte order, including each `else` and
+  `end`. In `(br_table 0 1 2)`, the first two numbers are branch targets
+  and the last is the default. Malformed or unsupported instructions
+  cause the entire command to fail with exit status 1 and no output.
 - `--tables` and `--memories` print the local declaration of the selected
   kind, if present. Each mode also checks the types and imports. Use
   `--imports` to see imported declarations.
@@ -174,9 +176,20 @@ use the same index encoding. In WebAssembly 1.0, `call_indirect` also
 requires a literal `00` after the type index. The table element index
 comes from the operand stack.
 
-The decoder also accepts `drop`, `select`, `unreachable`, `nop`, `return`
-and the final `end`. In function bodies, `--code` leaves bounds checks for
-global, function and type indices to module validation. It also skips
+The decoder tracks nested `block`, `loop` and `if` instructions on an
+explicit stack. Each opens with a single byte for an empty result (`40`)
+or one numeric value type. Only the innermost open `if` can accept an
+`else`, and only once. Each nested `end` closes one construct. The
+function needs its own final `end` after all constructs have closed.
+
+`br` and `br_if` each carry one unsigned label index. `br_table` carries a
+count, that many label indices and a mandatory default label. The decoder
+reads the labels without allocating a vector from the declared count.
+It retains the original immediate bytes, including any valid padding.
+
+The decoder also accepts `drop`, `select`, `unreachable`, `nop` and `return`.
+In function bodies, `--code` leaves bounds checks for label, global,
+function and type indices to module validation. It also skips
 checks for global mutability, table availability, stack types and function
 results. For example, a `drop` on an empty stack can decode successfully.
 No instructions execute.
@@ -279,6 +292,13 @@ The tests compare decoded function bodies in all 30 modules from
 These cover imported and local function indices, global reads and writes,
 and indirect calls with different type indices. The tests do not link or
 instantiate the modules.
+
+For structured control flow, the tests compare the decoded instructions,
+result types and branch labels with WABT's `wasm-objdump` in 267 binaries
+from the official `block`, `loop`, `if`, `br`, `br_if` and `br_table` suites.
+These include modules with type errors or unknown labels. The tests skip
+14 malformed text cases and check all three binary branch table count
+cases from `binary.wast` directly.
 
 Additional cases cover truncation, trailing bytes, every possible fifth
 byte following four `ff` bytes, section ordering, payload lengths, value

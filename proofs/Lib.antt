@@ -14,9 +14,10 @@ from Rattle.wasm.crate.needs use
     exports-decode-loop-left-preserved-goal, globals-decode-loop-left-preserved-goal,
     imports-decode-loop-left-preserved-goal, signatures-decode-loop-left-preserved-goal
 from Rattle.wasm.specs use
-    element_value, data_value, code_value, immediate, immediate_rule, instruction,
+    element_value, data_value, code_value, immediate, immediate_rule, instruction, nest, nest_rule,
     BorrowedSignature, declaration, declarations, export_value, global_value, import_value, signature, signatures
 from RattleGenerated.Prelude use List, None, Some, refl, ℕ, ◌≡◌
+from std.Bool use Bool
 from Prim.Native.Nat use suc, zero
 from native.List use get_elem?, get_elem?-eq-none, length-append
 from std.List use [], map-append, ◌∷◌
@@ -42,7 +43,11 @@ pub immediate_eq : (opcode : ℕ) (bytes : List ℕ) (limit : ℕ) →
 unfolding immediate
 immediate_eq _ _ _ = refl
 
-pub ruleset default_tactic = (auto, test_in, test_out, lookup_signature, lookup_declaration, immediate_eq)
+pub nest_eq : (opcode : ℕ) (frames : List Bool) → nest opcode frames ≡ nest_rule opcode frames
+unfolding nest
+nest_eq _ _ = refl
+
+pub ruleset default_tactic = (auto, test_in, test_out, lookup_signature, lookup_declaration, immediate_eq, nest_eq)
 
 -- Prove progress separately so the payload proof only needs the facts about this section.
 pub sections-scan-loop-remaining-preserved {𝓁} : sections-scan-loop-remaining-preserved-goal {𝓁}
