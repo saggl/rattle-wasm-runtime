@@ -3,7 +3,8 @@
 A research project for a WebAssembly 1.0 interpreter in Rattle. The decoder
 reads unsigned 32-bit LEB128 integers, the module header, section boundaries,
 function signatures, imports and local declarations of functions, tables,
-memories and globals. It also checks the number and byte boundaries of code entries.
+memories and globals. It checks export names and indices as well as the
+number and byte boundaries of code entries.
 This project cannot yet validate or execute a module. Do not rely on it for
 security isolation.
 
@@ -33,6 +34,9 @@ printf '\000asm\001\000\000\000\005\004\001\001\001\002' | "$HOME/tmp/rattle-was
 # (memory 1 2)
 printf '\000asm\001\000\000\000\006\006\001\177\001\101\052\013' | "$HOME/tmp/rattle-wasm-runtime/leb128" --globals
 # (mut i32) i32.const 2a
+printf '\000asm\001\000\000\000\005\003\001\000\001\007\005\001\001m\002\000' \
+  | "$HOME/tmp/rattle-wasm-runtime/leb128" --exports
+# (export "m" (memory 0))
 ```
 
 The first run downloads about 925 MB. [The check script](check) pins the
@@ -64,6 +68,9 @@ header and every section boundary before printing anything.
 - `--globals` prints each local global's type, mutability and initializer.
   Numeric constants show the original immediate bytes in hexadecimal, in
   file order. A `global.get` shows the imported global index in decimal.
+- `--exports` checks the declarations above and prints each export's name,
+  kind and index in file order. Names use the same escapes as `--imports`.
+  An absent export section or an empty export vector produces no output.
 
 All modes exit with 0 on success, 1 for malformed or incomplete input at
 the selected layer, and 2 for an I/O error or invalid arguments.
@@ -125,23 +132,32 @@ The reader checks signed LEB128 length and sign extension for integer
 constants and preserves all floating-point bit patterns. It does not
 evaluate initializers.
 
+The [export decoder](src/exports.rt) reads [section 7](https://github.com/WebAssembly/spec/blob/wg-1.0/document/core/binary/modules.rst#export-section).
+It counts imports before local declarations separately for functions, tables,
+memories and globals. Each index must be below the total for its kind. Two
+names can refer to the same entry. Names must be unique across all kinds,
+including the empty name. The decoder compares the original UTF-8 bytes
+without normalization. It checks each name against all earlier names, so
+the number of comparisons grows quadratically with the number of exports.
+
 Rattle checks termination without panic and agreement with the AnTT
 specification on success and failure for the decoders, section count,
-signatures, imports and local declarations.
+signatures, imports, local declarations and exports.
 The integer decoder returns a value in range and a positive length within
 the input. The [loop invariant](proofs/Invariants.antt) bounds the count and
 relates the remaining scan to the original input. Each successful section
 step shortens the remaining input, even for an empty payload. The
 [proofs for borrowed values](proofs/Lib.antt) show that adding each entry
-preserves the sequence of decoded types, imports, functions or globals. A lookup
-proof relates each function's borrowed signature to its declared type index.
+preserves the sequence of decoded types, imports, functions, globals or
+exports. A lookup proof relates each function's borrowed signature to its
+declared type index.
 The translation of the written standard into AnTT still requires human review.
 
 [Executable tests](tests/decoder.py) check 61 unsigned fields from
 [binary-leb128.wast](https://github.com/WebAssembly/spec/blob/wg-1.0/test/core/binary-leb128.wast)
 and 32 header cases from [binary.wast](https://github.com/WebAssembly/spec/blob/wg-1.0/test/core/binary.wast).
-The declaration tests reuse 28 integer cases as complete modules and check
-19 section count cases. The two official UTF-8 suites for
+The declaration tests reuse 34 integer cases as complete modules and check
+22 section count cases. The two official UTF-8 suites for
 [module](https://github.com/WebAssembly/spec/blob/wg-1.0/test/core/utf8-import-module.wast)
 and [field](https://github.com/WebAssembly/spec/blob/wg-1.0/test/core/utf8-import-field.wast)
 names supply 352 malformed modules.

@@ -46,6 +46,7 @@ pub struct Sections<'a> {
     pub tables: Option<&'a [u8]>,
     pub memories: Option<&'a [u8]>,
     pub globals: Option<&'a [u8]>,
+    pub exports: Option<&'a [u8]>,
     pub code: Option<&'a [u8]>,
 }
 
@@ -69,7 +70,7 @@ pub fn scan(input: &[u8]) -> Option<Sections<'_>>
     ensures {
         (elim result [
           | Some parts ↦ Some (specs.parts parts.count parts.types parts.imports parts.functions
-                                         parts.tables parts.memories parts.globals parts.code)
+                                         parts.tables parts.memories parts.globals parts.exports parts.code)
           | None ↦ None
         ]) ≡ specs.sections input.now
     }
@@ -83,6 +84,7 @@ pub fn scan(input: &[u8]) -> Option<Sections<'_>>
     let mut tables = None;
     let mut memories = None;
     let mut globals = None;
+    let mut exports = None;
     let mut code = None;
     while !remaining.is_empty() {
         let Some((id, payload, tail)) = section(remaining, previous) else { return None };
@@ -92,12 +94,13 @@ pub fn scan(input: &[u8]) -> Option<Sections<'_>>
         tables = select(id == 4, payload, tables);
         memories = select(id == 5, payload, memories);
         globals = select(id == 6, payload, globals);
+        exports = select(id == 7, payload, exports);
         code = select(id == 10, payload, code);
         previous = next_id(id, previous);
         remaining = tail;
         count += 1;
     }
-    Some(Sections { count, types, imports, functions, tables, memories, globals, code })
+    Some(Sections { count, types, imports, functions, tables, memories, globals, exports, code })
 }
 
 #[total]
@@ -106,4 +109,17 @@ pub fn count_sections(input: &[u8]) -> Option<usize>
 {
     let Some(parts) = scan(input) else { return None };
     Some(parts.count)
+}
+
+/// A name's prefix counts UTF-8 bytes, including any embedded zero bytes.
+#[total]
+pub fn name(input: &[u8]) -> Option<(&str, &[u8])>
+    ensures {
+        (elim result [ Some pair ↦ Some (pair.0.now, pair.1.now) | None ↦ None ])
+            ≡ specs.name input.now
+    }
+{
+    let Some((bytes, tail)) = byte_vector(input) else { return None };
+    let Ok(text) = std::str::from_utf8(bytes) else { return None };
+    Some((text, tail))
 }

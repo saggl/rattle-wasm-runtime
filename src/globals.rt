@@ -94,6 +94,17 @@ fn decode<'a>(input: &'a [u8], tags: &[u8]) -> Option<Vec<Global<'a>>>
 }
 
 #[total]
+pub fn checked_globals<'a>(payload: Option<&'a [u8]>, items: &[Import<'_>]) -> Option<Vec<Global<'a>>>
+    ensures {
+        (elim result [ Some items ↦ Some (specs.globals items) | None ↦ None ])
+            ≡ specs.checked_globals (specs.contents payload) (specs.imports items.now)
+    }
+{
+    let Some(bytes) = payload else { return Some(Vec::new()) };
+    decode(bytes, &sources(items))
+}
+
+#[total]
 pub fn module_globals(input: &[u8]) -> Option<Vec<Global<'_>>>
     ensures {
         (elim result [ Some items ↦ Some (specs.globals items) | None ↦ None ])
@@ -103,6 +114,5 @@ pub fn module_globals(input: &[u8]) -> Option<Vec<Global<'_>>>
     let Some(parts) = sections::scan(input) else { return None };
     let Some(types) = signatures::checked_types(parts.types) else { return None };
     let Some(items) = imports::checked_imports(parts.imports, types.len()) else { return None };
-    let Some(bytes) = parts.globals else { return Some(Vec::new()) };
-    decode(bytes, &sources(&items))
+    checked_globals(parts.globals, &items)
 }

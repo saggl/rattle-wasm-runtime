@@ -7,11 +7,13 @@ from Prim.Native.Nat use suc
 from RattleGenerated.Prelude use List, [], length, ℕ, ◌+◌, ◌-◌, ◌≤◌, ◌≡◌
 from Rattle.wasm.crate.given use
     globals-decode-given, globals-sources-given,
+    exports-decode-given, exports-imported-given, exports-fresh-given,
     functions-decode-given, functions-code_matches-given,
     imports-decode-given, imports-valid_imports-given, limits-unique-given,
     sections-scan-given, signatures-value_types-given, signatures-decode-given, signatures-single_results-given
 from Rattle.wasm.specs use
     globals, sources, global_entries, global_section,
+    exports, fresh, import_counts, export_entries, export_section,
     declarations, local_functions, function_section, bodies, code_matches, contents,
     entries, imports, import_section, valid_imports, unique,
     sections, scan, value_types, functions, type_section, signatures, single_results
@@ -27,7 +29,7 @@ sections-scan = record {
       × (scan (suc (length now.input.now - now.count))
            now.count now.previous (contents now.types) (contents now.imports)
            (contents now.functions) (contents now.tables) (contents now.memories)
-           (contents now.globals) (contents now.code) now.remaining.now
+           (contents now.globals) (contents now.exports) (contents now.code) now.remaining.now
          ≡ sections now.input.now);
   loop-remaining-measure = λ now. length now.remaining;
 }
@@ -107,5 +109,30 @@ globals-decode = record {
   loop-left = λ now.
       global_entries now.left (globals now.items) now.remaining.now now.tags.now
         ≡ global_section now.input.now now.tags.now;
+  loop-left-measure = λ now. now.left;
+}
+
+abbrev pub exports-imported {𝓁} : exports-imported-given {𝓁, _}
+exports-imported = record {
+  loop-item = λ now.
+      (now.counts.0 + now.counts.1 + now.counts.2 + now.counts.3 + length now.item-iterator
+        ≡ length now.items.now)
+      × (import_counts now.counts (imports now.item-iterator)
+          ≡ import_counts (0, 0, 0, 0) (imports now.items.now));
+  loop-item-measure = λ now. length now.item-iterator;
+}
+
+abbrev pub exports-fresh {𝓁} : exports-fresh-given {𝓁, _}
+exports-fresh = record {
+  loop-item = λ now.
+      fresh (exports now.item-iterator) now.name.now ≡ fresh (exports now.items.now) now.name.now;
+  loop-item-measure = λ now. length now.item-iterator;
+}
+
+abbrev pub exports-decode {𝓁} : exports-decode-given {𝓁, _}
+exports-decode = record {
+  loop-left = λ now.
+      export_entries now.left (exports now.items) now.remaining.now now.imports now.locals
+        ≡ export_section now.input.now now.imports now.locals;
   loop-left-measure = λ now. now.left;
 }

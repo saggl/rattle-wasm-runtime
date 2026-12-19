@@ -1,5 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
 
+from Rattle.core.specs.Traits.Cmp use text_eq
 from Prim.Native.Nat use suc, zero
 from native.List use get_elem?
 from std.List use map, ◌++◌
@@ -73,27 +74,28 @@ pub record Sections : Type 0 where
     pub tables : Option (List ℕ)
     pub memories : Option (List ℕ)
     pub globals : Option (List ℕ)
+    pub exports : Option (List ℕ)
     pub code : Option (List ℕ)
 
 abbrev Body : Type 0
 Body = Option (RefValue (List ℕ))
 
-abbrev pub parts : ℕ → Body → Body → Body → Body → Body → Body → Body → Sections
-parts n types imports funcs tables memories globals code = record {
+abbrev pub parts : ℕ → Body → Body → Body → Body → Body → Body → Body → Body → Sections
+parts n types imports funcs tables memories globals exports code = record {
     count = n; types = contents types; imports = contents imports;
     functions = contents funcs; tables = contents tables; memories = contents memories;
-    globals = contents globals; code = contents code;
+    globals = contents globals; exports = contents exports; code = contents code;
 }
 
 -- Each section consumes at least one byte, so the file length bounds the scan.
 abbrev pub scan :
     ℕ → ℕ → ℕ → Option (List ℕ) → Option (List ℕ) → Option (List ℕ) → Option (List ℕ) →
-    Option (List ℕ) → Option (List ℕ) → Option (List ℕ) → List ℕ → Option Sections
-scan zero _ _ _ _ _ _ _ _ _ _ = None
-scan (suc fuel) count previous types imports funcs tables memories globals code bytes =
+    Option (List ℕ) → Option (List ℕ) → Option (List ℕ) → Option (List ℕ) → List ℕ → Option Sections
+scan zero _ _ _ _ _ _ _ _ _ _ _ = None
+scan (suc fuel) count previous types imports funcs tables memories globals exports code bytes =
     cond (eqb (length bytes) 0)
       (Some (record { count = count; types = types; imports = imports; functions = funcs;
-                      tables = tables; memories = memories; globals = globals; code = code }))
+                      tables = tables; memories = memories; globals = globals; exports = exports; code = code }))
       (elim (section previous bytes) [
         | None ↦ None
         | Some (id, body, tail) ↦
@@ -101,14 +103,14 @@ scan (suc fuel) count previous types imports funcs tables memories globals code 
               (cond (eqb id 1) (Some body) types) (cond (eqb id 2) (Some body) imports)
               (cond (eqb id 3) (Some body) funcs) (cond (eqb id 4) (Some body) tables)
               (cond (eqb id 5) (Some body) memories) (cond (eqb id 6) (Some body) globals)
-              (cond (eqb id 10) (Some body) code) tail
+              (cond (eqb id 7) (Some body) exports) (cond (eqb id 10) (Some body) code) tail
       ])
 
 abbrev pub sections : List ℕ → Option Sections
 sections input =
     elim (after_header input) [
       | None ↦ None
-      | Some bytes ↦ scan (suc (length input)) 0 0 None None None None None None None bytes
+      | Some bytes ↦ scan (suc (length input)) 0 0 None None None None None None None None bytes
     ]
 
 abbrev pub count_sections : List ℕ → Option ℕ
@@ -369,6 +371,13 @@ abbrev definitions : Signatures → Option (List ℕ) → Option (List Declarati
 definitions _ None = Some []
 definitions types (Some bytes) = function_section types bytes
 
+abbrev pub checked_functions : Signatures → Option (List ℕ) → Option (List ℕ) → Option (List Declaration)
+checked_functions types payload code =
+    elim (definitions types payload) [
+      | None ↦ None
+      | Some items ↦ cond (code_matches code (length items)) (Some items) None
+    ]
+
 abbrev pub module_functions : List ℕ → Option (List Declaration)
 module_functions input =
     elim (sections input) [
@@ -376,11 +385,7 @@ module_functions input =
       | Some found ↦
           elim (checked_types found.types) [
             | None ↦ None
-            | Some types ↦
-                elim (definitions types found.functions) [
-                  | None ↦ None
-                  | Some items ↦ cond (code_matches found.code (length items)) (Some items) None
-                ]
+            | Some types ↦ checked_functions types found.functions found.code
           ]
     ]
 
@@ -426,6 +431,13 @@ abbrev present : Option Descriptor → Bool
 present None = false
 present (Some _) = true
 
+abbrev pub checked_definition : Kind → Option (List ℕ) → List Import → Option (Option Descriptor)
+checked_definition kind payload items =
+    elim (definition kind payload) [
+      | None ↦ None
+      | Some local ↦ cond (unique kind (present local) items) (Some local) None
+    ]
+
 abbrev pub module_definition : List ℕ → Kind → Option (Option Descriptor)
 module_definition input kind =
     elim (sections input) [
@@ -436,11 +448,7 @@ module_definition input kind =
             | Some defined ↦
                 elim (checked_imports (length defined) found.imports) [
                   | None ↦ None
-                  | Some items ↦
-                      elim (definition kind (body_for kind found)) [
-                        | None ↦ None
-                        | Some local ↦ cond (unique kind (present local) items) (Some local) None
-                      ]
+                  | Some items ↦ checked_definition kind (body_for kind found) items
                 ]
           ]
     ]
@@ -526,6 +534,10 @@ global_section input tags =
       | Some (count, rest) ↦ global_entries count [] rest tags
     ]
 
+abbrev pub checked_globals : Option (List ℕ) → List Import → Option (List Definition)
+checked_globals None _ = Some []
+checked_globals (Some bytes) items = global_section bytes (sources [] items)
+
 abbrev pub module_globals : List ℕ → Option (List Definition)
 module_globals input =
     elim (sections input) [
@@ -536,11 +548,99 @@ module_globals input =
             | Some defined ↦
                 elim (checked_imports (length defined) found.imports) [
                   | None ↦ None
-                  | Some items ↦
-                      elim found.globals [
-                        | None ↦ Some []
-                        | Some bytes ↦ global_section bytes (sources [] items)
-                      ]
+                  | Some items ↦ checked_globals found.globals items
+                ]
+          ]
+    ]
+
+-- Section 7. Function, table, memory and global indices are independent.
+abbrev pub Counts : Type 0
+Counts = ℕ × ℕ × ℕ × ℕ
+
+abbrev pub import_counts : Counts → List Import → Counts
+import_counts counts [] = counts
+import_counts (f, t, m, g) (item ∷ rest) =
+    elim item.2 [
+      | Func _ ↦ import_counts (f + 1, t, m, g) rest
+      | Table _ _ ↦ import_counts (f, t + 1, m, g) rest
+      | Memory _ _ ↦ import_counts (f, t, m + 1, g) rest
+      | Global _ _ ↦ import_counts (f, t, m, g + 1) rest
+    ]
+
+abbrev Export : Type 0
+Export = List ℕ × ℕ × ℕ
+
+abbrev pub export_value : RefValue (List ℕ) × ℕ × ℕ → Export
+export_value item = (item.0.now, item.1, item.2)
+
+abbrev pub exports : List (RefValue (List ℕ) × ℕ × ℕ) → List Export
+exports = map export_value
+
+abbrev pub fresh : List Export → List ℕ → Bool
+fresh [] _ = true
+fresh (item ∷ rest) name = cond (text_eq item.0 name) false (fresh rest name)
+
+abbrev pub fits_export : ℕ → ℕ → Counts → Counts → Bool
+fits_export kind index a b =
+    cond (eqb kind 0) (ltb index (a.0 + b.0))
+      (cond (eqb kind 1) (ltb index (a.1 + b.1))
+        (cond (eqb kind 2) (ltb index (a.2 + b.2))
+          (eqb kind 3 && ltb index (a.3 + b.3))))
+
+abbrev pub export_entry : List ℕ → Option (Export × List ℕ)
+export_entry input =
+    elim (name input) [
+      | Some (label, kind ∷ rest) ↦
+          elim (read_u32 rest) [
+            | None ↦ None
+            | Some (index, tail) ↦ Some ((label, kind, index), tail)
+          ]
+      | _ ↦ None
+    ]
+
+abbrev pub export_entries : ℕ → List Export → List ℕ → Counts → Counts → Option (List Export)
+export_entries zero items bytes _ _ = cond (eqb (length bytes) 0) (Some items) None
+export_entries (suc left) items bytes imported locals =
+    elim (export_entry bytes) [
+      | None ↦ None
+      | Some (item, tail) ↦
+          cond (fits_export item.1 item.2 imported locals && fresh items item.0)
+            (export_entries left (items ++ [ item ]) tail imported locals) None
+    ]
+
+abbrev pub export_section : List ℕ → Counts → Counts → Option (List Export)
+export_section input imported locals =
+    elim (read_u32 input) [
+      | None ↦ None
+      | Some (count, rest) ↦ export_entries count [] rest imported locals
+    ]
+
+abbrev checked_exports :
+    List Import → Option (List Declaration) → Option (Option Descriptor) → Option (Option Descriptor) →
+    Option (List Definition) → Option (List ℕ) → Option (List Export)
+checked_exports items (Some funcs) (Some table) (Some memory) (Some globs) payload =
+    elim payload [
+      | None ↦ Some []
+      | Some bytes ↦ export_section bytes (import_counts (0, 0, 0, 0) items)
+          (length funcs, cond (present table) 1 0, cond (present memory) 1 0, length globs)
+    ]
+checked_exports _ _ _ _ _ _ = None
+
+abbrev pub module_exports : List ℕ → Option (List Export)
+module_exports input =
+    elim (sections input) [
+      | None ↦ None
+      | Some found ↦
+          elim (checked_types found.types) [
+            | None ↦ None
+            | Some types ↦
+                elim (checked_imports (length types) found.imports) [
+                  | None ↦ None
+                  | Some items ↦ checked_exports items
+                      (checked_functions types found.functions found.code)
+                      (checked_definition Tables found.tables items)
+                      (checked_definition Memories found.memories items)
+                      (checked_globals found.globals items) found.exports
                 ]
           ]
     ]

@@ -70,6 +70,19 @@ fn unique(kind: Kind, items: &[Import<'_>], defined: bool) -> bool
     true
 }
 
+#[total]
+pub fn checked_definition(
+    kind: Kind, payload: Option<&[u8]>, items: &[Import<'_>],
+) -> Option<Option<Descriptor>>
+    ensures { result ≡ specs.checked_definition kind (specs.contents payload) (specs.imports items.now) }
+{
+    let Some(local) = definition(kind, payload) else { return None };
+    if !unique(kind, items, local.is_some()) {
+        return None;
+    }
+    Some(local)
+}
+
 /// Return only the local declaration. Imports are displayed by --imports.
 #[total]
 pub fn module_definition(input: &[u8], kind: Kind) -> Option<Option<Descriptor>>
@@ -82,9 +95,5 @@ pub fn module_definition(input: &[u8], kind: Kind) -> Option<Option<Descriptor>>
         Kind::Table => parts.tables,
         Kind::Memory => parts.memories,
     };
-    let Some(local) = definition(kind, payload) else { return None };
-    if !unique(kind, &items, local.is_some()) {
-        return None;
-    }
-    Some(local)
+    checked_definition(kind, payload, &items)
 }

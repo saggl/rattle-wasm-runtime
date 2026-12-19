@@ -51,7 +51,7 @@ def check_u32_suite(source):
     # the subject of the case. A memory minimum may share a string with flags.
     field = re.compile(r'"(?:\\0[01])?((?:\\[89a-f][0-9a-f])+(?:\\[0-7][0-9a-f]))"')
     counts = []
-    signatures = imports = functions = memories = 0
+    signatures = imports = functions = memories = exports = 0
     for section in source.split(";; Unsigned ")[1:]:
         modules = section.split(";; Signed ")[0].split("(module binary")[1:]
         malformed = "(assert_malformed" in section
@@ -77,10 +77,14 @@ def check_u32_suite(source):
                 output = b"(memory 2 2)\n" if ";; max 2" in module else b"(memory 2)\n"
                 check_declarations("--memories", module_bytes(module), None if malformed else output)
                 memories += 1
+            if ";; export func index" in module:
+                output = None if malformed else b'(export "f1" (func 0))\n'
+                check_declarations("--exports", module_bytes(module), output)
+                exports += 1
     if counts != [17, 19, 25]:
         raise SystemExit(f"unexpected unsigned case counts {counts}")
-    cases = signatures, imports, functions, memories
-    if cases != (6, 9, 3, 10):
+    cases = signatures, imports, functions, memories, exports
+    if cases != (6, 9, 3, 10, 6):
         raise SystemExit(f"unexpected LEB128 case counts {cases}")
     print(f"Passed {sum(counts)} unsigned fields from binary-leb128.wast")
 
@@ -151,15 +155,16 @@ for name, following, mode, size in (
     ("Table", "Memory", "--tables", 2),
     ("Memory", "Global", "--memories", 2),
     ("Global", "Export", "--globals", 3),
+    ("Export", "elem segment", "--exports", 3),
 ):
-    counts = binary.split(f";; {name} count can be zero")[1]
+    counts = binary.split(f";; {name} count can be")[1]
     counts = counts.split(f";; {following} count can be")[0]
     cases = counts.split("(module binary")[1:]
     if len(cases) != size:
         raise SystemExit(f"unexpected {name} case count {len(cases)}")
     for i, case in enumerate(cases):
         check_declarations(mode, module_bytes(case), b"" if i == 0 else None)
-print("Passed type, import, table, memory and global counts and LEB128 fields in their enclosing modules")
+print("Passed type, import, table, memory, global and export counts and LEB128 fields in modules")
 
 check_declarations("--types", header, b"")
 check_declarations("--types", header + custom + data_section, b"")
@@ -380,10 +385,62 @@ for tag, opcode, size, bound in ((127, 65, 5, 8), (126, 66, 10, 1)):
     name = b"i32" if tag == 127 else b"i64"
     for last in (0, bound - 1, bound, 127 - bound, 128 - bound, 127, 128):
         encoded = b"\x80" * (size - 1) + bytes([last])
-        body = bytes([1, tag, 0, opcode]) + encoded + b"\x0b"
+        initializer = bytes([1, tag, 0, opcode]) + encoded + b"\x0b"
         expected = None
         if last < bound or 128 - bound <= last < 128:
             expected = name + b" " + name + b".const " + encoded.hex().encode() + b"\n"
-        check_declarations("--globals", header + small_section(6, body), expected)
+        check_declarations("--globals", header + small_section(6, initializer), expected)
 run(header, 2, b"", "--globals", "extra")
 print("Passed global initializers, signed LEB128 boundaries and imported global references")
+
+check_declarations("--exports", header, b"")
+check_declarations("--exports", header + custom + small_section(7, b"\x00"), b"")
+imported = header + type_section + mixed
+reexports = small_section(7, b"\x04\x01f\x00\x01\x01t\x01\x00\x01m\x02\x00\x01g\x03\x00")
+check_declarations(
+    "--exports", imported + reexports,
+    b'(export "f" (func 1))\n(export "t" (table 0))\n'
+    b'(export "m" (memory 0))\n(export "g" (global 0))\n',
+)
+# Two imported functions and one imported global precede their local definitions.
+prefix = imported + one + small_section(6, constants) + custom
+local_exports = small_section(7, b"\x02\x01g\x03\x04\x01f\x00\x02")
+check_declarations(
+    "--exports", prefix + local_exports + custom + body,
+    b'(export "g" (global 4))\n(export "f" (func 2))\n',
+)
+for kind, limit in enumerate((3, 1, 1, 5)):
+    bad = small_section(7, bytes([1, 0, kind, limit]))
+    check_declarations("--exports", prefix + bad + body, None)
+    check_declarations("--exports", header + small_section(7, bytes([1, 0, kind, 0])), None)
+
+locals_only = header + bytes.fromhex("04 04 01 70 00 00 05 03 01 00 01")
+# Names may alias a target. Compare exact UTF-8 bytes, including embedded zeros.
+aliases = small_section(
+    7, b"\x04\x00\x01\x00\x02\xc3\xa9\x02\x00\x03e\xcc\x81\x02\x00\x03\x00\x22\x5c\x02\x00",
+)
+check_declarations(
+    "--exports", locals_only + aliases,
+    b'(export "" (table 0))\n(export "\\c3\\a9" (memory 0))\n'
+    b'(export "e\\cc\\81" (memory 0))\n(export "\\00\\22\\5c" (memory 0))\n',
+)
+for bad in (
+    "", "00 00", "01", "01 02 61", "01 02 c080 0200", "01 01 ff 0200",
+    "01 00", "01 00 02", "01 00 0280", "01 00 0400", "01 00 02 ffffffff0f",
+    "01 00 0200 00",  # Trailing byte after a complete export.
+    "02 00 0100 00 0100",  # Duplicate empty name.
+    "03 0161 0100 0162 0200 810061 0200",  # Same name across kinds, different length encoding.
+):
+    check_declarations("--exports", locals_only + small_section(7, bytes.fromhex(bad)) + custom, None)
+for bad in (
+    imported + one,  # Check declarations even without exports.
+    prefix + local_exports,  # Correct indices but no matching code section.
+    imported + small_section(5, b"\x01\x00\x00") + reexports,  # Second memory.
+    header + mixed + reexports,  # Missing function types.
+    imported + small_section(6, b"\x01\x7f\x00\x0b") + reexports,
+    imported + reexports + reexports,
+    imported + reexports + b"\x0b",
+):
+    check_declarations("--exports", bad, None)
+run(header, 2, b"", "--exports", "extra")
+print("Passed export names, aliases, declaration checks and all four index spaces")

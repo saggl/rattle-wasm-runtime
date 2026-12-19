@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 mod descriptors;
+mod exports;
 mod functions;
 mod globals;
 mod imports;
@@ -24,18 +25,22 @@ fn main() -> u8 {
         let show_imports = flag == b"--imports";
         let show_functions = flag == b"--functions";
         let show_globals = flag == b"--globals";
+        let show_exports = flag == b"--exports";
         let show_tables = flag == b"--tables";
         let show_memories = flag == b"--memories";
         if args.next_bytes().is_some()
-            || !(show_types || show_imports || show_functions || show_tables || show_memories || show_globals
-                || flag == b"--sections")
+            || !(show_types || show_imports || show_functions || show_tables || show_memories
+                || show_globals || show_exports || flag == b"--sections")
         {
             return 2;
         }
         if io::stdin().read_to_end(&mut input).is_err() {
             return 2;
         }
-        let output = if show_globals {
+        let output = if show_exports {
+            let Some(items) = exports::module_exports(&input) else { return 1 };
+            print_exports(&items)
+        } else if show_globals {
             let Some(items) = globals::module_globals(&input) else { return 1 };
             print_globals(&items)
         } else if show_tables || show_memories {
@@ -122,24 +127,46 @@ fn value_name(tag: u8) -> &'static [u8] {
 }
 
 #[unconfined]
+fn print_name(out: &mut io::BufWriter<io::Stdout>, name: &str) -> io::Result<()> {
+    out.write_all(b" \"")?;
+    for byte in name.as_bytes() {
+        if *byte >= 0x20 && *byte < 0x7f && *byte != b'"' && *byte != b'\\' {
+            out.write_all(&[*byte])?;
+        } else {
+            write!(out, "\\{:02x}", *byte)?;
+        }
+    }
+    out.write_all(b"\"")
+}
+
+#[unconfined]
 fn print_imports(items: &[imports::Import<'_>]) -> io::Result<()> {
     let mut out = io::BufWriter::new(io::stdout());
     for item in items {
         out.write_all(b"(import")?;
-        for name in [item.0, item.1] {
-            out.write_all(b" \"")?;
-            for byte in name.as_bytes() {
-                if *byte >= 0x20 && *byte < 0x7f && *byte != b'"' && *byte != b'\\' {
-                    out.write_all(&[*byte])?;
-                } else {
-                    write!(out, "\\{:02x}", *byte)?;
-                }
-            }
-            out.write_all(b"\"")?;
-        }
+        print_name(&mut out, item.0)?;
+        print_name(&mut out, item.1)?;
         out.write_all(b" ")?;
         print_descriptor(&mut out, item.2)?;
         out.write_all(b")\n")?;
+    }
+    out.flush()
+}
+
+#[unconfined]
+fn print_exports(items: &[exports::Export<'_>]) -> io::Result<()> {
+    let mut out = io::BufWriter::new(io::stdout());
+    for item in items {
+        out.write_all(b"(export")?;
+        print_name(&mut out, item.0)?;
+        let kind = match item.1 {
+            0 => "func",
+            1 => "table",
+            2 => "memory",
+            3 => "global",
+            _ => unreachable!(),
+        };
+        writeln!(out, " ({} {}))", kind, item.2)?;
     }
     out.flush()
 }

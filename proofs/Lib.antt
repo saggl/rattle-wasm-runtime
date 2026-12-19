@@ -7,9 +7,9 @@ from Rattle.core.specs.Lemmas.Auto use auto
 from Rattle.core.specs.Lemmas.Text.Str use test_in, test_out
 from Rattle.wasm.crate.needs use
     functions-decode-loop-left-preserved-goal, functions-resolve-returns-else-get-goal,
-    globals-decode-loop-left-preserved-goal,
+    exports-decode-loop-left-preserved-goal, globals-decode-loop-left-preserved-goal,
     imports-decode-loop-left-preserved-goal, signatures-decode-loop-left-preserved-goal
-from Rattle.wasm.specs use BorrowedSignature, declaration, global_value, import_value, signature, signatures
+from Rattle.wasm.specs use BorrowedSignature, declaration, export_value, global_value, import_value, signature, signatures
 from RattleGenerated.Prelude use List, None, Some, refl, ℕ, ◌≡◌
 from Prim.Native.Nat use suc, zero
 from native.List use get_elem?, get_elem?-eq-none
@@ -51,3 +51,8 @@ pub globals-decode-loop-left-preserved {𝓁} : globals-decode-loop-left-preserv
 globals-decode-loop-left-preserved known =
     let part = known.in-Some-entry.field-0 in
     grind (auto, map-append global_value known.loop-left.items [ part.0 ])
+
+pub exports-decode-loop-left-preserved {𝓁} : exports-decode-loop-left-preserved-goal {𝓁}
+exports-decode-loop-left-preserved known =
+    let part = known.in-Some-entry.field-0 in
+    grind (auto, map-append export_value known.loop-left.items [ part.0 ])
