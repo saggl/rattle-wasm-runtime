@@ -8,7 +8,8 @@ from Rattle.core.specs.Lemmas.Traits.Clone use either_equal, equal_clones
 from Rattle.core.specs.Traits.Clone use AreClones, Equal, all_equal, or_itself
 from Rattle.core.specs.Lemmas.Text.Str use test_in, test_out
 from Rattle.wasm.crate.needs use
-    memory-prepare-loop-segment-preserved-goal, memory-put-returns-goal,
+    memory-prepare-loop-segment-preserved-goal,
+    memory-put-returns-goal, memory-write-loop-rest-preserved-goal,
     memory-read-returns-goal, memory-read-returns-else-get-goal, memory-read-returns-else-get-2-goal,
     execute-step-returns-else-binary-goal, execute-step-returns-goal,
     execute-step-returns-then-op-eq27-goal,
@@ -30,7 +31,7 @@ from Rattle.wasm.specs use
     global_value, import_value, signature, signatures,
     Instance, LinearMemory, Signatures, Import, provider, resolve_imports
 from RattleGenerated.Prelude use
-    List, None, Some, refl, ℕ, length, eqb, leb, ◌*◌, ◌^◌, ◌≡◌, ◌-◌, ◌+◌, ◌%◌, ◌/◌, ◌<◌, ◌≤◌
+    List, None, Some, refl, ℕ, take, drop, length, eqb, leb, ◌*◌, ◌^◌, ◌≡◌, ◌-◌, ◌+◌, ◌%◌, ◌/◌, ◌<◌, ◌≤◌
 from std.Bool use Bool, cond
 from RattleIeee.Float use Float, nan, inf, fin, is_nan
 from Rattle.core.specs.Numbers.Bits use of_f32
@@ -39,8 +40,9 @@ from Rattle.wasm.specs use encode32, encode64, read_byte, pad, put, write_bytes,
 from Prim.Native.Nat use suc, zero
 from native.List use
     get_elem?, get_elem?-eq-none, get_elem?-eq-get_or, get_or, get_or-eq_default, elements, lengths,
-    length-append, map-drop
-from std.List use [], map-append, ◌∷◌, ◌++◌
+    length-append, map-drop, set, take-suc, take-set_of_le, drop-set_of_lt, set-set,
+    set-eq-take-append-cons-drop, take-take, take-append-drop
+from std.List use [], append_assoc, map-append, ◌∷◌, ◌++◌
 
 -- A missing provider prevents linking even after an arbitrary prefix of
 -- successful bindings. This applies to every kind of import.
@@ -231,9 +233,57 @@ pub same_pages : (xs ys : Pages) →
 same_pages = all_equal {R = or_itself (AreClones Equal)}
     (either_equal {R = AreClones Equal} equal_clones)
 
+-- Splitting a write does not affect the order or addresses of its bytes.
+pub write_append : (pages : Pages) (addr : ℕ) (xs ys : List ℕ) →
+    addr + length xs ≤ 2 ^ 32 →
+    write_bytes pages addr (xs ++ ys) ≡ write_bytes (write_bytes pages addr xs) (addr + length xs) ys
+write_append pages addr [] ys h = grind auto
+write_append pages addr (x ∷ xs) ys h =
+    let tail = write_append (put pages addr x) (addr + 1) xs ys (grind auto) in
+    grind auto
+
+abbrev splice : List ℕ → ℕ → List ℕ → List ℕ
+splice page i bytes = take i page ++ (bytes ++ drop (i + length bytes) page)
+
+pub splice_step : (page : List ℕ) (i x : ℕ) (rest : List ℕ) → i < length page →
+    splice (set page i x) (i + 1) rest ≡ splice page i (x ∷ rest)
+splice_step page i x rest h =
+    grind (auto, take-suc (set page i x) i 0, take-set_of_le, elements,
+           drop-set_of_lt, append_assoc (take i page) [ x ] (rest ++ drop (i + 1 + length rest) page))
+
+-- A single slice copy within a page refines the byte-by-byte specification.
+abbrev copy_page : Pages → ℕ → List ℕ → Pages
+copy_page pages addr bytes =
+    let i = addr / 65536 in
+    let table = pad pages (i + 1) [] in
+    let page = pad (get_or table i []) 65536 0 in
+    set table i (splice page (addr % 65536) bytes)
+
+pub write_page : (pages : Pages) (addr : ℕ) (bytes : List ℕ) →
+    addr < 2 ^ 32 → 0 < length bytes → addr % 65536 + length bytes ≤ 65536 →
+    write_bytes pages addr bytes ≡ copy_page pages addr bytes
+write_page pages addr [] a b c = grind auto
+write_page pages addr (x ∷ []) a b c =
+    let table = pad pages (addr / 65536 + 1) [] in
+    let page = pad (get_or table (addr / 65536) []) 65536 0 in
+    grind (auto, set-eq-take-append-cons-drop page (addr % 65536) x)
+write_page pages addr (x ∷ y ∷ rest) a b c =
+    let tail = write_page (put pages addr x) (addr + 1) (y ∷ rest) (grind auto) (grind auto) (grind auto) in
+    let table = pad pages (addr / 65536 + 1) [] in
+    let page = pad (get_or table (addr / 65536) []) 65536 0 in
+    grind (auto, elements, set-set, splice_step page (addr % 65536) x (y ∷ rest))
+
 pub memory-put-returns {𝓁} : memory-put-returns-goal {𝓁}
 memory-put-returns known =
-    grind (auto, same_pages, get_elem?-eq-get_or known.if-slot-len.pages [] {n = known.slot.result})
+    grind (auto, same_pages, get_elem?-eq-get_or known.if-slot-len.pages [] {n = known.slot.result},
+           write_page known.args.pages.old known.args.addr known.args.bytes.now, take-take, append_assoc)
+
+pub memory-write-loop-rest-preserved {𝓁} : memory-write-loop-rest-preserved-goal {𝓁}
+memory-write-loop-rest-preserved known =
+    let size = known.if-len-space.size in
+    let bytes = known.loop-rest.rest.now in
+    grind (auto, take-append-drop size bytes,
+           write_append known.loop-rest.pages known.loop-rest.pos (take size bytes) (drop size bytes))
 
 pub memory-read-returns-else-get {𝓁} : memory-read-returns-else-get-goal {𝓁}
 memory-read-returns-else-get known =

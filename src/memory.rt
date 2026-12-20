@@ -28,16 +28,18 @@ fn address(pages: u32, base: u32, offset: u32, width: u32) -> Option<u32>
     Some(start as u32)
 }
 
-/// Each address selects a single page and a single byte within it.
+/// Copy the part of a store or data segment that fits on one page.
 #[total]
-fn put(pages: &mut Pages, addr: u32, byte: u8)
-    ensures { pages.new ≡ specs.put pages.old addr byte }
+fn put(pages: &mut Pages, addr: u32, bytes: &[u8])
+    requires { (0 < length bytes.now) × (addr % 65536 + length bytes.now ≤ 65536) }
+    ensures { pages.new ≡ specs.write_bytes pages.old addr bytes.now }
 {
     let slot = (addr / 65536) as usize;
     if slot >= pages.len() { pages.resize(slot + 1, Vec::new()); }
     let page = &mut pages[slot];
     if page.len() < 65536 { page.resize(65536, 0); }
-    page[(addr % 65536) as usize] = byte;
+    let offset = (addr % 65536) as usize;
+    page[offset..offset + bytes.len()].copy_from_slice(bytes);
 }
 
 #[total]
@@ -45,10 +47,15 @@ fn write(mut pages: Pages, start: u32, bytes: &[u8]) -> Pages
     ensures { result ≡ specs.write_bytes pages start bytes.now }
 {
     let mut pos = start as u64;
-    for byte in bytes {
+    let mut rest = bytes;
+    while !rest.is_empty() {
         if pos >= 4294967296 { return pages; }
-        put(&mut pages, pos as u32, *byte);
-        pos += 1;
+        let space = 65536 - (pos % 65536) as usize;
+        let size = if rest.len() < space { rest.len() } else { space };
+        let (part, next) = rest.split_at(size);
+        put(&mut pages, pos as u32, part);
+        rest = next;
+        pos += size as u64;
     }
     pages
 }

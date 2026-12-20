@@ -13,8 +13,9 @@ from time import perf_counter_ns
 def run(data, status, output, *args, stderr=b""):
     result = subprocess.run([sys.argv[1], *args], input=data, capture_output=True, timeout=5)
     if (result.returncode, result.stdout, result.stderr) != (status, output, stderr):
+        module = data.hex(" ") if len(data) <= 1024 else f"{len(data)} bytes starting with {data[:32].hex()}"
         raise SystemExit(
-            f"{args} {data.hex(' ')} expected {(status, output, stderr)}, "
+            f"{args} {module} expected {(status, output, stderr)}, "
             f"got {(result.returncode, result.stdout, result.stderr)}"
         )
 
@@ -1627,3 +1628,14 @@ benchmark("4,000 stores with reads of untouched bytes", linear_bytes, b"0\n",
           "--invoke", "repeat", "4000", "4", "0")
 benchmark("4,000 alternating stores with reads of untouched bytes", linear_bytes, b"0\n",
           "--invoke", "repeat", "4000", "8", "4")
+
+# Start four bytes into the first page. Check the original prefix, a full
+# page transition and the zero bytes after the segment on the last page.
+blocks = "".join(c * 65536 for c in "abcdefghijklmnop")
+bulk = linear.replace('(memory (export "mem") 1 65536)',
+                      f'(memory (export "mem") 17 65536) (data (i32.const 4) "{blocks}")')
+bulk_bytes = helper_module("bulk", bulk).read_bytes()
+expected = b"".join(b"%d\n" % int.from_bytes(chunk, "little")
+                    for chunk in (b"\x01\xff\x03\x04aaaa", b"aaaabbbb", b"pppp\0\0\0\0"))
+benchmark("Load a 1 MiB data segment", bulk_bytes, expected,
+          "--invoke", "load", "0", "--invoke", "load", "65536", "--invoke", "load", "1048576")

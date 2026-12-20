@@ -307,9 +307,9 @@ execute-evaluate = record {
 
 abbrev pub memory-write {𝓁} : memory-write-given {𝓁, _}
 memory-write = record {
-  loop-byte = λ now. write_bytes now.pages now.pos now.byte-iterator
+  loop-rest = λ now. write_bytes now.pages now.pos now.rest.now
       ≡ write_bytes now.args.pages now.start now.bytes.now;
-  loop-byte-measure = λ now. length now.byte-iterator;
+  loop-rest-measure = λ now. length now.rest;
 }
 
 abbrev pub memory-load-size : RefValue Pages → ℕ → ℕ → Bool → ℕ

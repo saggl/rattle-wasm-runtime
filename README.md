@@ -59,9 +59,10 @@ toolchain, test tools and fixtures by SHA-256, runs the proof checker and tests
 without network access, and installs the executable in the build directory
 only after both pass. Later runs reuse the downloads.
 
-The check also times recursive Fibonacci, a 64 KiB memory scan and three
-loops of 4,000 stores each. The loops read either the latest value or
-untouched bytes, with stores to one address or alternating between two.
+The check also times recursive Fibonacci, a 64 KiB memory scan, loading a
+1 MiB data segment and three loops of 4,000 stores each. The loops read
+either the latest value or untouched bytes, with stores to one address
+or alternating between two.
 Each benchmark reports median wall time over five runs after one warm-up,
 including process startup and module validation. Compare runs on the same
 machine. Timing has no pass threshold.
@@ -584,11 +585,12 @@ memory. Repeated stores update the same bytes in place. Each byte lookup
 uses a page index and an offset, independent of the number of stores.
 
 The interpreter checks all data segments before writing any of them to
-shared memory, then applies them in order. Later writes replace only
-the bytes they cover, including when a write spans a page boundary.
-The [AnTT proofs](proofs/Lib.antt) show that an in-bounds write agrees
-with a flat byte array and preserves the bounds of one directory entry
-per logical page and at most 65,536 bytes per entry.
+shared memory, then applies them in order. Stores and data segments copy
+one slice per page, replacing only the bytes they cover. The
+[AnTT proofs](proofs/Lib.antt) show that these copies agree with the
+[byte-by-byte specification](specs/Linear.antt). An in-bounds write
+agrees with a flat byte array and preserves the bounds of one directory
+entry per logical page and at most 65,536 bytes per entry.
 
 The page budget limits logical Wasm memory. Writing a single byte can
 allocate a full page. The directory, spare allocation capacity and other
