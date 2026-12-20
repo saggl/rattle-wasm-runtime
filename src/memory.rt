@@ -1,0 +1,164 @@
+// SPDX-License-Identifier: Apache-2.0
+
+use crate::descriptors::Descriptor;
+use crate::segments::Data;
+use crate::{code, integer, operators};
+
+/// Each write stores just its starting address and the new bytes.
+/// Pages without a write read as zero, even after growing to the 4 GiB limit.
+pub type Write = (u32, Vec<u8>);
+pub type Memory = (u32, u32, Vec<Write>);
+
+/// Check the entire access before touching memory. The effective address
+/// is a 33-bit sum. Truncating it to i32 first could wrap into page zero.
+#[total]
+fn address(pages: u32, base: u32, offset: u32, width: u32) -> Option<u32>
+    ensures value { result ≡ specs.address pages base offset width }
+    ensures bounds {
+        elim result [
+          | None ↦ ⊤
+          | Some start ↦ (start ≡ base + offset) × (start + width ≤ pages * 65536)
+        ]
+    }
+{
+    let start = base as u64 + offset as u64;
+    if start > 0xffff_ffff || start + width as u64 > pages as u64 * 65536 {
+        return None;
+    }
+    Some(start as u32)
+}
+
+#[total]
+fn write(mut memory: Memory, start: u32, bytes: &[u8]) -> Memory
+    ensures { result ≡ specs.write_bytes memory start bytes.now }
+{
+    let mut copy = Vec::new();
+    copy.extend_from_slice(bytes);
+    memory.2.push((start, copy));
+    memory
+}
+
+/// Later data segments and stores override earlier writes byte by byte.
+#[total]
+fn read(writes: &[Write], addr: u32) -> u8
+    ensures { result ≡ specs.read_byte writes.now addr 0 }
+{
+    let mut value = 0u8;
+    for item in writes {
+        if addr >= item.0 {
+            let index = (addr - item.0) as usize;
+            if index < item.1.len() {
+                value = item.1[index];
+            }
+        }
+    }
+    value
+}
+
+/// Extend the most significant byte, then fold in the lower bytes.
+#[total]
+fn load(writes: &[Write], addr: u32, width: u32, signed: bool) -> Option<u64>
+    ensures { result ≡ specs.load_bytes width writes.now addr signed }
+{
+    let byte = read(writes, addr) as u64;
+    if width <= 1 {
+        return Some(if signed && byte >= 128 { byte.wrapping_sub(256) } else { byte });
+    }
+    if addr == u32::MAX {
+        return None;
+    }
+    let Some(high) = load(writes, addr + 1, width - 1, signed) else { return None };
+    Some(high.wrapping_mul(256).wrapping_add(byte))
+}
+
+#[total]
+fn grow(mut memory: Memory, by: u32) -> (Memory, u64)
+    ensures { result ≡ specs.grow memory by }
+{
+    let old = memory.0;
+    let new = old as u64 + by as u64;
+    if new > memory.1 as u64 || new > 65536 {
+        return (memory, 0xffff_ffff);
+    }
+    memory.0 = new as u32;
+    (memory, old as u64)
+}
+
+#[total]
+fn empty(desc: Option<Descriptor>) -> Memory
+    ensures { result ≡ specs.empty_memory desc }
+{
+    let Some(Descriptor::Memory(min, max)) = desc else { return (0, 0, Vec::new()) };
+    let limit = if let Some(size) = max { size } else { 65536 };
+    (min, limit, Vec::new())
+}
+
+/// A module without imports has only i32.const data offsets. Even empty
+/// segments must begin at or before the end of the declared memory.
+#[total]
+pub fn initialize(desc: Option<Descriptor>, segments: &[Data<'_>]) -> Option<Memory>
+    ensures { result ≡ specs.initialize (specs.empty_memory desc) (specs.data_segments segments.now) }
+{
+    let mut memory = empty(desc);
+    for segment in segments {
+        let start = (integer::constant(segment.2) % 4294967296) as u32;
+        if segment.3.len() > u32::MAX as usize {
+            return None;
+        }
+        let Some(addr) = address(memory.0, start, 0, segment.3.len() as u32) else { return None };
+        memory = write(memory, addr, segment.3);
+    }
+    Some(memory)
+}
+
+#[total]
+fn store(memory: Memory, addr: u32, width: u32, value: u64) -> Option<Memory>
+    ensures { result ≡ specs.store_bytes memory addr width value }
+{
+    let bytes = value.to_le_bytes();
+    let Some((low, _)) = bytes.split_at_checked(width as usize) else { return None };
+    Some(write(memory, addr, low))
+}
+
+/// The exponent of an instruction's natural alignment determines its width.
+/// A smaller alignment hint does not change the bytes read or written.
+#[total]
+fn width(op: u8) -> u32
+    ensures { result ≡ specs.access_width op }
+{
+    let exp = operators::alignment(op);
+    if exp == 3 { return 8; }
+    if exp == 2 { return 4; }
+    if exp == 1 { return 2; }
+    1
+}
+
+#[total]
+pub fn access(mut stack: Vec<u64>, memory: Memory, op: u8, bytes: &[u8]) -> Option<(Vec<u64>, Memory)>
+    ensures { result ≡ specs.memory_access stack memory op bytes.now }
+{
+    if op == 0x3f {
+        stack.push(memory.0 as u64);
+        return Some((stack, memory));
+    }
+    let Some(top) = stack.pop() else { return None };
+    if op == 0x40 {
+        let (memory, old) = grow(memory, (top % 4294967296) as u32);
+        stack.push(old);
+        return Some((stack, memory));
+    }
+    let Some((_, offset, _)) = code::memarg(bytes) else { return None };
+    let size = width(op);
+    if op >= 0x36 {
+        let Some(base) = stack.pop() else { return None };
+        let Some(addr) = address(memory.0, (base % 4294967296) as u32, offset, size) else { return None };
+        let Some(next) = store(memory, addr, size, top) else { return None };
+        return Some((stack, next));
+    }
+    let Some(addr) = address(memory.0, (top % 4294967296) as u32, offset, size) else { return None };
+    let signed = op == 0x2c || op == 0x2e || op == 0x30 || op == 0x32 || op == 0x34;
+    let Some(value) = load(&memory.2, addr, size, signed) else { return None };
+    let narrow = op == 0x28 || (op >= 0x2c && op <= 0x2f);
+    stack.push(if narrow { value % 4294967296 } else { value });
+    Some((stack, memory))
+}

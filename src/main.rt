@@ -11,6 +11,7 @@ mod imports;
 mod integer;
 mod leb128;
 mod limits;
+mod memory;
 mod operators;
 mod sections;
 mod segments;
@@ -41,6 +42,7 @@ fn main() -> u8 {
             }
             if io::stdin().read_to_end(&mut input).is_err() { return 2; }
             return match execute::invoke(&input, name, &values) {
+                execute::Outcome::Completed => 0,
                 execute::Outcome::Unsupported => 1,
                 execute::Outcome::Trap => 3,
                 execute::Outcome::Returned(result) => {

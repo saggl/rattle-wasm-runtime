@@ -1,5 +1,7 @@
 -- SPDX-License-Identifier: Apache-2.0
 
+pub mod Linear
+pub from Rattle.wasm.specs.Linear use Writes, LinearMemory, address, write_bytes, read_byte, load_bytes, grow
 pub mod Integer
 pub from Rattle.wasm.specs.Integer use constant_bits, binary_integer, unary_integer, compare, count_bits, divide, shift, arithmetic
 pub mod Operators
@@ -7,6 +9,7 @@ pub from Rattle.wasm.specs.Operators use conversion, numeric_effect, alignment, 
 pub mod Stack
 pub from Rattle.wasm.specs.Stack use State, push, unreachable, pop, apply, select, enter, close, leave, finish, label
 
+from Rattle.core.specs.Numbers.Bits use little_endian
 from Rattle.core.specs.Traits.Cmp use text_eq
 from Prim.Native.Nat use suc, zero
 from native.List use get_elem?
@@ -1404,34 +1407,114 @@ execute_step = execute_rule
 
 pub data Outcome : Type 0 where
     Returned : ℕ → Outcome
+    Completed : Outcome
     Trap : Outcome
     Unsupported : Outcome
 
+-- Linear memory for modules with no imports or start function.
+abbrev pub empty_memory : Option Descriptor → LinearMemory
+empty_memory (Some (Memory min max)) = (min, elim max [ Some size ↦ size | None ↦ 65536 ], [])
+empty_memory _ = (0, 0, [])
+
+abbrev pub initialize : LinearMemory → List DataSegment → Option LinearMemory
+initialize m [] = Some m
+initialize m (segment ∷ rest) =
+    let start = constant_bits segment.2 % 2 ^ 32 in
+    let size = length segment.3 in
+    cond (ltb size (2 ^ 32))
+      (elim (address m.0 start 0 size) [
+        | None ↦ None
+        | Some addr ↦ initialize (write_bytes m addr segment.3) rest
+      ]) None
+
+abbrev pub store_bytes : LinearMemory → ℕ → ℕ → ℕ → Option LinearMemory
+store_bytes m addr width value =
+    cond (leb width 8) (Some (write_bytes m addr (take width (little_endian 8 value)))) None
+
+abbrev pub access_width : ℕ → ℕ
+access_width op =
+    let exp = alignment op in
+    cond (eqb exp 3) 8 (cond (eqb exp 2) 4 (cond (eqb exp 1) 2 1))
+
+abbrev FrameState : Type 0
+FrameState = List ℕ × LinearMemory
+
+abbrev memory_store : List ℕ → LinearMemory → ℕ → ℕ → ℕ → Option FrameState
+memory_store stack m offset size value =
+    let i = length stack - 1 in
+    elim (get_elem? stack i) [
+      | None ↦ None
+      | Some base ↦ elim (address m.0 (base % 2 ^ 32) offset size) [
+          | None ↦ None
+          | Some addr ↦ elim (store_bytes m addr size value) [
+              | None ↦ None
+              | Some next ↦ Some (take i stack, next)
+            ]
+        ]
+    ]
+
+abbrev memory_load : List ℕ → LinearMemory → ℕ → ℕ → ℕ → ℕ → Option FrameState
+memory_load stack m op offset size base =
+    let signed = eqb op 44 || eqb op 46 || eqb op 48 || eqb op 50 || eqb op 52 in
+    let narrow = eqb op 40 || (leb 44 op && leb op 47) in
+    elim (address m.0 (base % 2 ^ 32) offset size) [
+      | None ↦ None
+      | Some addr ↦ elim (load_bytes size m.2 addr signed) [
+          | None ↦ None
+          | Some x ↦ Some (stack ++ [ cond narrow (x % 2 ^ 32) x ], m)
+        ]
+    ]
+
+abbrev pub memory_access : List ℕ → LinearMemory → ℕ → List ℕ → Option FrameState
+memory_access stack m op bytes =
+    let i = length stack - 1 in
+    let rest = take i stack in
+    cond (eqb op 63) (Some (stack ++ [ m.0 ], m))
+      (elim (get_elem? stack i) [
+        | None ↦ None
+        | Some top ↦ cond (eqb op 64)
+            (let pair = grow m (top % 2 ^ 32) in Some (rest ++ [ pair.1 ], pair.0))
+            (elim (memarg bytes) [
+              | None ↦ None
+              | Some arg ↦ cond (leb 54 op)
+                  (memory_store rest m arg.1 (access_width op) top)
+                  (memory_load rest m op arg.1 (access_width op) top)
+            ])
+      ])
+
+abbrev pub advance : FrameState → List ℕ → Instruction → Option FrameState
+advance frame args item =
+    cond (leb 40 item.0 && leb item.0 64) (memory_access frame.0 frame.1 item.0 item.1)
+      (elim (execute_step frame.0 args item) [
+        | None ↦ None
+        | Some next ↦ Some (next, frame.1)
+      ])
+
 abbrev failed_step : ℕ → Outcome
 failed_step op =
-    cond (eqb op 0 || (leb 109 op && leb op 112) || (leb 127 op && leb op 130)) Trap Unsupported
+    cond (eqb op 0 || (leb 40 op && leb op 62) || (leb 109 op && leb op 112) || (leb 127 op && leb op 130)) Trap Unsupported
 
-abbrev pub evaluate : List Instruction → List ℕ → List ℕ → Outcome
-evaluate [] _ values =
-    cond (eqb (length values) 1)
-      (elim (get_elem? values (length values - 1)) [ None ↦ Unsupported | Some x ↦ Returned x ]) Unsupported
-evaluate (item ∷ rest) args values =
-    elim (execute_step values args item) [
+abbrev pub evaluate : List Instruction → List ℕ → FrameState → Outcome
+evaluate [] _ (values, _) =
+    cond (eqb (length values) 0) Completed
+      (cond (eqb (length values) 1)
+        (elim (get_elem? values (length values - 1)) [ None ↦ Unsupported | Some x ↦ Returned x ]) Unsupported)
+evaluate (item ∷ rest) args frame =
+    elim (advance frame args item) [
       | None ↦ failed_step item.0
       | Some next ↦ evaluate rest args next
     ]
 
-abbrev pub run : List Declaration → List Code → ℕ → List ℕ → Outcome
-run funcs bodies index args =
+abbrev pub run : List Declaration → List Code → ℕ → List ℕ → LinearMemory → Outcome
+run funcs bodies index args memory =
     elim (get_elem? funcs index) [
       | None ↦ Unsupported
       | Some (_, (params, results)) ↦ elim (get_elem? bodies index) [
           | None ↦ Unsupported
-          | Some body ↦ elim results [
-              | [] ↦ Unsupported
-              | t ∷ _ ↦ cond ((eqb t 127 || eqb t 126) && accepts params args)
-                                (evaluate body.1 args []) Unsupported
-            ]
+          | Some body ↦
+              let t = result_type results in
+              cond ((eqb t 64 || eqb t 127 || eqb t 126) && accepts params args)
+                (evaluate body.1 args ([], memory)) Unsupported
         ]
     ]
 
@@ -1442,10 +1525,12 @@ invoke input name args =
       | Some m ↦
           cond (eqb (length m.imports) 0 && eqb (length m.globals) 0
                   && (elim m.start [ None ↦ true | Some _ ↦ false ])
-                  && (elim m.table [ None ↦ true | Some _ ↦ false ])
-                  && (elim m.memory [ None ↦ true | Some _ ↦ false ]))
+                  && (elim m.table [ None ↦ true | Some _ ↦ false ]))
             (elim (exported m.exports name) [
               | None ↦ Unsupported
-              | Some index ↦ run m.functions m.code index args
+              | Some index ↦ elim (initialize (empty_memory m.memory) m.data_segments) [
+                  | None ↦ Unsupported
+                  | Some memory ↦ run m.functions m.code index args memory
+                ]
             ]) Unsupported
     ]

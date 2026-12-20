@@ -5,6 +5,7 @@ use crate::exports::Export;
 use crate::functions::Declaration;
 use crate::integer;
 use crate::leb128::read_u32;
+use crate::memory::{self, Memory};
 use crate::validation;
 
 #[total]
@@ -74,6 +75,7 @@ fn step(mut stack: Vec<u64>, args: &[u64], item: Instruction<'_>) -> Option<Vec<
 #[derive(Drop)]
 pub enum Outcome {
     Returned(u64),
+    Completed,
     Trap,
     Unsupported,
 }
@@ -81,65 +83,89 @@ pub enum Outcome {
 impl std::marker::Model for Outcome {
     ghost Value = { specs.Outcome };
     ghost Returned = { specs.Returned };
+    ghost Completed = { specs.Completed };
     ghost Trap = { specs.Trap };
     ghost Unsupported = { specs.Unsupported };
 }
 
+type Frame = (Vec<u64>, Memory);
+
 #[total]
-fn evaluate(code: &[Instruction<'_>], args: &[u64]) -> Outcome
-    ensures { result ≡ specs.evaluate (specs.instructions code.now) args.now [] }
+fn advance(frame: Frame, args: &[u64], item: Instruction<'_>) -> Option<Frame>
+    ensures { result ≡ specs.advance frame args.now (specs.instruction item) }
 {
-    let mut stack = Vec::new();
+    let (stack, memory) = frame;
+    let (op, bytes) = item;
+    if op >= 0x28 && op <= 0x40 {
+        return memory::access(stack, memory, op, bytes);
+    }
+    let Some(next) = step(stack, args, item) else { return None };
+    Some((next, memory))
+}
+
+#[total]
+fn evaluate(code: &[Instruction<'_>], args: &[u64], memory: Memory) -> Outcome
+    ensures { result ≡ specs.evaluate (specs.instructions code.now) args.now ([], memory) }
+{
+    let mut frame = (Vec::new(), memory);
     for item in code {
-        let Some(next) = step(stack, args, *item) else {
-            // In a validated frame, only unreachable, division and remainder
-            // can trap among the instructions implemented here.
+        let Some(next) = advance(frame, args, *item) else {
+            // The checked instruction stream rules out missing operands,
+            // malformed immediates and absent memories.
             let op = item.0;
-            if op == 0 || (op >= 0x6d && op <= 0x70) || (op >= 0x7f && op <= 0x82) {
+            if op == 0 || (op >= 0x28 && op <= 0x3e)
+                || (op >= 0x6d && op <= 0x70) || (op >= 0x7f && op <= 0x82)
+            {
                 return Outcome::Trap;
             }
             return Outcome::Unsupported;
         };
-        stack = next;
+        frame = next;
     }
-    if stack.len() != 1 {
+    if frame.0.is_empty() {
+        return Outcome::Completed;
+    }
+    if frame.0.len() != 1 {
         return Outcome::Unsupported;
     }
-    let Some(value) = stack.pop() else { return Outcome::Unsupported };
+    let Some(value) = frame.0.pop() else { return Outcome::Unsupported };
     Outcome::Returned(value)
 }
 
 #[total]
 fn run(
-    functions: &[Declaration<'_>], code: &[Body<'_>], index: u32, args: &[u64],
+    functions: &[Declaration<'_>], code: &[Body<'_>], index: u32, args: &[u64], memory: Memory,
 ) -> Outcome
     ensures {
         result ≡ specs.run (specs.declarations functions.now) (specs.code_values code.now)
-                    index args.now
+                    index args.now memory
     }
 {
     let Some(func) = functions.get(index as usize) else { return Outcome::Unsupported };
     let Some(body) = code.get(index as usize) else { return Outcome::Unsupported };
     let (params, results) = func.1;
-    let Some((tag, _)) = results.split_first() else { return Outcome::Unsupported };
-    if (*tag != 0x7f && *tag != 0x7e) || !accepts(params, args) {
+    let tag = validation::result_type(results);
+    if (tag != 0x40 && tag != 0x7f && tag != 0x7e) || !accepts(params, args) {
         return Outcome::Unsupported;
     }
-    evaluate(&body.1, args)
+    evaluate(&body.1, args, memory)
 }
 
-/// This subset has no instantiation effects. Reject modules that would need
-/// imports, initializers, segments or a start call even if the export ignores them.
+/// Each invocation creates a fresh instance. Resolve data segments before
+/// running any instructions, including those that do not access memory.
 #[total]
 pub fn invoke(input: &[u8], name: &str, args: &[u64]) -> Outcome
     ensures { result ≡ specs.invoke input.now name.now args.now }
 {
     let Some(m) = validation::checked(input) else { return Outcome::Unsupported };
     if !m.imports.is_empty() || m.start.is_some() || !m.globals.is_empty()
-        || m.table.is_some() || m.memory.is_some()
+        || m.table.is_some()
     {
         return Outcome::Unsupported;
     }
     let Some(index) = exported(&m.exports, name) else { return Outcome::Unsupported };
-    run(&m.functions, &m.code, index, args)
+    let Some(memory) = memory::initialize(m.memory, &m.data_segments) else {
+        return Outcome::Unsupported;
+    };
+    run(&m.functions, &m.code, index, args, memory)
 }

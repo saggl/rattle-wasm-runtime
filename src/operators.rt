@@ -54,7 +54,7 @@ pub fn numeric(op: u8) -> Effect
 
 /// Natural alignment is checked as an exponent, including for narrow accesses.
 #[total]
-fn alignment(op: u8) -> u32
+pub fn alignment(op: u8) -> u32
     ensures { result ≡ specs.alignment op }
 {
     if op == 0x29 || op == 0x2b || op == 0x37 || op == 0x39 { return 3; }

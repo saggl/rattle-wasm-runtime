@@ -49,7 +49,7 @@ fn global_type(items: &[Import<'_>], globals: &[Global<'_>], index: u32) -> Opti
 }
 
 #[total]
-fn result_type(results: &[u8]) -> u8
+pub fn result_type(results: &[u8]) -> u8
     ensures { result ≡ specs.result_type results.now }
 {
     let Some((tag, _)) = results.split_first() else { return 0x40 };

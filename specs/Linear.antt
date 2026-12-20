@@ -1,0 +1,49 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+from Prim.Native.Nat use suc, zero
+from native.List use get_elem?
+from std.List use ◌++◌
+from std.Bool use Bool, false, true
+from RattleGenerated.Prelude use
+    List, None, Option, Some, [], cond, eqb, leb, ltb, length, take, ℕ,
+    ◌∷◌, ◌&&◌, ◌||◌, ◌+◌, ◌-◌, ◌*◌, ◌%◌, ◌^◌
+
+abbrev pub Writes : Type 0
+Writes = List (ℕ × List ℕ)
+
+abbrev pub LinearMemory : Type 0
+LinearMemory = ℕ × ℕ × Writes
+
+abbrev pub address : ℕ → ℕ → ℕ → ℕ → Option ℕ
+address pages base offset width =
+    let start = base + offset in
+    cond (ltb start (2 ^ 32) && leb (start + width) (pages * 65536)) (Some start) None
+
+abbrev pub write_bytes : LinearMemory → ℕ → List ℕ → LinearMemory
+write_bytes m start bytes = (m.0, m.1, m.2 ++ [ (start, bytes) ])
+
+abbrev pub read_byte : Writes → ℕ → ℕ → ℕ
+read_byte [] _ value = value
+read_byte (w ∷ rest) addr value =
+    let i = addr - w.0 in
+    let next = cond (leb w.0 addr && ltb i (length w.1))
+        (elim (get_elem? w.1 i) [ Some x ↦ x | None ↦ value ]) value in
+    read_byte rest addr next
+
+abbrev pub load_bytes : ℕ → Writes → ℕ → Bool → Option ℕ
+load_bytes zero writes addr signed =
+    let b = read_byte writes addr 0 in
+    Some (cond (signed && leb 128 b) ((b + 2 ^ 64 - 256) % 2 ^ 64) b)
+load_bytes (suc n) writes addr signed =
+    let b = read_byte writes addr 0 in
+    cond (eqb n 0) (Some (cond (signed && leb 128 b) ((b + 2 ^ 64 - 256) % 2 ^ 64) b))
+      (cond (eqb addr (2 ^ 32 - 1)) None
+        (elim (load_bytes n writes (addr + 1) signed) [
+          | None ↦ None
+          | Some high ↦ Some (((high * 256) % 2 ^ 64 + b) % 2 ^ 64)
+        ]))
+
+abbrev pub grow : LinearMemory → ℕ → LinearMemory × ℕ
+grow m by =
+    let new = m.0 + by in
+    cond (leb new m.1 && leb new 65536) ((new, m.1, m.2), m.0) (m, 2 ^ 32 - 1)

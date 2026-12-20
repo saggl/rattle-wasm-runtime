@@ -677,7 +677,7 @@ print("Passed export names, aliases, declaration checks and all four index space
 validation_counts = {0: 0, 1: 0}
 
 
-def script_modules(name, text=None, invoke=False):
+def script_modules(name, text=None, invoke=None):
     output = Path(sys.argv[1]).parent
     source = fixtures / f"{name}.wast"
     if name in ("elem", "data"):
@@ -696,8 +696,16 @@ def script_modules(name, text=None, invoke=False):
     commands = json.loads(script.read_text())["commands"]
     modules = []
     returned = trapped = 0
+    active = None
+    instances = 0
     for command in commands:
         if invoke and command["type"] in ("assert_return", "assert_trap"):
+            # address.wast ends with the two floating-point modules. memory.wast
+            # includes one floating-point result. Each integer case is independent.
+            if name == "address" and instances > 2:
+                continue
+            if any(value["type"] not in ("i32", "i64") for value in command["expected"]):
+                continue
             action = command["action"]
             args = [arg["value"] for arg in action["args"]]
             if command["type"] == "assert_trap":
@@ -706,7 +714,7 @@ def script_modules(name, text=None, invoke=False):
             else:
                 status, expected = 0, (command["expected"][0]["value"] + "\n").encode()
                 returned += 1
-            run(modules[0][1], status, expected, "--invoke", action["field"], *args)
+            run(active, status, expected, "--invoke", action["field"], *args)
             continue
         if "filename" not in command:
             continue
@@ -715,6 +723,9 @@ def script_modules(name, text=None, invoke=False):
         modules.append((case, data))
         if path.suffix != ".wasm":
             continue
+        if case == "module":
+            active = data
+            instances += 1
         # A valid binary can still fail when linking imports or running the start function.
         if case in ("module", "assert_unlinkable", "assert_uninstantiable"):
             status = 0
@@ -725,7 +736,7 @@ def script_modules(name, text=None, invoke=False):
         run(data, status, b"", "--validate")
         validation_counts[status] += 1
     if invoke:
-        if (returned, trapped) != (350, 9):
+        if (returned, trapped) != invoke:
             raise SystemExit(f"unexpected {name}.wast results {returned}, {trapped}")
         print(f"Matched {returned} returns and {trapped} traps from {name}.wast")
     return modules
@@ -737,7 +748,7 @@ operations = set()
 for name in ("i32", "i64", "f32", "f64", "f32_bitwise", "f64_bitwise", "f32_cmp", "f64_cmp", "conversions"):
     source = (fixtures / f"{name}.wast").read_text().split("\n)", 1)[0] + "\n)"
     if name in ("i32", "i64"):
-        case, data = script_modules(name, invoke=True)[0]
+        case, data = script_modules(name, invoke=(350, 9))[0]
         run(data, 1, b"", "--invoke", "missing")
         run(data, 1, b"", "--invoke", "add", "1")
         run(data, 1, b"", "--invoke", "add", "1", "2", "3")
@@ -805,6 +816,48 @@ for case, data in modules:
         expected += b"(code (local.get 0) (memory.grow) (drop) (end))\n"
     check_declarations("--code", data, expected)
 print("Passed all 25 memory instructions from align.wast and memory_size.wast")
+script_modules("address", invoke=(178, 26))
+script_modules("memory", invoke=(44, 0))
+
+# Each invocation starts from the same data segments. Exercise growth and
+# overlapping writes inside a single invocation, including the last byte of 4 GiB.
+linear = """(module
+  (memory 1 65536)
+  (data (i32.const 0) "\\01\\02\\03\\04")
+  (data (i32.const 1) "\\ff")
+  (func (export "initial") (result i32) i32.const 0 i32.load)
+  (func (export "overwrite") (result i32)
+    i32.const 1 i32.const 4660 i32.store16 align=1 i32.const 0 i32.load)
+  (func (export "store") i32.const 65535 i32.const -1 i32.store8)
+  (func (export "cross") i32.const 65535 i32.const -1 i32.store16)
+  (func (export "grow") (param i32) (result i32) local.get 0 memory.grow)
+  (func (export "size") (param i32) (result i32) local.get 0 memory.grow drop memory.size)
+  (func (export "zero") (result i64) i32.const 1 memory.grow drop i32.const 65536 i64.load)
+  (func (export "preserve") (result i32) i32.const 1 memory.grow drop i32.const 0 i32.load)
+  (func (export "last") (result i32)
+    i32.const 65535 memory.grow drop
+    i32.const -1 i32.const 255 i32.store8
+    i32.const -1 i32.load8_s)
+  (func (export "wrap") (result i32)
+    i32.const 65535 memory.grow drop i32.const -1 i32.load8_u offset=1))
+"""
+[(case, mem)] = script_modules("linear", linear)
+for export in ("initial", "preserve"):
+    run(mem, 0, b"%d\n" % 0x0403FF01, "--invoke", export)
+run(mem, 0, b"%d\n" % 0x04123401, "--invoke", "overwrite")
+run(mem, 0, b"", "--invoke", "store")
+run(mem, 3, b"", "--invoke", "cross")
+run(mem, 0, b"1\n", "--invoke", "grow", "0")
+run(mem, 0, b"1\n", "--invoke", "grow", "65535")
+run(mem, 0, b"4294967295\n", "--invoke", "grow", "65536")
+run(mem, 0, b"65536\n", "--invoke", "size", "65535")
+run(mem, 0, b"1\n", "--invoke", "size", "4294967295")
+run(mem, 0, b"0\n", "--invoke", "zero")
+run(mem, 0, b"4294967295\n", "--invoke", "last")
+run(mem, 3, b"", "--invoke", "wrap")
+bad = linear.replace("(i32.const 1) ", "(i32.const 65536) ")
+[(case, mem)] = script_modules("bad_segment", bad)
+run(mem, 1, b"", "--invoke", "initial")
 
 
 # Function bodies decode independently of linking and instantiation. The
@@ -1034,6 +1087,6 @@ for name in (
     "select", "return", "unreachable", "memory_grow", "load", "store", "stack",
 ):
     script_modules(name)
-if validation_counts != {0: 177, 1: 722}:
+if validation_counts != {0: 191, 1: 740}:
     raise SystemExit(f"unexpected validation counts {validation_counts}")
-print("Matched 898 validation cases from wg-1.0 and the integer composition example")
+print("Matched 928 validation cases from wg-1.0 and three execution examples")

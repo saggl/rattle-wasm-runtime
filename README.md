@@ -66,8 +66,9 @@ All module modes read all of standard input into memory and check the
 header and every section boundary before printing anything.
 
 - `--invoke NAME [ARG ...]` validates the module and runs one exported
-  function. Arguments and the single result are unsigned decimal bit
-  patterns, so `4294967295` represents `i32` minus one. For the `add`
+  function. Arguments and results are unsigned decimal bit patterns,
+  so `4294967295` represents `i32` minus one. A function without a
+  result produces no output. For the `add`
   module above, `leb128 --invoke add 20 22 < add.wasm` prints `42`.
 - `--validate` decodes the entire module and checks every function body.
   It prints nothing. Run `leb128 --validate < example.wasm` and check for
@@ -286,11 +287,12 @@ Successful validation leaves import linking and instantiation unchecked.
 
 ### Integer execution
 
-`--invoke` accepts modules without imports, start functions, globals,
-tables or memories. The selected export must take integer parameters and
-return one integer. Its body can read parameters, push integer constants,
+`--invoke` accepts modules without imports, start functions, globals
+or tables. The selected export must take integer parameters and
+return at most one integer. Its body can read parameters, push integer constants,
 use `nop`, `drop`, `select` and `unreachable`, and apply the Core 1.0
-integer operations, including wrap and extend. Other instructions,
+integer operations, including wrap and extend. It also supports integer
+loads and stores, `memory.size` and `memory.grow`. Other instructions,
 including calls, structured control flow and access to additional locals,
 are unsupported. The validator still checks every function in the module.
 
@@ -299,6 +301,22 @@ and unsigned arithmetic. Division by zero, remainder by zero and signed
 division of the minimum value by minus one trap. Signed remainder in
 that last case returns zero. The [AnTT model](specs/Integer.antt) specifies
 these operations at both widths.
+
+### Linear memory
+
+Each invocation starts with [fresh memory](src/memory.rt). The interpreter
+applies data segments in order and rejects an out-of-bounds segment before
+executing any instructions. It records the offset and bytes of each write.
+On a read, the last write covering a byte wins. Unwritten bytes read as
+zero. This keeps initial storage proportional to the data, even for a
+4 GiB memory. A read scans prior writes, so many interleaved loads and
+stores can take quadratic time.
+
+The [address check](specs/Linear.antt) adds the offset to the unsigned
+base address without wrapping. The entire access must fit. An out-of-bounds
+load or store traps, including an access that crosses the last byte.
+Growth returns the old size in 64 KiB pages or `4294967295` if it would
+exceed the declared maximum or 65,536 pages. Existing data survives growth.
 
 ### Proofs and tests
 
@@ -319,9 +337,9 @@ exports, segments, instructions or bodies. Lookup proofs relate the borrowed
 type and function tables to the signatures and declarations in the specification.
 The translation of the written standard into AnTT still requires human review.
 
-The validator tests compare exit status and empty output against 898 binary
-cases from the pinned WebAssembly 1.0 suite. They cover 176 valid modules,
-718 invalid modules and four malformed binaries. The valid group includes
+The validator tests compare exit status and empty output against 928 binary
+cases from the pinned WebAssembly 1.0 suite. They cover 188 valid modules,
+736 invalid modules and four malformed binaries. The valid group includes
 40 modules with expected linking or instantiation failures.
 
 [Executable tests](tests/decoder.py) check 61 unsigned and 20 signed fields from
@@ -364,7 +382,11 @@ For memory instructions, the decoder tests inspect the first 23 modules from
 [align.wast](https://github.com/WebAssembly/spec/blob/wg-1.0/test/core/align.wast)
 and all six from [memory_size.wast](https://github.com/WebAssembly/spec/blob/wg-1.0/test/core/memory_size.wast).
 The decoder reads the bodies of the two modules with invalid result types.
-It does not allocate or access linear memory.
+The interpreter tests run 222 return assertions and 26 trap assertions from
+[address.wast](https://github.com/WebAssembly/spec/blob/wg-1.0/test/core/address.wast)
+and [memory.wast](https://github.com/WebAssembly/spec/blob/wg-1.0/test/core/memory.wast).
+Additional cases exercise overlapping segments and stores, growth failure,
+zero initialization and the last byte of a 4 GiB memory.
 
 The tests compare decoded function bodies in all 30 modules from
 [linking.wast](https://github.com/WebAssembly/spec/blob/wg-1.0/test/core/linking.wast).
