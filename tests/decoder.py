@@ -688,11 +688,13 @@ def script_modules(name, text=None, invoke=None):
         if text.count(original) != 4:
             raise SystemExit(f"unexpected {kind} references in {name}.wast")
         text = text.replace(original, f"({name} ({kind} {target}) ")
-    if name in ("f32", "f64", "conversions"):
+    if name in ("f32", "f64", "conversions", "float_exprs", "float_misc"):
         # Express the old NaN assertions in WABT's current WAST grammar.
         def nan_assertion(match):
             kind, action, field = match.groups()
-            tag = field[:3] if name == "conversions" else name
+            tag = name if name in ("f32", "f64") else field[:3]
+            if field == "no_fold_promote_demote":
+                tag = "f32"
             return f"(assert_return {action} ({tag}.const nan:{kind}))"
 
         text = re.sub(
@@ -720,6 +722,9 @@ def script_modules(name, text=None, invoke=None):
     for command in commands:
         if invoke and "action" in command:
             action = command["action"]
+            # Linux argv cannot represent a name with an embedded NUL.
+            if "\0" in action["field"] or active is None:
+                continue
             expected = command.get("expected", [])
             call = ["--invoke", action["field"], *(arg["value"] for arg in action["args"])]
             if command["type"] in ("assert_trap", "assert_exhaustion"):
@@ -752,6 +757,11 @@ def script_modules(name, text=None, invoke=None):
         if case == "module":
             check_calls()
             active = data
+            # These two scripts mix standalone and host-dependent modules.
+            if name in ("names", "func_ptrs") and subprocess.check_output(
+                [sys.argv[1], "--imports"], input=data, timeout=5
+            ):
+                active = None
         # A valid binary can still fail when linking imports or running the start function.
         if case in ("module", "assert_unlinkable", "assert_uninstantiable"):
             status = 0
@@ -763,10 +773,9 @@ def script_modules(name, text=None, invoke=None):
         validation_counts[status] += 1
     check_calls()
     if invoke:
-        if (returned, trapped) != invoke:
-            raise SystemExit(f"unexpected {name}.wast results {returned}, {trapped}")
-        if exhausted != (2 if name in ("call", "call_indirect") else 0):
-            raise SystemExit(f"unexpected {name}.wast exhaustion count {exhausted}")
+        counts = returned, trapped, exhausted
+        if counts != (invoke if len(invoke) == 3 else (*invoke, 0)):
+            raise SystemExit(f"unexpected {name}.wast results {counts}")
         print(f"Matched {returned} returns, {trapped} traps and {exhausted} limits from {name}.wast")
     return modules
 
@@ -839,7 +848,7 @@ run(composition, 2, b"", "--invoke")
 
 # The first group in align.wast uses every load and store at its natural alignment.
 source = (fixtures / "align.wast").read_text().split("(assert_malformed", 1)[0]
-modules = script_modules("align")[:23]
+modules = script_modules("align", invoke=(47, 1))[:23]
 accesses = re.findall(r"\(([if]\d+\.\w+) align=(\d+)", source)
 if len(modules) != 23 or len(accesses) != 23 or len({op for op, _ in accesses}) != 23:
     raise SystemExit("unexpected load and store cases in align.wast")
@@ -1163,8 +1172,8 @@ script_modules("local_get", invoke=(19, 0))
 script_modules("local_set", invoke=(19, 0))
 script_modules("local_tee", invoke=(55, 0))
 script_modules("return", invoke=(63, 0))
-script_modules("call", invoke=(60, 1))
-script_modules("call_indirect", invoke=(103, 13))
+script_modules("call", invoke=(60, 1, 2))
+script_modules("call_indirect", invoke=(103, 13, 2))
 script_modules("globals", invoke=(45, 1))
 script_modules("memory_grow", invoke=(77, 7))
 script_modules("load", invoke=(37, 0))
@@ -1172,6 +1181,38 @@ script_modules("store", invoke=(9, 0))
 script_modules("stack", invoke=(3, 0))
 script_modules("select", invoke=(88, 6))
 script_modules("unreachable", invoke=(4, 57))
-if validation_counts != {0: 192, 1: 805}:
+for name in (
+    "comments", "exports", "imports", "inline-module", "type", "unreached-invalid",
+):
+    script_modules(name)
+
+for name, counts in (
+    ("break-drop", (3, 0)),
+    ("const", (300, 0)),
+    ("endianness", (68, 0)),
+    ("fac", (5, 0, 1)),
+    ("float_exprs", (794, 0)),
+    ("float_literals", (83, 0)),
+    ("float_memory", (60, 0)),
+    ("float_misc", (440, 0)),
+    ("forward", (4, 0)),
+    ("func", (73, 0)),
+    ("func_ptrs", (16, 6)),
+    ("int_exprs", (75, 14)),
+    ("int_literals", (30, 0)),
+    ("labels", (25, 0)),
+    ("left-to-right", (95, 0)),
+    ("memory_redundancy", (4, 0)),
+    ("memory_trap", (5, 166)),
+    ("names", (477, 0)),
+    ("nop", (83, 0)),
+    ("skip-stack-guard-page", (0, 0, 10)),
+    ("switch", (26, 0)),
+    ("traps", (0, 32)),
+    ("unwind", (41, 8)),
+):
+    script_modules(name, invoke=counts)
+
+if validation_counts != {0: 837, 1: 993}:
     raise SystemExit(f"unexpected validation counts {validation_counts}")
-print("Matched 993 validation cases from wg-1.0 and four execution examples")
+print("Matched 1,826 validation cases from wg-1.0 and four execution examples")

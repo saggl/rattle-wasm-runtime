@@ -35,55 +35,13 @@ fetch "$tools" "https://github.com/WebAssembly/wabt/releases/download/$wabt/$too
 tar -xzf "$build/$tools" -C "$work" --no-same-owner --no-same-permissions \
     "wabt-$wabt/bin/wast2json" "wabt-$wabt/bin/wasm-objdump"
 
-# Expose only the checked fixtures to the test process.
+# One archive pins the entire Core 1.0 suite. Expose only the WAST fixtures.
+suite=spec-$spec.tar.gz
+fetch "$suite" "https://codeload.github.com/WebAssembly/spec/tar.gz/$spec" \
+    492f9a90dda9536d687746185f329c96a35226e5386ff82b331098d9070179a2
 mkdir "$work/fixtures"
-fixture() {
-    local file=$1-$spec.wast
-    fetch "$file" "https://raw.githubusercontent.com/WebAssembly/spec/$spec/test/core/$1.wast" "$2"
-    cp "$build/$file" "$work/fixtures/$1.wast"
-}
-fixture binary-leb128 6b50c9e04ddd029f4538a4d2a8ed929a1774a215398f353086a08c8b9cf7159a
-fixture binary ac1071bbc99e1885db61fdc4fe5dc85b9c9173fc57d06b065124fb42b399560a
-fixture custom ecdc53776aab832fa02d2a1fd747787f3f0a0fca4b4ef93c633a812270727ab1
-fixture utf8-custom-section-id 9998b56da5a9cf5c5a39da655c68c43464b92acca94b48a84f9df72ad85c9d82
-fixture align d38fe221eec7df11c3867fc4e54f41e751ef4c913446f4249a56aa885ed50812
-fixture address 5ed8150e71b51e12a7d4fa7378ac857e3ae9f85e99a3fdc7db84d0e730bacef0
-fixture memory 7382bcf3870934e55f933bfd51718ccd1a01f0a329fd8ed6ac25e5c827214eab
-fixture memory_size 71570412caf937a389127b7ffd104efe24b89d0ccd1202d48bcf04f50bd62f76
-fixture linking 4428e0ebb12381a510162708397e8cd8a5cfb98991503c27b8e8ff1e150ec264
-fixture block fb9fd8373cc0f30f97187728cffae4fc7ecef94b3f23d8aefdde1a7d90f9627e
-fixture loop 43b801fad2087bc6bae76985df92991ceb512aceac1e76564da76a1e59077d47
-fixture if deef2a86a0c12f7470d20ec66eaf6a454693d20ed3d1d49e04fa6a661805bea7
-fixture br 3dbcba922f2445f933de6d3df7c7f2480d4e09c1217f1fe63c03d43d664e1277
-fixture br_if 2522acbb63a62767e98d1dbbe324c205e78865f7fca80be5cbbf6d6b6a2a0ef2
-fixture br_table 4f3620de81ea0984202180b13270467df6390117007ce614ab9940d1f25d05a3
-fixture call 6e593cb2486515090378547d396d10d29fc0cb8ba02d4add9628ed00261af482
-fixture call_indirect 222d2a891d7ca91bf6bc2b9c6f79f3ecb64ffef28592703c9dd69f39a1f6fd92
-fixture local_get ac16930d51a0d9cb4d73ab99a9e1c2e7e2baadf51f9fd44485b4fc958dbbef4a
-fixture local_set 93df4f2089fce0a8f453635d4fcc750d676edb24af3826ba221a347a8da2df45
-fixture local_tee e14027330dde3d326abbc9c3c238c0e74221db411d93db152442b6baa855feb3
-fixture globals bc7a8071dd23d83bb2360b3fe938c0fa1743ecba4e730cf83d5403a990288bc5
-fixture select 4efe113f5751ccd3438ef87202bffc1f19087739a3076e35131c00af031978f8
-fixture return 987f665cbf9be3d240325fcc14bfa449e8fb8ad9e8193afa3aff03ddb33bd7ce
-fixture unreachable be426837af2e1be909d0a1f9cc29e60a5acb1bd8dfcbd2ed68b5d3f68e68ffd5
-fixture memory_grow 9215c5f4ac5c2b5c22381826ffb90fed3f784d4e3169b69246da1d7260bc5668
-fixture load 2f69ef5634207e065d022d7c26c92016ff1d14a94c5c755927d37fe14e63e256
-fixture store d35ff73bab2729d3747605072cf437d863104bca375d743cbe9a7ab4b2269ab9
-fixture stack 4bf012ac080b979f35e5507b5e914f8288b7d71876d23b42291fdd4d7392be01
-fixture start cf2d9a9ed9411f5f44b9fbdd4a9f863eb118479e53a9563fe65523a3c41848ce
-fixture elem 3ea6284065f7b904519a0a316f09bb9a7e797f9109e5c9394925d1e88f306b24
-fixture data 67b2437663ff58511c16ddc720a260266dba00c7b015c301e438db36e64d258d
-fixture i32 eebf882f7fc507fd10d1a9e0bc818a7890b48c41db233664485bb6217866158c
-fixture i64 36f1d5b1f27495db6ce12dfecc9ed9e5f4a1bbae300357a655901ee866604de5
-fixture f32 b91c8c8c517281b30f7f16fc79bc5b2441ab1a81a73fa25732e52bbe1cfa65c0
-fixture f64 40b322884856884f829fd2f2d1cd7be6963543d0e8fca8d69f91a65b743b6f2b
-fixture f32_bitwise 8a514cd0c6c34cccbcd4deda8b3f1898cab2985a360d0ec10a4b1725027f0b64
-fixture f64_bitwise efd4e70d58ee853b4509352292058841b775ccea4cfd3060ddd350b8ccd4db32
-fixture f32_cmp dc16e4361250dbf9ef2b91481e25964d6c31f9f593f2e31f08d5b4f5028a376f
-fixture f64_cmp aabcd2c5af0670a9f7ce2cfd19befd3142c300fa5091575fad21a3726dcfb8c0
-fixture conversions e9a86a52a69b080a63b54e2510624f8151030e57253da454146ffa02d511d4ed
-fixture utf8-import-module 12fce17e06c8838e8f3a3f404ffb516885a40461cdb61fc7c444f8bcb6182e9c
-fixture utf8-import-field 87b3fd43aeaa30a7a6a83aaf8a5d8d0044c87488078e00f06498bad73e662961
+tar -xzf "$build/$suite" -C "$work/fixtures" --no-same-owner --no-same-permissions \
+    --strip-components=3 --wildcards "spec-$spec/test/core/*.wast"
 
 tar --zstd -xf "$build/$archive" -C "$work" --no-same-owner --no-same-permissions
 toolchain=$work/rattle-x86_64-linux

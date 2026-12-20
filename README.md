@@ -382,10 +382,17 @@ exports, segments, instructions or bodies. Lookup proofs relate the borrowed
 type and function tables to the signatures and declarations in the specification.
 The translation of the written standard into AnTT still requires human review.
 
-The validator tests compare exit status and empty output against 993 binary
-cases from the pinned WebAssembly 1.0 suite. They cover 188 valid modules,
-801 invalid modules and four malformed binaries. The valid group includes
-40 modules with expected linking or instantiation failures.
+The [pinned WebAssembly 1.0 suite](https://github.com/WebAssembly/spec/tree/977f97014c962f7bd1291fcc6d28b41a924882bf/test/core)
+ships as a single checked archive. The validator tests compare exit status
+and empty output for 1,826 binaries. They cover 833 valid modules, 989
+invalid modules and four malformed binaries. The valid group includes 97
+modules with expected linking or instantiation failures.
+
+The interpreter tests check **15,682 returns, 430 traps and 15 resource
+limits** across 56 scripts. These counts exclude text-only syntax tests,
+linking, calls that require imports and one name containing a NUL byte
+that Linux cannot pass in an argument. They also exclude actions in
+`exports.wast` that need named modules or exported globals.
 
 [Executable tests](tests/decoder.py) check 61 unsigned and 20 signed fields from
 [binary-leb128.wast](https://github.com/WebAssembly/spec/blob/wg-1.0/test/core/binary-leb128.wast)
