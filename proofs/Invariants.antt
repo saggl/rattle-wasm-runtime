@@ -9,7 +9,7 @@ from RattleGenerated.Prelude use List, None, [], length, ℕ, ◌+◌, ◌-◌, 
 from Rattle.wasm.crate.given use
     instance-initialize-given,
     indirect-lookup-given,
-    execute-fits-given,
+    execute-fits-given, execute-requests-given,
     control-skip-given, control-target-given,
     locals-read-given,
     memory-initialize-given,
@@ -31,7 +31,7 @@ from Rattle.wasm.specs use
     local_writes, local_read,
     initialize, empty_memory,
     read_byte, Writes,
-    exported, accepts, execution,
+    exported, accepts, execution, requests,
     validate_steps, valid_body, valid_bodies, context, signature,
     local_type, group_type, global_type, arguments, same_labels,
     branch_table, branch_targets, locals, local_groups, expression, expression_steps, instructions,
@@ -369,5 +369,18 @@ abbrev pub instance-initialize {𝓁} : instance-initialize-given {𝓁, _}
 instance-initialize = record {
   loop-item = λ now. initial_globals now.values (globals now.item-iterator)
         ≡ initial_globals [] (globals now.items.now);
+  loop-item-measure = λ now. length now.item-iterator;
+}
+
+abbrev pub execute-requests {𝓁} : execute-requests-given {𝓁, _}
+execute-requests = record {
+  loop-item = λ now.
+      let env = now.env in
+      requests (signatures env.types.now) (declarations env.funcs.now)
+          (elements env.segments.now) (code_values env.bodies.now)
+          (exports now.exports.now) now.store now.results now.item-iterator
+        ≡ requests (signatures env.types.now) (declarations env.funcs.now)
+          (elements env.segments.now) (code_values env.bodies.now)
+          (exports now.exports.now) now.args.store [] now.items.now;
   loop-item-measure = λ now. length now.item-iterator;
 }

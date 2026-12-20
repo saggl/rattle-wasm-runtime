@@ -71,6 +71,9 @@ header and every section boundary before printing anything.
   so `4294967295` represents `i32` minus one. A function without a
   result produces no output. For the `add`
   module above, `leb128 --invoke add 20 22 < add.wasm` prints `42`.
+  Repeat `--invoke` to call exports on the same instance in order.
+  For example, `leb128 --invoke inc --invoke get < counter.wasm` calls
+  `inc` before reading the result of `get`. Each result gets its own line.
 - `--validate` decodes the entire module and checks every function body.
   It prints nothing. Run `leb128 --validate < example.wasm` and check for
   exit status 0. Status 1 means decoding or validation failed.
@@ -121,7 +124,8 @@ header and every section boundary before printing anything.
 All modes exit with 0 on success, 1 for invalid or unsupported input at
 the selected layer, and 2 for an I/O error or invalid arguments.
 `--invoke` exits with 3 on a WebAssembly trap and 4 when it reaches the
-call depth or instruction limit. It produces no output on failure.
+call depth or instruction limit. A failed call stops the sequence.
+The CLI prints results only after every call succeeds.
 
 ## What is checked
 
@@ -296,11 +300,11 @@ stores, `memory.size` and `memory.grow`. Direct and indirect calls can use the
 same subset. The interpreter rejects floating-point arithmetic if reached.
 The validator checks every function, including code that never runs.
 
-Each invocation creates a [fresh instance](src/instance.rt). The interpreter
+Each command creates a [fresh instance](src/instance.rt). The interpreter
 checks the table and data segments, initializes globals from their constant
 expressions and runs the start function once if present. A trap in the start
-function prevents the export from running. Otherwise the export sees the
-memory and globals left by the start function.
+function prevents the exports from running. Each successful call passes
+its memory and globals to the next call.
 
 The [local variable store](src/locals.rt) starts with the arguments and
 zeroes for other locals. It records assignments without expanding declared
@@ -315,10 +319,10 @@ a table entry supplies its function. The interpreter compares parameter
 and result types, allowing equal signatures at distinct type indices.
 An absent entry or signature mismatch traps.
 
-The prototype permits 1,024 frames, including the pending export while
-the start function runs. Each executed instruction and
-each function exit consumes one step. All calls share a budget of one
-plus the larger of 500,000 and the entry function's instruction count.
+The prototype permits 1,024 active calls. The start function and each
+requested export get separate budgets. Each instruction and each function
+completion consumes one step. The initial budget is one plus the larger
+of 500,000 and the entry function's instruction count.
 These limits bound recursion and loops in the prototype. WebAssembly
 itself does not specify those numbers.
 
@@ -330,7 +334,7 @@ these operations at both widths.
 
 ### Linear memory
 
-Each invocation starts with [fresh memory](src/memory.rt). The interpreter
+Each instance starts with [fresh memory](src/memory.rt). The interpreter
 applies data segments in order and rejects an out-of-bounds segment before
 executing any instructions. It records the offset and bytes of each write.
 On a read, the last write covering a byte wins. Unwritten bytes read as
@@ -430,10 +434,18 @@ These include modules with type errors or unknown labels. The tests skip
 14 malformed text cases and check all three binary branch table count
 cases from `binary.wast` directly.
 
-The interpreter also runs 208 independent return assertions selected from
+The interpreter also runs 208 return assertions selected from
 these six suites and the `local_get`, `local_set`, `local_tee` and `return`
-suites. Tests requiring state shared across invocations are outside this
-run. A separate example checks that an endless loop exhausts its budget.
+suites. A separate example checks that an endless loop exhausts its budget.
+
+The test runner executes successful calls in script order on each instance.
+It replays the preceding successful calls when checking a trap or exhaustion
+that ends the command. The selected failures have no side effects needed by
+later assertions. Stateful cases include the six reads in `start.wast`,
+the integer operations in `globals.wast`, all 36 assertions in
+`memory_size.wast` and 78 in `memory_grow.wast`. Six full-page scans in
+`memory_grow.wast` exceed the step budget. The tests also run 49 return
+assertions from `load.wast`, `store.wast` and `stack.wast`.
 
 The [direct](https://github.com/WebAssembly/spec/blob/wg-1.0/test/core/call.wast)
 and [indirect](https://github.com/WebAssembly/spec/blob/wg-1.0/test/core/call_indirect.wast)

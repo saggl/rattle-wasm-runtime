@@ -71,22 +71,34 @@ fn step(mut stack: Vec<u64>, item: Instruction<'_>) -> Option<Vec<u64>>
 }
 
 #[derive(Drop)]
-pub enum Outcome {
-    Returned(u64),
-    Completed,
+pub enum Fault {
     Exhausted,
     Trap,
     Unsupported,
 }
 
-impl std::marker::Model for Outcome {
-    ghost Value = { specs.Outcome };
-    ghost Returned = { specs.Returned };
+impl std::marker::Model for Fault {
+    ghost Value = { specs.Fault };
     ghost Exhausted = { specs.Exhausted };
-    ghost Completed = { specs.Completed };
     ghost Trap = { specs.Trap };
     ghost Unsupported = { specs.Unsupported };
 }
+
+#[derive(Drop)]
+enum Transition {
+    Next(Machine),
+    Finished(Store, Option<u64>),
+    Failed(Fault),
+}
+
+impl std::marker::Model for Transition {
+    ghost Value = { specs.Transition };
+    ghost Next = { specs.Next };
+    ghost Finished = { specs.Finished };
+    ghost Failed = { specs.Failed };
+}
+
+type Outcome = Result<(Store, Option<u64>), Fault>;
 
 type Frame = (Vec<u64>, Store, Locals);
 
@@ -113,13 +125,11 @@ fn advance(frame: Frame, args: &[u64], item: Instruction<'_>) -> Option<Frame>
 }
 
 #[total]
-fn finish(mut values: Vec<u64>) -> Outcome
-    ensures { result ≡ specs.finish_values values }
+fn finish(mut values: Vec<u64>, store: Store) -> Transition
+    ensures { result ≡ specs.finish_values values store }
 {
-    if values.is_empty() { return Outcome::Completed; }
-    if values.len() != 1 { return Outcome::Unsupported; }
-    let Some(value) = values.pop() else { return Outcome::Unsupported };
-    Outcome::Returned(value)
+    if values.len() > 1 { return Transition::Failed(Fault::Unsupported); }
+    Transition::Finished(store, values.pop())
 }
 
 #[total]
@@ -159,43 +169,43 @@ type Machine = (Invocation, Vec<Invocation>, Store);
 fn enter(
     funcs: &[Declaration<'_>], mut caller: Invocation, mut callers: Vec<Invocation>,
     store: Store, index: u32,
-) -> Result<Machine, Outcome>
+) -> Transition
     ensures { result ≡ specs.call_enter (specs.declarations funcs.now) caller callers store index }
 {
-    let Some(func) = funcs.get(index as usize) else { return Err(Outcome::Unsupported) };
+    let Some(func) = funcs.get(index as usize) else { return Transition::Failed(Fault::Unsupported) };
     let (params, results) = func.1;
     if params.len() > caller.4.len() {
-        return Err(Outcome::Unsupported);
+        return Transition::Failed(Fault::Unsupported);
     }
     let base = caller.4.len() - params.len();
     let args = caller.4.split_off(base);
     let tag = validation::result_type(results);
     if (tag != 0x40 && tag != 0x7f && tag != 0x7e) || !accepts(params, &args) {
-        return Err(Outcome::Unsupported);
+        return Transition::Failed(Fault::Unsupported);
     }
-    if callers.len() >= 1023 { return Err(Outcome::Exhausted); }
+    if callers.len() >= 1023 { return Transition::Failed(Fault::Exhausted); }
     callers.push(caller);
     let callee = (index, args, tag != 0x40, (0, Vec::new()), Vec::new(), Vec::new());
-    Ok((callee, callers, store))
+    Transition::Next((callee, callers, store))
 }
 
 #[total]
 fn resume(
     mut values: Vec<u64>, mut callers: Vec<Invocation>, store: Store,
-) -> Result<Machine, Outcome>
+) -> Transition
     ensures { result ≡ specs.resume values callers store }
 {
-    let Some(mut caller) = callers.pop() else { return Err(finish(values)) };
+    let Some(mut caller) = callers.pop() else { return finish(values, store) };
     if let Some(value) = values.pop() {
         caller.4.push(value);
     }
-    Ok((caller, callers, store))
+    Transition::Next((caller, callers, store))
 }
 
 #[total]
 fn instruction(
     env: Functions<'_, '_>, code: &[Instruction<'_>], machine: Machine, item: Instruction<'_>,
-) -> Result<Machine, Outcome>
+) -> Transition
     ensures {
         result ≡ specs.call_instruction (specs.signatures env.types.now) (specs.declarations env.funcs.now)
                         (specs.elements env.segments.now) (specs.instructions code.now)
@@ -206,12 +216,12 @@ fn instruction(
     let (index, args, returns, control, mut values, locals) = active;
     let (op, bytes) = item;
     if op == 0x10 || op == 0x11 {
-        let Some((immediate, _)) = crate::leb128::read_u32(bytes) else { return Err(Outcome::Unsupported) };
+        let Some((immediate, _)) = crate::leb128::read_u32(bytes) else { return Transition::Failed(Fault::Unsupported) };
         let target = if op == 0x11 {
-            let Some(slot) = values.pop() else { return Err(Outcome::Unsupported) };
+            let Some(slot) = values.pop() else { return Transition::Failed(Fault::Unsupported) };
             let Some(target) = indirect::resolve(
                 env.types, env.funcs, env.segments, immediate, (slot % 4294967296) as u32,
-            ) else { return Err(Outcome::Trap) };
+            ) else { return Transition::Failed(Fault::Trap) };
             target
         } else {
             immediate
@@ -224,23 +234,23 @@ fn instruction(
         if op == 0 || (op >= 0x28 && op <= 0x3e)
             || (op >= 0x6d && op <= 0x70) || (op >= 0x7f && op <= 0x82)
         {
-            return Err(Outcome::Trap);
+            return Transition::Failed(Fault::Trap);
         }
-        return Err(Outcome::Unsupported);
+        return Transition::Failed(Fault::Unsupported);
     };
-    Ok(((index, args, returns, dest, state.0, state.2), callers, state.1))
+    Transition::Next(((index, args, returns, dest, state.0, state.2), callers, state.1))
 }
 
 #[total]
 fn cycle(
     env: Functions<'_, '_>, mut machine: Machine,
-) -> Result<Machine, Outcome>
+) -> Transition
     ensures {
         result ≡ specs.cycle (specs.signatures env.types.now) (specs.declarations env.funcs.now)
                        (specs.elements env.segments.now) (specs.code_values env.bodies.now) machine
     }
 {
-    let Some(body) = env.bodies.get(machine.0.0 as usize) else { return Err(Outcome::Unsupported) };
+    let Some(body) = env.bodies.get(machine.0.0 as usize) else { return Transition::Failed(Fault::Unsupported) };
     let pc = machine.0.3.0;
     if pc >= body.1.len() {
         return resume(machine.0.4, machine.1, machine.2);
@@ -265,44 +275,37 @@ fn evaluate(
     let mut fuel = limit;
     while fuel != 0 {
         match cycle(env, machine) {
-            Ok(next) => machine = next,
-            Err(outcome) => return outcome,
+            Transition::Next(next) => machine = next,
+            Transition::Finished(store, value) => return Ok((store, value)),
+            Transition::Failed(fault) => return Err(fault),
         }
         fuel -= 1;
     }
-    Outcome::Exhausted
+    Err(Fault::Exhausted)
 }
 
 #[total]
 fn run(
-    env: Functions<'_, '_>, index: u32, args: &[u64], store: Store, start: Option<u32>,
+    env: Functions<'_, '_>, index: u32, args: &[u64], store: Store,
 ) -> Outcome
     ensures {
         result ≡ specs.run (specs.signatures env.types.now) (specs.declarations env.funcs.now)
                     (specs.elements env.segments.now) (specs.code_values env.bodies.now)
-                    index args.now store start
+                    index args.now store
     }
 {
-    let Some(func) = env.funcs.get(index as usize) else { return Outcome::Unsupported };
-    let Some(body) = env.bodies.get(index as usize) else { return Outcome::Unsupported };
+    let Some(func) = env.funcs.get(index as usize) else { return Err(Fault::Unsupported) };
+    let Some(body) = env.bodies.get(index as usize) else { return Err(Fault::Unsupported) };
     let (params, results) = func.1;
     let tag = validation::result_type(results);
     if (tag != 0x40 && tag != 0x7f && tag != 0x7e) || !accepts(params, args) {
-        return Outcome::Unsupported;
+        return Err(Fault::Unsupported);
     }
     let mut params = Vec::new();
     params.extend_from_slice(args);
     let entry = (index, params, tag != 0x40, (0, Vec::new()), Vec::new(), Vec::new());
     let limit = if body.1.len() < 500000 { 500000u64 } else { body.1.len() as u64 };
-    let mut pending = Vec::new();
-    if let Some(first) = start {
-        // The validator has already checked the start signature is [] -> [].
-        // On normal completion resume the requested export, sharing the store.
-        pending.push(entry);
-        let init = (first, Vec::new(), false, (0, Vec::new()), Vec::new(), Vec::new());
-        return evaluate(env, (init, pending, store), limit + 1);
-    }
-    evaluate(env, (entry, pending, store), limit + 1)
+    evaluate(env, (entry, Vec::new(), store), limit + 1)
 }
 
 /// No imported globals are available, so validated offsets are i32 constants.
@@ -321,22 +324,56 @@ fn fits(table: Option<Descriptor>, segments: &[Element<'_>]) -> bool
     true
 }
 
-/// Each invocation creates a fresh instance. Resolve data segments before
-/// running any instructions, including those that do not access memory.
+pub type Request<'a> = (&'a str, Vec<u64>);
+
+/// A completed export passes its store to the next request. Only functions
+/// with a result contribute a line of output. Any failure ends the batch.
 #[total]
-pub fn invoke(input: &[u8], name: &str, args: &[u64]) -> Outcome
-    ensures { result ≡ specs.invoke input.now name.now args.now }
-{
-    let Some(m) = validation::checked(input) else { return Outcome::Unsupported };
-    if !m.imports.is_empty() || !fits(m.table, &m.elements) {
-        return Outcome::Unsupported;
+fn requests(
+    env: Functions<'_, '_>, exports: &[Export<'_>], mut store: Store, items: &[Request<'_>],
+) -> Result<Vec<u64>, Fault>
+    ensures {
+        result ≡ specs.requests (specs.signatures env.types.now) (specs.declarations env.funcs.now)
+                     (specs.elements env.segments.now) (specs.code_values env.bodies.now)
+                     (specs.exports exports.now) store [] items.now
     }
-    let Some(index) = exported(&m.exports, name) else { return Outcome::Unsupported };
+{
+    let mut results = Vec::new();
+    for item in items {
+        let Some(index) = exported(exports, item.0) else { return Err(Fault::Unsupported) };
+        match run(env, index, &item.1, store) {
+            Err(fault) => return Err(fault),
+            Ok((next, value)) => {
+                if let Some(x) = value { results.push(x); }
+                store = next;
+            }
+        }
+    }
+    Ok(results)
+}
+
+/// Validate and instantiate once. Startup and each requested export have
+/// separate execution budgets and share memory and globals.
+#[total]
+pub fn invoke(input: &[u8], items: &[Request<'_>]) -> Result<Vec<u64>, Fault>
+    ensures { result ≡ specs.invoke input.now items.now }
+{
+    let Some(m) = validation::checked(input) else { return Err(Fault::Unsupported) };
+    if !m.imports.is_empty() || !fits(m.table, &m.elements) {
+        return Err(Fault::Unsupported);
+    }
     let Some(memory) = memory::initialize(m.memory, &m.data_segments) else {
-        return Outcome::Unsupported;
+        return Err(Fault::Unsupported);
     };
     let env = Functions {
         types: &m.types, funcs: &m.functions, bodies: &m.code, segments: &m.elements,
     };
-    run(env, index, args, (memory, instance::initialize(&m.globals)), m.start)
+    let mut store = (memory, instance::initialize(&m.globals));
+    if let Some(first) = m.start {
+        match run(env, first, &[], store) {
+            Err(fault) => return Err(fault),
+            Ok((next, _)) => store = next,
+        }
+    }
+    requests(env, &m.exports, store, items)
 }

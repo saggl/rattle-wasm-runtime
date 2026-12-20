@@ -1397,12 +1397,10 @@ execute_rule values (op, bytes) =
 unfoldable pub execute_step : List ℕ → Instruction → Option (List ℕ)
 execute_step = execute_rule
 
-pub data Outcome : Type 0 where
-    Returned : ℕ → Outcome
-    Completed : Outcome
-    Exhausted : Outcome
-    Trap : Outcome
-    Unsupported : Outcome
+pub data Fault : Type 0 where
+    Exhausted : Fault
+    Trap : Fault
+    Unsupported : Fault
 
 -- Linear memory for modules without imports.
 abbrev pub empty_memory : Option Descriptor → LinearMemory
@@ -1557,7 +1555,7 @@ advance frame args item =
             | Some next ↦ Some (next, frame.1, frame.2)
           ])))
 
-abbrev failed_step : ℕ → Outcome
+abbrev failed_step : ℕ → Fault
 failed_step op =
     cond (eqb op 0 || (leb 40 op && leb op 62) || (leb 109 op && leb op 112) || (leb 127 op && leb op 130)) Trap Unsupported
 
@@ -1686,12 +1684,6 @@ control code (next, labels) values (op, bytes) returns =
       ])
       (direct_branch code next labels values bytes returns))))))
 
-abbrev pub finish_values : List ℕ → Outcome
-finish_values values =
-    cond (eqb (length values) 0) Completed
-      (cond (eqb (length values) 1)
-        (elim (get_elem? values (length values - 1)) [ None ↦ Unsupported | Some x ↦ Returned x ]) Unsupported)
-
 abbrev pub tick_rule :
     List Instruction → Control → Activation → List ℕ → Instruction → Bool → Option (Control × Activation)
 tick_rule code next frame args item returns =
@@ -1715,8 +1707,18 @@ Invocation = ℕ × List ℕ × Bool × Control × List ℕ × LocalState
 abbrev Machine : Type 0
 Machine = Invocation × List Invocation × Store
 
-abbrev Transition : Type 0
-Transition = Result Machine Outcome
+pub data Transition : Type 0 where
+    Next : Machine → Transition
+    Finished : Store → Option ℕ → Transition
+    Failed : Fault → Transition
+
+abbrev Outcome : Type 0
+Outcome = Result (Store × Option ℕ) Fault
+
+abbrev pub finish_values : List ℕ → Store → Transition
+finish_values values store =
+    cond (ltb 1 (length values)) (Failed Unsupported)
+      (Finished store (get_elem? values (length values - 1)))
 
 abbrev integer_signature : List ℕ → ℕ → List ℕ → Bool
 integer_signature params tag args =
@@ -1725,7 +1727,7 @@ integer_signature params tag args =
 abbrev pub call_enter : List Declaration → Invocation → List Invocation → Store → ℕ → Transition
 call_enter funcs caller callers store index =
     elim (get_elem? funcs index) [
-      | None ↦ Err Unsupported
+      | None ↦ Failed Unsupported
       | Some (_, (params, results)) ↦
           let top = length caller.4 in
           let base = top - length params in
@@ -1734,21 +1736,21 @@ call_enter funcs caller callers store index =
           let saved : Invocation = (caller.0, caller.1, caller.2, caller.3, take base caller.4, caller.5) in
           let dest : Invocation = (index, args, cond (eqb tag 64) false true, (0, []), [], []) in
           cond (leb (length params) top && integer_signature params tag args)
-              (cond (leb 1023 (length callers)) (Err Exhausted)
-                (Ok (dest, callers ++ [ saved ], store))) (Err Unsupported)
+              (cond (leb 1023 (length callers)) (Failed Exhausted)
+                (Next (dest, callers ++ [ saved ], store))) (Failed Unsupported)
     ]
 
 abbrev pub resume : List ℕ → List Invocation → Store → Transition
 resume values callers store =
     let i = length callers - 1 in
     elim (get_elem? callers i) [
-      | None ↦ Err (finish_values values)
+      | None ↦ finish_values values store
       | Some caller ↦
           let stack : List ℕ = elim (get_elem? values (length values - 1)) [
             | None ↦ caller.4
             | Some x ↦ caller.4 ++ [ x ]
           ] in
-          Ok ((caller.0, caller.1, caller.2, caller.3, stack, caller.5), take i callers, store)
+          Next ((caller.0, caller.1, caller.2, caller.3, stack, caller.5), take i callers, store)
     ]
 
 abbrev pub table_lookup : List Element → ℕ → Option ℕ → Option ℕ
@@ -1777,13 +1779,13 @@ abbrev pub call_instruction : Signatures → List Declaration → List Element �
 call_instruction types funcs segments code (active, callers, store) item =
     cond (eqb item.0 16 || eqb item.0 17)
       (elim (read_u32 item.1) [
-        | None ↦ Err Unsupported
+        | None ↦ Failed Unsupported
         | Some (target, _) ↦ cond (eqb item.0 17)
             (let top = length active.4 - 1 in
              elim (get_elem? active.4 top) [
-               | None ↦ Err Unsupported
+               | None ↦ Failed Unsupported
                | Some slot ↦ elim (indirect types funcs segments target (slot % 2 ^ 32)) [
-                   | None ↦ Err Trap
+                   | None ↦ Failed Trap
                    | Some index ↦ call_enter funcs
                        (active.0, active.1, active.2, active.3, take top active.4, active.5) callers store index
                  ]
@@ -1791,9 +1793,9 @@ call_instruction types funcs segments code (active, callers, store) item =
             (call_enter funcs active callers store target)
       ])
       (elim (tick code active.3 (active.4, store, active.5) active.1 item active.2) [
-        | None ↦ Err (failed_step item.0)
+        | None ↦ Failed (failed_step item.0)
         | Some (dest, state) ↦
-            Ok ((active.0, active.1, active.2, dest, state.0, state.2), callers, state.1)
+            Next ((active.0, active.1, active.2, dest, state.0, state.2), callers, state.1)
       ])
 
 abbrev pub cycle : Signatures → List Declaration → List Element → List Code → Machine → Transition
@@ -1802,39 +1804,36 @@ cycle types funcs segments bodies (active, callers, store) =
     let next : Control = (pc + 1, active.3.1) in
     let pending : Invocation = (active.0, active.1, active.2, next, active.4, active.5) in
     elim (get_elem? bodies active.0) [
-      | None ↦ Err Unsupported
+      | None ↦ Failed Unsupported
       | Some body ↦ cond (leb (length body.1) pc)
           (resume active.4 callers store)
           (elim (get_elem? body.1 pc) [
-            | None ↦ Err Unsupported
+            | None ↦ Failed Unsupported
             | Some item ↦ call_instruction types funcs segments body.1 (pending, callers, store) item
           ])
     ]
 
 abbrev pub execution : ℕ → Signatures → List Declaration → List Element → List Code → Machine → Outcome
-execution zero _ _ _ _ _ = Exhausted
+execution zero _ _ _ _ _ = Err Exhausted
 execution (suc fuel) types funcs segments bodies machine =
     elim (cycle types funcs segments bodies machine) [
-      | Err outcome ↦ outcome
-      | Ok next ↦ execution fuel types funcs segments bodies next
+      | Finished store value ↦ Ok (store, value)
+      | Failed fault ↦ Err fault
+      | Next next ↦ execution fuel types funcs segments bodies next
     ]
 
-abbrev pub run : Signatures → List Declaration → List Element → List Code → ℕ → List ℕ → Store → Option ℕ → Outcome
-run types funcs segments bodies index args store start =
+abbrev pub run : Signatures → List Declaration → List Element → List Code → ℕ → List ℕ → Store → Outcome
+run types funcs segments bodies index args store =
     elim (get_elem? funcs index) [
-      | None ↦ Unsupported
+      | None ↦ Err Unsupported
       | Some (_, (params, results)) ↦ elim (get_elem? bodies index) [
-          | None ↦ Unsupported
+          | None ↦ Err Unsupported
           | Some body ↦
               let t = result_type results in
               let limit = cond (ltb (length body.1) 500000) 500000 (length body.1) in
               let entry : Invocation = (index, args, cond (eqb t 64) false true, (0, []), [], []) in
               cond (integer_signature params t args)
-                (elim start [
-                  | None ↦ execution (limit + 1) types funcs segments bodies (entry, [], store)
-                  | Some first ↦ execution (limit + 1) types funcs segments bodies
-                      ((first, [], false, (0, []), [], []), [ entry ], store)
-                ]) Unsupported
+                (execution (limit + 1) types funcs segments bodies (entry, [], store)) (Err Unsupported)
         ]
     ]
 
@@ -1848,19 +1847,44 @@ table_fits size (part ∷ rest) =
     let start = constant_bits part.2 % 2 ^ 32 in
     leb (start + length part.3) size && table_fits size rest
 
-abbrev pub invoke : List ℕ → List ℕ → List ℕ → Outcome
-invoke input name args =
+abbrev Requests : Type 0
+Requests = List (RefValue (List ℕ) × List ℕ)
+
+abbrev pub requests :
+    Signatures → List Declaration → List Element → List Code → List Export →
+    Store → List ℕ → Requests → Result (List ℕ) Fault
+requests _ _ _ _ _ _ results [] = Ok results
+requests types funcs segments bodies names store results (item ∷ rest) =
+    elim (exported names item.0.now) [
+      | None ↦ Err Unsupported
+      | Some index ↦ elim (run types funcs segments bodies index item.1 store) [
+          | Err fault ↦ Err fault
+          | Ok (next, value) ↦ requests types funcs segments bodies names next
+              (elim value [ None ↦ results | Some x ↦ results ++ [ x ] ]) rest
+        ]
+    ]
+
+abbrev start_instance : Module → Store → Result Store Fault
+start_instance m store =
+    elim m.start [
+      | None ↦ Ok store
+      | Some first ↦ elim (run m.types m.functions m.elements m.code first [] store) [
+          | Err fault ↦ Err fault
+          | Ok (next, _) ↦ Ok next
+        ]
+    ]
+
+abbrev pub invoke : List ℕ → Requests → Result (List ℕ) Fault
+invoke input items =
     elim (checked_module input) [
-      | None ↦ Unsupported
+      | None ↦ Err Unsupported
       | Some m ↦
-          cond (eqb (length m.imports) 0
-                  && table_fits (table_size m.table) m.elements)
-            (elim (exported m.exports name) [
-              | None ↦ Unsupported
-              | Some index ↦ elim (initialize (empty_memory m.memory) m.data_segments) [
-                  | None ↦ Unsupported
-                  | Some memory ↦ run m.types m.functions m.elements m.code index args
-                      (memory, initial_globals [] m.globals) m.start
+          cond (eqb (length m.imports) 0 && table_fits (table_size m.table) m.elements)
+            (elim (initialize (empty_memory m.memory) m.data_segments) [
+              | None ↦ Err Unsupported
+              | Some memory ↦ elim (start_instance m (memory, initial_globals [] m.globals)) [
+                  | Err fault ↦ Err fault
+                  | Ok store ↦ requests m.types m.functions m.elements m.code m.exports store [] items
                 ]
-            ]) Unsupported
+            ]) (Err Unsupported)
     ]
