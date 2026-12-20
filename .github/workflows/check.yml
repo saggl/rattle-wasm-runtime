@@ -1,4 +1,4 @@
-name: Check decoder
+name: Check decoder and validator
 on: [push, pull_request]
 permissions:
   contents: read

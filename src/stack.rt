@@ -1,0 +1,137 @@
+// SPDX-License-Identifier: Apache-2.0
+
+/// Construct opcode, result type, operand stack height at entry and unreachable flag.
+/// The function itself is the outermost frame. Its instructions omit the final end.
+pub type Frame = (u8, u8, usize, bool);
+pub type Stack = (Vec<u8>, Frame, Vec<Frame>);
+
+/// 0x40 means no value. Zero denotes the unknown type of an unreachable operand.
+#[total]
+pub fn push(mut stack: Stack, tag: u8) -> Stack
+    ensures { result ≡ specs.push stack tag }
+{
+    if tag != 0x40 {
+        stack.0.push(tag);
+    }
+    stack
+}
+
+/// A branch discards the operands of its frame. Subsequent pops at that frame's
+/// boundary can match any type, but cannot consume an enclosing frame's values.
+#[total]
+pub fn unreachable(mut stack: Stack) -> Stack
+    ensures { result ≡ specs.unreachable stack }
+{
+    stack.0.truncate(stack.1.2);
+    stack.1.3 = true;
+    stack
+}
+
+#[total]
+pub fn pop(mut stack: Stack, expected: u8) -> Option<(Stack, u8)>
+    ensures { result ≡ specs.pop stack expected }
+{
+    if expected == 0x40 {
+        return Some((stack, expected));
+    }
+    if stack.0.len() == stack.1.2 && stack.1.3 {
+        return Some((stack, expected));
+    }
+    if stack.0.len() <= stack.1.2 {
+        return None;
+    }
+    let Some(actual) = stack.0.pop() else { return None };
+    if actual != 0 && expected != 0 && actual != expected {
+        return None;
+    }
+    Some((stack, if actual == 0 { expected } else { actual }))
+}
+
+/// Operands are listed in pop order. A result is pushed only after both checks.
+#[total]
+pub fn apply(stack: Stack, top: u8, next: u8, output: u8) -> Option<Stack>
+    ensures { result ≡ specs.apply stack top next output }
+{
+    let Some((stack, _)) = pop(stack, top) else { return None };
+    let Some((stack, _)) = pop(stack, next) else { return None };
+    Some(push(stack, output))
+}
+
+#[total]
+pub fn select(stack: Stack) -> Option<Stack>
+    ensures { result ≡ specs.select stack }
+{
+    let Some((stack, _)) = pop(stack, 0x7f) else { return None };
+    let Some((stack, tag)) = pop(stack, 0) else { return None };
+    let Some((stack, common)) = pop(stack, tag) else { return None };
+    Some(push(stack, common))
+}
+
+/// Enter a block, loop or if with a fresh operand boundary.
+#[total]
+pub fn enter(stack: Stack, opcode: u8, tag: u8) -> Option<Stack>
+    ensures { result ≡ specs.enter stack opcode tag }
+{
+    let Some((mut stack, _)) = pop(stack, if opcode == 4 { 0x7f } else { 0x40 })
+        else { return None };
+    stack.2.push(stack.1);
+    stack.1 = (opcode, tag, stack.0.len(), false);
+    Some(stack)
+}
+
+#[total]
+fn close(stack: Stack) -> Option<Stack>
+    ensures { result ≡ specs.close stack }
+{
+    let tag = stack.1.1;
+    let Some((stack, _)) = pop(stack, tag) else { return None };
+    if stack.0.len() != stack.1.2 {
+        return None;
+    }
+    Some(stack)
+}
+
+#[total]
+pub fn finish(stack: Stack) -> bool
+    ensures { result ≡ specs.finish stack }
+{
+    stack.2.is_empty() && close(stack).is_some()
+}
+
+#[total]
+pub fn leave(stack: Stack, is_else: bool) -> Option<Stack>
+    ensures { result ≡ specs.leave stack is_else }
+{
+    let Some(mut stack) = close(stack) else { return None };
+    let (kind, tag, base, _) = stack.1;
+    if is_else {
+        if kind != 4 {
+            return None;
+        }
+        stack.1 = (5, tag, base, false);
+        return Some(stack);
+    }
+    // An if without an else also has an empty alternative.
+    if kind == 4 && tag != 0x40 {
+        return None;
+    }
+    let Some(parent) = stack.2.pop() else { return None };
+    stack.1 = parent;
+    Some(push(stack, tag))
+}
+
+/// Loops branch to the beginning and take no arguments in Core 1.0.
+#[total]
+pub fn label(stack: &Stack, depth: u32) -> Option<u8>
+    ensures { result ≡ specs.label stack.now depth }
+{
+    let mut frame = stack.1;
+    if depth != 0 {
+        if depth as usize > stack.2.len() {
+            return None;
+        }
+        let Some(parent) = stack.2.get(stack.2.len() - depth as usize) else { return None };
+        frame = *parent;
+    }
+    Some(if frame.0 == 3 { 0x40 } else { frame.1 })
+}

@@ -6,6 +6,8 @@ mod invariants ⦃this_target : ThisTarget⦄ where
 from Prim.Native.Nat use suc
 from RattleGenerated.Prelude use List, [], length, ℕ, ◌+◌, ◌-◌, ◌≤◌, ◌≡◌
 from Rattle.wasm.crate.given use
+    validation-body-given, validation-bodies-given,
+    validation-local_type-given, validation-global_type-given, validation-arguments-given, validation-same_labels-given,
     code-locals-given, code-branch_table-given, code-instructions-given, code-decode-given,
     segments-indices-given, segments-decode_elements-given, segments-decode_data-given,
     globals-decode-given, globals-sources-given,
@@ -14,6 +16,8 @@ from Rattle.wasm.crate.given use
     imports-decode-given, imports-valid_imports-given, limits-unique-given,
     sections-scan_with-given, signatures-value_types-given, signatures-decode-given, signatures-single_results-given
 from Rattle.wasm.specs use
+    validate_steps, valid_body, valid_bodies, context, signature,
+    local_type, group_type, global_type, arguments, same_labels,
     branch_table, branch_targets, locals, local_groups, expression, expression_steps, instructions,
     code_values, code_entries, code_section,
     data_segments, data_entries, data_section,
@@ -209,4 +213,55 @@ code-decode = record {
       code_entries (declarations now.func-iterator) (code_values now.items) now.remaining.now
         ≡ code_section (contents now.input) (declarations now.funcs.now);
   loop-func-measure = λ now. length now.func-iterator;
+}
+
+abbrev pub validation-local_type {𝓁} : validation-local_type-given {𝓁, _}
+validation-local_type = record {
+  loop-group = λ now. group_type now.group-iterator now.remaining
+        ≡ local_type now.params.now now.groups.now now.index;
+  loop-group-measure = λ now. length now.group-iterator;
+}
+
+abbrev pub validation-global_type {𝓁} : validation-global_type-given {𝓁, _}
+validation-global_type = record {
+  loop-item = λ now. global_type (imports now.item-iterator) (globals now.globals.now) now.remaining
+        ≡ global_type (imports now.items.now) (globals now.globals.now) now.index;
+  loop-item-measure = λ now. length now.item-iterator;
+}
+
+abbrev pub validation-arguments {𝓁} : validation-arguments-given {𝓁, _}
+validation-arguments = record {
+  loop-left = λ now. (now.left ≤ length now.params.now)
+      × (arguments now.left now.stack now.params.now
+        ≡ arguments (length now.params.now) now.args.initial now.params.now);
+  loop-left-measure = λ now. now.left;
+}
+
+abbrev pub validation-same_labels {𝓁} : validation-same_labels-given {𝓁, _}
+validation-same_labels = record {
+  loop-left = λ now. same_labels now.left now.stack.now now.tag now.remaining.now
+        ≡ same_labels now.count now.stack.now now.tag now.bytes.now;
+  loop-left-measure = λ now. now.left;
+}
+
+abbrev pub validation-body {𝓁} : validation-body-given {𝓁, _}
+validation-body = record {
+  loop-instruction = λ now.
+      let c = now.ctx in
+      let ctx = context (signatures c.types.now) (imports c.imports.now)
+                    (declarations c.functions.now) (globals c.globals.now) c.table c.memory in
+      validate_steps ctx now.sig.0.now now.groups.now now.ret now.stack (instructions now.instruction-iterator)
+        ≡ valid_body ctx (signature now.sig) now.groups.now (instructions now.code.now);
+  loop-instruction-measure = λ now. length now.instruction-iterator;
+}
+
+abbrev pub validation-bodies {𝓁} : validation-bodies-given {𝓁, _}
+validation-bodies = record {
+  loop-item = λ now.
+      let c = now.ctx in
+      let ctx = context (signatures c.types.now) (imports c.imports.now)
+                    (declarations c.functions.now) (globals c.globals.now) c.table c.memory in
+      valid_bodies ctx (declarations now.remaining.now) (code_values now.item-iterator)
+        ≡ valid_bodies ctx (declarations c.functions.now) (code_values now.code.now);
+  loop-item-measure = λ now. length now.item-iterator;
 }

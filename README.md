@@ -3,10 +3,11 @@
 A research project for a WebAssembly 1.0 interpreter in Rattle. The
 [module decoder](src/decoder.rt) reads all 11 standard sections, checks
 custom section names and decodes all WebAssembly 1.0 instruction families.
-This project cannot yet validate or execute a module. Do not rely on it for
+The [validator](src/validation.rt) checks the types of decoded function
+bodies. This project cannot yet execute a module. Do not rely on it for
 security isolation.
 
-## Check the decoder
+## Check the decoder and validator
 
 On x86-64-v3 Linux, install Bash, curl, GNU tar and coreutils, gzip, zstd, bubblewrap
 with user namespaces enabled, and Python 3. Choose a build directory with
@@ -64,6 +65,9 @@ Use the length from [`decode_u32`](src/leb128.rt) to advance a caller's slice.
 All module modes read all of standard input into memory and check the
 header and every section boundary before printing anything.
 
+- `--validate` decodes the entire module and checks every function body.
+  It prints nothing. Run `leb128 --validate < example.wasm` and check for
+  exit status 0. Status 1 means decoding or validation failed.
 - `--module` decodes the whole module before printing the standard sections
   in order, using the formats below. A malformed section anywhere in the
   file causes exit status 1 with no output. An empty module succeeds
@@ -255,10 +259,34 @@ an immutable imported `i32`.
 Segments may overlap. Checking whether they fit the actual table or
 memory requires instantiation, which the decoder does not perform.
 
+### Function validation
+
+The [validator](src/validation.rt) follows the Core 1.0
+[validation algorithm](https://github.com/WebAssembly/spec/blob/wg-1.0/document/core/appendix/algorithm.rst).
+It resolves direct and indirect calls, looks up local types without expanding
+local groups, checks global mutability and requires a memory for each memory
+instruction. An access may specify any alignment up to its natural width.
+
+The [operand stack](src/stack.rt) holds types. Each control frame records
+the height on entry, the expected result and whether the rest of the block
+is unreachable. A pop cannot consume an enclosing frame's operands. After
+an unconditional branch, a pop at the frame boundary can match any type.
+Values pushed after that branch still have to match subsequent instructions.
+Every branch table target must have the same label type, including the
+default. Branches to loops take no values in WebAssembly 1.0.
+
+For example, a function containing just `drop` and `end` decodes with
+`--module` but fails `--validate` because its operand stack starts empty.
+Successful validation leaves import linking and instantiation unchecked.
+
+### Proofs and tests
+
 Rattle checks termination without panic and agreement with the AnTT
 specification on success and failure for the decoders, section count,
 signatures, imports, local declarations, exports, start function, segments
-and the supported function bodies.
+and function bodies. The validator's contract covers acceptance and rejection
+from the original bytes through the last function result. Its AnTT model uses
+the [stack rules](specs/Stack.antt) and [instruction types](specs/Operators.antt).
 The integer decoder returns a value in range and a positive length within
 the input. A successful load or store argument consumes at least two bytes
 and fits within the remaining input. The [loop invariant](proofs/Invariants.antt) bounds the count and
@@ -269,6 +297,11 @@ preserves the sequence of decoded types, imports, functions, globals,
 exports, segments, instructions or bodies. Lookup proofs relate the borrowed
 type and function tables to the signatures and declarations in the specification.
 The translation of the written standard into AnTT still requires human review.
+
+The validator tests compare exit status and empty output against 786 binary
+cases from the pinned WebAssembly 1.0 suite. They cover 176 valid modules,
+606 invalid modules and four malformed binaries. The valid group includes
+40 modules with expected linking or instantiation failures.
 
 [Executable tests](tests/decoder.py) check 61 unsigned and 20 signed fields from
 [binary-leb128.wast](https://github.com/WebAssembly/spec/blob/wg-1.0/test/core/binary-leb128.wast)
@@ -303,7 +336,7 @@ nine official test files. The tests compare the decoded operator names
 and local indices against the original text for all 123 functions. They
 do not run the arithmetic assertions.
 
-For memory instructions, WABT assembles the first 23 modules from
+For memory instructions, the decoder tests inspect the first 23 modules from
 [align.wast](https://github.com/WebAssembly/spec/blob/wg-1.0/test/core/align.wast)
 and all six from [memory_size.wast](https://github.com/WebAssembly/spec/blob/wg-1.0/test/core/memory_size.wast).
 The decoder reads the bodies of the two modules with invalid result types.
@@ -325,7 +358,7 @@ cases from `binary.wast` directly.
 Additional cases cover truncation, trailing bytes, every possible fifth
 byte following four `ff` bytes, section ordering, payload lengths, value
 tags, signature order and result arity. The CLI's I/O and text formatting
-are outside the decoder proofs.
+are outside the proofs.
 
 The build trusts the [rattleup community distribution](https://github.com/mikamika06/rattleup/releases/tag/rattle-3237c1496),
 including its compiler and prechecked dependencies. Rattle is an unmaintained

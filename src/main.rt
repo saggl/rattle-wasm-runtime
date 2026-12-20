@@ -9,10 +9,13 @@ mod globals;
 mod imports;
 mod leb128;
 mod limits;
+mod operators;
 mod sections;
 mod segments;
 mod signatures;
+mod stack;
 mod start;
+mod validation;
 
 use descriptors::Descriptor;
 use limits::Kind;
@@ -26,6 +29,7 @@ fn main() -> u8 {
     let mut input = Vec::new();
     if let Some(flag) = args.next_bytes() {
         let show_module = flag == b"--module";
+        let validate = flag == b"--validate";
         let show_types = flag == b"--types";
         let show_imports = flag == b"--imports";
         let show_functions = flag == b"--functions";
@@ -40,12 +44,15 @@ fn main() -> u8 {
         if args.next_bytes().is_some()
             || !(show_types || show_imports || show_functions || show_tables || show_memories
                 || show_globals || show_exports || show_start || show_elements || show_data
-                || show_code || show_module || flag == b"--sections")
+                || show_code || show_module || validate || flag == b"--sections")
         {
             return 2;
         }
         if io::stdin().read_to_end(&mut input).is_err() {
             return 2;
+        }
+        if validate {
+            return if validation::validate(&input) { 0 } else { 1 };
         }
         let output = if show_module {
             let Some(m) = decoder::decode(&input) else { return 1 };

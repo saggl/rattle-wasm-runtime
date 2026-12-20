@@ -1,0 +1,95 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Core 1.0 validation algorithm. Operand and control stacks.
+from native.List use get_elem?
+from std.List use ◌++◌, ◌∷◌
+from std.Bool use Bool, false, true
+from RattleGenerated.Prelude use
+    List, None, Option, Some, [], cond, eqb, leb, length, take, ℕ, ◌&&◌, ◌||◌, ◌-◌
+
+abbrev pub Frame : Type 0
+Frame = ℕ × ℕ × ℕ × Bool
+
+abbrev pub State : Type 0
+State = List ℕ × Frame × List Frame
+
+abbrev pub push : State → ℕ → State
+push s t = cond (eqb t 64) s (s.0 ++ [ t ], s.1, s.2)
+
+abbrev pub unreachable : State → State
+unreachable s = (take s.1.2 s.0, (s.1.0, s.1.1, s.1.2, true), s.2)
+
+abbrev pub pop : State → ℕ → Option (State × ℕ)
+pop s t =
+    let height = length s.0 in
+    let top = height - 1 in
+    cond (eqb t 64 || (eqb height s.1.2 && s.1.3)) (Some (s, t))
+      (cond (leb height s.1.2) None
+        (elim (get_elem? s.0 top) [
+          | None ↦ None
+          | Some actual ↦ cond (eqb actual 0 || eqb t 0 || eqb actual t)
+              (Some ((take top s.0, s.1, s.2), cond (eqb actual 0) t actual)) None
+        ]))
+
+abbrev pub apply : State → ℕ → ℕ → ℕ → Option State
+apply s top next output =
+    elim (pop s top) [
+      | None ↦ None
+      | Some (a, _) ↦ elim (pop a next) [
+          | None ↦ None
+          | Some (b, _) ↦ Some (push b output)
+        ]
+    ]
+
+abbrev pub select : State → Option State
+select s =
+    elim (pop s 127) [
+      | None ↦ None
+      | Some (a, _) ↦ elim (pop a 0) [
+          | None ↦ None
+          | Some (b, t) ↦ elim (pop b t) [
+              | None ↦ None
+              | Some (c, common) ↦ Some (push c common)
+            ]
+        ]
+    ]
+
+abbrev pub enter : State → ℕ → ℕ → Option State
+enter s op t =
+    elim (pop s (cond (eqb op 4) 127 64)) [
+      | None ↦ None
+      | Some (a, _) ↦ Some (a.0, (op, t, length a.0, false), a.2 ++ [ a.1 ])
+    ]
+
+abbrev pub close : State → Option State
+close s = elim (pop s s.1.1) [
+    | None ↦ None
+    | Some (a, _) ↦ cond (eqb (length a.0) a.1.2) (Some a) None
+  ]
+
+abbrev pub finish : State → Bool
+finish s = eqb (length s.2) 0 && elim (close s) [ None ↦ false | Some _ ↦ true ]
+
+abbrev pub leave : State → Bool → Option State
+leave s is_else = elim (close s) [
+    | None ↦ None
+    | Some a ↦
+        let is_if = eqb a.1.0 4 in
+        let t = a.1.1 in
+        let top = length a.2 - 1 in
+        cond is_else
+          (cond is_if (Some (a.0, (5, t, a.1.2, false), a.2)) None)
+          (cond (is_if && (cond (eqb t 64) false true)) None
+            (elim (get_elem? a.2 top) [
+              | None ↦ None
+              | Some parent ↦ Some (push (a.0, parent, take top a.2) t)
+            ]))
+  ]
+
+abbrev pub label : State → ℕ → Option ℕ
+label s depth =
+    elim (cond (eqb depth 0) (Some s.1)
+            (cond (leb depth (length s.2)) (get_elem? s.2 (length s.2 - depth)) None)) [
+      | None ↦ None
+      | Some f ↦ Some (cond (eqb f.0 3) 64 f.1)
+    ]

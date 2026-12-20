@@ -6,6 +6,7 @@ mod proofs ⦃this_target : ThisTarget⦄ where
 from Rattle.core.specs.Lemmas.Auto use auto
 from Rattle.core.specs.Lemmas.Text.Str use test_in, test_out
 from Rattle.wasm.crate.needs use
+    validation-global_type-returns-else-get-goal,
     decoder-decode-returns-goal,
     code-decode-loop-func-preserved-goal, code-instructions-loop-remaining-preserved-goal,
     sections-scan_with-loop-remaining-preserved-goal,
@@ -15,8 +16,10 @@ from Rattle.wasm.crate.needs use
     exports-decode-loop-left-preserved-goal, globals-decode-loop-left-preserved-goal,
     imports-decode-loop-left-preserved-goal, signatures-decode-loop-left-preserved-goal
 from Rattle.wasm.specs use
+    Context, Local, Instruction, State, step, step_rule,
     element_value, data_value, code_value, immediate, immediate_rule, instruction, nest, nest_rule,
-    BorrowedSignature, declaration, declarations, export_value, global_value, import_value, signature, signatures
+    BorrowedGlobal, globals, BorrowedSignature, declaration, declarations, export_value,
+    global_value, import_value, signature, signatures
 from RattleGenerated.Prelude use List, None, Some, refl, ℕ, ◌≡◌
 from std.Bool use Bool
 from Prim.Native.Nat use suc, zero
@@ -48,7 +51,20 @@ pub nest_eq : (opcode : ℕ) (frames : List Bool) → nest opcode frames ≡ nes
 unfolding nest
 nest_eq _ _ = refl
 
-pub ruleset default_tactic = (auto, test_in, test_out, lookup_signature, lookup_declaration, immediate_eq, nest_eq)
+pub lookup_global : (items : List BorrowedGlobal) (index : ℕ) →
+    get_elem? (globals items) index ≡
+      (elim (get_elem? items index) [ Some item ↦ Some (global_value item) | None ↦ None ])
+lookup_global [] _ = refl
+lookup_global (_ ∷ _) zero = refl
+lookup_global (_ ∷ rest) (suc index) = lookup_global rest index
+
+pub step_eq : (ctx : Context) (params : List ℕ) (groups : List Local) (ret : ℕ)
+    (s : State) (i : Instruction) → step ctx params groups ret s i ≡ step_rule ctx params groups ret s i
+unfolding step
+step_eq _ _ _ _ _ _ = refl
+
+pub ruleset default_tactic = (auto, test_in, test_out, lookup_global, lookup_signature,
+                              lookup_declaration, immediate_eq, nest_eq, step_eq)
 
 -- Prove progress separately so the payload proof only needs the facts about this section.
 pub sections-scan_with-loop-remaining-preserved {𝓁} : sections-scan_with-loop-remaining-preserved-goal {𝓁}
@@ -123,3 +139,7 @@ code-decode-loop-func-preserved known =
 -- The successful path combines the contracts of all eleven sections.
 pub decoder-decode-returns {𝓁} : decoder-decode-returns-goal {𝓁}
 decoder-decode-returns known = grind auto steps 8000000
+
+pub validation-global_type-returns-else-get {𝓁} : validation-global_type-returns-else-get-goal {𝓁}
+validation-global_type-returns-else-get known =
+    grind (auto, get_elem?-eq-none (globals known.args.globals.now) {n = known.loop-item.remaining})

@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: Apache-2.0
+
+/// Type effects in pop order followed by the result. 0x40 stands for no operand.
+pub type Effect = (u8, u8, u8);
+
+/// The input and result types of conversions and reinterpretations (0xa7..=0xbf).
+#[total]
+fn conversion(op: u8) -> (u8, u8)
+    ensures { result ≡ specs.conversion op }
+{
+    if op <= 0xab {
+        return (if op == 0xa7 { 0x7e } else if op <= 0xa9 { 0x7d } else { 0x7c }, 0x7f);
+    }
+    if op <= 0xb1 {
+        return (if op <= 0xad { 0x7f } else if op <= 0xaf { 0x7d } else { 0x7c }, 0x7e);
+    }
+    if op <= 0xb6 {
+        return (if op <= 0xb3 { 0x7f } else if op <= 0xb5 { 0x7e } else { 0x7c }, 0x7d);
+    }
+    if op <= 0xbb {
+        return (if op <= 0xb8 { 0x7f } else if op <= 0xba { 0x7e } else { 0x7d }, 0x7c);
+    }
+    if op == 0xbc { return (0x7d, 0x7f); }
+    if op == 0xbd { return (0x7c, 0x7e); }
+    if op == 0xbe { return (0x7f, 0x7d); }
+    (0x7e, 0x7c)
+}
+
+/// The decoder admits exactly 0x41..=0xbf in this family.
+#[total]
+pub fn numeric(op: u8) -> Effect
+    ensures { result ≡ specs.numeric_effect op }
+{
+    if op <= 0x44 {
+        let tag = if op == 0x41 { 0x7f } else if op == 0x42 { 0x7e }
+                  else if op == 0x43 { 0x7d } else { 0x7c };
+        return (0x40, 0x40, tag);
+    }
+    if op <= 0x66 {
+        let tag = if op <= 0x4f { 0x7f } else if op <= 0x5a { 0x7e }
+                  else if op <= 0x60 { 0x7d } else { 0x7c };
+        return (tag, if op == 0x45 || op == 0x50 { 0x40 } else { tag }, 0x7f);
+    }
+    if op <= 0xa6 {
+        let tag = if op <= 0x78 { 0x7f } else if op <= 0x8a { 0x7e }
+                  else if op <= 0x98 { 0x7d } else { 0x7c };
+        let unary = op <= 0x69 || (op >= 0x79 && op <= 0x7b)
+            || (op >= 0x8b && op <= 0x91) || (op >= 0x99 && op <= 0x9f);
+        return (tag, if unary { 0x40 } else { tag }, tag);
+    }
+    let (from, to) = conversion(op);
+    (from, 0x40, to)
+}
+
+/// Natural alignment is checked as an exponent, including for narrow accesses.
+#[total]
+fn alignment(op: u8) -> u32
+    ensures { result ≡ specs.alignment op }
+{
+    if op == 0x29 || op == 0x2b || op == 0x37 || op == 0x39 { return 3; }
+    if op <= 0x2b || (op >= 0x34 && op <= 0x39) || op == 0x3e { return 2; }
+    if op == 0x2e || op == 0x2f || op == 0x32 || op == 0x33 || op == 0x3b || op == 0x3d {
+        return 1;
+    }
+    0
+}
+
+/// A store takes the value above the i32 address. Loads replace the address.
+#[total]
+pub fn access(op: u8, align: u32) -> Option<Effect>
+    ensures { result ≡ specs.access op align }
+{
+    if align > alignment(op) {
+        return None;
+    }
+    let tag = if op == 0x2a || op == 0x38 { 0x7d }
+              else if op == 0x2b || op == 0x39 { 0x7c }
+              else if op == 0x29 || (op >= 0x30 && op <= 0x35) || op == 0x37 || op >= 0x3c { 0x7e }
+              else { 0x7f };
+    if op < 0x36 {
+        return Some((0x7f, 0x40, tag));
+    }
+    Some((tag, 0x7f, 0x40))
+}

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Exercise the compiled decoders with fixtures from WebAssembly wg-1.0."""
+"""Exercise the compiled decoders and validator with WebAssembly wg-1.0 fixtures."""
 
 import json
 from pathlib import Path
@@ -278,12 +278,15 @@ whole_output = (
     b'(code (call 0) (end))\n(data 0 (i32.const 00) "Hi")\n'
 )
 check_declarations("--module", whole, whole_output)
+run(whole, 0, b"", "--validate")
+run(whole, 2, b"", "--validate", "extra")
 for i in range(len(parts)):
     # Keep section framing intact and append junk inside exactly one payload.
     damaged = parts.copy()
     damaged[i] = small_section(i + 1, parts[i][2:] + b"\x00")
     check_declarations("--module", header + b"".join(damaged), None)
 check_declarations("--module", whole + b"\x00\x01\x01", None)
+run(whole + b"\x00\x01\x01", 1, b"", "--validate")
 print("Passed whole-module decoding and rejection without partial output for all 11 sections")
 
 
@@ -398,6 +401,16 @@ def code_module(*bodies, type_index=0):
     declarations = small_section(3, bytes([len(bodies)]) + bytes([type_index]) * len(bodies))
     entries = b"".join(bytes([len(item)]) + item for item in bodies)
     return header + table + declarations + small_section(10, bytes([len(bodies)]) + entries) + custom
+
+
+# The same encoding can decode successfully and then fail stack validation.
+underflow = code_module(bytes.fromhex("00 1a 0b"))
+check_declarations("--code", underflow, b"(code (drop) (end))\n")
+run(underflow, 1, b"", "--validate")
+# Parameter 0 and a compressed group of 2^32-1 locals. Index 2^32-1 is i64.
+for opcode, status in (("50", 0), ("45", 1)):  # i64.eqz, i32.eqz
+    huge = bytes.fromhex(f"01 ffffffff0f 7e 20 ffffffff0f {opcode} 1a 0b")
+    run(code_module(huge, type_index=1), status, b"", "--validate")
 
 
 reserved = binary.split(";; call_indirect reserved", 1)[1].split(";; No more than 2^32 locals.", 1)[0]
@@ -661,6 +674,9 @@ run(header, 2, b"", "--exports", "extra")
 print("Passed export names, aliases, declaration checks and all four index spaces")
 
 
+validation_counts = {0: 0, 1: 0}
+
+
 def script_modules(name, text=None):
     output = Path(sys.argv[1]).parent
     source = fixtures / f"{name}.wast"
@@ -678,7 +694,25 @@ def script_modules(name, text=None):
     script = output / f"{name}.json"
     subprocess.run([sys.argv[3], source, "-o", script], check=True, timeout=10)
     commands = json.loads(script.read_text())["commands"]
-    return [(c["type"], (output / c["filename"]).read_bytes()) for c in commands if "filename" in c]
+    modules = []
+    for command in commands:
+        if "filename" not in command:
+            continue
+        path = output / command["filename"]
+        case, data = command["type"], path.read_bytes()
+        modules.append((case, data))
+        if path.suffix != ".wasm":
+            continue
+        # A valid binary can still fail when linking imports or running the start function.
+        if case in ("module", "assert_unlinkable", "assert_uninstantiable"):
+            status = 0
+        elif case in ("assert_invalid", "assert_malformed"):
+            status = 1
+        else:
+            raise SystemExit(f"unrecognized {name}.wast assertion {case}")
+        run(data, status, b"", "--validate")
+        validation_counts[status] += 1
+    return modules
 
 
 # Each first module exports one function per operation, with one or two local.get
@@ -703,7 +737,7 @@ print("Passed all 123 numeric operators without immediates from the WebAssembly 
 
 # The first group in align.wast uses every load and store at its natural alignment.
 source = (fixtures / "align.wast").read_text().split("(assert_malformed", 1)[0]
-modules = script_modules("align", source)
+modules = script_modules("align")[:23]
 accesses = re.findall(r"\(([if]\d+\.\w+) align=(\d+)", source)
 if len(modules) != 23 or len(accesses) != 23 or len({op for op, _ in accesses}) != 23:
     raise SystemExit("unexpected load and store cases in align.wast")
@@ -949,3 +983,15 @@ for mode, section_id, target in (("--elements", 9, table_zero), ("--data", 11, m
         source = small_section(2, bytes.fromhex("01 0000 03 " + desc))
         check_declarations(mode, header + source + target + offset, None)
     check_declarations(mode, header + target + local_global + offset, None)
+
+
+# Reuse the script checks for the other typing rules, including invalid bodies
+# that are unnecessary for the section-specific decoder output comparisons.
+for name in (
+    "call", "call_indirect", "local_get", "local_set", "local_tee", "globals",
+    "select", "return", "unreachable", "memory_grow", "load", "store", "stack",
+):
+    script_modules(name)
+if validation_counts != {0: 176, 1: 610}:
+    raise SystemExit(f"unexpected validation counts {validation_counts}")
+print("Matched 176 valid and 610 invalid or malformed binaries from wg-1.0")

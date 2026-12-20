@@ -1,5 +1,10 @@
 -- SPDX-License-Identifier: Apache-2.0
 
+pub mod Operators
+pub from Rattle.wasm.specs.Operators use conversion, numeric_effect, alignment, access
+pub mod Stack
+pub from Rattle.wasm.specs.Stack use State, push, unreachable, pop, apply, select, enter, close, leave, finish, label
+
 from Rattle.core.specs.Traits.Cmp use text_eq
 from Prim.Native.Nat use suc, zero
 from native.List use get_elem?
@@ -531,7 +536,7 @@ width tag opcode bytes tags =
 abbrev Definition : Type 0
 Definition = ℕ × Bool × ℕ × List ℕ
 
-abbrev BorrowedGlobal : Type 0
+abbrev pub BorrowedGlobal : Type 0
 BorrowedGlobal = ℕ × Bool × ℕ × RefValue (List ℕ)
 
 abbrev pub global_value : BorrowedGlobal → Definition
@@ -896,7 +901,7 @@ module_data input =
     ]
 
 -- Section 10. Groups are kept in wire order without expanding repeated types.
-abbrev Local : Type 0
+abbrev pub Local : Type 0
 Local = ℕ × ℕ
 
 abbrev pub local_groups : ℕ → List Local → ℕ → List ℕ → Option (List Local × ℕ × List ℕ)
@@ -985,7 +990,7 @@ immediate_rule opcode bytes limit =
 unfoldable pub immediate : ℕ → List ℕ → ℕ → Option ℕ
 immediate = immediate_rule
 
-abbrev Instruction : Type 0
+abbrev pub Instruction : Type 0
 Instruction = ℕ × List ℕ
 
 abbrev BorrowedInstruction : Type 0
@@ -1154,4 +1159,184 @@ decode_module input =
                     (checked_globals found.globals items)
             ]
         ]
+    ]
+
+-- Core 1.0 §3.3. The typing context counts parameters before locals and imports
+-- before definitions. Local groups may be much larger than the module itself.
+abbrev pub group_type : List Local → ℕ → Option ℕ
+group_type [] _ = None
+group_type (group ∷ rest) index =
+    cond (ltb index group.0) (Some group.1) (group_type rest (index - group.0))
+
+abbrev pub local_type : List ℕ → List Local → ℕ → Option ℕ
+local_type params groups index =
+    cond (ltb index (length params)) (get_elem? params index)
+      (group_type groups (index - length params))
+
+abbrev pub global_type : List Import → List Definition → ℕ → Option (ℕ × Bool)
+global_type [] globs index =
+    elim (get_elem? globs index) [ Some d ↦ Some (d.0, d.1) | None ↦ None ]
+global_type (item ∷ rest) globs index =
+    elim item.2 [
+      | Global tag mutable ↦ cond (eqb index 0) (Some (tag, mutable)) (global_type rest globs (index - 1))
+      | _ ↦ global_type rest globs index
+    ]
+
+abbrev pub result_type : List ℕ → ℕ
+result_type [] = 64
+result_type (t ∷ _) = t
+
+abbrev pub arguments : ℕ → State → List ℕ → Option State
+arguments zero s _ = Some s
+arguments (suc left) s params =
+    elim (get_elem? params left) [
+      | None ↦ None
+      | Some t ↦ elim (pop s t) [ None ↦ None | Some (a, _) ↦ arguments left a params ]
+    ]
+
+abbrev pub same_labels : ℕ → State → ℕ → List ℕ → Bool
+same_labels zero _ _ bytes = eqb (length bytes) 0
+same_labels (suc left) s t bytes =
+    elim (read_u32 bytes) [
+      | None ↦ false
+      | Some (depth, rest) ↦ elim (label s depth) [
+          | None ↦ false
+          | Some actual ↦ eqb actual t && same_labels left s t rest
+        ]
+    ]
+
+abbrev pub table_label : State → List ℕ → Option ℕ
+table_label s bytes =
+    elim (read_u32 bytes) [
+      | None ↦ None
+      | Some (n, rest) ↦ elim (read_u32 rest) [
+          | None ↦ None
+          | Some (depth, tail) ↦ elim (label s depth) [
+              | None ↦ None
+              | Some t ↦ cond (same_labels n s t tail) (Some t) None
+            ]
+        ]
+    ]
+
+abbrev branch_label : State → ℕ → List ℕ → ℕ → Option ℕ
+branch_label s op bytes ret =
+    cond (eqb op 15) (Some ret)
+      (cond (eqb op 14) (table_label s bytes)
+        (elim (read_u32 bytes) [ None ↦ None | Some (n, _) ↦ label s n ]))
+
+abbrev pub branch : State → ℕ → List ℕ → ℕ → Option State
+branch s op bytes ret =
+    elim (branch_label s op bytes ret) [
+      | None ↦ None
+      | Some t ↦
+          let selector = cond (eqb op 13 || eqb op 14) 127 64 in
+          cond (eqb op 13) (apply s selector t t)
+            (elim (apply s selector t 64) [ None ↦ None | Some a ↦ Some (unreachable a) ])
+    ]
+
+abbrev pub memory_step : State → ℕ → List ℕ → Bool → Option State
+memory_step s op bytes available =
+    cond available
+      (cond (eqb op 63) (Some (push s 127))
+        (cond (eqb op 64) (apply s 127 64 127)
+          (elim (read_u32 bytes) [
+            | None ↦ None
+            | Some (align, _) ↦ elim (access op align) [
+                | None ↦ None
+                | Some (top, next, out) ↦ apply s top next out
+              ]
+          ]))) None
+
+abbrev pub variable : State → ℕ → List ℕ → List ℕ → List Local → List Import → List Definition → Option State
+variable s op bytes params groups items globs =
+    elim (read_u32 bytes) [
+      | None ↦ None
+      | Some (index, _) ↦ cond (leb op 34)
+          (elim (local_type params groups index) [
+            | None ↦ None
+            | Some t ↦ cond (eqb op 32) (Some (push s t)) (apply s t 64 (cond (eqb op 34) t 64))
+          ])
+          (elim (global_type items globs index) [
+            | None ↦ None
+            | Some (t, mutable) ↦ cond (eqb op 35) (Some (push s t))
+                (cond mutable (apply s t 64 64) None)
+          ])
+    ]
+
+abbrev pub check_call : State → Bool → List ℕ → Signatures → List Import → List Declaration → Bool → Option State
+check_call s indirect bytes types items funcs table =
+    elim (read_u32 bytes) [
+      | None ↦ None
+      | Some (index, _) ↦
+          elim (cond indirect (cond table (lookup types index) None) (function_type types items funcs index)) [
+            | None ↦ None
+            | Some (params, results) ↦ elim (pop s (cond indirect 127 64)) [
+                | None ↦ None
+                | Some (a, _) ↦ elim (arguments (length params) a params) [
+                    | None ↦ None
+                    | Some b ↦ Some (push b (result_type results))
+                  ]
+              ]
+          ]
+    ]
+
+pub record Context : Type 0 where
+    pub types : Signatures
+    pub imports : List Import
+    pub functions : List Declaration
+    pub globals : List Definition
+    pub table : Bool
+    pub memory : Bool
+
+abbrev pub context : Signatures → List Import → List Declaration → List Definition → Bool → Bool → Context
+context types items funcs globs table memory = record {
+    types = types; imports = items; functions = funcs; globals = globs; table = table; memory = memory;
+}
+
+-- Only decoded instructions enter the typing judgment.
+abbrev pub step_rule : Context → List ℕ → List Local → ℕ → State → Instruction → Option State
+step_rule ctx params groups ret s (op, bytes) =
+    cond (eqb op 0) (Some (unreachable s))
+    (cond (eqb op 1) (Some s)
+    (cond (leb op 4) (elim bytes [ [] ↦ None | t ∷ _ ↦ enter s op t ])
+    (cond (eqb op 5 || eqb op 11) (leave s (eqb op 5))
+    (cond (leb op 15) (branch s op bytes ret)
+    (cond (leb op 17) (check_call s (eqb op 17) bytes ctx.types ctx.imports ctx.functions ctx.table)
+    (cond (eqb op 26) (apply s 0 64 64)
+    (cond (eqb op 27) (select s)
+    (cond (leb op 36) (variable s op bytes params groups ctx.imports ctx.globals)
+    (cond (leb op 64) (memory_step s op bytes ctx.memory)
+      (let effect = numeric_effect op in apply s effect.0 effect.1 effect.2))))))))))
+
+unfoldable pub step : Context → List ℕ → List Local → ℕ → State → Instruction → Option State
+step = step_rule
+
+abbrev pub validate_steps : Context → List ℕ → List Local → ℕ → State → List Instruction → Bool
+validate_steps _ _ _ _ s [] = finish s
+validate_steps ctx params groups ret s (item ∷ rest) =
+    elim (step ctx params groups ret s item) [
+      | None ↦ false
+      | Some a ↦ validate_steps ctx params groups ret a rest
+    ]
+
+abbrev pub valid_body : Context → (List ℕ × List ℕ) → List Local → List Instruction → Bool
+valid_body ctx sig groups code =
+    let ret = result_type sig.1 in
+    validate_steps ctx sig.0 groups ret ([], (0, ret, 0, false), []) code
+
+abbrev pub valid_bodies : Context → List Declaration → List Code → Bool
+valid_bodies _ funcs [] = eqb (length funcs) 0
+valid_bodies _ [] (_ ∷ _) = false
+valid_bodies ctx (func ∷ funcs) (body ∷ rest) =
+    valid_body ctx func.1 body.0 body.1 && valid_bodies ctx funcs rest
+
+abbrev pub validate : List ℕ → Bool
+validate input =
+    elim (decode_module input) [
+      | None ↦ false
+      | Some m ↦
+          let counts = import_counts (0, 0, 0, 0) m.imports in
+          let ctx = context m.types m.imports m.functions m.globals
+            (present m.table || ltb 0 counts.1) (present m.memory || ltb 0 counts.2) in
+          valid_bodies ctx m.functions m.code
     ]

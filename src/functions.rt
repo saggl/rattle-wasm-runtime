@@ -10,7 +10,7 @@ use crate::signatures::{self, Signature};
 pub type Declaration<'a> = (u32, Signature<'a>);
 
 #[total]
-fn resolve<'a>(types: &[Signature<'a>], index: u32) -> Option<Signature<'a>>
+pub fn resolve<'a>(types: &[Signature<'a>], index: u32) -> Option<Signature<'a>>
     ensures {
         (elim result [ Some sig ↦ Some (specs.signature sig) | None ↦ None ])
             ≡ specs.lookup (specs.signatures types.now) index

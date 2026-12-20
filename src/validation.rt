@@ -1,0 +1,309 @@
+// SPDX-License-Identifier: Apache-2.0
+
+use crate::code::{Body, Instruction, Local};
+use crate::descriptors::Descriptor;
+use crate::functions::{self, Declaration};
+use crate::globals::Global;
+use crate::imports::Import;
+use crate::leb128::read_u32;
+use crate::signatures::Signature;
+use crate::stack::{self, Stack};
+use crate::{decoder, imports, operators};
+
+/// Parameter indices precede the run-length encoded locals. Never expand a group.
+#[total]
+fn local_type(params: &[u8], groups: &[Local], index: u32) -> Option<u8>
+    ensures { result ≡ specs.local_type params.now groups.now index }
+{
+    if (index as usize) < params.len() {
+        let Some(tag) = params.get(index as usize) else { return None };
+        return Some(*tag);
+    }
+    let mut remaining = index as usize - params.len();
+    for group in groups {
+        if remaining < group.0 as usize {
+            return Some(group.1);
+        }
+        remaining -= group.0 as usize;
+    }
+    None
+}
+
+#[total]
+fn global_type(items: &[Import<'_>], globals: &[Global<'_>], index: u32) -> Option<(u8, bool)>
+    ensures {
+        result ≡ specs.global_type (specs.imports items.now) (specs.globals globals.now) index
+    }
+{
+    let mut remaining = index;
+    for item in items {
+        if let Descriptor::Global(tag, mutable) = item.2 {
+            if remaining == 0 {
+                return Some((tag, mutable));
+            }
+            remaining -= 1;
+        }
+    }
+    let Some(def) = globals.get(remaining as usize) else { return None };
+    Some((def.0, def.1))
+}
+
+#[total]
+fn result_type(results: &[u8]) -> u8
+    ensures { result ≡ specs.result_type results.now }
+{
+    let Some((tag, _)) = results.split_first() else { return 0x40 };
+    *tag
+}
+
+/// Match a call's parameters from last to first, then push its optional result.
+#[total]
+fn arguments(initial: Stack, params: &[u8]) -> Option<Stack>
+    ensures { result ≡ specs.arguments (length params.now) initial params.now }
+{
+    let mut stack = initial;
+    let mut left = params.len();
+    while left != 0 {
+        left -= 1;
+        let Some((next, _)) = stack::pop(stack, params[left]) else { return None };
+        stack = next;
+    }
+    Some(stack)
+}
+
+/// A table with N entries has N+1 targets including the default. Match every
+/// other label against the first one, even when the current frame is unreachable.
+#[total]
+fn same_labels(stack: &Stack, tag: u8, count: u32, bytes: &[u8]) -> bool
+    ensures { result ≡ specs.same_labels count stack.now tag bytes.now }
+{
+    let mut left = count;
+    let mut remaining = bytes;
+    while left != 0 {
+        let Some((depth, tail)) = read_u32(remaining) else { return false };
+        let Some(actual) = stack::label(stack, depth) else { return false };
+        if actual != tag {
+            return false;
+        }
+        remaining = tail;
+        left -= 1;
+    }
+    remaining.is_empty()
+}
+
+#[total]
+fn table_label(stack: &Stack, bytes: &[u8]) -> Option<u8>
+    ensures { result ≡ specs.table_label stack.now bytes.now }
+{
+    let Some((count, rest)) = read_u32(bytes) else { return None };
+    let Some((depth, tail)) = read_u32(rest) else { return None };
+    let Some(tag) = stack::label(stack, depth) else { return None };
+    if !same_labels(stack, tag, count, tail) {
+        return None;
+    }
+    Some(tag)
+}
+
+#[total]
+fn branch(stack: Stack, opcode: u8, bytes: &[u8], result_tag: u8) -> Option<Stack>
+    ensures { result ≡ specs.branch stack opcode bytes.now result_tag }
+{
+    let tag = if opcode == 0x0f {
+        result_tag
+    } else if opcode == 0x0e {
+        let Some(tag) = table_label(&stack, bytes) else { return None };
+        tag
+    } else {
+        let Some((depth, _)) = read_u32(bytes) else { return None };
+        let Some(tag) = stack::label(&stack, depth) else { return None };
+        tag
+    };
+    let condition = if opcode == 0x0d || opcode == 0x0e { 0x7f } else { 0x40 };
+    if opcode == 0x0d {
+        // On fallthrough, the value checked for the target remains available.
+        return stack::apply(stack, condition, tag, tag);
+    }
+    let Some(stack) = stack::apply(stack, condition, tag, 0x40) else { return None };
+    Some(stack::unreachable(stack))
+}
+
+#[total]
+fn memory(stack: Stack, opcode: u8, bytes: &[u8], available: bool) -> Option<Stack>
+    ensures { result ≡ specs.memory_step stack opcode bytes.now available }
+{
+    if !available {
+        return None;
+    }
+    if opcode == 0x3f {
+        return Some(stack::push(stack, 0x7f));
+    }
+    if opcode == 0x40 {
+        return stack::apply(stack, 0x7f, 0x40, 0x7f);
+    }
+    let Some((align, _)) = read_u32(bytes) else { return None };
+    let Some((top, next, output)) = operators::access(opcode, align) else { return None };
+    stack::apply(stack, top, next, output)
+}
+
+#[total]
+fn variable(
+    stack: Stack, opcode: u8, bytes: &[u8], params: &[u8], groups: &[Local],
+    items: &[Import<'_>], globals: &[Global<'_>],
+) -> Option<Stack>
+    ensures {
+        result ≡ specs.variable stack opcode bytes.now params.now groups.now
+                     (specs.imports items.now) (specs.globals globals.now)
+    }
+{
+    let Some((index, _)) = read_u32(bytes) else { return None };
+    if opcode <= 0x22 {
+        let Some(tag) = local_type(params, groups, index) else { return None };
+        if opcode == 0x20 {
+            return Some(stack::push(stack, tag));
+        }
+        return stack::apply(stack, tag, 0x40, if opcode == 0x22 { tag } else { 0x40 });
+    }
+    let Some((tag, mutable)) = global_type(items, globals, index) else { return None };
+    if opcode == 0x23 {
+        return Some(stack::push(stack, tag));
+    }
+    if !mutable {
+        return None;
+    }
+    stack::apply(stack, tag, 0x40, 0x40)
+}
+
+#[total]
+fn call(
+    stack: Stack, indirect: bool, bytes: &[u8], types: &[Signature<'_>],
+    items: &[Import<'_>], funcs: &[Declaration<'_>], table: bool,
+) -> Option<Stack>
+    ensures {
+        result ≡ specs.check_call stack indirect bytes.now (specs.signatures types.now)
+                      (specs.imports items.now) (specs.declarations funcs.now) table
+    }
+{
+    let Some((index, _)) = read_u32(bytes) else { return None };
+    let (params, results) = if indirect {
+        if !table {
+            return None;
+        }
+        let Some(sig) = functions::resolve(types, index) else { return None };
+        sig
+    } else {
+        let Some(sig) = functions::signature_at(types, items, funcs, index) else { return None };
+        sig
+    };
+    let Some((stack, _)) = stack::pop(stack, if indirect { 0x7f } else { 0x40 })
+        else { return None };
+    let Some(stack) = arguments(stack, params) else { return None };
+    Some(stack::push(stack, result_type(results)))
+}
+
+/// Module index spaces shared by all bodies. Imported tables and memories
+/// count even if there is no corresponding definition section.
+#[derive(Clone, Copy, Drop)]
+struct Context<'a, 'b> {
+    types: &'a [Signature<'b>],
+    imports: &'a [Import<'b>],
+    functions: &'a [Declaration<'b>],
+    globals: &'a [Global<'b>],
+    table: bool,
+    memory: bool,
+}
+
+/// The decoder has already checked opcode membership and immediate encodings.
+#[total]
+fn step(
+    ctx: Context<'_, '_>, params: &[u8], groups: &[Local], ret: u8,
+    stack: Stack, instruction: Instruction<'_>,
+) -> Option<Stack>
+    ensures {
+        result ≡ specs.step
+            (specs.context (specs.signatures ctx.types.now) (specs.imports ctx.imports.now)
+              (specs.declarations ctx.functions.now) (specs.globals ctx.globals.now) ctx.table ctx.memory)
+            params.now groups.now ret stack (specs.instruction instruction)
+    }
+{
+    let (op, bytes) = instruction;
+    if op == 0 { return Some(stack::unreachable(stack)); }
+    if op == 1 { return Some(stack); }
+    if op <= 4 {
+        let Some((tag, _)) = bytes.split_first() else { return None };
+        return stack::enter(stack, op, *tag);
+    }
+    if op == 5 || op == 0x0b {
+        return stack::leave(stack, op == 5);
+    }
+    if op <= 0x0f {
+        return branch(stack, op, bytes, ret);
+    }
+    if op <= 0x11 {
+        return call(stack, op == 0x11, bytes, ctx.types, ctx.imports, ctx.functions, ctx.table);
+    }
+    if op == 0x1a { return stack::apply(stack, 0, 0x40, 0x40); }
+    if op == 0x1b { return stack::select(stack); }
+    if op <= 0x24 {
+        return variable(stack, op, bytes, params, groups, ctx.imports, ctx.globals);
+    }
+    if op <= 0x40 {
+        return memory(stack, op, bytes, ctx.memory);
+    }
+    let (top, next, output) = operators::numeric(op);
+    stack::apply(stack, top, next, output)
+}
+
+#[total]
+fn body(
+    ctx: Context<'_, '_>, sig: Signature<'_>, groups: &[Local], code: &[Instruction<'_>],
+) -> bool
+    ensures {
+        result ≡ specs.valid_body
+            (specs.context (specs.signatures ctx.types.now) (specs.imports ctx.imports.now)
+              (specs.declarations ctx.functions.now) (specs.globals ctx.globals.now) ctx.table ctx.memory)
+            (specs.signature sig) groups.now (specs.instructions code.now)
+    }
+{
+    let ret = result_type(sig.1);
+    let mut stack = (Vec::new(), (0u8, ret, 0usize, false), Vec::new());
+    for instruction in code {
+        let Some(next) = step(ctx, sig.0, groups, ret, stack, *instruction) else { return false };
+        stack = next;
+    }
+    stack::finish(stack)
+}
+
+#[total]
+fn bodies(ctx: Context<'_, '_>, code: &[Body<'_>]) -> bool
+    ensures {
+        result ≡ specs.valid_bodies
+            (specs.context (specs.signatures ctx.types.now) (specs.imports ctx.imports.now)
+              (specs.declarations ctx.functions.now) (specs.globals ctx.globals.now) ctx.table ctx.memory)
+            (specs.declarations ctx.functions.now) (specs.code_values code.now)
+    }
+{
+    let mut remaining = ctx.functions;
+    for item in code {
+        let Some((func, tail)) = remaining.split_first() else { return false };
+        if !body(ctx, func.1, &item.0, &item.1) {
+            return false;
+        }
+        remaining = tail;
+    }
+    remaining.is_empty()
+}
+
+/// Validate only whole decoded modules. The caller cannot supply a fabricated
+/// instruction stream or a declaration that bypassed the decoder's checks.
+#[total]
+pub fn validate(input: &[u8]) -> bool
+    ensures { result ≡ specs.validate input.now }
+{
+    let Some(m) = decoder::decode(input) else { return false };
+    let counts = imports::counts(&m.imports);
+    let ctx = Context {
+        types: &m.types, imports: &m.imports, functions: &m.functions, globals: &m.globals,
+        table: m.table.is_some() || counts.1 != 0, memory: m.memory.is_some() || counts.2 != 0,
+    };
+    bodies(ctx, &m.code)
+}

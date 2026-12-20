@@ -1,0 +1,42 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use None, Option, Some, cond, eqb, leb, ltb, ℕ, ◌&&◌, ◌||◌
+
+abbrev pub Effect : Type 0
+Effect = ℕ × ℕ × ℕ
+
+abbrev pub conversion : ℕ → ℕ × ℕ
+conversion op =
+    cond (leb op 171) (cond (eqb op 167) 126 (cond (leb op 169) 125 124), 127)
+    (cond (leb op 177) (cond (leb op 173) 127 (cond (leb op 175) 125 124), 126)
+    (cond (leb op 182) (cond (leb op 179) 127 (cond (leb op 181) 126 124), 125)
+    (cond (leb op 187) (cond (leb op 184) 127 (cond (leb op 186) 126 125), 124)
+    (cond (eqb op 188) (125, 127) (cond (eqb op 189) (124, 126)
+    (cond (eqb op 190) (127, 125) (126, 124)))))))
+
+-- Core 1.0 §3.3.1. Constants, tests and comparisons, arithmetic, conversions.
+abbrev pub numeric_effect : ℕ → Effect
+numeric_effect op =
+    let constant = cond (eqb op 65) 127 (cond (eqb op 66) 126 (cond (eqb op 67) 125 124)) in
+    let compared = cond (leb op 79) 127 (cond (leb op 90) 126 (cond (leb op 96) 125 124)) in
+    let operand = cond (leb op 120) 127 (cond (leb op 138) 126 (cond (leb op 152) 125 124)) in
+    let unary = leb op 105 || (leb 121 op && leb op 123) || (leb 139 op && leb op 145)
+                || (leb 153 op && leb op 159) in
+    cond (leb op 68) (64, 64, constant)
+      (cond (leb op 102) (compared, cond (eqb op 69 || eqb op 80) 64 compared, 127)
+        (cond (leb op 166) (operand, cond unary 64 operand, operand)
+          ((conversion op).0, 64, (conversion op).1)))
+
+abbrev pub alignment : ℕ → ℕ
+alignment op =
+    cond (eqb op 41 || eqb op 43 || eqb op 55 || eqb op 57) 3
+      (cond (leb op 43 || (leb 52 op && leb op 57) || eqb op 62) 2
+        (cond (eqb op 46 || eqb op 47 || eqb op 50 || eqb op 51 || eqb op 59 || eqb op 61) 1 0))
+
+abbrev pub access : ℕ → ℕ → Option Effect
+access op align =
+    let t = cond (eqb op 42 || eqb op 56) 125
+              (cond (eqb op 43 || eqb op 57) 124
+                (cond (eqb op 41 || (leb 48 op && leb op 53) || eqb op 55 || leb 60 op) 126 127)) in
+    cond (leb align (alignment op))
+      (Some (cond (ltb op 54) (127, 64, t) (t, 127, 64))) None
