@@ -1,5 +1,7 @@
 -- SPDX-License-Identifier: Apache-2.0
 
+pub mod Integer
+pub from Rattle.wasm.specs.Integer use constant_bits, binary_integer, unary_integer, compare, count_bits, divide, shift, arithmetic
 pub mod Operators
 pub from Rattle.wasm.specs.Operators use conversion, numeric_effect, alignment, access
 pub mod Stack
@@ -15,7 +17,7 @@ from Rattle.core.specs.Sequences.Search use starts_with
 from Rattle.core.specs.Text.Str use is_utf8
 from RattleGenerated.Prelude use
     List, None, Option, Some, [], cond, drop, eqb, leb, length, ltb, take, ℕ,
-    ◌&&◌, ◌||◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌∷◌, ◌≤◌
+    ◌&&◌, ◌||◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌<◌, ◌^◌, ◌∷◌, ◌≤◌
 
 abbrev extend : ℕ → Option (ℕ × ℕ) → Option (ℕ × ℕ)
 extend _ None = None
@@ -1040,7 +1042,7 @@ expression input limit = expression_steps (suc (length input)) [] [] input limit
 abbrev Code : Type 0
 Code = List Local × List Instruction
 
-abbrev BorrowedCode : Type 0
+abbrev pub BorrowedCode : Type 0
 BorrowedCode = List Local × List BorrowedInstruction
 
 abbrev pub code_value : BorrowedCode → Code
@@ -1330,13 +1332,120 @@ valid_bodies _ [] (_ ∷ _) = false
 valid_bodies ctx (func ∷ funcs) (body ∷ rest) =
     valid_body ctx func.1 body.0 body.1 && valid_bodies ctx funcs rest
 
-abbrev pub validate : List ℕ → Bool
-validate input =
+abbrev pub checked_module : List ℕ → Option Module
+checked_module input =
     elim (decode_module input) [
-      | None ↦ false
+      | None ↦ None
       | Some m ↦
           let counts = import_counts (0, 0, 0, 0) m.imports in
           let ctx = context m.types m.imports m.functions m.globals
             (present m.table || ltb 0 counts.1) (present m.memory || ltb 0 counts.2) in
-          valid_bodies ctx m.functions m.code
+          cond (valid_bodies ctx m.functions m.code) (Some m) None
+    ]
+
+-- An exported integer function can only be invoked after whole-module validation.
+abbrev pub exported : List Export → List ℕ → Option ℕ
+exported [] _ = None
+exported (item ∷ rest) name =
+    cond (text_eq item.0 name && eqb item.1 0) (Some item.2) (exported rest name)
+
+abbrev pub accepts : List ℕ → List ℕ → Bool
+accepts [] args = eqb (length args) 0
+accepts (_ ∷ _) [] = false
+accepts (t ∷ params) (x ∷ args) =
+    (eqb t 126 || (eqb t 127 && ltb x (2 ^ 32))) && accepts params args
+
+abbrev execute_binary : List ℕ → ℕ → ℕ → ℕ → Option (List ℕ)
+execute_binary values op next top =
+    let i = length values - 1 in
+    cond (eqb op 27)
+      (elim (get_elem? values i) [
+        | None ↦ None
+        | Some first ↦ Some (take i values ++ [ cond (eqb top 0) next first ])
+      ])
+      (elim (binary_integer op next top) [
+        | None ↦ None
+        | Some value ↦ Some (values ++ [ value ])
+      ])
+
+abbrev execute_pop : List ℕ → ℕ → ℕ → Option (List ℕ)
+execute_pop values op top =
+    let i = length values - 1 in
+    cond (eqb op 26) (Some values)
+      (elim (unary_integer op top) [
+        | Some value ↦ Some (values ++ [ value ])
+        | None ↦ elim (get_elem? values i) [
+            | None ↦ None
+            | Some next ↦ execute_binary (take i values) op next top
+          ]
+      ])
+
+abbrev pub execute_rule : List ℕ → List ℕ → Instruction → Option (List ℕ)
+execute_rule values args (op, bytes) =
+    let i = length values - 1 in
+    cond (eqb op 1) (Some values)
+      (cond (eqb op 32)
+        (elim (read_u32 bytes) [
+          | None ↦ None
+          | Some (index, _) ↦ elim (get_elem? args index) [
+              | None ↦ None
+              | Some x ↦ Some (values ++ [ x ])
+            ]
+        ])
+        (cond (eqb op 65 || eqb op 66)
+          (Some (values ++ [ cond (eqb op 65) (constant_bits bytes % 2 ^ 32) (constant_bits bytes) ]))
+          (elim (get_elem? values i) [
+            | None ↦ None
+            | Some top ↦ execute_pop (take i values) op top
+          ])))
+
+unfoldable pub execute_step : List ℕ → List ℕ → Instruction → Option (List ℕ)
+execute_step = execute_rule
+
+pub data Outcome : Type 0 where
+    Returned : ℕ → Outcome
+    Trap : Outcome
+    Unsupported : Outcome
+
+abbrev failed_step : ℕ → Outcome
+failed_step op =
+    cond (eqb op 0 || (leb 109 op && leb op 112) || (leb 127 op && leb op 130)) Trap Unsupported
+
+abbrev pub evaluate : List Instruction → List ℕ → List ℕ → Outcome
+evaluate [] _ values =
+    cond (eqb (length values) 1)
+      (elim (get_elem? values (length values - 1)) [ None ↦ Unsupported | Some x ↦ Returned x ]) Unsupported
+evaluate (item ∷ rest) args values =
+    elim (execute_step values args item) [
+      | None ↦ failed_step item.0
+      | Some next ↦ evaluate rest args next
+    ]
+
+abbrev pub run : List Declaration → List Code → ℕ → List ℕ → Outcome
+run funcs bodies index args =
+    elim (get_elem? funcs index) [
+      | None ↦ Unsupported
+      | Some (_, (params, results)) ↦ elim (get_elem? bodies index) [
+          | None ↦ Unsupported
+          | Some body ↦ elim results [
+              | [] ↦ Unsupported
+              | t ∷ _ ↦ cond ((eqb t 127 || eqb t 126) && accepts params args)
+                                (evaluate body.1 args []) Unsupported
+            ]
+        ]
+    ]
+
+abbrev pub invoke : List ℕ → List ℕ → List ℕ → Outcome
+invoke input name args =
+    elim (checked_module input) [
+      | None ↦ Unsupported
+      | Some m ↦
+          cond (eqb (length m.imports) 0 && eqb (length m.globals) 0
+                  && (elim m.start [ None ↦ true | Some _ ↦ false ])
+                  && (elim m.table [ None ↦ true | Some _ ↦ false ])
+                  && (elim m.memory [ None ↦ true | Some _ ↦ false ]))
+            (elim (exported m.exports name) [
+              | None ↦ Unsupported
+              | Some index ↦ run m.functions m.code index args
+            ]) Unsupported
     ]

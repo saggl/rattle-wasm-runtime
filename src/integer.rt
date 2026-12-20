@@ -1,0 +1,144 @@
+// SPDX-License-Identifier: Apache-2.0
+
+/// Recover the bit pattern of a signed LEB128 constant. The decoder has
+/// already checked the width, the sign bits and the end of the immediate.
+#[total]
+pub fn constant(bytes: &[u8]) -> u64
+    ensures { result ≡ specs.constant_bits bytes.now }
+{
+    let Some((first, rest)) = bytes.split_first() else { return 0 };
+    let byte = *first as u64;
+    if byte < 64 {
+        return byte;
+    }
+    if byte < 128 {
+        return byte.wrapping_sub(128);
+    }
+    constant(rest).wrapping_mul(128).wrapping_add(byte - 128)
+}
+
+/// Both widths share the i32 comparison opcodes after normalization.
+/// Within one sign, signed and unsigned order agree.
+#[total]
+fn compare(op: u8, x: u64, y: u64, sign: u64) -> bool
+    ensures { result ≡ specs.compare op x y sign }
+{
+    let signed_less = if (x >= sign) == (y >= sign) { x < y } else { x >= sign };
+    if op == 0x46 { return x == y; }
+    if op == 0x47 { return x != y; }
+    if op == 0x48 { return signed_less; }
+    if op == 0x49 { return x < y; }
+    if op == 0x4a { return !signed_less && x != y; }
+    if op == 0x4b { return x > y; }
+    if op == 0x4c { return signed_less || x == y; }
+    if op == 0x4d { return x <= y; }
+    if op == 0x4e { return !signed_less; }
+    x >= y
+}
+
+// The same rules apply to both widths. Normalize the opcode before dispatch.
+macro_rules! integer_ops {
+    ($word:ident, $bits:literal, $sign:literal, $divide:ident, $shift:ident, $counts:ident, $binary:ident) => {
+        /// Work on unsigned magnitudes so negating MIN cannot overflow.
+        /// MIN / -1 traps, while MIN % -1 is zero.
+        #[total]
+        fn $divide(op: u8, x: $word, y: $word) -> Option<u64>
+            ensures { result ≡ specs.divide $bits $sign op x y }
+        {
+            if y == 0 { return None; }
+            if op == 0x6e { return Some((x / y) as u64); }
+            if op == 0x70 { return Some((x % y) as u64); }
+            if op == 0x6d && x == $sign && y == $word::MAX {
+                return None;
+            }
+            let a = if x >= $sign { x.wrapping_neg() } else { x };
+            let b = if y >= $sign { y.wrapping_neg() } else { y };
+            if b == 0 { return None; }
+            if op == 0x6d {
+                let q = a / b;
+                return Some(if (x >= $sign) != (y >= $sign) { q.wrapping_neg() } else { q } as u64);
+            }
+            let r = a % b;
+            Some(if x >= $sign { r.wrapping_neg() } else { r } as u64)
+        }
+
+        #[total]
+        fn $shift(op: u8, x: $word, y: $word) -> u64
+            ensures { result ≡ specs.shift $bits $sign op x y }
+        {
+            let count = (y % $bits) as u32;
+            if op == 0x74 { return x.wrapping_shl(count) as u64; }
+            if op == 0x77 { return x.rotate_left(count) as u64; }
+            if op == 0x78 { return x.rotate_right(count) as u64; }
+            if op == 0x75 && x >= $sign {
+                // Invert the bits before and after the shift to fill with ones.
+                return ($word::MAX - ($word::MAX - x).wrapping_shr(count)) as u64;
+            }
+            x.wrapping_shr(count) as u64
+        }
+
+        #[total]
+        fn $counts(op: u8, x: $word) -> u64
+            ensures { result ≡ specs.count_bits $bits op x }
+        {
+            if op == 0x67 { return x.leading_zeros() as u64; }
+            if op == 0x68 {
+                // Isolate the lowest set bit. Its predecessor has exactly ctz
+                // bits set, including all bits when x is zero.
+                return (x & x.wrapping_neg()).wrapping_sub(1).count_ones() as u64;
+            }
+            x.count_ones() as u64
+        }
+
+        #[total]
+        fn $binary(op: u8, x: $word, y: $word) -> Option<u64>
+            ensures { result ≡ specs.arithmetic $bits $sign op x y }
+        {
+            if op == 0x6a { return Some(x.wrapping_add(y) as u64); }
+            if op == 0x6b { return Some(x.wrapping_sub(y) as u64); }
+            if op == 0x6c { return Some(x.wrapping_mul(y) as u64); }
+            if op <= 0x70 { return $divide(op, x, y); }
+            if op == 0x71 { return Some((x & y) as u64); }
+            if op == 0x72 { return Some((x | y) as u64); }
+            if op == 0x73 { return Some((x ^ y) as u64); }
+            Some($shift(op, x, y))
+        }
+    };
+}
+
+integer_ops!(u32, 32, 2147483648, divide32, shift32, count32, binary32);
+integer_ops!(u64, 64, 9223372036854775808, divide64, shift64, count64, binary64);
+
+#[total]
+pub fn unary(op: u8, x: u64) -> Option<u64>
+    ensures { result ≡ specs.unary_integer op x }
+{
+    if op == 0x45 || op == 0x50 { return Some((x == 0) as u64); }
+    if op >= 0x67 && op <= 0x69 { return Some(count32(op, (x % 4294967296) as u32)); }
+    if op >= 0x79 && op <= 0x7b { return Some(count64(op - 18, x)); }
+    if op == 0xa7 { return Some(x % 4294967296); }
+    if op == 0xac && x >= 0x80000000 {
+        return Some(x.wrapping_add(0xffff_ffff_0000_0000));
+    }
+    if op == 0xac || op == 0xad { return Some(x); }
+    None
+}
+
+#[total]
+pub fn binary(op: u8, x: u64, y: u64) -> Option<u64>
+    ensures { result ≡ specs.binary_integer op x y }
+{
+    if op >= 0x46 && op <= 0x4f {
+        return Some(compare(op, x, y, 0x80000000) as u64);
+    }
+    if op >= 0x51 && op <= 0x5a {
+        return Some(compare(op - 11, x, y, 0x8000000000000000) as u64);
+    }
+    if op >= 0x6a && op <= 0x78 {
+        return binary32(op, (x % 4294967296) as u32, (y % 4294967296) as u32);
+    }
+    if op >= 0x7c && op <= 0x8a {
+        return binary64(op - 18, x, y);
+    }
+    None
+}

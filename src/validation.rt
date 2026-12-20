@@ -296,14 +296,23 @@ fn bodies(ctx: Context<'_, '_>, code: &[Body<'_>]) -> bool
 /// Validate only whole decoded modules. The caller cannot supply a fabricated
 /// instruction stream or a declaration that bypassed the decoder's checks.
 #[total]
-pub fn validate(input: &[u8]) -> bool
-    ensures { result ≡ specs.validate input.now }
+pub fn checked(input: &[u8]) -> Option<decoder::Module<'_>>
+    ensures {
+        (elim result [
+          | None ↦ None
+          | Some m ↦ Some (specs.module_value (specs.signatures m.types) (specs.imports m.imports)
+                    (specs.declarations m.functions) m.table m.memory (specs.globals m.globals)
+                    (specs.exports m.exports) m.start (specs.elements m.elements)
+                    (specs.code_values m.code) (specs.data_segments m.data_segments))
+        ]) ≡ specs.checked_module input.now
+    }
 {
-    let Some(m) = decoder::decode(input) else { return false };
+    let Some(m) = decoder::decode(input) else { return None };
     let counts = imports::counts(&m.imports);
     let ctx = Context {
         types: &m.types, imports: &m.imports, functions: &m.functions, globals: &m.globals,
         table: m.table.is_some() || counts.1 != 0, memory: m.memory.is_some() || counts.2 != 0,
     };
-    bodies(ctx, &m.code)
+    if !bodies(ctx, &m.code) { return None; }
+    Some(m)
 }

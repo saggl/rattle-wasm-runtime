@@ -6,6 +6,7 @@ mod invariants ⦃this_target : ThisTarget⦄ where
 from Prim.Native.Nat use suc
 from RattleGenerated.Prelude use List, [], length, ℕ, ◌+◌, ◌-◌, ◌≤◌, ◌≡◌
 from Rattle.wasm.crate.given use
+    execute-exported-given, execute-accepts-given, execute-evaluate-given,
     validation-body-given, validation-bodies-given,
     validation-local_type-given, validation-global_type-given, validation-arguments-given, validation-same_labels-given,
     code-locals-given, code-branch_table-given, code-instructions-given, code-decode-given,
@@ -16,6 +17,7 @@ from Rattle.wasm.crate.given use
     imports-decode-given, imports-valid_imports-given, limits-unique-given,
     sections-scan_with-given, signatures-value_types-given, signatures-decode-given, signatures-single_results-given
 from Rattle.wasm.specs use
+    exported, accepts, evaluate,
     validate_steps, valid_body, valid_bodies, context, signature,
     local_type, group_type, global_type, arguments, same_labels,
     branch_table, branch_targets, locals, local_groups, expression, expression_steps, instructions,
@@ -263,5 +265,28 @@ validation-bodies = record {
                     (declarations c.functions.now) (globals c.globals.now) c.table c.memory in
       valid_bodies ctx (declarations now.remaining.now) (code_values now.item-iterator)
         ≡ valid_bodies ctx (declarations c.functions.now) (code_values now.code.now);
+  loop-item-measure = λ now. length now.item-iterator;
+}
+
+abbrev pub integer-constant-size : RefValue (List ℕ) → ℕ
+integer-constant-size bytes = length bytes.now
+
+abbrev pub execute-exported {𝓁} : execute-exported-given {𝓁, _}
+execute-exported = record {
+  loop-item = λ now. exported (exports now.item-iterator) now.name.now
+        ≡ exported (exports now.items.now) now.name.now;
+  loop-item-measure = λ now. length now.item-iterator;
+}
+
+abbrev pub execute-accepts {𝓁} : execute-accepts-given {𝓁, _}
+execute-accepts = record {
+  loop-tag = λ now. accepts now.tag-iterator now.remaining.now ≡ accepts now.params.now now.args.args.now;
+  loop-tag-measure = λ now. length now.tag-iterator;
+}
+
+abbrev pub execute-evaluate {𝓁} : execute-evaluate-given {𝓁, _}
+execute-evaluate = record {
+  loop-item = λ now. evaluate (instructions now.item-iterator) now.args.args.now now.stack
+        ≡ evaluate (instructions now.code.now) now.args.args.now [];
   loop-item-measure = λ now. length now.item-iterator;
 }

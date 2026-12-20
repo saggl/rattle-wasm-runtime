@@ -1,0 +1,89 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, log2, ◌/◌
+from Rattle.core.specs.Numbers.Bits use count_ones, rotate_left, rotate_right
+from RattleGenerated.Prelude use
+    List, None, Option, Some, [], cond, eqb, leb, ltb, ℕ,
+    ◌∷◌, ◌&&◌, ◌||◌, ◌+◌, ◌-◌, ◌*◌, ◌%◌, ◌^◌
+from std.Bool use Bool, false, true
+
+abbrev pub constant_bits : List ℕ → ℕ
+constant_bits [] = 0
+constant_bits (byte ∷ rest) =
+    cond (ltb byte 64) byte
+      (cond (ltb byte 128) ((byte + 2 ^ 64 - 128) % 2 ^ 64)
+        (((constant_bits rest * 128) % 2 ^ 64 + (byte - 128)) % 2 ^ 64))
+
+abbrev pub compare : ℕ → ℕ → ℕ → ℕ → Bool
+compare op x y sign =
+    let slt = cond (leb sign x) (ltb y sign || ltb x y) (ltb y sign && ltb x y) in
+    let ne = cond (eqb x y) false true in
+    let ge = cond slt false true in
+    cond (eqb op 70) (eqb x y)
+    (cond (eqb op 71) ne
+    (cond (eqb op 72) slt
+    (cond (eqb op 73) (ltb x y)
+    (cond (eqb op 74) (ge && ne)
+    (cond (eqb op 75) (ltb y x)
+    (cond (eqb op 76) (slt || eqb x y)
+    (cond (eqb op 77) (leb x y)
+    (cond (eqb op 78) ge (leb y x)))))))))
+
+abbrev negate : ℕ → ℕ → ℕ
+negate bits x = (2 ^ bits - x) % 2 ^ bits
+
+abbrev pub divide : ℕ → ℕ → ℕ → ℕ → ℕ → Option ℕ
+divide bits sign op x y =
+    let a = cond (leb sign x) (negate bits x) x in
+    let b = cond (leb sign y) (negate bits y) y in
+    let opposite = (ltb x sign && leb sign y) || (leb sign x && ltb y sign) in
+    cond (eqb y 0) None
+      (cond (eqb op 110) (Some (x / y))
+        (cond (eqb op 112) (Some (x % y))
+          (cond ((eqb op 109 && eqb x sign && eqb y (2 ^ bits - 1)) || eqb b 0) None
+            (cond (eqb op 109)
+              (Some (cond opposite (negate bits (a / b)) (a / b)))
+              (Some (cond (leb sign x) (negate bits (a % b)) (a % b)))))))
+
+abbrev pub shift : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+shift bits sign op x y =
+    let count = y % bits in
+    let power = 2 ^ (count % bits) in
+    let mask = 2 ^ bits - 1 in
+    cond (eqb op 116) ((x * power) % 2 ^ bits)
+      (cond (eqb op 119) (rotate_left bits x count)
+        (cond (eqb op 120) (rotate_right bits x count)
+          (cond (eqb op 117 && leb sign x) (mask - (mask - x) / power) (x / power))))
+
+abbrev pub count_bits : ℕ → ℕ → ℕ → ℕ
+count_bits bits op x =
+    cond (eqb op 103) (cond (eqb x 0) bits (bits - (log2 x + 1)))
+      (cond (eqb op 104) (count_ones bits ((bit_and x (negate bits x) + 2 ^ bits - 1) % 2 ^ bits))
+        (count_ones bits x))
+
+abbrev pub arithmetic : ℕ → ℕ → ℕ → ℕ → ℕ → Option ℕ
+arithmetic bits sign op x y =
+    cond (eqb op 106) (Some ((x + y) % 2 ^ bits))
+    (cond (eqb op 107) (Some ((x + 2 ^ bits - y) % 2 ^ bits))
+    (cond (eqb op 108) (Some ((x * y) % 2 ^ bits))
+    (cond (leb op 112) (divide bits sign op x y)
+    (cond (eqb op 113) (Some (bit_and x y))
+    (cond (eqb op 114) (Some (bit_or x y))
+    (cond (eqb op 115) (Some (bit_xor x y))
+      (Some (shift bits sign op x y))))))))
+
+abbrev pub unary_integer : ℕ → ℕ → Option ℕ
+unary_integer op x =
+    cond (eqb op 69 || eqb op 80) (Some (cond (eqb x 0) 1 0))
+    (cond (leb 103 op && leb op 105) (Some (count_bits 32 op (x % 2 ^ 32)))
+    (cond (leb 121 op && leb op 123) (Some (count_bits 64 (op - 18) x))
+    (cond (eqb op 167) (Some (x % 2 ^ 32))
+    (cond (eqb op 172 && leb (2 ^ 31) x) (Some ((x + (2 ^ 64 - 2 ^ 32)) % 2 ^ 64))
+    (cond (eqb op 172 || eqb op 173) (Some x) None)))))
+
+abbrev pub binary_integer : ℕ → ℕ → ℕ → Option ℕ
+binary_integer op x y =
+    cond (leb 70 op && leb op 79) (Some (cond (compare op x y (2 ^ 31)) 1 0))
+    (cond (leb 81 op && leb op 90) (Some (cond (compare (op - 11) x y (2 ^ 63)) 1 0))
+    (cond (leb 106 op && leb op 120) (arithmetic 32 (2 ^ 31) op (x % 2 ^ 32) (y % 2 ^ 32))
+    (cond (leb 124 op && leb op 138) (arithmetic 64 (2 ^ 63) (op - 18) x y) None)))

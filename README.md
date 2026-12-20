@@ -4,10 +4,10 @@ A research project for a WebAssembly 1.0 interpreter in Rattle. The
 [module decoder](src/decoder.rt) reads all 11 standard sections, checks
 custom section names and decodes all WebAssembly 1.0 instruction families.
 The [validator](src/validation.rt) checks the types of decoded function
-bodies. This project cannot yet execute a module. Do not rely on it for
-security isolation.
+bodies. The [interpreter](src/execute.rt) runs straight-line integer
+exports from self-contained modules. Do not rely on it for security isolation.
 
-## Check the decoder and validator
+## Build and test
 
 On x86-64-v3 Linux, install Bash, curl, GNU tar and coreutils, gzip, zstd, bubblewrap
 with user namespaces enabled, and Python 3. Choose a build directory with
@@ -65,6 +65,10 @@ Use the length from [`decode_u32`](src/leb128.rt) to advance a caller's slice.
 All module modes read all of standard input into memory and check the
 header and every section boundary before printing anything.
 
+- `--invoke NAME [ARG ...]` validates the module and runs one exported
+  function. Arguments and the single result are unsigned decimal bit
+  patterns, so `4294967295` represents `i32` minus one. For the `add`
+  module above, `leb128 --invoke add 20 22 < add.wasm` prints `42`.
 - `--validate` decodes the entire module and checks every function body.
   It prints nothing. Run `leb128 --validate < example.wasm` and check for
   exit status 0. Status 1 means decoding or validation failed.
@@ -114,6 +118,8 @@ header and every section boundary before printing anything.
 
 All modes exit with 0 on success, 1 for invalid or unsupported input at
 the selected layer, and 2 for an I/O error or invalid arguments.
+`--invoke` exits with 3 on a WebAssembly trap. It produces no output
+on failure.
 
 ## What is checked
 
@@ -212,7 +218,6 @@ In function bodies, `--code` leaves bounds checks for label, global,
 function and type indices to module validation. It also skips
 checks for global mutability, table availability, stack types and function
 results. For example, a `drop` on an empty stack can decode successfully.
-No instructions execute.
 
 The [table and memory decoder](src/limits.rt) checks section 4 or 5 using
 the same [type readers](src/descriptors.rt) as imports. A table must have
@@ -279,6 +284,22 @@ For example, a function containing just `drop` and `end` decodes with
 `--module` but fails `--validate` because its operand stack starts empty.
 Successful validation leaves import linking and instantiation unchecked.
 
+### Integer execution
+
+`--invoke` accepts modules without imports, start functions, globals,
+tables or memories. The selected export must take integer parameters and
+return one integer. Its body can read parameters, push integer constants,
+use `nop`, `drop`, `select` and `unreachable`, and apply the Core 1.0
+integer operations, including wrap and extend. Other instructions,
+including calls, structured control flow and access to additional locals,
+are unsupported. The validator still checks every function in the module.
+
+The [integer operations](src/integer.rt) use bit patterns for both signed
+and unsigned arithmetic. Division by zero, remainder by zero and signed
+division of the minimum value by minus one trap. Signed remainder in
+that last case returns zero. The [AnTT model](specs/Integer.antt) specifies
+these operations at both widths.
+
 ### Proofs and tests
 
 Rattle checks termination without panic and agreement with the AnTT
@@ -298,9 +319,9 @@ exports, segments, instructions or bodies. Lookup proofs relate the borrowed
 type and function tables to the signatures and declarations in the specification.
 The translation of the written standard into AnTT still requires human review.
 
-The validator tests compare exit status and empty output against 786 binary
+The validator tests compare exit status and empty output against 898 binary
 cases from the pinned WebAssembly 1.0 suite. They cover 176 valid modules,
-606 invalid modules and four malformed binaries. The valid group includes
+718 invalid modules and four malformed binaries. The valid group includes
 40 modules with expected linking or instantiation failures.
 
 [Executable tests](tests/decoder.py) check 61 unsigned and 20 signed fields from
@@ -334,7 +355,10 @@ at instantiation.
 For numeric instructions, WABT assembles the first module from each of
 nine official test files. The tests compare the decoded operator names
 and local indices against the original text for all 123 functions. They
-do not run the arithmetic assertions.
+also run the 700 return assertions and 18 trap assertions from
+[i32.wast](https://github.com/WebAssembly/spec/blob/wg-1.0/test/core/i32.wast)
+and [i64.wast](https://github.com/WebAssembly/spec/blob/wg-1.0/test/core/i64.wast).
+Floating-point execution remains outside this subset.
 
 For memory instructions, the decoder tests inspect the first 23 modules from
 [align.wast](https://github.com/WebAssembly/spec/blob/wg-1.0/test/core/align.wast)

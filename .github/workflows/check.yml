@@ -1,4 +1,4 @@
-name: Check decoder and validator
+name: Check WebAssembly runtime
 on: [push, pull_request]
 permissions:
   contents: read

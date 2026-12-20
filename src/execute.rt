@@ -1,0 +1,145 @@
+// SPDX-License-Identifier: Apache-2.0
+
+use crate::code::{Body, Instruction};
+use crate::exports::Export;
+use crate::functions::Declaration;
+use crate::integer;
+use crate::leb128::read_u32;
+use crate::validation;
+
+#[total]
+fn exported(items: &[Export<'_>], name: &str) -> Option<u32>
+    ensures { result ≡ specs.exported (specs.exports items.now) name.now }
+{
+    for item in items {
+        if item.0 == name && item.1 == 0 {
+            return Some(item.2);
+        }
+    }
+    None
+}
+
+/// Arguments use unsigned decimal bit patterns at the CLI boundary.
+#[total]
+fn accepts(params: &[u8], args: &[u64]) -> bool
+    ensures { result ≡ specs.accepts params.now args.now }
+{
+    let mut remaining = args;
+    for tag in params {
+        let Some((arg, tail)) = remaining.split_first() else { return false };
+        if *tag != 0x7e && (*tag != 0x7f || *arg > 0xffff_ffff) {
+            return false;
+        }
+        remaining = tail;
+    }
+    remaining.is_empty()
+}
+
+/// Execute only validated, straight-line integer instructions. Every other
+/// instruction fails closed, including operations on module state.
+#[total]
+fn step(mut stack: Vec<u64>, args: &[u64], item: Instruction<'_>) -> Option<Vec<u64>>
+    ensures { result ≡ specs.execute_step stack args.now (specs.instruction item) }
+{
+    let (op, bytes) = item;
+    if op == 1 { return Some(stack); }
+    if op == 0x20 {
+        let Some((index, _)) = read_u32(bytes) else { return None };
+        let Some(arg) = args.get(index as usize) else { return None };
+        stack.push(*arg);
+        return Some(stack);
+    }
+    if op == 0x41 || op == 0x42 {
+        let bits = integer::constant(bytes);
+        stack.push(if op == 0x41 { bits % 4294967296 } else { bits });
+        return Some(stack);
+    }
+    let Some(top) = stack.pop() else { return None };
+    if op == 0x1a { return Some(stack); }
+    if let Some(value) = integer::unary(op, top) {
+        stack.push(value);
+        return Some(stack);
+    }
+    let Some(next) = stack.pop() else { return None };
+    if op == 0x1b {
+        let Some(first) = stack.pop() else { return None };
+        stack.push(if top == 0 { next } else { first });
+        return Some(stack);
+    }
+    let Some(value) = integer::binary(op, next, top) else { return None };
+    stack.push(value);
+    Some(stack)
+}
+
+#[derive(Drop)]
+pub enum Outcome {
+    Returned(u64),
+    Trap,
+    Unsupported,
+}
+
+impl std::marker::Model for Outcome {
+    ghost Value = { specs.Outcome };
+    ghost Returned = { specs.Returned };
+    ghost Trap = { specs.Trap };
+    ghost Unsupported = { specs.Unsupported };
+}
+
+#[total]
+fn evaluate(code: &[Instruction<'_>], args: &[u64]) -> Outcome
+    ensures { result ≡ specs.evaluate (specs.instructions code.now) args.now [] }
+{
+    let mut stack = Vec::new();
+    for item in code {
+        let Some(next) = step(stack, args, *item) else {
+            // In a validated frame, only unreachable, division and remainder
+            // can trap among the instructions implemented here.
+            let op = item.0;
+            if op == 0 || (op >= 0x6d && op <= 0x70) || (op >= 0x7f && op <= 0x82) {
+                return Outcome::Trap;
+            }
+            return Outcome::Unsupported;
+        };
+        stack = next;
+    }
+    if stack.len() != 1 {
+        return Outcome::Unsupported;
+    }
+    let Some(value) = stack.pop() else { return Outcome::Unsupported };
+    Outcome::Returned(value)
+}
+
+#[total]
+fn run(
+    functions: &[Declaration<'_>], code: &[Body<'_>], index: u32, args: &[u64],
+) -> Outcome
+    ensures {
+        result ≡ specs.run (specs.declarations functions.now) (specs.code_values code.now)
+                    index args.now
+    }
+{
+    let Some(func) = functions.get(index as usize) else { return Outcome::Unsupported };
+    let Some(body) = code.get(index as usize) else { return Outcome::Unsupported };
+    let (params, results) = func.1;
+    let Some((tag, _)) = results.split_first() else { return Outcome::Unsupported };
+    if (*tag != 0x7f && *tag != 0x7e) || !accepts(params, args) {
+        return Outcome::Unsupported;
+    }
+    evaluate(&body.1, args)
+}
+
+/// This subset has no instantiation effects. Reject modules that would need
+/// imports, initializers, segments or a start call even if the export ignores them.
+#[total]
+pub fn invoke(input: &[u8], name: &str, args: &[u64]) -> Outcome
+    ensures { result ≡ specs.invoke input.now name.now args.now }
+{
+    let Some(m) = validation::checked(input) else { return Outcome::Unsupported };
+    if !m.imports.is_empty() || m.start.is_some() || !m.globals.is_empty()
+        || m.table.is_some() || m.memory.is_some()
+    {
+        return Outcome::Unsupported;
+    }
+    let Some(index) = exported(&m.exports, name) else { return Outcome::Unsupported };
+    run(&m.functions, &m.code, index, args)
+}

@@ -677,7 +677,7 @@ print("Passed export names, aliases, declaration checks and all four index space
 validation_counts = {0: 0, 1: 0}
 
 
-def script_modules(name, text=None):
+def script_modules(name, text=None, invoke=False):
     output = Path(sys.argv[1]).parent
     source = fixtures / f"{name}.wast"
     if name in ("elem", "data"):
@@ -695,7 +695,19 @@ def script_modules(name, text=None):
     subprocess.run([sys.argv[3], source, "-o", script], check=True, timeout=10)
     commands = json.loads(script.read_text())["commands"]
     modules = []
+    returned = trapped = 0
     for command in commands:
+        if invoke and command["type"] in ("assert_return", "assert_trap"):
+            action = command["action"]
+            args = [arg["value"] for arg in action["args"]]
+            if command["type"] == "assert_trap":
+                status, expected = 3, b""
+                trapped += 1
+            else:
+                status, expected = 0, (command["expected"][0]["value"] + "\n").encode()
+                returned += 1
+            run(modules[0][1], status, expected, "--invoke", action["field"], *args)
+            continue
         if "filename" not in command:
             continue
         path = output / command["filename"]
@@ -712,15 +724,28 @@ def script_modules(name, text=None):
             raise SystemExit(f"unrecognized {name}.wast assertion {case}")
         run(data, status, b"", "--validate")
         validation_counts[status] += 1
+    if invoke:
+        if (returned, trapped) != (350, 9):
+            raise SystemExit(f"unexpected {name}.wast results {returned}, {trapped}")
+        print(f"Matched {returned} returns and {trapped} traps from {name}.wast")
     return modules
 
 
 # Each first module exports one function per operation, with one or two local.get
-# operands. Assemble the module alone so the execution assertions stay out of scope.
+# operands. Only the integer suites also run their execution assertions.
 operations = set()
 for name in ("i32", "i64", "f32", "f64", "f32_bitwise", "f64_bitwise", "f32_cmp", "f64_cmp", "conversions"):
     source = (fixtures / f"{name}.wast").read_text().split("\n)", 1)[0] + "\n)"
-    [(case, data)] = script_modules(name, source)
+    if name in ("i32", "i64"):
+        case, data = script_modules(name, invoke=True)[0]
+        run(data, 1, b"", "--invoke", "missing")
+        run(data, 1, b"", "--invoke", "add", "1")
+        run(data, 1, b"", "--invoke", "add", "1", "2", "3")
+        run(data, 2, b"", "--invoke", "add", "bad", "1")
+        if name == "i32":
+            run(data, 1, b"", "--invoke", "add", "4294967296", "0")
+    else:
+        [(case, data)] = script_modules(name, source)
     operators = re.findall(r"\(([if]\d+\.\w+) \(local\.get \$x\)( \(local\.get \$y\))?\)", source)
     if case != "module" or len(operators) != source.count("(func "):
         raise SystemExit(f"unexpected numeric functions in {name}.wast")
@@ -733,6 +758,23 @@ for name in ("i32", "i64", "f32", "f64", "f32_bitwise", "f64_bitwise", "f32_cmp"
 if len(operations) != 123:
     raise SystemExit(f"unexpected numeric operator count {len(operations)}")
 print("Passed all 123 numeric operators without immediates from the WebAssembly 1.0 modules")
+
+# Exercise stack composition and all three integer conversions in one export.
+program = """(module
+  (func (export "pick") (param i32) (result i64)
+    nop i32.const 5 drop
+    i32.const -1 i32.const -2 local.get 0 select i64.extend_i32_s
+    i64.const -1 i32.wrap_i64 i64.extend_i32_u i64.add)
+  (func (export "trap") (result i32) unreachable)
+  (func (export "unsupported") (result i32) block (result i32) i32.const 1 end))
+"""
+[(case, composition)] = script_modules("composition", program)
+run(composition, 0, b"4294967294\n", "--invoke", "pick", "1")
+run(composition, 0, b"4294967293\n", "--invoke", "pick", "0")
+run(composition, 3, b"", "--invoke", "trap")
+run(composition, 1, b"", "--invoke", "unsupported")
+run(composition + b"\x00\x01\x01", 1, b"", "--invoke", "pick", "1")
+run(composition, 2, b"", "--invoke")
 
 
 # The first group in align.wast uses every load and store at its natural alignment.
@@ -992,6 +1034,6 @@ for name in (
     "select", "return", "unreachable", "memory_grow", "load", "store", "stack",
 ):
     script_modules(name)
-if validation_counts != {0: 176, 1: 610}:
+if validation_counts != {0: 177, 1: 722}:
     raise SystemExit(f"unexpected validation counts {validation_counts}")
-print("Matched 176 valid and 610 invalid or malformed binaries from wg-1.0")
+print("Matched 898 validation cases from wg-1.0 and the integer composition example")
