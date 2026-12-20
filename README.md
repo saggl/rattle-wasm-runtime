@@ -93,6 +93,11 @@ header and every section boundary before printing anything.
   select a provider. For example, `leb128 --link counter counter.wasm
   --invoke run --get-from counter count < app.wasm` calls the application's
   `run` and reads the provider's `count` in the same session.
+- For conformance tests, `--expect-start-trap` before a provider request
+  requires the module on standard input to trap in its start function.
+  Only `--get-from` and `--invoke-from` can observe the remaining state.
+  A successful start, a missing start function or a linking failure
+  returns status 1. Traps in providers still return status 3.
 - `--validate` decodes the entire module and checks every function body.
   It prints nothing. Run `leb128 --validate < example.wasm` and check for
   exit status 0. Status 1 means decoding or validation failed.
@@ -331,7 +336,10 @@ modules. Each definition gets its own storage. Imports refer to the
 provider's storage. Immutable imported globals can supply initial values
 and segment offsets. The interpreter initializes each module's globals,
 checks and applies its segments, then runs its start function once if
-present. A startup trap ends the command.
+present. A startup trap normally ends the command. Writes completed before
+the trap persist, including functions installed in imported tables. Those
+functions keep their defining instance even when startup fails. The failed
+module's exports remain unavailable.
 
 The [local variable store](src/locals.rt) starts with the arguments and
 zeroes for other locals. It keeps one slot per assigned local, so a loop
@@ -421,7 +429,7 @@ modules with expected linking or instantiation failures. For all 701 modules
 in the six binary fixture files, the runner also compares WABT's output
 byte for byte with the original strings, including padded encodings.
 
-The interpreter tests check **15,786 returns, 458 traps and 15 resource
+The interpreter tests check **15,788 returns, 458 traps and 15 resource
 limits** across 60 scripts. The runner supplies a Wasm implementation of
 the suite's `spectest` module with no-op print functions. It calls the
 export containing a NUL byte in `names.wast` through a Wasm alias because
@@ -489,9 +497,9 @@ zero initialization and the last byte of a 4 GiB memory.
 The tests compare decoded function bodies in all 30 modules from
 [linking.wast](https://github.com/WebAssembly/spec/blob/wg-1.0/test/core/linking.wast).
 These cover imported and local function indices, global reads and writes,
-and indirect calls with different type indices. The runner checks 60 returns
-and 19 traps in this script. It omits two reads of a provider after another
-module's startup trap, which ends the CLI session. Failed link attempts run
+and indirect calls with different type indices. The runner checks 62 returns
+and 19 traps in this script, including reads of a provider's memory and
+table after another module's startup trap. Failed link attempts run
 in separate processes, so these checks cannot detect a partial write left
 behind by a failed instantiation.
 

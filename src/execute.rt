@@ -88,7 +88,7 @@ impl std::marker::Model for Fault {
 enum Transition {
     Next(Machine),
     Finished(Store, Option<u64>),
-    Failed(Fault),
+    Failed(Fault, Store),
 }
 
 impl std::marker::Model for Transition {
@@ -98,37 +98,46 @@ impl std::marker::Model for Transition {
     ghost Failed = { specs.Failed };
 }
 
-type Outcome = Result<(Store, Option<u64>), Fault>;
+type Outcome = Result<(Store, Option<u64>), (Fault, Store)>;
 
 type Frame = (Vec<u64>, Store, Locals);
 
 #[total]
-fn advance(refs: &Bindings, frame: Frame, args: &[u64], item: Instruction<'_>) -> Option<Frame>
-    ensures { result ≡ specs.advance refs.now frame args.now (specs.instruction item) }
+fn advance(refs: &Bindings, frame: Frame, args: &[u64], item: Instruction<'_>) -> Result<Frame, Store>
+    ensures {
+        result ≡ elim (specs.advance refs.now frame args.now (specs.instruction item)) [
+          | None ↦ Err frame.1
+          | Some state ↦ Ok state
+        ]
+    }
 {
     let (stack, store, locals) = frame;
     let (op, bytes) = item;
     if op >= 0x20 && op <= 0x22 {
-        let Some((next, locals)) = locals::access(stack, locals, args, op, bytes) else { return None };
-        return Some((next, store, locals));
+        let Some((next, locals)) = locals::access(stack, locals, args, op, bytes) else { return Err(store) };
+        return Ok((next, store, locals));
     }
     if op == 0x23 || op == 0x24 {
-        let Some((next, globals)) = instance::access(&refs.globals, stack, store.1, op, bytes) else { return None };
-        return Some((next, (store.0, globals, store.2), locals));
+        return match instance::access(&refs.globals, stack, store.1, op, bytes) {
+            Ok((next, globals)) => Ok((next, (store.0, globals, store.2), locals)),
+            Err(globals) => Err((store.0, globals, store.2)),
+        };
     }
     if op >= 0x28 && op <= 0x40 {
-        let Some((next, memory)) = memory::apply(refs.memory, stack, store.0, op, bytes) else { return None };
-        return Some((next, (memory, store.1, store.2), locals));
+        return match memory::apply(refs.memory, stack, store.0, op, bytes) {
+            Ok((next, memories)) => Ok((next, (memories, store.1, store.2), locals)),
+            Err(memories) => Err((memories, store.1, store.2)),
+        };
     }
-    let Some(next) = step(stack, item) else { return None };
-    Some((next, store, locals))
+    let Some(next) = step(stack, item) else { return Err(store) };
+    Ok((next, store, locals))
 }
 
 #[total]
 fn finish(mut values: Vec<u64>, store: Store) -> Transition
     ensures { result ≡ specs.finish_values values store }
 {
-    if values.len() > 1 { return Transition::Failed(Fault::Unsupported); }
+    if values.len() > 1 { return Transition::Failed(Fault::Unsupported, store); }
     Transition::Finished(store, values.pop())
 }
 
@@ -136,19 +145,24 @@ fn finish(mut values: Vec<u64>, store: Store) -> Transition
 fn tick(
     refs: &Bindings, code: &[Instruction<'_>], next: control::Control, frame: Frame,
     args: &[u64], item: Instruction<'_>, returns: bool,
-) -> Option<(control::Control, Frame)>
+) -> Result<(control::Control, Frame), Store>
     ensures {
-        result ≡ specs.tick refs.now (specs.instructions code.now) next frame args.now
-                    (specs.instruction item) returns
+        result ≡ elim (specs.tick refs.now (specs.instructions code.now) next frame args.now
+                           (specs.instruction item) returns) [
+          | None ↦ Err frame.1
+          | Some state ↦ Ok state
+        ]
     }
 {
     if item.0 >= 2 && item.0 <= 0x0f {
         let Some((dest, values)) = control::branch(code, next, frame.0, item, returns)
-            else { return None };
-        return Some((dest, (values, frame.1, frame.2)));
+            else { return Err(frame.1) };
+        return Ok((dest, (values, frame.1, frame.2)));
     }
-    let Some(state) = advance(refs, frame, args, item) else { return None };
-    Some((next, state))
+    match advance(refs, frame, args, item) {
+        Ok(state) => Ok((next, state)),
+        Err(store) => Err(store),
+    }
 }
 
 /// An invocation owns its arguments, program counter, operand stack and local
@@ -163,19 +177,19 @@ fn enter(
 ) -> Transition
     ensures { result ≡ specs.call_enter instances.now caller callers store index }
 {
-    let Some(m) = instances.get(index.0) else { return Transition::Failed(Fault::Unsupported) };
-    let Some(func) = m.funcs.get(index.1) else { return Transition::Failed(Fault::Unsupported) };
+    let Some(m) = instances.get(index.0) else { return Transition::Failed(Fault::Unsupported, store) };
+    let Some(func) = m.funcs.get(index.1) else { return Transition::Failed(Fault::Unsupported, store) };
     let (params, results) = func.1;
     if params.len() > caller.4.len() {
-        return Transition::Failed(Fault::Unsupported);
+        return Transition::Failed(Fault::Unsupported, store);
     }
     let base = caller.4.len() - params.len();
     let args = caller.4.split_off(base);
     let tag = validation::result_type(results);
     if !accepts(params, &args) {
-        return Transition::Failed(Fault::Unsupported);
+        return Transition::Failed(Fault::Unsupported, store);
     }
-    if callers.len() >= 1023 { return Transition::Failed(Fault::Exhausted); }
+    if callers.len() >= 1023 { return Transition::Failed(Fault::Exhausted, store); }
     callers.push(caller);
     let callee = (index, args, tag != 0x40, (0, Vec::new()), Vec::new(), Vec::new());
     Transition::Next((callee, callers, store))
@@ -207,12 +221,12 @@ fn instruction(
     let (index, args, returns, control, mut values, locals) = active;
     let (op, bytes) = item;
     if op == 0x10 || op == 0x11 {
-        let Some((immediate, _)) = crate::leb128::read_u32(bytes) else { return Transition::Failed(Fault::Unsupported) };
+        let Some((immediate, _)) = crate::leb128::read_u32(bytes) else { return Transition::Failed(Fault::Unsupported, store) };
         let target = if op == 0x11 {
-            let Some(slot) = values.pop() else { return Transition::Failed(Fault::Unsupported) };
+            let Some(slot) = values.pop() else { return Transition::Failed(Fault::Unsupported, store) };
             let Some(target) = indirect::resolve(
                 instances, m, &store.2, immediate, (slot % 4294967296) as u32,
-            ) else { return Transition::Failed(Fault::Trap) };
+            ) else { return Transition::Failed(Fault::Trap, store) };
             target
         } else {
             linking::address(index.0, &m.refs.functions, immediate)
@@ -221,14 +235,17 @@ fn instruction(
         return enter(instances, caller, callers, store, target);
     }
     let frame = (values, store, locals);
-    let Some((dest, state)) = tick(&m.refs, code, control, frame, &args, item, returns) else {
-        if op == 0 || (op >= 0x28 && op <= 0x3e)
-            || (op >= 0x6d && op <= 0x70) || (op >= 0x7f && op <= 0x82)
-            || (op >= 0xa8 && op <= 0xab) || (op >= 0xae && op <= 0xb1)
-        {
-            return Transition::Failed(Fault::Trap);
+    let (dest, state) = match tick(&m.refs, code, control, frame, &args, item, returns) {
+        Ok(next) => next,
+        Err(store) => {
+            if op == 0 || (op >= 0x28 && op <= 0x3e)
+                || (op >= 0x6d && op <= 0x70) || (op >= 0x7f && op <= 0x82)
+                || (op >= 0xa8 && op <= 0xab) || (op >= 0xae && op <= 0xb1)
+            {
+                return Transition::Failed(Fault::Trap, store);
+            }
+            return Transition::Failed(Fault::Unsupported, store);
         }
-        return Transition::Failed(Fault::Unsupported);
     };
     Transition::Next(((index, args, returns, dest, state.0, state.2), callers, state.1))
 }
@@ -240,8 +257,8 @@ fn cycle(
     ensures { result ≡ specs.cycle instances.now machine }
 {
     let addr = machine.0.0;
-    let Some(m) = instances.get(addr.0) else { return Transition::Failed(Fault::Unsupported) };
-    let Some(body) = m.bodies.get(addr.1) else { return Transition::Failed(Fault::Unsupported) };
+    let Some(m) = instances.get(addr.0) else { return Transition::Failed(Fault::Unsupported, machine.2) };
+    let Some(body) = m.bodies.get(addr.1) else { return Transition::Failed(Fault::Unsupported, machine.2) };
     let pc = machine.0.3.0;
     if pc >= body.1.len() {
         return resume(machine.0.4, machine.1, machine.2);
@@ -265,11 +282,11 @@ fn evaluate(
         match cycle(instances, machine) {
             Transition::Next(next) => machine = next,
             Transition::Finished(store, value) => return Ok((store, value)),
-            Transition::Failed(fault) => return Err(fault),
+            Transition::Failed(fault, store) => return Err((fault, store)),
         }
         fuel -= 1;
     }
-    Err(Fault::Exhausted)
+    Err((Fault::Exhausted, machine.2))
 }
 
 #[total]
@@ -278,13 +295,13 @@ fn run(
 ) -> Outcome
     ensures { result ≡ specs.run instances.now index args.now store }
 {
-    let Some(m) = instances.get(index.0) else { return Err(Fault::Unsupported) };
-    let Some(func) = m.funcs.get(index.1) else { return Err(Fault::Unsupported) };
-    let Some(body) = m.bodies.get(index.1) else { return Err(Fault::Unsupported) };
+    let Some(m) = instances.get(index.0) else { return Err((Fault::Unsupported, store)) };
+    let Some(func) = m.funcs.get(index.1) else { return Err((Fault::Unsupported, store)) };
+    let Some(body) = m.bodies.get(index.1) else { return Err((Fault::Unsupported, store)) };
     let (params, results) = func.1;
     let tag = validation::result_type(results);
     if !accepts(params, args) {
-        return Err(Fault::Unsupported);
+        return Err((Fault::Unsupported, store));
     }
     let mut params = Vec::new();
     params.extend_from_slice(args);
@@ -299,9 +316,10 @@ pub type Request<'a> = (&'a str, Option<Vec<u64>>, Option<&'a str>);
 /// All requests share the same store. Only successful batches return results.
 #[total]
 fn requests(
-    instances: &[Instance<'_>], main: usize, mut store: Store, items: &[Request<'_>],
+    instances: &[Instance<'_>], main: usize, trapped: bool, mut store: Store,
+    items: &[Request<'_>],
 ) -> Result<Vec<u64>, Fault>
-    ensures { result ≡ specs.requests instances.now main store [] items.now }
+    ensures { result ≡ specs.requests instances.now main trapped store [] items.now }
 {
     let mut results = Vec::new();
     for item in items {
@@ -309,12 +327,15 @@ fn requests(
             let Some(i) = linking::provider(instances, name) else { return Err(Fault::Unsupported) };
             if i >= main { return Err(Fault::Unsupported); }
             i
-        } else { main };
+        } else {
+            if trapped { return Err(Fault::Unsupported); }
+            main
+        };
         let Some(m) = instances.get(id) else { return Err(Fault::Unsupported) };
         if let Some(args) = &item.1 {
             let Some(index) = linking::exported(&m.exports, item.0, 0) else { return Err(Fault::Unsupported) };
             match run(instances, linking::address(id, &m.refs.functions, index), args, store) {
-                Err(fault) => return Err(fault),
+                Err((fault, _)) => return Err(fault),
                 Ok((next, value)) => {
                     if let Some(x) = value { results.push(x); }
                     store = next;
@@ -367,10 +388,13 @@ fn allocate(
     Some((refs, (memories, values, entries)))
 }
 
-/// Validate, resolve imports and run startup once before publishing the name.
+/// Keep a trapped instance available to functions already installed in shared
+/// tables. Only successfully started providers are available by name.
 #[total]
-fn instantiate<'a>(world: World<'a>, name: &'a str, input: &'a [u8]) -> Result<World<'a>, Fault>
-    ensures { result ≡ specs.instantiate world name.now input.now }
+fn instantiate<'a>(
+    world: World<'a>, name: &'a str, input: &'a [u8], expect_trap: bool,
+) -> Result<World<'a>, Fault>
+    ensures { result ≡ specs.instantiate world name.now input.now expect_trap }
 {
     let (mut instances, store) = world;
     let Some(m) = validation::checked(input) else { return Err(Fault::Unsupported) };
@@ -388,31 +412,36 @@ fn instantiate<'a>(world: World<'a>, name: &'a str, input: &'a [u8]) -> Result<W
     });
     if let Some(first) = start {
         match run(&instances, first, &[], store) {
-            Err(fault) => return Err(fault),
+            Err((Fault::Trap, state)) => {
+                if expect_trap { return Ok((instances, state)); }
+                return Err(Fault::Trap);
+            }
+            Err((fault, _)) => return Err(fault),
             Ok((next, _)) => store = next,
         }
     }
+    if expect_trap { return Err(Fault::Unsupported); }
     Ok((instances, store))
 }
 
 /// Providers can import only earlier names. No module name is a file path.
 #[total]
 pub fn invoke(
-    providers: &[(&str, Vec<u8>)], input: &[u8], items: &[Request<'_>],
+    providers: &[(&str, Vec<u8>)], input: &[u8], expect_trap: bool, items: &[Request<'_>],
 ) -> Result<Vec<u64>, Fault>
-    ensures { result ≡ specs.invoke providers.now input.now items.now }
+    ensures { result ≡ specs.invoke providers.now input.now expect_trap items.now }
 {
     let mut world = (Vec::new(), (Vec::new(), Vec::new(), Vec::new()));
     for item in providers {
         if linking::provider(&world.0, item.0).is_some() { return Err(Fault::Unsupported); }
-        match instantiate(world, item.0, &item.1) {
+        match instantiate(world, item.0, &item.1, false) {
             Err(fault) => return Err(fault),
             Ok(next) => world = next,
         }
     }
     let id = world.0.len();
-    match instantiate(world, "", input) {
+    match instantiate(world, "", input, expect_trap) {
         Err(fault) => Err(fault),
-        Ok((instances, store)) => requests(&instances, id, store, items),
+        Ok((instances, store)) => requests(&instances, id, expect_trap, store, items),
     }
 }

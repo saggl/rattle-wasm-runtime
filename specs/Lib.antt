@@ -1588,8 +1588,9 @@ access_width op =
     let exp = alignment op in
     cond (eqb exp 3) 8 (cond (eqb exp 2) 4 (cond (eqb exp 1) 2 1))
 
+-- Only stores and memory.grow supply a replacement memory.
 abbrev FrameState : Type 0
-FrameState = List ℕ × LinearMemory
+FrameState = List ℕ × Option LinearMemory
 
 abbrev memory_store : List ℕ → LinearMemory → ℕ → ℕ → ℕ → Option FrameState
 memory_store stack m offset size value =
@@ -1600,7 +1601,7 @@ memory_store stack m offset size value =
           | None ↦ None
           | Some addr ↦ elim (store_bytes m addr size value) [
               | None ↦ None
-              | Some next ↦ Some (take i stack, next)
+              | Some next ↦ Some (take i stack, Some next)
             ]
         ]
     ]
@@ -1613,7 +1614,7 @@ memory_load stack m op offset size base =
       | None ↦ None
       | Some addr ↦ elim (load_bytes size m.2 addr signed) [
           | None ↦ None
-          | Some x ↦ Some (stack ++ [ cond narrow (x % 2 ^ 32) x ], m)
+          | Some x ↦ Some (stack ++ [ cond narrow (x % 2 ^ 32) x ], None)
         ]
     ]
 
@@ -1621,11 +1622,11 @@ abbrev pub memory_access : List ℕ → LinearMemory → ℕ → List ℕ → Op
 memory_access stack m op bytes =
     let i = length stack - 1 in
     let rest = take i stack in
-    cond (eqb op 63) (Some (stack ++ [ m.0 ], m))
+    cond (eqb op 63) (Some (stack ++ [ m.0 ], None))
       (elim (get_elem? stack i) [
         | None ↦ None
         | Some top ↦ cond (eqb op 64)
-            (let pair = grow m (top % 2 ^ 32) in Some (rest ++ [ pair.1 ], pair.0))
+            (let pair = grow m (top % 2 ^ 32) in Some (rest ++ [ pair.1 ], Some pair.0))
             (elim (memarg bytes) [
               | None ↦ None
               | Some arg ↦ cond (leb 54 op)
@@ -1680,7 +1681,8 @@ apply_memory target values memories op bytes =
           | None ↦ None
           | Some m ↦ elim (memory_access values m op bytes) [
               | None ↦ None
-              | Some pair ↦ Some (pair.0, set memories slot pair.1)
+              | Some (stack, None) ↦ Some (stack, memories)
+              | Some (stack, Some next) ↦ Some (stack, set memories slot next)
             ]
         ]
     ]
@@ -1898,33 +1900,33 @@ Machine = Invocation × List Invocation × Store
 pub data Transition : Type 0 where
     Next : Machine → Transition
     Finished : Store → Option ℕ → Transition
-    Failed : Fault → Transition
+    Failed : Fault → Store → Transition
 
 abbrev Outcome : Type 0
-Outcome = Result (Store × Option ℕ) Fault
+Outcome = Result (Store × Option ℕ) (Fault × Store)
 
 abbrev pub finish_values : List ℕ → Store → Transition
 finish_values values store =
-    cond (ltb 1 (length values)) (Failed Unsupported)
+    cond (ltb 1 (length values)) (Failed Unsupported store)
       (Finished store (get_elem? values (length values - 1)))
 
 abbrev pub call_enter : List Instance → Invocation → List Invocation → Store → Address → Transition
 call_enter instances caller callers store index =
     elim (at_index instances index.0) [
-      | None ↦ Failed Unsupported
+      | None ↦ Failed Unsupported store
       | Some m ↦ elim (at_index m.funcs index.1) [
-      | None ↦ Failed Unsupported
-      | Some (_, (params, results)) ↦
-          let top = length caller.4 in
-          let base = top - length params in
-          let args = drop base caller.4 in
-          let tag = result_type results in
-          let saved : Invocation = (caller.0, caller.1, caller.2, caller.3, take base caller.4, caller.5) in
-          let dest : Invocation = (index, args, cond (eqb tag 64) false true, (0, []), [], []) in
-          cond (leb (length params) top && accepts params args)
-              (cond (leb 1023 (length callers)) (Failed Exhausted)
-                (Next (dest, callers ++ [ saved ], store))) (Failed Unsupported)
-      ]
+          | None ↦ Failed Unsupported store
+          | Some (_, (params, results)) ↦
+              let top = length caller.4 in
+              let base = top - length params in
+              let args = drop base caller.4 in
+              let tag = result_type results in
+              let saved : Invocation = (caller.0, caller.1, caller.2, caller.3, take base caller.4, caller.5) in
+              let dest : Invocation = (index, args, cond (eqb tag 64) false true, (0, []), [], []) in
+              cond (leb (length params) top && accepts params args)
+                  (cond (leb 1023 (length callers)) (Failed Exhausted store)
+                    (Next (dest, callers ++ [ saved ], store))) (Failed Unsupported store)
+          ]
     ]
 
 abbrev pub resume : List ℕ → List Invocation → Store → Transition
@@ -1983,13 +1985,13 @@ abbrev pub call_instruction : List Instance → Instance → List Instruction �
 call_instruction instances m code (active, callers, store) item =
     cond (eqb item.0 16 || eqb item.0 17)
       (elim (read_u32 item.1) [
-        | None ↦ Failed Unsupported
+        | None ↦ Failed Unsupported store
         | Some (target, _) ↦ cond (eqb item.0 17)
             (let top = length active.4 - 1 in
              elim (get_elem? active.4 top) [
-               | None ↦ Failed Unsupported
+               | None ↦ Failed Unsupported store
                | Some slot ↦ elim (indirect instances m store.2 target (slot % 2 ^ 32)) [
-                   | None ↦ Failed Trap
+                   | None ↦ Failed Trap store
                    | Some index ↦ call_enter instances
                        (active.0, active.1, active.2, active.3, take top active.4, active.5) callers store index
                  ]
@@ -1997,7 +1999,7 @@ call_instruction instances m code (active, callers, store) item =
             (call_enter instances active callers store (func_addr active.0.0 m.refs.functions target))
       ])
       (elim (tick m.refs code active.3 (active.4, store, active.5) active.1 item active.2) [
-        | None ↦ Failed (failed_step item.0)
+        | None ↦ Failed (failed_step item.0) store
         | Some (dest, state) ↦
             Next ((active.0, active.1, active.2, dest, state.0, state.2), callers, state.1)
       ])
@@ -2008,41 +2010,41 @@ cycle instances (active, callers, store) =
     let next : Control = (pc + 1, active.3.1) in
     let pending : Invocation = (active.0, active.1, active.2, next, active.4, active.5) in
     elim (at_index instances active.0.0) [
-      | None ↦ Failed Unsupported
+      | None ↦ Failed Unsupported store
       | Some m ↦ elim (at_index m.bodies active.0.1) [
-      | None ↦ Failed Unsupported
-      | Some body ↦ cond (leb (length body.1) pc)
-          (resume active.4 callers store)
-          (elim (get_elem? body.1 pc) [
-            | None ↦ Failed Unsupported
-            | Some item ↦ call_instruction instances m body.1 (pending, callers, store) item
-          ])
-      ]
+          | None ↦ Failed Unsupported store
+          | Some body ↦ cond (leb (length body.1) pc)
+              (resume active.4 callers store)
+              (elim (get_elem? body.1 pc) [
+                | None ↦ Failed Unsupported store
+                | Some item ↦ call_instruction instances m body.1 (pending, callers, store) item
+              ])
+          ]
     ]
 
 abbrev pub execution : ℕ → List Instance → Machine → Outcome
-execution zero _ _ = Err Exhausted
+execution zero _ machine = Err (Exhausted, machine.2)
 execution (suc fuel) instances machine =
     elim (cycle instances machine) [
       | Finished store value ↦ Ok (store, value)
-      | Failed fault ↦ Err fault
+      | Failed fault state ↦ Err (fault, state)
       | Next next ↦ execution fuel instances next
     ]
 
 abbrev pub run : List Instance → Address → List ℕ → Store → Outcome
 run instances index args store =
     elim (at_index instances index.0) [
-      | None ↦ Err Unsupported
+      | None ↦ Err (Unsupported, store)
       | Some m ↦ elim (at_index m.funcs index.1) [
-          | None ↦ Err Unsupported
+          | None ↦ Err (Unsupported, store)
           | Some (_, (params, results)) ↦ elim (at_index m.bodies index.1) [
-              | None ↦ Err Unsupported
+              | None ↦ Err (Unsupported, store)
               | Some body ↦
                   let t = result_type results in
                   let limit = cond (ltb (length body.1) 1500000) 1500000 (length body.1) in
                   let entry : Invocation = (index, args, cond (eqb t 64) false true, (0, []), [], []) in
                   cond (accepts params args)
-                    (execution (limit + 1) instances (entry, [], store)) (Err Unsupported)
+                    (execution (limit + 1) instances (entry, [], store)) (Err (Unsupported, store))
             ]
         ]
     ]
@@ -2050,19 +2052,19 @@ run instances index args store =
 abbrev Requests : Type 0
 Requests = List (RefValue (List ℕ) × Option (List ℕ) × Option (RefValue (List ℕ)))
 
-abbrev request_id : List Instance → ℕ → Option (RefValue (List ℕ)) → Option ℕ
-request_id _ main None = Some main
-request_id instances main (Some name) =
+abbrev request_id : List Instance → ℕ → Bool → Option (RefValue (List ℕ)) → Option ℕ
+request_id _ main trapped None = cond trapped None (Some main)
+request_id instances main _ (Some name) =
     elim (provider instances name.now instances) [
       | None ↦ None
       | Some i ↦ cond (ltb i main) (Some i) None
     ]
 
 abbrev pub requests :
-    List Instance → ℕ → Store → List ℕ → Requests → Result (List ℕ) Fault
-requests _ _ _ results [] = Ok results
-requests instances main store results (item ∷ rest) =
-    elim (request_id instances main item.2) [
+    List Instance → ℕ → Bool → Store → List ℕ → Requests → Result (List ℕ) Fault
+requests _ _ _ _ results [] = Ok results
+requests instances main trapped store results (item ∷ rest) =
+    elim (request_id instances main trapped item.2) [
       | None ↦ Err Unsupported
       | Some id ↦ elim (at_index instances id) [
         | None ↦ Err Unsupported
@@ -2071,8 +2073,8 @@ requests instances main store results (item ∷ rest) =
             | Some args ↦ elim (exported m.exports item.0.now 0) [
                 | None ↦ Err Unsupported
                 | Some index ↦ elim (run instances (func_addr id m.refs.functions index) args store) [
-                    | Err fault ↦ Err fault
-                    | Ok (next, value) ↦ requests instances main next
+                    | Err (fault, _) ↦ Err fault
+                    | Ok (next, value) ↦ requests instances main trapped next
                         (elim value [ None ↦ results | Some x ↦ results ++ [ x ] ]) rest
                   ]
               ]
@@ -2080,7 +2082,7 @@ requests instances main store results (item ∷ rest) =
                 | None ↦ Err Unsupported
                 | Some index ↦ elim (read_global m.refs.globals store.1 index) [
                     | None ↦ Err Unsupported
-                    | Some x ↦ requests instances main store (results ++ [ x ]) rest
+                    | Some x ↦ requests instances main trapped store (results ++ [ x ]) rest
                   ]
               ]
           ]
@@ -2131,8 +2133,8 @@ allocate id refs store table memory globals elements data_segments =
 abbrev World : Type 0
 World = List Instance × Store
 
-abbrev pub instantiate : World → List ℕ → List ℕ → Result World Fault
-instantiate (instances, store) name input =
+abbrev pub instantiate : World → List ℕ → List ℕ → Bool → Result World Fault
+instantiate (instances, store) name input expect_trap =
     elim (checked_module input) [
       | None ↦ Err Unsupported
       | Some m ↦ elim (resolve_imports instances store.0 m.types (bindings [] [] None None) m.imports) [
@@ -2144,10 +2146,11 @@ instantiate (instances, store) name input =
                 | Some (refs, state) ↦
                     let next = instances ++ [ linked name m.types m.functions m.code m.exports refs ] in
                     elim m.start [
-                      | None ↦ Ok (next, state)
+                      | None ↦ cond expect_trap (Err Unsupported) (Ok (next, state))
                       | Some i ↦ elim (run next (func_addr id refs.functions i) [] state) [
-                          | Err fault ↦ Err fault
-                          | Ok (updated, _) ↦ Ok (next, updated)
+                          | Err (Trap, updated) ↦ cond expect_trap (Ok (next, updated)) (Err Trap)
+                          | Err (fault, _) ↦ Err fault
+                          | Ok (updated, _) ↦ cond expect_trap (Err Unsupported) (Ok (next, updated))
                         ]
                     ]
               ]
@@ -2162,19 +2165,19 @@ load_providers world [] = Ok world
 load_providers world (item ∷ rest) =
     elim (provider world.0 item.0.now world.0) [
       | Some _ ↦ Err Unsupported
-      | None ↦ elim (instantiate world item.0.now item.1) [
+      | None ↦ elim (instantiate world item.0.now item.1 false) [
           | Err fault ↦ Err fault
           | Ok next ↦ load_providers next rest
         ]
     ]
 
-abbrev pub invoke : Providers → List ℕ → Requests → Result (List ℕ) Fault
-invoke providers input items =
+abbrev pub invoke : Providers → List ℕ → Bool → Requests → Result (List ℕ) Fault
+invoke providers input expect_trap items =
     elim (load_providers ([], ([], [], [])) providers) [
       | Err fault ↦ Err fault
       | Ok world ↦ let id = length world.0 in
-          elim (instantiate world [] input) [
+          elim (instantiate world [] input expect_trap) [
             | Err fault ↦ Err fault
-            | Ok (instances, store) ↦ requests instances id store [] items
+            | Ok (instances, store) ↦ requests instances id expect_trap store [] items
           ]
     ]

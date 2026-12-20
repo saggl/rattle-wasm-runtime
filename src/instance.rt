@@ -67,18 +67,23 @@ pub fn initialize(
 pub fn access(
     refs: &[GlobalRef],
     mut values: Vec<u64>, mut globals: Vec<u64>, op: u8, bytes: &[u8],
-) -> Option<(Vec<u64>, Vec<u64>)>
-    ensures { result ≡ specs.global_access refs.now values globals op bytes.now }
+) -> Result<(Vec<u64>, Vec<u64>), Vec<u64>>
+    ensures {
+        result ≡ elim (specs.global_access refs.now values globals op bytes.now) [
+          | None ↦ Err globals
+          | Some state ↦ Ok state
+        ]
+    }
 {
-    let Some((index, _)) = read_u32(bytes) else { return None };
-    let Some(g) = refs.get(index as usize) else { return None };
+    let Some((index, _)) = read_u32(bytes) else { return Err(globals) };
+    let Some(g) = refs.get(index as usize) else { return Err(globals) };
     let i = g.0;
-    if i >= globals.len() { return None; }
+    if i >= globals.len() { return Err(globals); }
     if op == 0x23 {
         values.push(globals[i]);
     } else {
-        let Some(value) = values.pop() else { return None };
+        let Some(value) = values.pop() else { return Err(globals) };
         globals[i] = value;
     }
-    Some((values, globals))
+    Ok((values, globals))
 }

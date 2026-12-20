@@ -775,11 +775,6 @@ def script_modules(name, text=None, invoke=None):
     for command in commands:
         if invoke and "action" in command:
             action = command["action"]
-            # The last two linking actions need a session that continues after a startup trap.
-            if active is None:
-                if name == "linking" and command["type"] == "assert_return":
-                    continue
-                raise SystemExit(f"missing active instance for {command}")
             expected = command.get("expected", [])
             if "\0" in action["field"]:
                 # Linux argv cannot carry this name. Import the original function
@@ -860,8 +855,10 @@ def script_modules(name, text=None, invoke=None):
             elif last:
                 named[last] = data
         elif case == "assert_uninstantiable":
+            # The start trap leaves earlier writes to provider state visible.
             check_calls()
-            active = None
+            active, last = data, None
+            active_links = [*providers, "--expect-start-trap"]
     check_calls()
     if invoke:
         counts = returned, trapped, exhausted
@@ -975,7 +972,7 @@ linear = """(module
   (table 2 funcref)
   (elem (i32.const 0) $old)
   (elem (i32.const 0) $new)
-  (memory 1 65536)
+  (memory (export "mem") 1 65536)
   (data (i32.const 0) "\\01\\02\\03\\04")
   (data (i32.const 1) "\\ff")
   (global $count (export "current") (mut i32) (i32.const -1))
@@ -1051,6 +1048,26 @@ run(mem, 3, b"", "--invoke", "initial")
 run(mem, 3, b"", "--instantiate")
 run(header, 3, b"", "--link", "bad", str(output / "trapping_start.0.wasm"), "--instantiate")
 
+# Neither startup failure nor a later fault exposes the failed module's exports.
+observe = [*provider, "--expect-start-trap", "--get-from", "counter", "current"]
+run(mem, 0, b"0\n", *observe)
+run(mem, 1, b"", *observe, "--invoke", "initial")
+run(header, 1, b"", *observe)
+run(header, 2, b"", "--expect-start-trap", "--invoke", "initial")
+run(b"bad", 1, b"", *observe)
+run(header, 3, b"", "--link", "bad", str(output / "trapping_start.0.wasm"), *observe)
+# A nested call and a successful byte store precede a trapping wide store.
+mutate = helper_module("mutate", """(module
+  (import "counter" "count" (func $bump (result i32)))
+  (import "counter" "mem" (memory 1))
+  (func $start
+    (drop (call $bump))
+    (i32.store8 (i32.const 0) (i32.const 42))
+    (i32.store (i32.const 65535) (i32.const 42)))
+  (start $start))""").read_bytes()
+run(mutate, 0, b"1\n%d\n" % 0x0403FF2A, *observe, "--invoke-from", "counter", "initial")
+run(mutate, 3, b"", *provider, "--instantiate")
+
 # A re-export keeps the original maximum and the current size after growth.
 grown = helper_module("grown", """(module
   (import "spectest" "memory" (memory 1))
@@ -1066,7 +1083,7 @@ run(consumer, 1, b"", "--link", "grown", str(grown), *spectest_link, "--instanti
 
 # Function bodies decode independently of linking and instantiation. The
 # named functions, globals and types in linking.wast resolve to these indices.
-modules = script_modules("linking", invoke=(60, 19))
+modules = script_modules("linking", invoke=(62, 19))
 expected_code = [
     b"(code (call 1) (end))\n(code (i32.const 02) (end))\n",
     b"(code (call 0) (end))\n(code (call 3) (end))\n(code (i32.const 03) (end))\n",

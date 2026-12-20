@@ -379,8 +379,8 @@ instance-initialize = record {
 
 abbrev pub execute-requests {𝓁} : execute-requests-given {𝓁, _}
 execute-requests = record {
-  loop-item = λ now. requests now.instances.now now.main now.store now.results now.item-iterator
-      ≡ requests now.instances.now now.main now.args.store [] now.items.now;
+  loop-item = λ now. requests now.instances.now now.main now.trapped now.store now.results now.item-iterator
+      ≡ requests now.instances.now now.main now.trapped now.args.store [] now.items.now;
   loop-item-measure = λ now. length now.item-iterator;
 }
 

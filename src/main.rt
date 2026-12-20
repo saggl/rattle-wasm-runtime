@@ -55,6 +55,12 @@ fn main() -> u8 {
             let Some(next) = args.next_bytes() else { return 2 };
             flag = next;
         }
+        let expect_trap = flag == b"--expect-start-trap";
+        if expect_trap {
+            let Some(next) = args.next_bytes() else { return 2 };
+            if next != b"--get-from" && next != b"--invoke-from" { return 2; }
+            flag = next;
+        }
         if request(flag) || flag == b"--instantiate" {
             let mut items = Vec::new();
             let mut next = Some(flag);
@@ -86,7 +92,7 @@ fn main() -> u8 {
                 items.push((name, if global { None } else { Some(values) }, target));
             }
             if io::stdin().read_to_end(&mut input).is_err() { return 2; }
-            return match execute::invoke(&providers, &input, &items) {
+            return match execute::invoke(&providers, &input, expect_trap, &items) {
                 Err(execute::Fault::Unsupported) => 1,
                 Err(execute::Fault::Trap) => 3,
                 Err(execute::Fault::Exhausted) => 4,

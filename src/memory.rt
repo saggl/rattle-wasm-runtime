@@ -112,15 +112,6 @@ pub fn initialize(
     Some(memory)
 }
 
-#[total]
-fn store(memory: Memory, addr: u32, width: u32, value: u64) -> Option<Memory>
-    ensures { result ≡ specs.store_bytes memory addr width value }
-{
-    let bytes = value.to_le_bytes();
-    let Some((low, _)) = bytes.split_at_checked(width as usize) else { return None };
-    Some(write(memory, addr, low))
-}
-
 /// The exponent of an instruction's natural alignment determines its width.
 /// A smaller alignment hint does not change the bytes read or written.
 #[total]
@@ -134,47 +125,49 @@ fn width(op: u8) -> u32
     1
 }
 
-#[total]
-pub fn access(mut stack: Vec<u64>, memory: Memory, op: u8, bytes: &[u8]) -> Option<(Vec<u64>, Memory)>
-    ensures { result ≡ specs.memory_access stack memory op bytes.now }
-{
-    if op == 0x3f {
-        stack.push(memory.0 as u64);
-        return Some((stack, memory));
-    }
-    let Some(top) = stack.pop() else { return None };
-    if op == 0x40 {
-        let (memory, old) = grow(memory, (top % 4294967296) as u32);
-        stack.push(old);
-        return Some((stack, memory));
-    }
-    let Some((_, offset, _)) = code::memarg(bytes) else { return None };
-    let size = width(op);
-    if op >= 0x36 {
-        let Some(base) = stack.pop() else { return None };
-        let Some(addr) = address(memory.0, (base % 4294967296) as u32, offset, size) else { return None };
-        let Some(next) = store(memory, addr, size, top) else { return None };
-        return Some((stack, next));
-    }
-    let Some(addr) = address(memory.0, (top % 4294967296) as u32, offset, size) else { return None };
-    let signed = op == 0x2c || op == 0x2e || op == 0x30 || op == 0x32 || op == 0x34;
-    let Some(value) = load(&memory.2, addr, size, signed) else { return None };
-    let narrow = op == 0x28 || (op >= 0x2c && op <= 0x2f);
-    stack.push(if narrow { value % 4294967296 } else { value });
-    Some((stack, memory))
-}
-
+/// Keep the store available after a trap. Only growth and successful
+/// writes replace a memory, after all checks for that instruction pass.
 #[total]
 pub fn apply(
-    target: Option<MemoryRef>, values: Vec<u64>, mut memories: Vec<Memory>, op: u8, bytes: &[u8],
-) -> Option<(Vec<u64>, Vec<Memory>)>
-    ensures { result ≡ specs.apply_memory target values memories op bytes.now }
+    target: Option<MemoryRef>, mut stack: Vec<u64>, mut memories: Vec<Memory>, op: u8, bytes: &[u8],
+) -> Result<(Vec<u64>, Vec<Memory>), Vec<Memory>>
+    ensures {
+        result ≡ elim (specs.apply_memory target stack memories op bytes.now) [
+          | None ↦ Err memories
+          | Some state ↦ Ok state
+        ]
+    }
 {
-    let Some((slot, _)) = target else { return None };
-    if slot >= memories.len() { return None; }
-    let dest = &mut memories[slot];
-    let memory = std::mem::replace(dest, empty(None));
-    let Some((stack, next)) = access(values, memory, op, bytes) else { return None };
-    *dest = next;
-    Some((stack, memories))
+    let Some((slot, _)) = target else { return Err(memories) };
+    if slot >= memories.len() { return Err(memories); }
+    let pages = memories[slot].0;
+    if op == 0x3f {
+        stack.push(pages as u64);
+        return Ok((stack, memories));
+    }
+    let Some(top) = stack.pop() else { return Err(memories) };
+    if op == 0x40 {
+        let dest = &mut memories[slot];
+        let (next, old) = grow(std::mem::replace(dest, empty(None)), (top % 4294967296) as u32);
+        *dest = next;
+        stack.push(old);
+        return Ok((stack, memories));
+    }
+    let Some((_, offset, _)) = code::memarg(bytes) else { return Err(memories) };
+    let size = width(op);
+    if op >= 0x36 {
+        let Some(base) = stack.pop() else { return Err(memories) };
+        let Some(addr) = address(pages, (base % 4294967296) as u32, offset, size) else { return Err(memories) };
+        let bytes = top.to_le_bytes();
+        let Some((low, _)) = bytes.split_at_checked(size as usize) else { return Err(memories) };
+        let dest = &mut memories[slot];
+        *dest = write(std::mem::replace(dest, empty(None)), addr, low);
+        return Ok((stack, memories));
+    }
+    let Some(addr) = address(pages, (top % 4294967296) as u32, offset, size) else { return Err(memories) };
+    let signed = op == 0x2c || op == 0x2e || op == 0x30 || op == 0x32 || op == 0x34;
+    let Some(value) = load(&memories[slot].2, addr, size, signed) else { return Err(memories) };
+    let narrow = op == 0x28 || (op >= 0x2c && op <= 0x2f);
+    stack.push(if narrow { value % 4294967296 } else { value });
+    Ok((stack, memories))
 }
