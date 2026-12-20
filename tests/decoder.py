@@ -1168,6 +1168,55 @@ for decl in ('"read" (func (param i64) (result i32))', '"length" (global (mut i3
     run(wrong.read_bytes(), 0, b"3\n", *supplied, "--expect-link-failure",
         "--get-from", "payload", "length")
 
+# The start function, table calls and re-exports all share one output budget.
+writer = helper_module("writer", """(module
+  (type $put (func (param i32)))
+  (import "payload" "read" (func $read (param i32) (result i32)))
+  (import "sink" "write" (func $write (type $put)))
+  (export "put" (func $write))
+  (table 1 funcref)
+  (elem (i32.const 0) $write)
+  (func $start i32.const 0 call $read call $write)
+  (start $start)
+  (func (export "copy") (param i32) (result i32)
+    local.get 0 call $read i32.const 0 call_indirect (type $put)
+    i32.const 42))""")
+sink = ["--output", "sink", "3"]
+copy = ["--invoke", "copy", "1", "--invoke", "put", "255"]
+binary = writer.read_bytes()
+run(binary, 0, b"\x00", *supplied, *sink, "--instantiate")
+run(binary, 0, b"\x00\x80\xff", *sink, *supplied, *copy, "--get-from", "payload", "length")
+run(binary, 4, b"", *supplied, "--output", "sink", "2", *copy)
+run(binary, 4, b"", *supplied, "--output", "sink", "0", "--instantiate")
+run(binary, 3, b"", *supplied, *sink, "--invoke", "copy", "3")
+run(binary, 1, b"", *supplied, *sink, "--invoke", "missing")
+run(binary, 1, b"", *supplied, "--instantiate")
+for value in ("256", "4294967295"):
+    run(binary, 3, b"", *supplied, *sink, "--invoke", "put", value)
+linked = ["--link", "writer", str(writer)]
+send = ["--invoke-from", "sink", "write", "10"]
+run(header, 0, b"\x00\n\xff", *supplied, *sink, *linked, *send, "--invoke-from", "writer", "put", "255")
+run(header, 1, b"", *supplied, *linked, *sink, "--instantiate")
+run(header, 1, b"", *sink, "--output", "second", "1", "--instantiate")
+run(header, 1, b"", *supplied, "--output", "payload", "1", "--instantiate")
+run(header, 2, b"", *sink, "--validate")
+run(header, 2, b"", "--output", "sink")
+for limit in ("-1", "abc", "16777217", "18446744073709551616"):
+    run(header, 2, b"", "--output", "sink", limit, "--instantiate")
+run(header, 0, b"", "--output", "sink", "0", "--instantiate")
+run(header, 0, b"\n", "--output", "sink", "16777216", *send)
+wrong = helper_module("wrong", '(module (import "sink" "write" (func (param i32) (result i32))))')
+run(wrong.read_bytes(), 0, b"\n", *sink, "--expect-link-failure", *send)
+# An explicitly expected startup trap preserves earlier writes, including the budget used.
+bad_write = helper_module("bad_write", """(module
+  (import "sink" "write" (func $write (param i32)))
+  (func $start i32.const 65 call $write i32.const 256 call $write)
+  (start $start))""").read_bytes()
+run(bad_write, 3, b"", *sink, "--instantiate")
+run(bad_write, 0, b"A\n", *sink, "--expect-start-trap", *send)
+run(bad_write, 4, b"", "--output", "sink", "1", "--expect-start-trap", *send)
+print("Passed bounded output, shared budgets and failure handling")
+
 # Even a module with a trapping start is just data when passed as input.
 other = output / "trapping_start.0.wasm"
 run(header, 0, b"97\n128\n3\n%d\n1\n" % other.stat().st_size, *provider, *supplied,

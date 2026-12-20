@@ -83,7 +83,7 @@ header and every section boundary before printing anything.
   < counter.wasm` reads `count` before and after calling `inc`. Each result
   gets its own line.
 - `--instantiate` validates the module, initializes its state and runs
-  the start function if present. It requires no export and prints nothing.
+  the start function if present. It requires no export.
 - Put `--link NAME FILE` before an execution command to provide a Wasm
   instance under a UTF-8 name. Repeat it in dependency order. A provider
   can import earlier providers. Duplicate names, missing exports and
@@ -91,6 +91,9 @@ header and every section boundary before printing anything.
   line are opened. Import names never trigger file or host API lookups.
 - Use [`--input NAME FILE`](#read-only-input) to supply a read-only byte
   sequence. It shares the provider namespace and ordering rules of `--link`.
+- Use [`--output NAME LIMIT`](#bounded-output) to collect up to `LIMIT`
+  bytes from the guest. This selects raw bytes as the only stdout format
+  for the command, including `--instantiate`.
 - `--invoke-from NAME FUNCTION [ARG ...]` and `--get-from NAME GLOBAL`
   select a provider. For example, `leb128 --link counter counter.wasm
   --invoke run --get-from counter count < app.wasm` calls the application's
@@ -151,8 +154,8 @@ header and every section boundary before printing anything.
 
 All modes exit with 0 on success, 1 for invalid or unsupported input at
 the selected layer, and 2 for an I/O error or invalid arguments.
-Execution exits with 3 on a WebAssembly trap and 4 when it reaches the
-call depth or instruction limit. A failed call stops the sequence.
+Execution exits with 3 on a WebAssembly trap and 4 when it exceeds the
+call depth, instruction or output limit. A failed call stops the sequence.
 The CLI prints results only after every call succeeds.
 
 ### Read-only input
@@ -182,6 +185,40 @@ wat2wasm last.wat -o last.wasm
 printf '\000\377' > payload.bin
 "$HOME/tmp/rattle-wasm-runtime/leb128" --input payload payload.bin --invoke last < last.wasm
 # 255
+```
+
+### Bounded output
+
+Supply one `--output NAME LIMIT` before the modules that need it. The limit
+is a decimal byte count from 0 to 16,777,216 (16 MiB). The provider exports
+only `write`, which takes one `i32` and returns nothing. Values outside
+0–255 trap. Each successful call appends one byte. All modules, start
+functions and subsequent calls share the same budget.
+
+The CLI buffers the bytes until the command succeeds, then writes them to
+stdout in order without a trailing newline. It omits all decimal results,
+including global reads. If linking or execution fails, the CLI discards the
+buffer. The test mode `--expect-start-trap` treats the expected trap as
+success and preserves earlier writes. An I/O error during the final stdout
+write can leave partial output.
+
+This example copies three binary bytes through the guest. The caller
+chooses the input file and where to redirect stdout. The guest has no
+filesystem access.
+
+```sh
+cat > copy.wat <<'WAT'
+(module
+  (import "payload" "read" (func $read (param i32) (result i32)))
+  (import "sink" "write" (func $write (param i32)))
+  (func (export "copy") (param i32)
+    local.get 0 call $read call $write))
+WAT
+wat2wasm copy.wat -o copy.wasm
+printf '\000\200\377' > payload.bin
+"$HOME/tmp/rattle-wasm-runtime/leb128" --input payload payload.bin --output sink 3 \
+  --invoke copy 0 --invoke copy 1 --invoke copy 2 < copy.wasm > copied.bin
+cmp payload.bin copied.bin
 ```
 
 ## What is checked
@@ -393,9 +430,9 @@ An absent entry or signature mismatch traps.
 
 The prototype permits 1,024 active calls. The start function and each
 requested export get separate budgets. Each instruction and each function
-completion consumes one step. A host `read` completes in one step and uses
-the same call stack as a Wasm function. The initial budget is one plus the larger
-of 1,500,000 and the entry function's instruction count. This allows a
+completion consumes one step. A host `read` or `write` completes in one step
+and uses the same call stack as a Wasm function. The initial budget is one
+plus the larger of 1,500,000 and the entry function's instruction count. This allows a
 full 64 KiB page scan in the official memory growth tests.
 These limits bound recursion and loops in the prototype. WebAssembly
 itself does not specify those numbers.
@@ -576,9 +613,10 @@ structurally equivalent types.
 
 Additional cases cover truncation, trailing bytes, every possible fifth
 byte following four `ff` bytes, section ordering, payload lengths, value
-tags, signature order and result arity. For read-only input, the AnTT model
-starts with the supplied bytes and covers linking, reads and traps. The
-CLI's file handling, 16 MiB limit and text formatting are outside the proofs.
+tags, signature order and result arity. The AnTT model starts with the
+supplied input bytes and output budget. It covers linking, reads, writes,
+traps, budget exhaustion and the bytes returned on success. CLI file
+handling, the 16 MiB caps, stdout I/O and text formatting are outside the proofs.
 
 The build trusts the [rattleup community distribution](https://github.com/mikamika06/rattleup/releases/tag/rattle-3237c1496),
 including its compiler and prechecked dependencies. Rattle is an unmaintained

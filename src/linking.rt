@@ -33,12 +33,14 @@ impl Model for Bindings {
 pub enum Implementation<'a> {
     Wasm(Vec<Body<'a>>),
     Input(&'a [u8]),
+    Output,
 }
 
 impl<'a> Model for Implementation<'a> {
     ghost Value = { specs.Implementation };
     ghost Wasm = { λ bodies. specs.Wasm (specs.code_values bodies) };
     ghost Input = { λ bytes. specs.Input bytes.now };
+    ghost Output = { specs.Output };
 }
 
 #[derive(Drop)]

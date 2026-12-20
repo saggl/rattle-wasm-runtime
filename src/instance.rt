@@ -8,7 +8,19 @@ use crate::linking::Global as GlobalRef;
 use crate::memory::Memory;
 
 /// Shared store. Each module has its own mapping from indices to these addresses.
-pub type Store = (Vec<Memory>, Vec<u64>, Vec<Entry>);
+#[derive(Drop)]
+pub struct Store {
+    pub memories: Vec<Memory>,
+    pub globals: Vec<u64>,
+    pub entries: Vec<Entry>,
+    /// A single optional byte budget and the bytes written so far.
+    pub output: Option<(usize, Vec<u8>)>,
+}
+
+impl std::marker::Model for Store {
+    ghost Value = { specs.Store };
+    ghost Store = { λ memories globals entries output. specs.shared memories globals entries output };
+}
 
 /// Preserve the original little-endian bit patterns of float constants.
 #[total]

@@ -26,7 +26,7 @@ from Rattle.wasm.crate.given use
     sections-scan_with-given, signatures-value_types-given, signatures-decode-given, signatures-single_results-given
 from Rattle.wasm.specs use
     initial_globals,
-    table_lookup, addresses, init_table, load_providers,
+    table_lookup, addresses, init_table, load_providers, empty_store,
     skip, skip_items, target_entry, target_label,
     local_position,
     initialize, empty_memory,
@@ -387,7 +387,7 @@ execute-requests = record {
 abbrev pub execute-invoke {𝓁} : execute-invoke-given {𝓁, _}
 execute-invoke = record {
   loop-item = λ now. load_providers now.world now.item-iterator
-      ≡ load_providers ([], ([], [], [])) now.providers.now;
+      ≡ load_providers ([], empty_store) now.providers.now;
   loop-item-measure = λ now. length now.item-iterator;
 }
 

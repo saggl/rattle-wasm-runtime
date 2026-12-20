@@ -1456,6 +1456,7 @@ bindings funcs globs table memory = record {
 pub data Implementation : Type 0 where
     Wasm : List Code → Implementation
     Input : List ℕ → Implementation
+    Output : Implementation
 
 pub record Instance : Type 0 where
     pub name : List ℕ
@@ -1694,8 +1695,19 @@ apply_memory target values memories op bytes =
 abbrev pub Entry : Type 0
 Entry = ℕ × ℕ × List Address
 
-abbrev Store : Type 0
-Store = List LinearMemory × List ℕ × List Entry
+pub record Store : Type 0 where
+    pub memories : List LinearMemory
+    pub globals : List ℕ
+    pub entries : List Entry
+    pub output : Option (ℕ × List ℕ)
+
+abbrev pub shared : List LinearMemory → List ℕ → List Entry → Option (ℕ × List ℕ) → Store
+shared memories globals entries output = record {
+    memories = memories; globals = globals; entries = entries; output = output;
+}
+
+abbrev pub empty_store : Store
+empty_store = shared [] [] [] None
 
 abbrev pub initial_globals :
     List GlobalRef → List ℕ → List ℕ → List Definition → Option (List GlobalRef × List ℕ)
@@ -1735,14 +1747,14 @@ advance refs frame args item =
         | Some pair ↦ Some (pair.0, frame.1, pair.1)
       ])
       (cond (eqb item.0 35 || eqb item.0 36)
-        (elim (global_access refs.globals frame.0 frame.1.1 item.0 item.1) [
+        (elim (global_access refs.globals frame.0 frame.1.globals item.0 item.1) [
           | None ↦ None
-          | Some pair ↦ Some (pair.0, (frame.1.0, pair.1, frame.1.2), frame.2)
+          | Some pair ↦ Some (pair.0, shared frame.1.memories pair.1 frame.1.entries frame.1.output, frame.2)
         ])
         (cond (leb 40 item.0 && leb item.0 64)
-          (elim (apply_memory refs.memory frame.0 frame.1.0 item.0 item.1) [
+          (elim (apply_memory refs.memory frame.0 frame.1.memories item.0 item.1) [
             | None ↦ None
-            | Some pair ↦ Some (pair.0, (pair.1, frame.1.1, frame.1.2), frame.2)
+            | Some pair ↦ Some (pair.0, shared pair.1 frame.1.globals frame.1.entries frame.1.output, frame.2)
           ])
           (elim (execute_step frame.0 item) [
             | None ↦ None
@@ -1995,7 +2007,7 @@ call_instruction instances m code (active, callers, store) item =
             (let top = length active.4 - 1 in
              elim (get_elem? active.4 top) [
                | None ↦ Failed Unsupported store
-               | Some slot ↦ elim (indirect instances m store.2 target (slot % 2 ^ 32)) [
+               | Some slot ↦ elim (indirect instances m store.entries target (slot % 2 ^ 32)) [
                    | None ↦ Failed Trap store
                    | Some index ↦ call_enter instances
                        (active.0, active.1, active.2, active.3, take top active.4, active.5) callers store index
@@ -2009,6 +2021,17 @@ call_instruction instances m code (active, callers, store) item =
             Next ((active.0, active.1, active.2, dest, state.0, state.2), callers, state.1)
       ])
 
+-- A failed write preserves the store, including any earlier bytes.
+abbrev pub write_byte : Store → ℕ → Result Store (Fault × Store)
+write_byte store value =
+    cond (ltb 255 value) (Err (Trap, store))
+      (elim store.output [
+        | None ↦ Err (Unsupported, store)
+        | Some (limit, bytes) ↦ cond (ltb (length bytes) limit)
+            (Ok (shared store.memories store.globals store.entries (Some (limit, bytes ++ [ value ]))))
+            (Err (Exhausted, store))
+      ])
+
 abbrev pub cycle : List Instance → Machine → Transition
 cycle instances (active, callers, store) =
     let pc = active.3.0 in
@@ -2017,6 +2040,14 @@ cycle instances (active, callers, store) =
     elim (at_index instances active.0.0) [
       | None ↦ Failed Unsupported store
       | Some m ↦ elim m.code [
+          | Output ↦ cond (eqb active.0.1 0)
+              (elim (at_index active.1 0) [
+                | None ↦ Failed Unsupported store
+                | Some value ↦ elim (write_byte store value) [
+                    | Err (fault, state) ↦ Failed fault state
+                    | Ok state ↦ resume [] callers state
+                  ]
+              ]) (Failed Unsupported store)
           | Input bytes ↦ cond (eqb active.0.1 0)
               (elim (at_index active.1 0) [
                 | None ↦ Failed Unsupported store
@@ -2048,6 +2079,7 @@ execution (suc fuel) instances machine =
 
 abbrev pub code_size : Implementation → ℕ → Option ℕ
 code_size (Input _) _ = Some 0
+code_size Output _ = Some 0
 code_size (Wasm bodies) index = elim (at_index bodies index) [
     | None ↦ None
     | Some body ↦ Some (length body.1)
@@ -2082,9 +2114,16 @@ request_id instances main _ (Some name) =
       | Some i ↦ cond (ltb i main) (Some i) None
     ]
 
+pub data Response : Type 0 where
+    Numbers : List ℕ → Response
+    Written : List ℕ → Response
+
 abbrev pub requests :
-    List Instance → ℕ → Bool → Store → List ℕ → Requests → Result (List ℕ) Fault
-requests _ _ _ _ results [] = Ok results
+    List Instance → ℕ → Bool → Store → List ℕ → Requests → Result Response Fault
+requests _ _ _ store results [] = elim store.output [
+    | None ↦ Ok (Numbers results)
+    | Some (_, bytes) ↦ Ok (Written bytes)
+  ]
 requests instances main trapped store results (item ∷ rest) =
     elim (request_id instances main trapped item.2) [
       | None ↦ Err Unsupported
@@ -2102,7 +2141,7 @@ requests instances main trapped store results (item ∷ rest) =
               ]
             | None ↦ elim (exported m.exports item.0.now 3) [
                 | None ↦ Err Unsupported
-                | Some index ↦ elim (read_global m.refs.globals store.1 index) [
+                | Some index ↦ elim (read_global m.refs.globals store.globals index) [
                     | None ↦ Err Unsupported
                     | Some x ↦ requests instances main trapped store (results ++ [ x ]) rest
                   ]
@@ -2141,15 +2180,15 @@ allocate id refs store table memory globals elements data_segments =
       | _ ↦ refs.table
     ] in
     let imports = bindings refs.functions refs.globals tab refs.memory in
-    elim (init_table id imports store.1 [] elements) [
+    elim (init_table id imports store.globals [] elements) [
       | None ↦ None
-      | Some entries ↦ elim (allocate_memory refs.memory memory store.0 refs.globals store.1 data_segments) [
+      | Some entries ↦ elim (allocate_memory refs.memory memory store.memories refs.globals store.globals data_segments) [
           | None ↦ None
-          | Some (mem, memories) ↦ elim (initial_globals refs.globals store.1 [] globals) [
+          | Some (mem, memories) ↦ elim (initial_globals refs.globals store.globals [] globals) [
               | None ↦ None
               | Some (globs, values) ↦
                   Some (bindings refs.functions globs tab mem,
-                        (memories, store.1 ++ values, store.2 ++ entries))
+                        shared memories (store.globals ++ values) (store.entries ++ entries) store.output)
             ]
         ]
     ]
@@ -2170,7 +2209,7 @@ instantiate (instances, store) name input expect =
     ] in
     elim (checked_module input) [
       | None ↦ Err Unsupported
-      | Some m ↦ elim (resolve_imports instances store.0 m.types (bindings [] [] None None) m.imports) [
+      | Some m ↦ elim (resolve_imports instances store.memories m.types (bindings [] [] None None) m.imports) [
           | None ↦ failure
           | Some imports ↦
               let id = length instances in
@@ -2197,16 +2236,28 @@ instantiate (instances, store) name input expect =
 pub data Provider : Type 0 where
     WasmModule : List ℕ → Provider
     Bytes : List ℕ → Provider
+    Sink : ℕ → Provider
 
 -- The host supplies only bytes. Export read : i32 → i32 and immutable length : i32.
 abbrev pub input_provider : World → List ℕ → List ℕ → Result World Fault
 input_provider (instances, store) name bytes =
     let sig : List ℕ × List ℕ = ([ 127 ], [ 127 ]) in
     let exports : List Export = [ ([ 114, 101, 97, 100 ], 0, 0), ([ 108, 101, 110, 103, 116, 104 ], 3, 0) ] in
-    let refs = bindings [] [ (length store.1, 127, false) ] None None in
+    let refs = bindings [] [ (length store.globals, 127, false) ] None None in
     let m = linked name [ sig ] [ (0, sig) ] (Input bytes) exports refs in
     cond (ltb 4294967295 (length bytes)) (Err Unsupported)
-        (Ok (instances ++ [ m ], (store.0, store.1 ++ [ length bytes ], store.2)))
+        (Ok (instances ++ [ m ], shared store.memories (store.globals ++ [ length bytes ]) store.entries store.output))
+
+-- Provide exactly one write : i32 → () function, with a single shared byte budget.
+abbrev pub output_provider : World → List ℕ → ℕ → Result World Fault
+output_provider (instances, store) name limit =
+    let sig : List ℕ × List ℕ = ([ 127 ], []) in
+    let exports : List Export = [ ([ 119, 114, 105, 116, 101 ], 0, 0) ] in
+    let m = linked name [ sig ] [ (0, sig) ] Output exports (bindings [] [] None None) in
+    elim store.output [
+      | Some _ ↦ Err Unsupported
+      | None ↦ Ok (instances ++ [ m ], shared store.memories store.globals store.entries (Some (limit, [])))
+    ]
 
 abbrev Providers : Type 0
 Providers = List (RefValue (List ℕ) × Provider)
@@ -2217,6 +2268,7 @@ load_providers world (item ∷ rest) =
     let loaded : Result World Fault = elim item.1 [
       | WasmModule bytes ↦ instantiate world item.0.now bytes Success
       | Bytes bytes ↦ input_provider world item.0.now bytes
+      | Sink limit ↦ output_provider world item.0.now limit
     ] in
     elim (provider world.0 item.0.now world.0) [
       | Some _ ↦ Err Unsupported
@@ -2226,9 +2278,9 @@ load_providers world (item ∷ rest) =
         ]
     ]
 
-abbrev pub invoke : Providers → List ℕ → Expect → Requests → Result (List ℕ) Fault
+abbrev pub invoke : Providers → List ℕ → Expect → Requests → Result Response Fault
 invoke providers input expect items =
-    elim (load_providers ([], ([], [], [])) providers) [
+    elim (load_providers ([], empty_store) providers) [
       | Err fault ↦ Err fault
       | Ok world ↦ let id = length world.0 in
           elim (instantiate world [] input expect) [
