@@ -56,7 +56,7 @@ def module_bytes(source):
     code = re.sub(r";;.*", "", source).split(")", 1)[0]
     strings = re.findall(r'"([^"]*)"', code)
     return re.sub(
-        rb"\\([0-9a-f]{2})", lambda m: bytes([int(m[1], 16)]), "".join(strings).encode("ascii")
+        rb"\\([0-9a-fA-F]{2})", lambda m: bytes([int(m[1], 16)]), "".join(strings).encode("ascii")
     )
 
 
@@ -1255,13 +1255,22 @@ for name, counts in (
 ):
     script_modules(name, invoke=counts)
 
-if validation_counts != {0: 837, 1: 993}:
-    raise SystemExit(f"unexpected validation counts {validation_counts}")
-print("Matched 1,826 validation cases from wg-1.0 and four execution examples")
+for name in (
+    "binary", "binary-leb128", "custom", "utf8-import-module", "utf8-import-field",
+    "utf8-custom-section-id",
+):
+    # Check that WABT preserved even malformed and non-minimal encodings.
+    cases = (fixtures / f"{name}.wast").read_text().split("(module ")[1:]
+    if [data for _, data in script_modules(name)] != [module_bytes(case) for case in cases]:
+        raise SystemExit(f"binary encodings differ from {name}.wast")
 
-if instance_counts != {0: 655, 1: 18, 3: 1}:
+if validation_counts != {0: 881, 1: 1650}:
+    raise SystemExit(f"unexpected validation counts {validation_counts}")
+print("Matched 2,527 validation cases from wg-1.0 and four execution examples")
+
+if instance_counts != {0: 696, 1: 18, 3: 1}:
     raise SystemExit(f"unexpected instance counts {instance_counts}")
-print("Matched 655 instances, 18 segment failures and one startup trap")
+print("Matched 696 instances, 18 segment failures and one startup trap")
 
 # Use the same pinned binaries as the execution checks. The measurements
 # have no pass threshold. Every warm-up and timed run must still be correct.

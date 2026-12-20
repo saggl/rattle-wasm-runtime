@@ -393,17 +393,19 @@ The translation of the written standard into AnTT still requires human review.
 
 The [pinned WebAssembly 1.0 suite](https://github.com/WebAssembly/spec/tree/977f97014c962f7bd1291fcc6d28b41a924882bf/test/core)
 ships as a single checked archive. The validator tests compare exit status
-and empty output for 1,826 binaries. They cover 833 valid modules, 989
-invalid modules and four malformed binaries. The valid group includes 97
-modules with expected linking or instantiation failures.
+and empty output for 2,527 binaries. They cover 877 valid modules, 989
+invalid modules and 661 malformed binaries. The valid group includes 97
+modules with expected linking or instantiation failures. For all 701 modules
+in the six binary fixture files, the runner also compares WABT's output
+byte for byte with the original strings, including padded encodings.
 
 The interpreter tests check **15,688 returns, 430 traps and 15 resource
 limits** across 57 scripts. These counts exclude text-only syntax tests,
 linking, calls that require imports and one name containing a NUL byte
 that Linux cannot pass in an argument. The runner resolves the named
 modules in `exports.wast` for its independent function and global reads.
-Separate instantiation checks cover all 674 valid binaries in this set
-without imports. Of these, 655 start successfully, 18 have segments that
+Separate instantiation checks cover all 715 valid binaries in this set
+without imports. Of these, 696 start successfully, 18 have segments that
 do not fit and one traps in its start function.
 
 [Executable tests](tests/decoder.py) check 61 unsigned and 20 signed fields from
