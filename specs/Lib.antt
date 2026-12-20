@@ -1350,11 +1350,11 @@ checked_module input =
           cond (valid_bodies ctx m.functions m.code) (Some m) None
     ]
 
--- An exported integer function can only be invoked after whole-module validation.
-abbrev pub exported : List Export → List ℕ → Option ℕ
-exported [] _ = None
-exported (item ∷ rest) name =
-    cond (text_eq item.0 name && eqb item.1 0) (Some item.2) (exported rest name)
+-- Resolve a function or global in the validated module's export namespace.
+abbrev pub exported : List Export → List ℕ → ℕ → Option ℕ
+exported [] _ _ = None
+exported (item ∷ rest) name kind =
+    cond (text_eq item.0 name && eqb item.1 kind) (Some item.2) (exported rest name kind)
 
 abbrev pub accepts : List ℕ → List ℕ → Bool
 accepts [] args = eqb (length args) 0
@@ -1877,19 +1877,29 @@ table_fits size (part ∷ rest) =
     leb (start + length part.3) size && table_fits size rest
 
 abbrev Requests : Type 0
-Requests = List (RefValue (List ℕ) × List ℕ)
+Requests = List (RefValue (List ℕ) × Option (List ℕ))
 
 abbrev pub requests :
     Signatures → List Declaration → List Element → List Code → List Export →
     Store → List ℕ → Requests → Result (List ℕ) Fault
 requests _ _ _ _ _ _ results [] = Ok results
 requests types funcs segments bodies names store results (item ∷ rest) =
-    elim (exported names item.0.now) [
-      | None ↦ Err Unsupported
-      | Some index ↦ elim (run types funcs segments bodies index item.1 store) [
-          | Err fault ↦ Err fault
-          | Ok (next, value) ↦ requests types funcs segments bodies names next
-              (elim value [ None ↦ results | Some x ↦ results ++ [ x ] ]) rest
+    elim item.1 [
+      | Some args ↦ elim (exported names item.0.now 0) [
+          | None ↦ Err Unsupported
+          | Some index ↦ elim (run types funcs segments bodies index args store) [
+              | Err fault ↦ Err fault
+              | Ok (next, value) ↦ requests types funcs segments bodies names next
+                  (elim value [ None ↦ results | Some x ↦ results ++ [ x ] ]) rest
+            ]
+        ]
+      | None ↦ elim (exported names item.0.now 3) [
+          | None ↦ Err Unsupported
+          | Some index ↦ cond (ltb index (length store.1))
+              (elim (get_elem? store.1 index) [
+                | None ↦ Err Unsupported
+                | Some x ↦ requests types funcs segments bodies names store (results ++ [ x ]) rest
+              ]) (Err Unsupported)
         ]
     ]
 

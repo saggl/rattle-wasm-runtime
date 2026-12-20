@@ -4,8 +4,10 @@
 import json
 from pathlib import Path
 import re
+from statistics import median
 import subprocess
 import sys
+from time import perf_counter_ns
 
 
 def run(data, status, output, *args):
@@ -15,6 +17,17 @@ def run(data, status, output, *args):
             f"{args} {data.hex(' ')} expected {(status, output)}, "
             f"got {(result.returncode, result.stdout, result.stderr)}"
         )
+
+
+def benchmark(label, data, output, *args):
+    """Time the CLI, including process startup and module validation."""
+    run(data, 0, output, *args)
+    samples = []
+    for _ in range(5):
+        start = perf_counter_ns()
+        run(data, 0, output, *args)
+        samples.append(perf_counter_ns() - start)
+    print(f"{label} median {median(samples) / 1e6:.2f} ms over 5 runs")
 
 
 def check_u32(data, expected):
@@ -675,9 +688,11 @@ print("Passed export names, aliases, declaration checks and all four index space
 
 
 validation_counts = {0: 0, 1: 0}
+instance_counts = {0: 0, 1: 0, 3: 0}
 
 
 def script_modules(name, text=None, invoke=None):
+    official = text is None
     output = Path(sys.argv[1]).parent
     source = fixtures / f"{name}.wast"
     if name in ("elem", "data"):
@@ -710,6 +725,7 @@ def script_modules(name, text=None, invoke=None):
     modules = []
     returned = trapped = exhausted = 0
     active = None
+    named = {}
     calls = []
     results = bytearray()
 
@@ -722,11 +738,22 @@ def script_modules(name, text=None, invoke=None):
     for command in commands:
         if invoke and "action" in command:
             action = command["action"]
-            # Linux argv cannot represent a name with an embedded NUL.
+            # Linux argv cannot represent NUL. The last names module and
+            # first func_ptrs module need a host function.
             if "\0" in action["field"] or active is None:
                 continue
             expected = command.get("expected", [])
-            call = ["--invoke", action["field"], *(arg["value"] for arg in action["args"])]
+            if action["type"] == "get":
+                call = ["--get", action["field"]]
+            else:
+                call = ["--invoke", action["field"], *(arg["value"] for arg in action["args"])]
+            if "module" in action:
+                # The named actions in exports.wast are independent reads.
+                if name != "exports" or command["type"] != "assert_return":
+                    raise SystemExit(f"unexpected named action {command}")
+                run(named[action["module"]], 0, (expected[0]["value"] + "\n").encode(), *call)
+                returned += 1
+                continue
             if command["type"] in ("assert_trap", "assert_exhaustion"):
                 # The CLI stops on a fault. In these scripts the failing calls
                 # leave no changes needed later, so replay the successful prefix.
@@ -754,14 +781,6 @@ def script_modules(name, text=None, invoke=None):
         modules.append((case, data))
         if path.suffix != ".wasm":
             continue
-        if case == "module":
-            check_calls()
-            active = data
-            # These two scripts mix standalone and host-dependent modules.
-            if name in ("names", "func_ptrs") and subprocess.check_output(
-                [sys.argv[1], "--imports"], input=data, timeout=5
-            ):
-                active = None
         # A valid binary can still fail when linking imports or running the start function.
         if case in ("module", "assert_unlinkable", "assert_uninstantiable"):
             status = 0
@@ -771,6 +790,20 @@ def script_modules(name, text=None, invoke=None):
             raise SystemExit(f"unrecognized {name}.wast assertion {case}")
         run(data, status, b"", "--validate")
         validation_counts[status] += 1
+        if status != 0:
+            continue
+        imports = subprocess.check_output([sys.argv[1], "--imports"], input=data, timeout=5)
+        if case == "module":
+            check_calls()
+            active = None if imports else data
+            if "name" in command:
+                named[command["name"]] = data
+        # Run the start function even if the script never invokes an export.
+        # Imported modules still need a linker, including negative link cases.
+        if official and not imports:
+            status = {"module": 0, "assert_unlinkable": 1, "assert_uninstantiable": 3}[case]
+            run(data, status, b"", "--instantiate")
+            instance_counts[status] += 1
     check_calls()
     if invoke:
         counts = returned, trapped, exhausted
@@ -887,7 +920,7 @@ linear = """(module
   (memory 1 65536)
   (data (i32.const 0) "\\01\\02\\03\\04")
   (data (i32.const 1) "\\ff")
-  (global $count (mut i32) (i32.const -1))
+  (global $count (export "current") (mut i32) (i32.const -1))
   (func $bump global.get $count i32.const 1 i32.add global.set $count)
   (start $bump)
   (func (export "count") (result i32) call $bump global.get $count)
@@ -914,7 +947,13 @@ linear = """(module
     i32.const 65535 memory.grow drop i32.const -1 i32.load8_u offset=1))
 """
 [(case, mem)] = script_modules("linear", linear)
-run(mem, 0, b"1\n2\n", "--invoke", "count", "--invoke", "count")
+run(mem, 0, b"0\n1\n1\n2\n", "--get", "current", "--invoke", "count",
+    "--get", "current", "--invoke", "count")
+run(mem, 1, b"", "--get", "count")
+run(mem, 1, b"", "--invoke", "current")
+run(mem, 2, b"", "--get", "current", "1")
+run(mem, 2, b"", "--get")
+run(mem, 2, b"", "--instantiate", "extra")
 run(mem, 3, b"", "--invoke", "count", "--invoke", "cross")
 run(mem, 1, b"", "--invoke", "count", "--invoke", "missing")
 run(mem, 2, b"", "--invoke", "count", "--invoke")
@@ -938,9 +977,11 @@ run(mem, 3, b"", "--invoke", "wrap")
 bad = linear.replace("(data (i32.const 1) ", "(data (i32.const 65536) ")
 [(case, mem)] = script_modules("bad_segment", bad)
 run(mem, 1, b"", "--invoke", "initial")
+run(mem, 1, b"", "--instantiate")
 bad = linear.replace("(start $bump)", "(start $fail)")
 [(case, mem)] = script_modules("trapping_start", bad)
 run(mem, 3, b"", "--invoke", "initial")
+run(mem, 3, b"", "--instantiate")
 
 
 # Function bodies decode independently of linking and instantiation. The
@@ -1172,17 +1213,17 @@ script_modules("local_get", invoke=(19, 0))
 script_modules("local_set", invoke=(19, 0))
 script_modules("local_tee", invoke=(55, 0))
 script_modules("return", invoke=(63, 0))
-script_modules("call", invoke=(60, 1, 2))
+calls = script_modules("call", invoke=(60, 1, 2))
 script_modules("call_indirect", invoke=(103, 13, 2))
 script_modules("globals", invoke=(45, 1))
-script_modules("memory_grow", invoke=(77, 7))
+growth = script_modules("memory_grow", invoke=(77, 7))
 script_modules("load", invoke=(37, 0))
 script_modules("store", invoke=(9, 0))
 script_modules("stack", invoke=(3, 0))
 script_modules("select", invoke=(88, 6))
 script_modules("unreachable", invoke=(4, 57))
 for name in (
-    "comments", "exports", "imports", "inline-module", "type", "unreached-invalid",
+    "comments", "imports", "inline-module", "type", "unreached-invalid",
 ):
     script_modules(name)
 
@@ -1190,6 +1231,7 @@ for name, counts in (
     ("break-drop", (3, 0)),
     ("const", (300, 0)),
     ("endianness", (68, 0)),
+    ("exports", (6, 0)),
     ("fac", (5, 0, 1)),
     ("float_exprs", (794, 0)),
     ("float_literals", (83, 0)),
@@ -1216,3 +1258,12 @@ for name, counts in (
 if validation_counts != {0: 837, 1: 993}:
     raise SystemExit(f"unexpected validation counts {validation_counts}")
 print("Matched 1,826 validation cases from wg-1.0 and four execution examples")
+
+if instance_counts != {0: 655, 1: 18, 3: 1}:
+    raise SystemExit(f"unexpected instance counts {instance_counts}")
+print("Matched 655 instances, 18 segment failures and one startup trap")
+
+# Use the same pinned binaries as the execution checks. The measurements
+# have no pass threshold. Every warm-up and timed run must still be correct.
+benchmark("Recursive Fibonacci(20)", calls[0][1], b"10946\n", "--invoke", "fib", "20")
+benchmark("Read a 64 KiB zero page", growth[3][1], b"0\n", "--invoke", "check-memory-zero", "0", "65535")

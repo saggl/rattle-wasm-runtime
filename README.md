@@ -59,6 +59,11 @@ toolchain, test tools and fixtures by SHA-256, runs the proof checker and tests
 without network access, and installs the executable in the build directory
 only after both pass. Later runs reuse the downloads.
 
+The check also times recursive Fibonacci and a 64 KiB memory scan on
+the pinned modules. It checks every result and reports median wall time
+over five runs after one warm-up, including process startup and module
+validation. Compare runs on the same machine. Timing has no pass threshold.
+
 With no arguments, the CLI reads up to five bytes from standard input and
 prints the decimal value and prefix length. It may read past the prefix.
 Use the length from [`decode_u32`](src/leb128.rt) to advance a caller's slice.
@@ -73,8 +78,12 @@ header and every section boundary before printing anything.
   result produces no output. For the `add`
   module above, `leb128 --invoke add 20 22 < add.wasm` prints `42`.
   Repeat `--invoke` to call exports on the same instance in order.
-  For example, `leb128 --invoke inc --invoke get < counter.wasm` calls
-  `inc` before reading the result of `get`. Each result gets its own line.
+- `--get NAME` reads an exported global. Mix it with `--invoke` to observe
+  state changes. For example, `leb128 --get count --invoke inc --get count
+  < counter.wasm` reads `count` before and after calling `inc`. Each result
+  gets its own line.
+- `--instantiate` validates the module, initializes its state and runs
+  the start function if present. It requires no export and prints nothing.
 - `--validate` decodes the entire module and checks every function body.
   It prints nothing. Run `leb128 --validate < example.wasm` and check for
   exit status 0. Status 1 means decoding or validation failed.
@@ -124,7 +133,7 @@ header and every section boundary before printing anything.
 
 All modes exit with 0 on success, 1 for invalid or unsupported input at
 the selected layer, and 2 for an I/O error or invalid arguments.
-`--invoke` exits with 3 on a WebAssembly trap and 4 when it reaches the
+Execution exits with 3 on a WebAssembly trap and 4 when it reaches the
 call depth or instruction limit. A failed call stops the sequence.
 The CLI prints results only after every call succeeds.
 
@@ -293,7 +302,7 @@ Successful validation leaves import linking and instantiation unchecked.
 
 ### Integer execution
 
-`--invoke` accepts modules without imports. Parameters and results use the
+Execution accepts modules without imports. Parameters and results use the
 four WebAssembly 1.0 numeric types. The interpreter supports numeric
 operations and conversions, constants, `nop`, `drop`, `select`,
 `unreachable`, locals, globals, structured control flow, loads and
@@ -388,11 +397,14 @@ and empty output for 1,826 binaries. They cover 833 valid modules, 989
 invalid modules and four malformed binaries. The valid group includes 97
 modules with expected linking or instantiation failures.
 
-The interpreter tests check **15,682 returns, 430 traps and 15 resource
-limits** across 56 scripts. These counts exclude text-only syntax tests,
+The interpreter tests check **15,688 returns, 430 traps and 15 resource
+limits** across 57 scripts. These counts exclude text-only syntax tests,
 linking, calls that require imports and one name containing a NUL byte
-that Linux cannot pass in an argument. They also exclude actions in
-`exports.wast` that need named modules or exported globals.
+that Linux cannot pass in an argument. The runner resolves the named
+modules in `exports.wast` for its independent function and global reads.
+Separate instantiation checks cover all 674 valid binaries in this set
+without imports. Of these, 655 start successfully, 18 have segments that
+do not fit and one traps in its start function.
 
 [Executable tests](tests/decoder.py) check 61 unsigned and 20 signed fields from
 [binary-leb128.wast](https://github.com/WebAssembly/spec/blob/wg-1.0/test/core/binary-leb128.wast)
@@ -451,8 +463,8 @@ zero initialization and the last byte of a 4 GiB memory.
 The tests compare decoded function bodies in all 30 modules from
 [linking.wast](https://github.com/WebAssembly/spec/blob/wg-1.0/test/core/linking.wast).
 These cover imported and local function indices, global reads and writes,
-and indirect calls with different type indices. The tests do not link or
-instantiate the modules.
+and indirect calls with different type indices. The tests instantiate the
+standalone modules only. Cross-module linking remains open.
 
 For structured control flow, the tests compare the decoded instructions,
 result types and branch labels with WABT's `wasm-objdump` in 267 binaries

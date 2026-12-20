@@ -287,8 +287,8 @@ integer-constant-size bytes = length bytes.now
 
 abbrev pub execute-exported {𝓁} : execute-exported-given {𝓁, _}
 execute-exported = record {
-  loop-item = λ now. exported (exports now.item-iterator) now.name.now
-        ≡ exported (exports now.items.now) now.name.now;
+  loop-item = λ now. exported (exports now.item-iterator) now.name.now now.kind
+        ≡ exported (exports now.items.now) now.name.now now.kind;
   loop-item-measure = λ now. length now.item-iterator;
 }
 

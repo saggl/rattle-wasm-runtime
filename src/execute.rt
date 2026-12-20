@@ -14,11 +14,11 @@ use crate::segments::Element;
 use crate::validation;
 
 #[total]
-fn exported(items: &[Export<'_>], name: &str) -> Option<u32>
-    ensures { result ≡ specs.exported (specs.exports items.now) name.now }
+fn exported(items: &[Export<'_>], name: &str, kind: u8) -> Option<u32>
+    ensures { result ≡ specs.exported (specs.exports items.now) name.now kind }
 {
     for item in items {
-        if item.0 == name && item.1 == 0 {
+        if item.0 == name && item.1 == kind {
             return Some(item.2);
         }
     }
@@ -341,7 +341,8 @@ fn fits(table: Option<Descriptor>, segments: &[Element<'_>]) -> bool
     true
 }
 
-pub type Request<'a> = (&'a str, Vec<u64>);
+/// The name and its arguments. A global read carries no argument list.
+pub type Request<'a> = (&'a str, Option<Vec<u64>>);
 
 /// A completed export passes its store to the next request. Only functions
 /// with a result contribute a line of output. Any failure ends the batch.
@@ -357,13 +358,20 @@ fn requests(
 {
     let mut results = Vec::new();
     for item in items {
-        let Some(index) = exported(exports, item.0) else { return Err(Fault::Unsupported) };
-        match run(env, index, &item.1, store) {
-            Err(fault) => return Err(fault),
-            Ok((next, value)) => {
-                if let Some(x) = value { results.push(x); }
-                store = next;
+        if let Some(args) = &item.1 {
+            let Some(index) = exported(exports, item.0, 0) else { return Err(Fault::Unsupported) };
+            match run(env, index, args, store) {
+                Err(fault) => return Err(fault),
+                Ok((next, value)) => {
+                    if let Some(x) = value { results.push(x); }
+                    store = next;
+                }
             }
+        } else {
+            let Some(index) = exported(exports, item.0, 3) else { return Err(Fault::Unsupported) };
+            let slot = index as usize;
+            if slot >= store.1.len() { return Err(Fault::Unsupported); }
+            results.push(store.1[slot]);
         }
     }
     Ok(results)
