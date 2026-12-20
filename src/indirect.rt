@@ -1,0 +1,45 @@
+// SPDX-License-Identifier: Apache-2.0
+
+use crate::functions::{self, Declaration};
+use crate::integer;
+use crate::segments::Element;
+use crate::signatures::Signature;
+
+/// Later segments overwrite earlier elements. An empty slot and an index
+/// outside the table both trap on call_indirect.
+#[total]
+fn lookup(segments: &[Element<'_>], index: u32) -> Option<u32>
+    ensures { result ≡ specs.table_lookup (specs.elements segments.now) index None }
+{
+    let mut found = None;
+    for part in segments {
+        let start = (integer::constant(part.2) % 4294967296) as u32;
+        if index >= start {
+            let at = (index - start) as usize;
+            if at < part.3.len() {
+                found = Some(part.3[at]);
+            }
+        }
+    }
+    found
+}
+
+/// Function types are structural. Equal declarations may have distinct indices.
+#[total]
+pub fn resolve(
+    types: &[Signature<'_>], funcs: &[Declaration<'_>], segments: &[Element<'_>],
+    expected: u32, slot: u32,
+) -> Option<u32>
+    ensures {
+        result ≡ specs.indirect (specs.signatures types.now) (specs.declarations funcs.now)
+                        (specs.elements segments.now) expected slot
+    }
+{
+    let Some(index) = lookup(segments, slot) else { return None };
+    let Some((params, results)) = functions::resolve(types, expected) else { return None };
+    let Some(func) = funcs.get(index as usize) else { return None };
+    if func.1.0 != params || func.1.1 != results {
+        return None;
+    }
+    Some(index)
+}

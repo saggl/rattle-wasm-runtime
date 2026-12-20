@@ -119,8 +119,8 @@ header and every section boundary before printing anything.
 
 All modes exit with 0 on success, 1 for invalid or unsupported input at
 the selected layer, and 2 for an I/O error or invalid arguments.
-`--invoke` exits with 3 on a WebAssembly trap and 4 when its instruction
-budget runs out. It produces no output on failure.
+`--invoke` exits with 3 on a WebAssembly trap and 4 when it reaches the
+call depth or instruction limit. It produces no output on failure.
 
 ## What is checked
 
@@ -291,18 +291,29 @@ Successful validation leaves import linking and instantiation unchecked.
 export must take integer parameters and return at most one integer.
 It can use integer constants and operations, `nop`, `drop`, `select`,
 `unreachable`, locals, structured control flow, integer loads and stores,
-`memory.size` and `memory.grow`. The interpreter rejects calls, global
-accesses and floating-point arithmetic if execution reaches them.
+`memory.size` and `memory.grow`. Direct and indirect calls can use the
+same subset. The interpreter rejects global accesses and floating-point
+arithmetic if execution reaches them.
 The validator checks every function, including code that never runs.
 
 The [local variable store](src/locals.rt) starts with the arguments and
 zeroes for other locals. It records assignments without expanding declared
 groups. The [control stack](src/control.rt) tracks block boundaries, loop
 entry points and branch results. A branch to the outermost label returns
-from the function. Every executed instruction consumes one step. The
-budget is the larger of 100,000 and the decoded instruction count, so
-even a long straight-line body can finish. This limit ensures termination
-of the prototype. It is not part of the WebAssembly standard.
+from the function.
+
+The interpreter keeps an explicit call stack. Each function has its own
+arguments, locals, operands and control stack. All calls share linear
+memory. For [indirect calls](src/indirect.rt), the last segment covering
+a table entry supplies its function. The interpreter compares parameter
+and result types, allowing equal signatures at distinct type indices.
+An absent entry or signature mismatch traps.
+
+The prototype permits 1,024 active calls. Each executed instruction and
+each function exit consumes one step. All calls share a budget of one
+plus the larger of 500,000 and the entry function's instruction count.
+These limits bound recursion and loops in the prototype. WebAssembly
+itself does not specify those numbers.
 
 The [integer operations](src/integer.rt) use bit patterns for both signed
 and unsigned arithmetic. Division by zero, remainder by zero and signed
@@ -413,6 +424,12 @@ The interpreter also runs 208 independent return assertions selected from
 these six suites and the `local_get`, `local_set`, `local_tee` and `return`
 suites. Tests requiring state shared across invocations are outside this
 run. A separate example checks that an endless loop exhausts its budget.
+
+The [direct](https://github.com/WebAssembly/spec/blob/wg-1.0/test/core/call.wast)
+and [indirect](https://github.com/WebAssembly/spec/blob/wg-1.0/test/core/call_indirect.wast)
+call suites supply 73 return, 10 trap and four exhaustion assertions.
+These include factorial, Fibonacci, mutual recursion and dispatch through
+structurally equivalent types.
 
 Additional cases cover truncation, trailing bytes, every possible fifth
 byte following four `ff` bytes, section ordering, payload lengths, value

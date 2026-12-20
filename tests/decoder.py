@@ -695,22 +695,25 @@ def script_modules(name, text=None, invoke=None, fields=None):
     subprocess.run([sys.argv[3], source, "-o", script], check=True, timeout=10)
     commands = json.loads(script.read_text())["commands"]
     modules = []
-    returned = trapped = 0
+    returned = trapped = exhausted = 0
     active = None
     instances = 0
     for command in commands:
-        if invoke and command["type"] in ("assert_return", "assert_trap"):
+        if invoke and command["type"] in ("assert_return", "assert_trap", "assert_exhaustion"):
             # address.wast ends with the two floating-point modules. memory.wast
             # includes one floating-point result. Each integer case is independent.
             if name == "address" and instances > 2:
                 continue
-            if any(value["type"] not in ("i32", "i64") for value in command["expected"]):
+            if any(value["type"] not in ("i32", "i64") for value in command.get("expected", [])):
                 continue
             action = command["action"]
             if fields is not None and action["field"] not in fields:
                 continue
             args = [arg["value"] for arg in action["args"]]
-            if command["type"] == "assert_trap":
+            if command["type"] == "assert_exhaustion":
+                status, expected = 4, b""
+                exhausted += 1
+            elif command["type"] == "assert_trap":
                 status, expected = 3, b""
                 trapped += 1
             else:
@@ -743,7 +746,9 @@ def script_modules(name, text=None, invoke=None, fields=None):
     if invoke:
         if (returned, trapped) != invoke:
             raise SystemExit(f"unexpected {name}.wast results {returned}, {trapped}")
-        print(f"Matched {returned} returns and {trapped} traps from {name}.wast")
+        if exhausted != (2 if name in ("call", "call_indirect") else 0):
+            raise SystemExit(f"unexpected {name}.wast exhaustion count {exhausted}")
+        print(f"Matched {returned} returns, {trapped} traps and {exhausted} limits from {name}.wast")
     return modules
 
 
@@ -833,6 +838,10 @@ script_modules("memory", invoke=(44, 0))
 # Each invocation starts from the same data segments. Exercise growth and
 # overlapping writes inside a single invocation, including the last byte of 4 GiB.
 linear = """(module
+  (type $write (func (param i32)))
+  (table 2 funcref)
+  (elem (i32.const 0) $old)
+  (elem (i32.const 0) $new)
   (memory 1 65536)
   (data (i32.const 0) "\\01\\02\\03\\04")
   (data (i32.const 1) "\\ff")
@@ -845,6 +854,12 @@ linear = """(module
   (func (export "size") (param i32) (result i32) local.get 0 memory.grow drop memory.size)
   (func (export "zero") (result i64) i32.const 1 memory.grow drop i32.const 65536 i64.load)
   (func (export "preserve") (result i32) i32.const 1 memory.grow drop i32.const 0 i32.load)
+  (func $old (param i32) unreachable)
+  (func $new (param i32) i32.const 0 local.get 0 i32.store i32.const 37 local.set 0)
+  (func (export "share") (param i32) (result i32)
+    i32.const 9 local.get 0 call_indirect (type $write)
+    i32.const 0 i32.load local.get 0 i32.add)
+  (func (export "propagate") i32.const 0 call $old)
   (func (export "last") (result i32)
     i32.const 65535 memory.grow drop
     i32.const -1 i32.const 255 i32.store8
@@ -858,6 +873,10 @@ for export in ("initial", "preserve"):
 run(mem, 0, b"%d\n" % 0x04123401, "--invoke", "overwrite")
 run(mem, 0, b"", "--invoke", "store")
 run(mem, 3, b"", "--invoke", "cross")
+run(mem, 0, b"9\n", "--invoke", "share", "0")
+for slot in ("1", "2", "4294967295"):
+    run(mem, 3, b"", "--invoke", "share", slot)
+run(mem, 3, b"", "--invoke", "propagate")
 run(mem, 0, b"1\n", "--invoke", "grow", "0")
 run(mem, 0, b"1\n", "--invoke", "grow", "65535")
 run(mem, 0, b"4294967295\n", "--invoke", "grow", "65536")
@@ -866,7 +885,7 @@ run(mem, 0, b"1\n", "--invoke", "size", "4294967295")
 run(mem, 0, b"0\n", "--invoke", "zero")
 run(mem, 0, b"4294967295\n", "--invoke", "last")
 run(mem, 3, b"", "--invoke", "wrap")
-bad = linear.replace("(i32.const 1) ", "(i32.const 65536) ")
+bad = linear.replace("(data (i32.const 1) ", "(data (i32.const 65536) ")
 [(case, mem)] = script_modules("bad_segment", bad)
 run(mem, 1, b"", "--invoke", "initial")
 
@@ -1110,7 +1129,16 @@ for mode, section_id, target in (("--elements", 9, table_zero), ("--data", 11, m
 # that are unnecessary for the section-specific decoder output comparisons.
 for name, returns in (("local_get", 6), ("local_set", 6), ("local_tee", 8), ("return", 9)):
     script_modules(name, invoke=(returns, 0), fields=control_exports)
-for name in ("call", "call_indirect", "globals", "select", "unreachable", "memory_grow", "load", "store", "stack"):
+call_exports = {
+    "type-i32", "type-i64", "type-first-i32", "type-first-i64", "type-second-i64",
+    "type-index", "fac", "fac-acc", "fib", "even", "odd", "fac-i32", "fac-i64",
+    "fib-i32", "fib-i64", "dispatch", "dispatch-structural-i32", "dispatch-structural-i64",
+    "as-call_indirect-first", "as-call_indirect-mid", "as-call_indirect-last",
+    "runaway", "mutual-runaway",
+}
+script_modules("call", invoke=(28, 1), fields=call_exports)
+script_modules("call_indirect", invoke=(45, 9), fields=call_exports)
+for name in ("globals", "select", "unreachable", "memory_grow", "load", "store", "stack"):
     script_modules(name)
 if validation_counts != {0: 191, 1: 740}:
     raise SystemExit(f"unexpected validation counts {validation_counts}")

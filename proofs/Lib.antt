@@ -6,6 +6,8 @@ mod proofs ⦃this_target : ThisTarget⦄ where
 from Rattle.core.specs.Lemmas.Auto use auto
 from Rattle.core.specs.Lemmas.Text.Str use test_in, test_out
 from Rattle.wasm.crate.needs use
+    indirect-resolve-returns-else-get-goal,
+    execute-enter-returns-else-get-goal, execute-cycle-returns-else-get-goal,
     execute-step-returns-else-binary-goal,
     execute-run-returns-else-get-goal, execute-run-returns-else-get-2-goal,
     validation-global_type-returns-else-get-goal,
@@ -174,11 +176,23 @@ validation-global_type-returns-else-get known =
 
 pub execute-run-returns-else-get {𝓁} : execute-run-returns-else-get-goal {𝓁}
 execute-run-returns-else-get known =
-    grind (auto, get_elem?-eq-none (declarations known.args.functions.now) {n = known.args.index})
+    grind (auto, get_elem?-eq-none (declarations known.args.env.funcs.now) {n = known.args.index})
 
 pub execute-run-returns-else-get-2 {𝓁} : execute-run-returns-else-get-2-goal {𝓁}
 execute-run-returns-else-get-2 known =
-    grind (auto, get_elem?-eq-none (code_values known.args.code.now) {n = known.args.index})
+    grind (auto, get_elem?-eq-none (code_values known.args.env.bodies.now) {n = known.args.index})
 
 pub execute-step-returns-else-binary {𝓁} : execute-step-returns-else-binary-goal {𝓁}
 execute-step-returns-else-binary known = grind (auto, execute_eq) steps 8000000
+
+pub execute-enter-returns-else-get {𝓁} : execute-enter-returns-else-get-goal {𝓁}
+execute-enter-returns-else-get known =
+    grind (auto, get_elem?-eq-none (declarations known.args.funcs.now) {n = known.args.index})
+
+pub execute-cycle-returns-else-get {𝓁} : execute-cycle-returns-else-get-goal {𝓁}
+execute-cycle-returns-else-get known =
+    grind (auto, get_elem?-eq-none (code_values known.args.env.bodies.now) {n = known.args.machine.0.0})
+
+pub indirect-resolve-returns-else-get {𝓁} : indirect-resolve-returns-else-get-goal {𝓁}
+indirect-resolve-returns-else-get known =
+    grind (auto, get_elem?-eq-none (declarations known.args.funcs.now) {n = known.in-Some.field-0})

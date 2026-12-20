@@ -5,8 +5,9 @@ mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Prim.Native.Nat use suc
 from std.Bool use Bool
-from RattleGenerated.Prelude use List, [], length, ℕ, ◌+◌, ◌-◌, ◌≤◌, ◌≡◌
+from RattleGenerated.Prelude use List, None, [], length, ℕ, ◌+◌, ◌-◌, ◌≤◌, ◌≡◌
 from Rattle.wasm.crate.given use
+    indirect-lookup-given,
     execute-fits-given,
     control-skip-given, control-target-given,
     locals-read-given,
@@ -23,12 +24,12 @@ from Rattle.wasm.crate.given use
     imports-decode-given, imports-valid_imports-given, limits-unique-given,
     sections-scan_with-given, signatures-value_types-given, signatures-decode-given, signatures-single_results-given
 from Rattle.wasm.specs use
-    table_size, table_fits,
+    table_lookup, table_size, table_fits,
     skip, skip_items, target_entry, target_label,
     local_writes, local_read,
     initialize, empty_memory,
     read_byte, Writes,
-    exported, accepts, evaluate, execution,
+    exported, accepts, execution,
     validate_steps, valid_body, valid_bodies, context, signature,
     local_type, group_type, global_type, arguments, same_labels,
     branch_table, branch_targets, locals, local_groups, expression, expression_steps, instructions,
@@ -297,9 +298,12 @@ execute-accepts = record {
 
 abbrev pub execute-evaluate {𝓁} : execute-evaluate-given {𝓁, _}
 execute-evaluate = record {
-  loop-fuel = λ now. execution now.fuel (instructions now.code.now) now.args.args.now
-                                  now.returns now.control now.frame
-        ≡ evaluate (instructions now.code.now) now.args.args.now now.args.memory now.returns;
+  loop-fuel = λ now.
+      let env = now.env in
+      execution now.fuel (signatures env.types.now) (declarations env.funcs.now)
+          (elements env.segments.now) (code_values env.bodies.now) now.machine
+        ≡ execution now.args.limit (signatures env.types.now) (declarations env.funcs.now)
+          (elements env.segments.now) (code_values env.bodies.now) now.args.initial;
   loop-fuel-measure = λ now. now.fuel;
 }
 
@@ -346,5 +350,12 @@ abbrev pub execute-fits {𝓁} : execute-fits-given {𝓁, _}
 execute-fits = record {
   loop-part = λ now. table_fits now.size (elements now.part-iterator)
         ≡ table_fits (table_size now.table) (elements now.segments.now);
+  loop-part-measure = λ now. length now.part-iterator;
+}
+
+abbrev pub indirect-lookup {𝓁} : indirect-lookup-given {𝓁, _}
+indirect-lookup = record {
+  loop-part = λ now. table_lookup (elements now.part-iterator) now.index now.found
+        ≡ table_lookup (elements now.segments.now) now.index None;
   loop-part-measure = λ now. length now.part-iterator;
 }

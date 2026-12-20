@@ -5,7 +5,8 @@ use crate::control;
 use crate::descriptors::Descriptor;
 use crate::exports::Export;
 use crate::functions::Declaration;
-use crate::integer;
+use crate::{indirect, integer};
+use crate::signatures::Signature;
 use crate::locals::{self, Locals};
 use crate::memory::{self, Memory};
 use crate::segments::Element;
@@ -135,55 +136,160 @@ fn tick(
     Some((next, state))
 }
 
-/// Each iteration spends one instruction, including branches back to a loop.
-/// Straight-line functions always have enough steps to reach the final end.
+/// The immutable index spaces available to calls in a self-contained module.
+#[derive(Clone, Copy, Drop)]
+struct Functions<'a, 'b> {
+    types: &'a [Signature<'b>],
+    funcs: &'a [Declaration<'b>],
+    bodies: &'a [Body<'b>],
+    segments: &'a [Element<'b>],
+}
+
+/// An invocation owns its arguments, program counter, operand stack and local
+/// assignments. Only linear memory is shared with the caller.
+type Invocation = (u32, Vec<u64>, bool, control::Control, Vec<u64>, Locals);
+type Machine = (Invocation, Vec<Invocation>, Memory);
+
 #[total]
-fn evaluate(code: &[Instruction<'_>], args: &[u64], memory: Memory, returns: bool) -> Outcome
-    ensures { result ≡ specs.evaluate (specs.instructions code.now) args.now memory returns }
+fn enter(
+    funcs: &[Declaration<'_>], mut caller: Invocation, mut callers: Vec<Invocation>,
+    memory: Memory, index: u32,
+) -> Result<Machine, Outcome>
+    ensures { result ≡ specs.call_enter (specs.declarations funcs.now) caller callers memory index }
 {
-    let mut frame = (Vec::new(), memory, Vec::new());
-    let mut control = (0usize, Vec::new());
-    let mut fuel = if code.len() < 100000 { 100000usize } else { code.len() };
-    while fuel != 0 {
-        if control.0 >= code.len() {
-            return finish(frame.0);
-        }
-        let item = code[control.0];
-        let op = item.0;
-        control.0 += 1;
-        let Some((dest, state)) = tick(code, control, frame, args, item, returns) else {
-            if op == 0 || (op >= 0x28 && op <= 0x3e)
-                || (op >= 0x6d && op <= 0x70) || (op >= 0x7f && op <= 0x82)
-            {
-                return Outcome::Trap;
-            }
-            return Outcome::Unsupported;
+    let Some(func) = funcs.get(index as usize) else { return Err(Outcome::Unsupported) };
+    let (params, results) = func.1;
+    if params.len() > caller.4.len() {
+        return Err(Outcome::Unsupported);
+    }
+    let base = caller.4.len() - params.len();
+    let args = caller.4.split_off(base);
+    let tag = validation::result_type(results);
+    if (tag != 0x40 && tag != 0x7f && tag != 0x7e) || !accepts(params, &args) {
+        return Err(Outcome::Unsupported);
+    }
+    if callers.len() >= 1023 { return Err(Outcome::Exhausted); }
+    callers.push(caller);
+    let callee = (index, args, tag != 0x40, (0, Vec::new()), Vec::new(), Vec::new());
+    Ok((callee, callers, memory))
+}
+
+#[total]
+fn resume(
+    mut values: Vec<u64>, mut callers: Vec<Invocation>, memory: Memory,
+) -> Result<Machine, Outcome>
+    ensures { result ≡ specs.resume values callers memory }
+{
+    let Some(mut caller) = callers.pop() else { return Err(finish(values)) };
+    if let Some(value) = values.pop() {
+        caller.4.push(value);
+    }
+    Ok((caller, callers, memory))
+}
+
+#[total]
+fn instruction(
+    env: Functions<'_, '_>, code: &[Instruction<'_>], machine: Machine, item: Instruction<'_>,
+) -> Result<Machine, Outcome>
+    ensures {
+        result ≡ specs.call_instruction (specs.signatures env.types.now) (specs.declarations env.funcs.now)
+                        (specs.elements env.segments.now) (specs.instructions code.now)
+                        machine (specs.instruction item)
+    }
+{
+    let (active, callers, memory) = machine;
+    let (index, args, returns, control, mut values, locals) = active;
+    let (op, bytes) = item;
+    if op == 0x10 || op == 0x11 {
+        let Some((immediate, _)) = crate::leb128::read_u32(bytes) else { return Err(Outcome::Unsupported) };
+        let target = if op == 0x11 {
+            let Some(slot) = values.pop() else { return Err(Outcome::Unsupported) };
+            let Some(target) = indirect::resolve(
+                env.types, env.funcs, env.segments, immediate, (slot % 4294967296) as u32,
+            ) else { return Err(Outcome::Trap) };
+            target
+        } else {
+            immediate
         };
-        control = dest;
-        frame = state;
+        let caller = (index, args, returns, control, values, locals);
+        return enter(env.funcs, caller, callers, memory, target);
+    }
+    let frame = (values, memory, locals);
+    let Some((dest, state)) = tick(code, control, frame, &args, item, returns) else {
+        if op == 0 || (op >= 0x28 && op <= 0x3e)
+            || (op >= 0x6d && op <= 0x70) || (op >= 0x7f && op <= 0x82)
+        {
+            return Err(Outcome::Trap);
+        }
+        return Err(Outcome::Unsupported);
+    };
+    Ok(((index, args, returns, dest, state.0, state.2), callers, state.1))
+}
+
+#[total]
+fn cycle(
+    env: Functions<'_, '_>, mut machine: Machine,
+) -> Result<Machine, Outcome>
+    ensures {
+        result ≡ specs.cycle (specs.signatures env.types.now) (specs.declarations env.funcs.now)
+                       (specs.elements env.segments.now) (specs.code_values env.bodies.now) machine
+    }
+{
+    let Some(body) = env.bodies.get(machine.0.0 as usize) else { return Err(Outcome::Unsupported) };
+    let pc = machine.0.3.0;
+    if pc >= body.1.len() {
+        return resume(machine.0.4, machine.1, machine.2);
+    }
+    let item = body.1[pc];
+    machine.0.3.0 += 1;
+    instruction(env, &body.1, machine, item)
+}
+
+/// One shared budget bounds both nested loops and recursion. Returning from a
+/// function is a step, so an empty callee also makes progress.
+#[total]
+fn evaluate(
+    env: Functions<'_, '_>, initial: Machine, limit: u64,
+) -> Outcome
+    ensures {
+        result ≡ specs.execution limit (specs.signatures env.types.now) (specs.declarations env.funcs.now)
+                        (specs.elements env.segments.now) (specs.code_values env.bodies.now) initial
+    }
+{
+    let mut machine = initial;
+    let mut fuel = limit;
+    while fuel != 0 {
+        match cycle(env, machine) {
+            Ok(next) => machine = next,
+            Err(outcome) => return outcome,
+        }
         fuel -= 1;
     }
-    if control.0 < code.len() { return Outcome::Exhausted; }
-    finish(frame.0)
+    Outcome::Exhausted
 }
 
 #[total]
 fn run(
-    functions: &[Declaration<'_>], code: &[Body<'_>], index: u32, args: &[u64], memory: Memory,
+    env: Functions<'_, '_>, index: u32, args: &[u64], memory: Memory,
 ) -> Outcome
     ensures {
-        result ≡ specs.run (specs.declarations functions.now) (specs.code_values code.now)
+        result ≡ specs.run (specs.signatures env.types.now) (specs.declarations env.funcs.now)
+                    (specs.elements env.segments.now) (specs.code_values env.bodies.now)
                     index args.now memory
     }
 {
-    let Some(func) = functions.get(index as usize) else { return Outcome::Unsupported };
-    let Some(body) = code.get(index as usize) else { return Outcome::Unsupported };
+    let Some(func) = env.funcs.get(index as usize) else { return Outcome::Unsupported };
+    let Some(body) = env.bodies.get(index as usize) else { return Outcome::Unsupported };
     let (params, results) = func.1;
     let tag = validation::result_type(results);
     if (tag != 0x40 && tag != 0x7f && tag != 0x7e) || !accepts(params, args) {
         return Outcome::Unsupported;
     }
-    evaluate(&body.1, args, memory, tag != 0x40)
+    let mut params = Vec::new();
+    params.extend_from_slice(args);
+    let entry = (index, params, tag != 0x40, (0, Vec::new()), Vec::new(), Vec::new());
+    let limit = if body.1.len() < 500000 { 500000u64 } else { body.1.len() as u64 };
+    evaluate(env, (entry, Vec::new(), memory), limit + 1)
 }
 
 /// No imported globals are available, so validated offsets are i32 constants.
@@ -216,5 +322,8 @@ pub fn invoke(input: &[u8], name: &str, args: &[u64]) -> Outcome
     let Some(memory) = memory::initialize(m.memory, &m.data_segments) else {
         return Outcome::Unsupported;
     };
-    run(&m.functions, &m.code, index, args, memory)
+    let env = Functions {
+        types: &m.types, funcs: &m.functions, bodies: &m.code, segments: &m.elements,
+    };
+    run(env, index, args, memory)
 }
