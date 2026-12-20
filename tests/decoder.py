@@ -10,19 +10,22 @@ import sys
 from time import perf_counter_ns
 
 
-def run(data, status, output, *args):
+def run(data, status, output, *args, stderr=b""):
     result = subprocess.run([sys.argv[1], *args], input=data, capture_output=True, timeout=5)
-    if (result.returncode, result.stdout) != (status, output):
+    if (result.returncode, result.stdout, result.stderr) != (status, output, stderr):
         raise SystemExit(
-            f"{args} {data.hex(' ')} expected {(status, output)}, "
+            f"{args} {data.hex(' ')} expected {(status, output, stderr)}, "
             f"got {(result.returncode, result.stdout, result.stderr)}"
         )
 
 
 def check_fuel(data, steps, expected, *args):
     """The last step can finish the command. One step less must discard all output."""
-    run(data, 0, expected, "--fuel", str(steps), *args)
-    run(data, 4, b"", "--fuel", str(steps - 1), *args)
+    written = len(expected) if "--output" in args else 0
+    usage = f"fuel={steps} memory_pages=0 output_bytes={written}\n".encode()
+    run(data, 0, expected, "--usage", "--fuel", str(steps), *args, stderr=usage)
+    run(data, 0, expected, "--usage", *args, stderr=usage)
+    run(data, 4, b"", "--usage", "--fuel", str(steps - 1), *args)
 
 
 def benchmark(label, data, output, *args):
@@ -975,6 +978,11 @@ run(composition, 4, b"", "--fuel", "0", "--invoke", "trap")
 run(composition, 3, b"", "--fuel", "1", "--invoke", "trap")
 run(composition, 4, b"", "--fuel", "10", "--invoke", "forever")
 run(composition, 0, b"7\n", "--fuel", "18446744073709551615", "--invoke", "early")
+run(composition, 2, b"", "--usage")
+run(composition, 2, b"", "--usage", "--usage", "--instantiate")
+run(composition, 2, b"", "--usage", "--validate")
+run(composition, 3, b"", "--usage", "--invoke", "trap")
+run(composition, 1, b"", "--usage", "--invoke", "unknown")
 for option in ("--fuel", "--memory-pages"):
     for limit in ("", "-1", "abc", "18446744073709551616"):
         run(composition, 2, b"", option, limit, "--instantiate")
@@ -1095,14 +1103,16 @@ run(mem, 0, b"4294967295\n", "--invoke", "last")
 run(mem, 3, b"", "--invoke", "wrap")
 
 # Only successful growth consumes pages. Each distinct instance starts with one.
-run(header, 0, b"", "--memory-pages", "0", "--instantiate")
+run(header, 0, b"", "--memory-pages", "0", "--usage", "--instantiate",
+    stderr=b"fuel=0 memory_pages=0 output_bytes=0\n")
 run(mem, 4, b"", "--memory-pages", "0", "--instantiate")
 run(mem, 4, b"", *provider, "--memory-pages", "1", "--instantiate")
 run(mem, 0, b"4294967295\n1\n%d\n2\n" % 0x0403FF01, "--memory-pages", "2",
     "--invoke", "grow", "2", "--invoke", "grow", "1", "--invoke", "preserve", "--invoke", "grow", "0")
 grow_counter = ["--invoke-from", "counter", "grow", "1"]
-run(mem, 0, b"1\n4294967295\n1\n", "--memory-pages", "3", *provider, *grow_counter,
-    "--invoke", "grow", "1", "--invoke", "size", "4294967295")
+run(mem, 0, b"1\n4294967295\n1\n", "--memory-pages", "3", *provider, "--usage",
+    "--fuel", "100", *grow_counter, "--invoke", "grow", "1", "--invoke", "size", "4294967295",
+    stderr=b"fuel=21 memory_pages=3 output_bytes=0\n")
 run(mem, 0, b"4294967295\n1\n65536\n", *provider, "--memory-pages", "65538",
     "--invoke", "grow", "65536", "--invoke", "grow", "65535", "--invoke", "grow", "0")
 
@@ -1112,7 +1122,8 @@ run(mem, 1, b"", "--invoke", "initial")
 run(mem, 1, b"", "--instantiate")
 # Budget exhaustion is distinct from a link failure. Failed placement frees the reservation.
 for pages, status, result in (("1", 4, b""), ("2", 0, b"1\n")):
-    run(mem, status, result, *provider, "--memory-pages", pages, "--expect-link-failure", *grow_counter)
+    run(mem, status, result, *provider, "--usage", "--memory-pages", pages, "--expect-link-failure",
+        *grow_counter, stderr=b"" if status else b"fuel=8 memory_pages=2 output_bytes=0\n")
 bad = linear.replace("(start $bump)", "(start $fail)")
 [(case, mem)] = script_modules("trapping_start", bad)
 run(mem, 3, b"", "--invoke", "initial")
@@ -1122,7 +1133,8 @@ run(header, 3, b"", "--link", "bad", str(output / "trapping_start.0.wasm"), "--i
 # Neither startup failure nor a later fault exposes the failed module's exports.
 observe = [*provider, "--expect-start-trap", "--get-from", "counter", "current"]
 run(mem, 0, b"0\n", *observe)
-run(mem, 0, b"0\n4294967295\n", "--memory-pages", "2", *observe, *grow_counter)
+run(mem, 0, b"0\n4294967295\n", "--usage", "--memory-pages", "2", *observe, *grow_counter,
+    stderr=b"fuel=11 memory_pages=2 output_bytes=0\n")
 run(mem, 1, b"", *observe, "--invoke", "initial")
 run(header, 1, b"", *observe)
 run(header, 2, b"", "--expect-start-trap", "--invoke", "initial")
@@ -1164,7 +1176,8 @@ consumer = helper_module("consumer", """(module
   (func (export "size") (result i32) memory.size))""").read_bytes()
 through_alias = [*spectest_link, "--link", "grown", str(grown), "--invoke", "size"]
 run(consumer, 0, b"2\n", *through_alias)
-run(consumer, 0, b"2\n", "--memory-pages", "2", *through_alias)
+run(consumer, 0, b"2\n", "--usage", "--memory-pages", "2", *through_alias,
+    stderr=b"fuel=6 memory_pages=2 output_bytes=0\n")
 run(consumer, 1, b"", "--memory-pages", "1", *through_alias)
 run(consumer, 1, b"", "--link", "grown", str(grown), *spectest_link, "--instantiate")
 
@@ -1231,7 +1244,10 @@ run(binary, 4, b"", *supplied, "--output", "sink", "2", *copy)
 run(binary, 4, b"", *supplied, "--output", "sink", "0", "--instantiate")
 run(binary, 3, b"", *supplied, *sink, "--invoke", "copy", "3")
 run(binary, 1, b"", *supplied, *sink, "--invoke", "missing")
+# Both imports need a matching name, even when a provider has the right type.
 run(binary, 1, b"", *supplied, "--instantiate")
+run(binary, 1, b"", *sink, "--instantiate")
+run(binary, 1, b"", *supplied, "--output", "other", "3", "--instantiate")
 for value in ("256", "4294967295"):
     run(binary, 3, b"", *supplied, *sink, "--invoke", "put", value)
 linked = ["--link", "writer", str(writer)]

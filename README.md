@@ -99,6 +99,8 @@ header and every section boundary before printing anything.
 - Use [`--memory-pages N`](#linear-memory) once to cap the total size of
   all Wasm memories at `N` pages of 64 KiB each. Both limits can appear
   before, between or after provider options, ahead of the execution command.
+- Add [`--usage`](#resource-usage) once before an execution command for a
+  summary on stderr. It works with the default limits too.
 - `--invoke-from NAME FUNCTION [ARG ...]` and `--get-from NAME GLOBAL`
   select a provider. For example, `leb128 --link counter counter.wasm
   --invoke run --get-from counter count < app.wasm` calls the application's
@@ -188,6 +190,44 @@ and its globals read. Fuel limits interpreter steps only. Decoding,
 validation, linking, segment initialization, CLI global reads and I/O
 consume no steps. Fuel places no direct limit on elapsed time or memory.
 
+### Resource usage
+
+With `--usage`, successful execution writes one line to stderr after flushing
+stdout. For example, two calls to the `add` function above produce the
+following report even when the command has fuel to spare.
+
+```sh
+leb128 --usage --fuel 100 --invoke add 20 22 --invoke add 2 3 < add.wasm
+# stdout
+# 42
+# 5
+# stderr
+# fuel=8 memory_pages=0 output_bytes=0
+```
+
+`fuel` counts all steps taken, including starts and host calls. With the
+default per-call limits, the reported total saturates at 2⁶⁴ − 1.
+`memory_pages` counts the logical 64 KiB pages held across all instances.
+`output_bytes` counts bytes written through `--output` and excludes numeric
+results. A trap or exhausted budget produces no report. A failure writing
+the report returns status 2 and stdout may already have been delivered.
+
+### Host capabilities
+
+The guest starts with no host imports. The caller chooses which providers
+to make available and in what order. A module can import from **any**
+earlier provider. Put a module before an input or output to keep it from
+importing that capability directly. A later module can still pass data or
+functions back through shared memory, globals or tables. A provider can
+also re-export a capability. Treat the whole linked command as one trust
+domain.
+
+Use `--imports` on each module to inspect what it requests without running
+its start function. The linker resolves names only against supplied
+providers. There is no implicit WASI, filesystem, network or environment
+access. Fuel, pages and output limits apply to the whole command when
+supplied. They do not bound overall host resource use.
+
 ### Read-only input
 
 The CLI reads each `--input` file once before starting any module. It accepts
@@ -250,6 +290,32 @@ printf '\000\200\377' > payload.bin
   --invoke copy 0 --invoke copy 1 --invoke copy 2 < copy.wasm > copied.bin
 cmp payload.bin copied.bin
 ```
+
+### Run a Rust guest
+
+The [uppercase example](examples/uppercase.rs) converts ASCII letters to
+uppercase and preserves every other byte. It uses Rust's `wasm32v1-none`
+target for WebAssembly 1.0 and requires no allocator, Cargo packages or
+WASI. Only this example needs Rust. From the repository root, with the
+target installed (`rustup target add wasm32v1-none`), run
+
+```sh
+rustc --edition 2024 --target wasm32v1-none --crate-type cdylib \
+  -C opt-level=s -C strip=symbols examples/uppercase.rs -o uppercase.wasm
+printf 'Hello, Wasm!\n' > message.txt
+size=$(wc -c < message.txt)
+"$HOME/tmp/rattle-wasm-runtime/leb128" --usage --memory-pages 16 --fuel 1000 \
+  --input input message.txt --output output "$size" --invoke uppercase "$size" \
+  < uppercase.wasm
+# HELLO, WASM!
+# fuel=348 memory_pages=16 output_bytes=13
+```
+
+The caller passes the byte count as the function argument and output
+limit. A count beyond the supplied input traps. The example uses Rust
+1.100.1, whose linker reserves 16 pages for the stack. Different builds
+can change the memory and step counts. The runtime checks the compiled
+module. The Rust source and compiler are outside the Rattle proofs.
 
 ## What is checked
 
@@ -416,6 +482,10 @@ Successful validation leaves import linking and instantiation unchecked.
 
 ### Linking and execution
 
+The [missing_provider proof](proofs/Lib.antt) shows that an unknown
+provider anywhere in a module's import list makes resolution fail,
+regardless of the bindings established by earlier imports.
+
 The [linker](src/linking.rt) matches imports by module name, export name and
 kind. It checks function parameter and result types, global value types
 and mutability, and table and memory limits. A supplied memory can meet a
@@ -468,7 +538,9 @@ The [execution loop](src/execute.rt) charges a step before each transition.
 A host `read` or `write` completes in one step in addition to the calling
 instruction. Nested calls use the same counter. The [loop invariant](proofs/Invariants.antt)
 relates both the outcome and remaining fuel to the [AnTT model](specs/Lib.antt).
-With `--fuel`, only the remainder passes to the next start function or call.
+The [entry contract](src/execute.rt) checks that the step count never
+decreases and stays within a supplied command limit. Each subsequent
+start or call receives the remaining fuel.
 
 The [integer operations](src/integer.rt) use bit patterns for both signed
 and unsigned arithmetic. Division by zero, remainder by zero and signed
@@ -663,8 +735,9 @@ Additional cases cover truncation, trailing bytes, every possible fifth
 byte following four `ff` bytes, section ordering, payload lengths, value
 tags, signature order and result arity. The AnTT model starts with the
 supplied input bytes and output budget. It covers linking, reads, writes,
-traps, budget exhaustion and the bytes returned on success. CLI file
-handling, the 16 MiB caps, stdout I/O and text formatting are outside the proofs.
+traps, budget exhaustion, the bytes returned on success and the reported
+fuel and page counts. CLI file handling, the 16 MiB caps, stream I/O and
+text formatting are outside the proofs.
 
 The build trusts the [rattleup community distribution](https://github.com/mikamika06/rattleup/releases/tag/rattle-3237c1496),
 including its compiler and prechecked dependencies. Rattle is an unmaintained

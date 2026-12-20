@@ -47,8 +47,16 @@ fn main() -> u8 {
         let mut providers = Vec::new();
         let mut fuel = None;
         let mut pages = None;
+        let mut usage = false;
         while flag == b"--link" || flag == b"--input" || flag == b"--output"
-            || flag == b"--fuel" || flag == b"--memory-pages" {
+            || flag == b"--fuel" || flag == b"--memory-pages" || flag == b"--usage" {
+            if flag == b"--usage" {
+                if usage { return 2; }
+                usage = true;
+                let Some(next) = args.next_bytes() else { return 2 };
+                flag = next;
+                continue;
+            }
             let Some(raw) = args.next_bytes() else { return 2 };
             let Ok(first) = std::str::from_utf8(raw) else { return 2 };
             if flag == b"--fuel" || flag == b"--memory-pages" {
@@ -121,22 +129,30 @@ fn main() -> u8 {
                 items.push((name, if global { None } else { Some(values) }, target));
             }
             if io::stdin().read_to_end(&mut input).is_err() { return 2; }
-            return match execute::invoke(&providers, &input, expect, &items, fuel, pages.unwrap_or(u64::MAX)) {
-                Err(execute::Fault::Unsupported) => 1,
-                Err(execute::Fault::Trap) => 3,
-                Err(execute::Fault::Exhausted) => 4,
-                Ok(execute::Response::Bytes(bytes)) => {
-                    let mut out = io::stdout();
-                    if out.write_all(&bytes).is_err() || out.flush().is_err() { return 2; }
-                    0
+            let result = execute::invoke(&providers, &input, expect, &items, fuel, pages.unwrap_or(u64::MAX));
+            let (response, steps, used) = match result {
+                Err(execute::Fault::Unsupported) => return 1,
+                Err(execute::Fault::Trap) => return 3,
+                Err(execute::Fault::Exhausted) => return 4,
+                Ok(report) => report,
+            };
+            let mut out = io::stdout();
+            let written = match response {
+                execute::Response::Bytes(bytes) => {
+                    if out.write_all(&bytes).is_err() { return 2; }
+                    bytes.len()
                 }
-                Ok(execute::Response::Values(results)) => {
+                execute::Response::Values(results) => {
                     for result in &results {
-                        if writeln!(io::stdout(), "{}", *result).is_err() { return 2; }
+                        if writeln!(out, "{}", *result).is_err() { return 2; }
                     }
                     0
                 }
             };
+            if out.flush().is_err() { return 2; }
+            if usage && writeln!(io::stderr(), "fuel={} memory_pages={} output_bytes={}",
+                                 steps, used, written).is_err() { return 2; }
+            return 0;
         }
         let show_module = flag == b"--module";
         let validate = flag == b"--validate";
@@ -152,7 +168,7 @@ fn main() -> u8 {
         let show_tables = flag == b"--tables";
         let show_memories = flag == b"--memories";
         if args.next_bytes().is_some()
-            || !providers.is_empty() || fuel.is_some() || pages.is_some()
+            || !providers.is_empty() || fuel.is_some() || pages.is_some() || usage
             || !(show_types || show_imports || show_functions || show_tables || show_memories
                 || show_globals || show_exports || show_start || show_elements || show_data
                 || show_code || show_module || validate || flag == b"--sections")

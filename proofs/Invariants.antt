@@ -380,15 +380,15 @@ instance-initialize = record {
 
 abbrev pub execute-requests {𝓁} : execute-requests-given {𝓁, _}
 execute-requests = record {
-  loop-item = λ now. requests now.instances.now now.main now.failed now.store now.budget now.results now.item-iterator
-      ≡ requests now.instances.now now.main now.failed now.args.store now.args.budget [] now.items.now;
+  loop-item = λ now. requests now.instances.now now.main now.failed now.store now.budget now.pages now.results now.item-iterator
+      ≡ requests now.instances.now now.main now.failed now.args.store now.args.budget now.pages [] now.items.now;
   loop-item-measure = λ now. length now.item-iterator;
 }
 
 abbrev pub execute-invoke {𝓁} : execute-invoke-given {𝓁, _}
 execute-invoke = record {
   loop-item = λ now. load_providers now.world now.item-iterator
-      ≡ load_providers ([], empty_store now.pages, now.budget) now.providers.now;
+      ≡ load_providers ([], empty_store now.pages, (now.budget, 0)) now.providers.now;
   loop-item-measure = λ now. length now.item-iterator;
 }
 

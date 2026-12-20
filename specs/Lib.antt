@@ -192,7 +192,7 @@ signature it = (it.0.now, it.1.now)
 abbrev pub signatures : List BorrowedSignature → List (List ℕ × List ℕ)
 signatures = map signature
 
-abbrev Signatures : Type 0
+abbrev pub Signatures : Type 0
 Signatures = List (List ℕ × List ℕ)
 
 abbrev pub functions : ℕ → Signatures → List ℕ → Option Signatures
@@ -276,7 +276,7 @@ descriptor (kind ∷ rest) =
       (cond (eqb kind 1) (table rest)
         (cond (eqb kind 2) (memory rest) (cond (eqb kind 3) (global rest) None)))
 
-abbrev Import : Type 0
+abbrev pub Import : Type 0
 Import = List ℕ × List ℕ × Descriptor
 
 abbrev BorrowedImport : Type 0
@@ -2096,10 +2096,13 @@ code_size (Wasm bodies) index = elim (at_index bodies index) [
     | Some body ↦ Some (length body.1)
   ]
 
--- None selects the default for this entry. Some 0 is an exhausted shared budget.
-abbrev pub run : List Instance → Address → List ℕ → Store → Option ℕ → Outcome × Option ℕ
+-- Shared limit if present, and cumulative steps across all entries.
+abbrev Fuel : Type 0
+Fuel = Option ℕ × ℕ
+
+abbrev pub run : List Instance → Address → List ℕ → Store → Fuel → Outcome × Fuel
 run instances index args store budget =
-    let invalid : Outcome × Option ℕ = (Err (Unsupported, store), budget) in
+    let invalid : Outcome × Fuel = (Err (Unsupported, store), budget) in
     elim (at_index instances index.0) [
       | None ↦ invalid
       | Some m ↦ elim (at_index m.funcs index.1) [
@@ -2110,11 +2113,14 @@ run instances index args store budget =
                   let t = result_type results in
                   let entry : Invocation = (index, args, cond (eqb t 64) false true, (0, []), [], []) in
                   let initial : Machine = (entry, [], store) in
-                  cond (accepts params args) (elim budget [
-                    | Some limit ↦ let step = execution limit instances initial in (step.0, Some step.1)
-                    | None ↦ let limit = cond (ltb size 1500000) 1500000 size in
-                        ((execution (limit + 1) instances initial).0, None)
-                  ]) invalid
+                  let limit : ℕ = elim budget.0 [
+                    | Some total ↦ total - budget.1
+                    | None ↦ cond (ltb size 1500000) 1500001 (size + 1)
+                  ] in
+                  let step = execution limit instances initial in
+                  let used = budget.1 + (limit - step.1) in
+                  cond (accepts params args)
+                      (step.0, (budget.0, cond (ltb used (2 ^ 64)) used (2 ^ 64 - 1))) invalid
             ]
         ]
     ]
@@ -2134,13 +2140,17 @@ pub data Response : Type 0 where
     Numbers : List ℕ → Response
     Written : List ℕ → Response
 
+abbrev Report : Type 0
+Report = Response × ℕ × ℕ
+
 abbrev pub requests :
-    List Instance → ℕ → Bool → Store → Option ℕ → List ℕ → Requests → Result Response Fault
-requests _ _ _ store _ results [] = elim store.output [
-    | None ↦ Ok (Numbers results)
-    | Some (_, bytes) ↦ Ok (Written bytes)
-  ]
-requests instances main trapped store budget results (item ∷ rest) =
+    List Instance → ℕ → Bool → Store → Fuel → ℕ → List ℕ → Requests → Result Report Fault
+requests _ _ _ store budget pages results [] =
+    let response : Response = elim store.output [
+      | None ↦ Numbers results
+      | Some (_, bytes) ↦ Written bytes
+    ] in Ok (response, budget.1, pages - store.pages_left)
+requests instances main trapped store budget pages results (item ∷ rest) =
     elim (request_id instances main trapped item.2) [
       | None ↦ Err Unsupported
       | Some id ↦ elim (at_index instances id) [
@@ -2153,7 +2163,7 @@ requests instances main trapped store budget results (item ∷ rest) =
                     let (outcome, left) = run instances (func_addr id m.refs.functions index) args store budget in
                     elim outcome [
                       | Err (fault, _) ↦ Err fault
-                      | Ok (next, value) ↦ requests instances main trapped next left
+                      | Ok (next, value) ↦ requests instances main trapped next left pages
                           (elim value [ None ↦ results | Some x ↦ results ++ [ x ] ]) rest
                     ]
               ]
@@ -2161,7 +2171,7 @@ requests instances main trapped store budget results (item ∷ rest) =
                 | None ↦ Err Unsupported
                 | Some index ↦ elim (read_global m.refs.globals store.globals index) [
                     | None ↦ Err Unsupported
-                    | Some x ↦ requests instances main trapped store budget (results ++ [ x ]) rest
+                    | Some x ↦ requests instances main trapped store budget pages (results ++ [ x ]) rest
                   ]
               ]
           ]
@@ -2217,7 +2227,7 @@ pub data Expect : Type 0 where
     LinkFailure : Expect
 
 abbrev World : Type 0
-World = List Instance × Store × Option ℕ
+World = List Instance × Store × Fuel
 
 abbrev pub instantiate : World → List ℕ → List ℕ → Expect → Result World Fault
 instantiate (instances, store, budget) name input expect =
@@ -2302,13 +2312,13 @@ load_providers world (item ∷ rest) =
         ]
     ]
 
-abbrev pub invoke : Providers → List ℕ → Expect → Requests → Option ℕ → ℕ → Result Response Fault
+abbrev pub invoke : Providers → List ℕ → Expect → Requests → Option ℕ → ℕ → Result Report Fault
 invoke providers input expect items budget pages =
-    elim (load_providers ([], empty_store pages, budget) providers) [
+    elim (load_providers ([], empty_store pages, (budget, 0)) providers) [
       | Err fault ↦ Err fault
       | Ok world ↦ let id = length world.0 in
           elim (instantiate world [] input expect) [
             | Err fault ↦ Err fault
-            | Ok (instances, store, budget) ↦ requests instances id (elim expect [ Success ↦ false | _ ↦ true ]) store budget [] items
+            | Ok (instances, store, budget) ↦ requests instances id (elim expect [ Success ↦ false | _ ↦ true ]) store budget pages [] items
           ]
     ]

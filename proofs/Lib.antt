@@ -23,7 +23,8 @@ from Rattle.wasm.specs use
     Context, Local, Instruction, State, step, step_rule, Control, Bindings, Activation, tick, tick_rule,
     element_value, data_value, code_value, immediate, immediate_rule, instruction, nest, nest_rule,
     BorrowedGlobal, globals, BorrowedSignature, declaration, declarations, export_value,
-    global_value, import_value, signature, signatures
+    global_value, import_value, signature, signatures,
+    Instance, LinearMemory, Signatures, Import, provider, resolve_imports
 from RattleGenerated.Prelude use List, None, Some, refl, ℕ, ◌≡◌
 from std.Bool use Bool, cond
 from RattleIeee.Float use Float, nan, inf, fin, is_nan
@@ -33,6 +34,17 @@ from Rattle.wasm.specs use encode32, encode64, read_byte, Writes
 from Prim.Native.Nat use suc, zero
 from native.List use get_elem?, get_elem?-eq-none, length-append, map-drop
 from std.List use [], map-append, ◌∷◌, ◌++◌
+
+-- A missing provider prevents linking even after an arbitrary prefix of
+-- successful bindings. This applies to every kind of import.
+pub missing_provider : (instances : List Instance) (memories : List LinearMemory)
+    (types : Signatures) (item : Import) (suffix : List Import) →
+    provider instances item.0 instances ≡ None →
+    (prefix : List Import) (refs : Bindings) →
+    resolve_imports instances memories types refs (prefix ++ (item ∷ suffix)) ≡ None
+missing_provider _ _ _ _ _ absent [] _ = grind auto
+missing_provider instances memories types item suffix absent (_ ∷ rest) _ =
+    grind (auto, missing_provider instances memories types item suffix absent rest)
 
 -- Looking up a borrowed type and then reading its slices agrees with
 -- looking up the same index in the list of mathematical signatures.

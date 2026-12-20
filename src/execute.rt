@@ -352,11 +352,19 @@ fn code_size(code: &Implementation<'_>, index: usize) -> Option<usize>
     }
 }
 
+/// Optional shared limit and the number of steps actually executed.
+type Fuel = (Option<u64>, u64);
+
 #[total]
 fn run(
-    instances: &[Instance<'_>], index: Address, args: &[u64], store: Store, budget: Option<u64>,
-) -> (Outcome, Option<u64>)
-    ensures { result ≡ specs.run instances.now index args.now store budget }
+    instances: &[Instance<'_>], index: Address, args: &[u64], store: Store, budget: Fuel,
+) -> (Outcome, Fuel)
+    ensures effect { result ≡ specs.run instances.now index args.now store budget }
+    ensures spent { budget.1 ≤ result.1.1 }
+    ensures limit { result.1.0 ≡ budget.0 }
+    ensures bounded {
+        elim budget.0 [ None ↦ ⊤ | Some cap ↦ budget.1 ≤ cap → result.1.1 ≤ cap ]
+    }
 {
     let Some(m) = instances.get(index.0) else { return (Err((Fault::Unsupported, store)), budget) };
     let Some(func) = m.funcs.get(index.1) else { return (Err((Fault::Unsupported, store)), budget) };
@@ -370,12 +378,12 @@ fn run(
     params.extend_from_slice(args);
     let entry = (index, params, tag != 0x40, (0, Vec::new()), Vec::new(), Vec::new());
     let initial = (entry, Vec::new(), store);
-    if let Some(limit) = budget {
-        let (outcome, left) = evaluate(instances, initial, limit);
-        return (outcome, Some(left));
-    }
-    let limit = if size < 1500000 { 1500000u64 } else { size as u64 };
-    (evaluate(instances, initial, limit + 1).0, None)
+    let limit = match budget.0 {
+        Some(total) => total.saturating_sub(budget.1),
+        None => if size < 1500000 { 1500001 } else { size as u64 + 1 },
+    };
+    let (outcome, left) = evaluate(instances, initial, limit);
+    (outcome, (budget.0, budget.1.saturating_add(limit - left)))
 }
 
 /// Export, optional arguments (absent for a global read), and optional provider.
@@ -394,13 +402,16 @@ impl std::marker::Model for Response {
     ghost Bytes = { specs.Written };
 }
 
+/// Successful response, total executed steps and logical pages in the store.
+type Report = (Response, u64, u64);
+
 /// All requests share the same store. Only successful batches return results.
 #[total]
 fn requests(
     instances: &[Instance<'_>], main: usize, failed: bool, mut store: Store,
-    items: &[Request<'_>], mut budget: Option<u64>,
-) -> Result<Response, Fault>
-    ensures { result ≡ specs.requests instances.now main failed store budget [] items.now }
+    items: &[Request<'_>], mut budget: Fuel, pages: u64,
+) -> Result<Report, Fault>
+    ensures { result ≡ specs.requests instances.now main failed store budget pages [] items.now }
 {
     let mut results = Vec::new();
     for item in items {
@@ -433,14 +444,16 @@ fn requests(
             results.push(x);
         }
     }
-    match Box::into_inner(store).output {
-        Some((_, bytes)) => Ok(Response::Bytes(bytes)),
-        None => Ok(Response::Values(results)),
-    }
+    let used = pages.saturating_sub(store.pages_left);
+    let response = match Box::into_inner(store).output {
+        Some((_, bytes)) => Response::Bytes(bytes),
+        None => Response::Values(results),
+    };
+    Ok((response, budget.1, used))
 }
 
-/// Linked instances, shared state and the remaining optional command budget.
-type World<'a> = (Vec<Instance<'a>>, Store, Option<u64>);
+/// Linked instances, shared state and the execution fuel.
+type World<'a> = (Vec<Instance<'a>>, Store, Fuel);
 
 /// Prepare every segment before committing any changes to imported state.
 /// Only the new entries are buffered, even for large existing memories.
@@ -615,13 +628,13 @@ fn output_provider<'a>(
 pub fn invoke(
     providers: &[(&str, Provider)], input: &[u8], expect: Expect, items: &[Request<'_>],
     budget: Option<u64>, pages: u64,
-) -> Result<Response, Fault>
+) -> Result<Report, Fault>
     ensures { result ≡ specs.invoke providers.now input.now expect items.now budget pages }
 {
     let store = Box::new(instance::Store {
         memories: Vec::new(), pages_left: pages, globals: Vec::new(), entries: Vec::new(), output: None,
     });
-    let mut world = (Vec::new(), store, budget);
+    let mut world = (Vec::new(), store, (budget, 0));
     for item in providers {
         if linking::provider(&world.0, item.0).is_some() { return Err(Fault::Unsupported); }
         let loaded = match &item.1 {
@@ -638,6 +651,6 @@ pub fn invoke(
     let failed = if let Expect::Success = expect { false } else { true };
     match instantiate(world, "", input, expect) {
         Err(fault) => Err(fault),
-        Ok((instances, store, budget)) => requests(&instances, id, failed, store, items, budget),
+        Ok((instances, store, budget)) => requests(&instances, id, failed, store, items, budget, pages),
     }
 }
