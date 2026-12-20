@@ -677,7 +677,7 @@ print("Passed export names, aliases, declaration checks and all four index space
 validation_counts = {0: 0, 1: 0}
 
 
-def script_modules(name, text=None, invoke=None):
+def script_modules(name, text=None, invoke=None, fields=None):
     output = Path(sys.argv[1]).parent
     source = fixtures / f"{name}.wast"
     if name in ("elem", "data"):
@@ -707,12 +707,17 @@ def script_modules(name, text=None, invoke=None):
             if any(value["type"] not in ("i32", "i64") for value in command["expected"]):
                 continue
             action = command["action"]
+            if fields is not None and action["field"] not in fields:
+                continue
             args = [arg["value"] for arg in action["args"]]
             if command["type"] == "assert_trap":
                 status, expected = 3, b""
                 trapped += 1
             else:
-                status, expected = 0, (command["expected"][0]["value"] + "\n").encode()
+                expected = b""
+                if command["expected"]:
+                    expected = (command["expected"][0]["value"] + "\n").encode()
+                status = 0
                 returned += 1
             run(active, status, expected, "--invoke", action["field"], *args)
             continue
@@ -777,12 +782,18 @@ program = """(module
     i32.const -1 i32.const -2 local.get 0 select i64.extend_i32_s
     i64.const -1 i32.wrap_i64 i64.extend_i32_u i64.add)
   (func (export "trap") (result i32) unreachable)
-  (func (export "unsupported") (result i32) block (result i32) i32.const 1 end))
+  (func (export "block") (result i32) block (result i32) i32.const 1 end)
+  (func (export "forever") (loop br 0))
+  (func (export "early") (result i32) i32.const 7 return unreachable)
+  (func (export "unsupported") (result i32) f32.const 0 i32.trunc_f32_s))
 """
 [(case, composition)] = script_modules("composition", program)
 run(composition, 0, b"4294967294\n", "--invoke", "pick", "1")
 run(composition, 0, b"4294967293\n", "--invoke", "pick", "0")
 run(composition, 3, b"", "--invoke", "trap")
+run(composition, 0, b"1\n", "--invoke", "block")
+run(composition, 4, b"", "--invoke", "forever")
+run(composition, 0, b"7\n", "--invoke", "early")
 run(composition, 1, b"", "--invoke", "unsupported")
 run(composition + b"\x00\x01\x01", 1, b"", "--invoke", "pick", "1")
 run(composition, 2, b"", "--invoke")
@@ -894,8 +905,23 @@ print(f"Passed function bodies in all {len(modules)} modules from linking.wast")
 # Compare the ordered control instructions, including result types and every
 # branch label. Type errors and unknown labels still have valid encodings.
 control = rb"(?:block|loop|if|else|end|br|br_if|br_table)\b"
-for name, count in (("block", 128), ("loop", 13), ("if", 53), ("br", 21), ("br_if", 30), ("br_table", 22)):
-    modules = script_modules(name)
+# Each CLI call creates a fresh instance. Select independent integer examples
+# that do not require a preceding call, floating-point arithmetic or a callee.
+control_exports = {
+    "type-local-i32", "type-local-i64", "type-param-i32", "type-param-i64",
+    "type-i32", "type-i64", "type-i32-value", "type-i64-value", "nullary",
+    "empty", "empty-value", "singular", "singleton", "singleton-value",
+    "multiple", "multiple-value", "large", "while", "for", "effects",
+    "break-bare", "break-inner", "break-repeated", "break-value",
+    "as-return-value", "as-br-value", "as-local.set-value", "as-local.tee-value",
+    "nested-br-value", "nested-br_if-value", "nested-br_if-value-cond",
+    "nested-br_table-value", "nested-br_table-value-index", "nested-br_table-loop-block",
+}
+for name, count, returns in (
+    ("block", 128, 11), ("loop", 13, 23), ("if", 53, 21),
+    ("br", 21, 13), ("br_if", 30, 20), ("br_table", 22, 91),
+):
+    modules = script_modules(name, invoke=(returns, 0), fields=control_exports)
     binaries = [data for case, data in modules if case in ("module", "assert_invalid")]
     if len(binaries) != count:
         raise SystemExit(f"unexpected {name}.wast binary count {len(binaries)}")
@@ -1082,10 +1108,9 @@ for mode, section_id, target in (("--elements", 9, table_zero), ("--data", 11, m
 
 # Reuse the script checks for the other typing rules, including invalid bodies
 # that are unnecessary for the section-specific decoder output comparisons.
-for name in (
-    "call", "call_indirect", "local_get", "local_set", "local_tee", "globals",
-    "select", "return", "unreachable", "memory_grow", "load", "store", "stack",
-):
+for name, returns in (("local_get", 6), ("local_set", 6), ("local_tee", 8), ("return", 9)):
+    script_modules(name, invoke=(returns, 0), fields=control_exports)
+for name in ("call", "call_indirect", "globals", "select", "unreachable", "memory_grow", "load", "store", "stack"):
     script_modules(name)
 if validation_counts != {0: 191, 1: 740}:
     raise SystemExit(f"unexpected validation counts {validation_counts}")

@@ -7,6 +7,9 @@ from Prim.Native.Nat use suc
 from std.Bool use Bool
 from RattleGenerated.Prelude use List, [], length, ℕ, ◌+◌, ◌-◌, ◌≤◌, ◌≡◌
 from Rattle.wasm.crate.given use
+    execute-fits-given,
+    control-skip-given, control-target-given,
+    locals-read-given,
     memory-initialize-given,
     memory-read-given,
     execute-exported-given, execute-accepts-given, execute-evaluate-given,
@@ -20,9 +23,12 @@ from Rattle.wasm.crate.given use
     imports-decode-given, imports-valid_imports-given, limits-unique-given,
     sections-scan_with-given, signatures-value_types-given, signatures-decode-given, signatures-single_results-given
 from Rattle.wasm.specs use
+    table_size, table_fits,
+    skip, skip_items, target_entry, target_label,
+    local_writes, local_read,
     initialize, empty_memory,
     read_byte, Writes,
-    exported, accepts, evaluate,
+    exported, accepts, evaluate, execution,
     validate_steps, valid_body, valid_bodies, context, signature,
     local_type, group_type, global_type, arguments, same_labels,
     branch_table, branch_targets, locals, local_groups, expression, expression_steps, instructions,
@@ -291,9 +297,10 @@ execute-accepts = record {
 
 abbrev pub execute-evaluate {𝓁} : execute-evaluate-given {𝓁, _}
 execute-evaluate = record {
-  loop-item = λ now. evaluate (instructions now.item-iterator) now.args.args.now now.frame
-        ≡ evaluate (instructions now.code.now) now.args.args.now ([], now.args.memory);
-  loop-item-measure = λ now. length now.item-iterator;
+  loop-fuel = λ now. execution now.fuel (instructions now.code.now) now.args.args.now
+                                  now.returns now.control now.frame
+        ≡ evaluate (instructions now.code.now) now.args.args.now now.args.memory now.returns;
+  loop-fuel-measure = λ now. now.fuel;
 }
 
 abbrev pub memory-read {𝓁} : memory-read-given {𝓁, _}
@@ -310,4 +317,34 @@ memory-initialize = record {
   loop-segment = λ now. initialize now.memory (data_segments now.segment-iterator)
         ≡ initialize (empty_memory now.desc) (data_segments now.segments.now);
   loop-segment-measure = λ now. length now.segment-iterator;
+}
+
+abbrev pub locals-read {𝓁} : locals-read-given {𝓁, _}
+locals-read = record {
+  loop-item = λ now. local_writes now.item-iterator now.index now.value
+        ≡ local_read now.locals.now now.args.args.now now.index;
+  loop-item-measure = λ now. length now.item-iterator;
+}
+
+abbrev pub control-skip {𝓁} : control-skip-given {𝓁, _}
+control-skip = record {
+  loop-item = λ now.
+      (now.pc + length now.item-iterator ≡ length now.code.now)
+      × (now.nested ≤ now.pc)
+      × (skip_items (instructions now.item-iterator) now.pc now.nested now.alternative
+          ≡ skip (instructions now.code.now) now.start now.depth now.alternative);
+  loop-item-measure = λ now. length now.item-iterator;
+}
+
+abbrev pub control-target {𝓁} : control-target-given {𝓁, _}
+control-target = record {
+  loop-left = λ now. target_entry now.left now.rest.now ≡ target_label now.bytes.now now.args.selector;
+  loop-left-measure = λ now. now.left;
+}
+
+abbrev pub execute-fits {𝓁} : execute-fits-given {𝓁, _}
+execute-fits = record {
+  loop-part = λ now. table_fits now.size (elements now.part-iterator)
+        ≡ table_fits (table_size now.table) (elements now.segments.now);
+  loop-part-measure = λ now. length now.part-iterator;
 }

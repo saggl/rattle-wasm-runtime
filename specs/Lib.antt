@@ -998,7 +998,7 @@ immediate = immediate_rule
 abbrev pub Instruction : Type 0
 Instruction = ℕ × List ℕ
 
-abbrev BorrowedInstruction : Type 0
+abbrev pub BorrowedInstruction : Type 0
 BorrowedInstruction = ℕ × RefValue (List ℕ)
 
 abbrev pub instruction : BorrowedInstruction → Instruction
@@ -1383,31 +1383,24 @@ execute_pop values op top =
           ]
       ])
 
-abbrev pub execute_rule : List ℕ → List ℕ → Instruction → Option (List ℕ)
-execute_rule values args (op, bytes) =
+abbrev pub execute_rule : List ℕ → Instruction → Option (List ℕ)
+execute_rule values (op, bytes) =
     let i = length values - 1 in
     cond (eqb op 1) (Some values)
-      (cond (eqb op 32)
-        (elim (read_u32 bytes) [
+      (cond (eqb op 65 || eqb op 66)
+        (Some (values ++ [ cond (eqb op 65) (constant_bits bytes % 2 ^ 32) (constant_bits bytes) ]))
+        (elim (get_elem? values i) [
           | None ↦ None
-          | Some (index, _) ↦ elim (get_elem? args index) [
-              | None ↦ None
-              | Some x ↦ Some (values ++ [ x ])
-            ]
-        ])
-        (cond (eqb op 65 || eqb op 66)
-          (Some (values ++ [ cond (eqb op 65) (constant_bits bytes % 2 ^ 32) (constant_bits bytes) ]))
-          (elim (get_elem? values i) [
-            | None ↦ None
-            | Some top ↦ execute_pop (take i values) op top
-          ])))
+          | Some top ↦ execute_pop (take i values) op top
+        ]))
 
-unfoldable pub execute_step : List ℕ → List ℕ → Instruction → Option (List ℕ)
+unfoldable pub execute_step : List ℕ → Instruction → Option (List ℕ)
 execute_step = execute_rule
 
 pub data Outcome : Type 0 where
     Returned : ℕ → Outcome
     Completed : Outcome
+    Exhausted : Outcome
     Trap : Outcome
     Unsupported : Outcome
 
@@ -1482,28 +1475,226 @@ memory_access stack m op bytes =
             ])
       ])
 
-abbrev pub advance : FrameState → List ℕ → Instruction → Option FrameState
+abbrev LocalState : Type 0
+LocalState = List (ℕ × ℕ)
+
+abbrev pub local_writes : LocalState → ℕ → ℕ → ℕ
+local_writes [] _ value = value
+local_writes (item ∷ rest) index value =
+    local_writes rest index (cond (eqb item.0 index) item.1 value)
+
+abbrev pub local_read : LocalState → List ℕ → ℕ → ℕ
+local_read locals args index =
+    let initial : ℕ = cond (ltb index (length args))
+          (elim (get_elem? args index) [ None ↦ 0 | Some x ↦ x ]) 0 in
+    local_writes locals index initial
+
+abbrev pub local_access :
+    List ℕ → LocalState → List ℕ → ℕ → List ℕ → Option (List ℕ × LocalState)
+local_access values locals args op bytes =
+    let top = length values - 1 in
+    let rest = take top values in
+    elim (read_u32 bytes) [
+      | None ↦ None
+      | Some index ↦ cond (eqb op 32)
+          (Some (values ++ [ local_read locals args index.0 ], locals))
+          (elim (get_elem? values top) [
+            | None ↦ None
+            | Some x ↦ Some (cond (eqb op 34) (rest ++ [ x ]) rest, locals ++ [ (index.0, x) ])
+          ])
+    ]
+
+abbrev pub Activation : Type 0
+Activation = List ℕ × LinearMemory × LocalState
+
+abbrev pub advance : Activation → List ℕ → Instruction → Option Activation
 advance frame args item =
-    cond (leb 40 item.0 && leb item.0 64) (memory_access frame.0 frame.1 item.0 item.1)
-      (elim (execute_step frame.0 args item) [
+    cond (leb 32 item.0 && leb item.0 34)
+      (elim (local_access frame.0 frame.2 args item.0 item.1) [
         | None ↦ None
-        | Some next ↦ Some (next, frame.1)
+        | Some pair ↦ Some (pair.0, frame.1, pair.1)
       ])
+      (cond (leb 40 item.0 && leb item.0 64)
+        (elim (memory_access frame.0 frame.1 item.0 item.1) [
+          | None ↦ None
+          | Some pair ↦ Some (pair.0, pair.1, frame.2)
+        ])
+        (elim (execute_step frame.0 item) [
+          | None ↦ None
+          | Some next ↦ Some (next, frame.1, frame.2)
+        ]))
 
 abbrev failed_step : ℕ → Outcome
 failed_step op =
     cond (eqb op 0 || (leb 40 op && leb op 62) || (leb 109 op && leb op 112) || (leb 127 op && leb op 130)) Trap Unsupported
 
-abbrev pub evaluate : List Instruction → List ℕ → FrameState → Outcome
-evaluate [] _ (values, _) =
+-- Structured transfers count only open constructs, with the function outermost.
+abbrev pub skip_items : List Instruction → ℕ → ℕ → Bool → Option ℕ
+skip_items [] _ _ _ = None
+skip_items (item ∷ rest) pc depth alternative =
+    let op = item.0 in
+    cond (eqb op 11)
+      (cond (eqb depth 0) (Some pc) (skip_items rest (pc + 1) (depth - 1) alternative))
+      (cond (eqb op 5 && alternative && eqb depth 0) (Some (pc + 1))
+        (skip_items rest (pc + 1) (cond (leb 2 op && leb op 4) (depth + 1) depth) alternative))
+
+abbrev pub skip : List Instruction → ℕ → ℕ → Bool → Option ℕ
+skip code start depth alternative =
+    cond (leb depth start && leb start (length code))
+      (skip_items (drop start code) start depth alternative) None
+
+abbrev pub target_entry : ℕ → List ℕ → Option ℕ
+target_entry zero bytes =
+    elim (read_u32 bytes) [ None ↦ None | Some (n, _) ↦ Some n ]
+target_entry (suc left) bytes =
+    elim (read_u32 bytes) [ None ↦ None | Some (_, rest) ↦ target_entry left rest ]
+
+abbrev pub target_label : List ℕ → ℕ → Option ℕ
+target_label bytes selector =
+    elim (read_u32 bytes) [
+      | None ↦ None
+      | Some (count, rest) ↦ target_entry (cond (ltb selector count) selector count) rest
+    ]
+
+abbrev pub unwind : List ℕ → ℕ → Bool → Option (List ℕ)
+unwind values base result =
+    let top = length values - 1 in
+    cond result
+      (elim (get_elem? values top) [
+        | None ↦ None
+        | Some x ↦ Some (take base (take top values) ++ [ x ])
+      ])
+      (Some (take base values))
+
+abbrev Label : Type 0
+Label = Option ℕ × ℕ × Bool
+
+abbrev pub Control : Type 0
+Control = ℕ × List Label
+
+abbrev Transfer : Type 0
+Transfer = Option (Control × List ℕ)
+
+abbrev pub transfer : List Instruction → ℕ → List Label → List ℕ → ℕ → Bool → Transfer
+transfer code next labels values depth returns =
+    let keep = length labels - depth in
+    cond (eqb depth (length labels))
+      (elim (unwind values 0 returns) [
+        | None ↦ None
+        | Some stack ↦ Some ((length code, []), stack)
+      ])
+      (cond (ltb (length labels) depth) None
+        (elim (get_elem? labels (keep - 1)) [
+          | None ↦ None
+          | Some (entry, base, carry) ↦ elim (unwind values base carry) [
+              | None ↦ None
+              | Some stack ↦ elim entry [
+                  | Some start ↦ Some ((start, take keep labels), stack)
+                  | None ↦ elim (skip code next depth false) [
+                      | None ↦ None
+                      | Some end ↦ Some ((end, take keep labels), stack)
+                    ]
+                ]
+            ]
+        ]))
+
+abbrev open_at : ℕ → List Label → List ℕ → ℕ → ℕ → ℕ → Transfer
+open_at next labels values op tag pc =
+    let entry : Option ℕ = cond (eqb op 3) (Some next) None in
+    let carry = cond (eqb op 3 || eqb tag 64) false true in
+    Some ((pc, labels ++ [ (entry, length values, carry) ]), values)
+
+abbrev pub open_label : List Instruction → ℕ → List Label → List ℕ → ℕ → List ℕ → Transfer
+open_label _ _ _ _ _ [] = None
+open_label code next labels values op (tag ∷ _) =
+    let top = length values - 1 in
+    cond (eqb op 4)
+      (elim (get_elem? values top) [
+        | None ↦ None
+        | Some test ↦ cond (eqb test 0)
+            (elim (skip code next 0 true) [
+              | None ↦ None
+              | Some pc ↦ open_at next labels (take top values) op tag pc
+            ])
+            (open_at next labels (take top values) op tag next)
+      ])
+      (open_at next labels values op tag next)
+
+abbrev direct_branch : List Instruction → ℕ → List Label → List ℕ → List ℕ → Bool → Transfer
+direct_branch code next labels values bytes returns =
+    elim (read_u32 bytes) [
+      | None ↦ None
+      | Some (index, _) ↦ transfer code next labels values index returns
+    ]
+
+abbrev pub control : List Instruction → Control → List ℕ → Instruction → Bool → Transfer
+control code (next, labels) values (op, bytes) returns =
+    let top = length values - 1 in
+    let last = length labels - 1 in
+    cond (leb op 4) (open_label code next labels values op bytes)
+    (cond (eqb op 5)
+      (elim (skip code next 0 false) [ None ↦ None | Some end ↦ Some ((end, labels), values) ])
+    (cond (eqb op 11)
+      (elim (get_elem? labels last) [ None ↦ None | Some _ ↦ Some ((next, take last labels), values) ])
+    (cond (eqb op 15) (transfer code next labels values (length labels) returns)
+    (cond (eqb op 14)
+      (elim (get_elem? values top) [
+        | None ↦ None
+        | Some selector ↦ elim (target_label bytes selector) [
+            | None ↦ None
+            | Some n ↦ transfer code next labels (take top values) n returns
+          ]
+      ])
+    (cond (eqb op 13)
+      (elim (get_elem? values top) [
+        | None ↦ None
+        | Some test ↦ cond (eqb test 0) (Some ((next, labels), take top values))
+            (direct_branch code next labels (take top values) bytes returns)
+      ])
+      (direct_branch code next labels values bytes returns))))))
+
+abbrev pub finish_values : List ℕ → Outcome
+finish_values values =
     cond (eqb (length values) 0) Completed
       (cond (eqb (length values) 1)
         (elim (get_elem? values (length values - 1)) [ None ↦ Unsupported | Some x ↦ Returned x ]) Unsupported)
-evaluate (item ∷ rest) args frame =
-    elim (advance frame args item) [
-      | None ↦ failed_step item.0
-      | Some next ↦ evaluate rest args next
-    ]
+
+abbrev pub tick_rule :
+    List Instruction → Control → Activation → List ℕ → Instruction → Bool → Option (Control × Activation)
+tick_rule code next frame args item returns =
+    cond (leb 2 item.0 && leb item.0 15)
+      (elim (control code next frame.0 item returns) [
+        | None ↦ None
+        | Some (dest, values) ↦ Some (dest, (values, frame.1, frame.2))
+      ])
+      (elim (advance frame args item) [
+        | None ↦ None
+        | Some state ↦ Some (next, state)
+      ])
+
+unfoldable pub tick :
+    List Instruction → Control → Activation → List ℕ → Instruction → Bool → Option (Control × Activation)
+tick = tick_rule
+
+abbrev pub execution :
+    ℕ → List Instruction → List ℕ → Bool → Control → Activation → Outcome
+execution zero code _ _ pc frame =
+    cond (ltb pc.0 (length code)) Exhausted (finish_values frame.0)
+execution (suc fuel) code args returns pc frame =
+    let next : Control = (pc.0 + 1, pc.1) in
+    cond (leb (length code) pc.0) (finish_values frame.0)
+      (elim (get_elem? code pc.0) [
+        | None ↦ Unsupported
+        | Some item ↦ elim (tick code next frame args item returns) [
+            | None ↦ failed_step item.0
+            | Some (dest, state) ↦ execution fuel code args returns dest state
+          ]
+      ])
+
+abbrev pub evaluate : List Instruction → List ℕ → LinearMemory → Bool → Outcome
+evaluate code args memory returns =
+    let fuel = cond (ltb (length code) 100000) 100000 (length code) in
+    execution fuel code args returns (0, []) ([], memory, [])
 
 abbrev pub run : List Declaration → List Code → ℕ → List ℕ → LinearMemory → Outcome
 run funcs bodies index args memory =
@@ -1514,18 +1705,28 @@ run funcs bodies index args memory =
           | Some body ↦
               let t = result_type results in
               cond ((eqb t 64 || eqb t 127 || eqb t 126) && accepts params args)
-                (evaluate body.1 args ([], memory)) Unsupported
+                (evaluate body.1 args memory (cond (eqb t 64) false true)) Unsupported
         ]
     ]
+
+abbrev pub table_size : Option Descriptor → ℕ
+table_size (Some (Table min _)) = min
+table_size _ = 0
+
+abbrev pub table_fits : ℕ → List Element → Bool
+table_fits _ [] = true
+table_fits size (part ∷ rest) =
+    let start = constant_bits part.2 % 2 ^ 32 in
+    leb (start + length part.3) size && table_fits size rest
 
 abbrev pub invoke : List ℕ → List ℕ → List ℕ → Outcome
 invoke input name args =
     elim (checked_module input) [
       | None ↦ Unsupported
       | Some m ↦
-          cond (eqb (length m.imports) 0 && eqb (length m.globals) 0
+          cond (eqb (length m.imports) 0
                   && (elim m.start [ None ↦ true | Some _ ↦ false ])
-                  && (elim m.table [ None ↦ true | Some _ ↦ false ]))
+                  && table_fits (table_size m.table) m.elements)
             (elim (exported m.exports name) [
               | None ↦ Unsupported
               | Some index ↦ elim (initialize (empty_memory m.memory) m.data_segments) [

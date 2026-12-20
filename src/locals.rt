@@ -1,0 +1,40 @@
+// SPDX-License-Identifier: Apache-2.0
+
+use crate::leb128::read_u32;
+
+/// Parameters keep their argument value until assigned. Other locals start
+/// at zero. Track only writes so a declaration with billions of locals stays small.
+pub type Locals = Vec<(u32, u64)>;
+
+#[total]
+fn read(locals: &[(u32, u64)], args: &[u64], index: u32) -> u64
+    ensures { result ≡ specs.local_read locals.now args.now index }
+{
+    let mut value = if (index as usize) < args.len() { args[index as usize] } else { 0 };
+    for item in locals {
+        if item.0 == index {
+            value = item.1;
+        }
+    }
+    value
+}
+
+/// Validation guarantees the local index exists and preserves the local type.
+#[total]
+pub fn access(
+    mut values: Vec<u64>, mut locals: Locals, args: &[u64], op: u8, bytes: &[u8],
+) -> Option<(Vec<u64>, Locals)>
+    ensures { result ≡ specs.local_access values locals args.now op bytes.now }
+{
+    let Some((index, _)) = read_u32(bytes) else { return None };
+    if op == 0x20 {
+        values.push(read(&locals, args, index));
+    } else {
+        let Some(value) = values.pop() else { return None };
+        locals.push((index, value));
+        if op == 0x22 {
+            values.push(value);
+        }
+    }
+    Some((values, locals))
+}

@@ -1,0 +1,149 @@
+// SPDX-License-Identifier: Apache-2.0
+
+use crate::code::Instruction;
+use crate::leb128::read_u32;
+
+/// Loop re-entry point, stack height and whether a branch carries a result.
+type Label = (Option<usize>, usize, bool);
+pub type Control = (usize, Vec<Label>);
+
+/// Locate the matching end. A false if can instead resume after its else.
+/// The end itself still executes, consuming the matching control frame.
+#[total]
+fn skip(code: &[Instruction<'_>], start: usize, depth: usize, alternative: bool) -> Option<usize>
+    ensures { result ≡ specs.skip (specs.instructions code.now) start depth alternative }
+{
+    if depth > start { return None; }
+    let Some((_, tail)) = code.split_at_checked(start) else { return None };
+    let mut pc = start;
+    let mut nested = depth;
+    for item in tail {
+        if item.0 == 0x0b {
+            if nested == 0 { return Some(pc); }
+            nested -= 1;
+        } else if item.0 == 5 && alternative && nested == 0 {
+            return Some(pc + 1);
+        } else if item.0 >= 2 && item.0 <= 4 {
+            nested += 1;
+        }
+        pc += 1;
+    }
+    None
+}
+
+/// Read just enough labels to select the indexed target or the final default.
+#[total]
+fn target(bytes: &[u8], selector: u64) -> Option<u32>
+    ensures { result ≡ specs.target_label bytes.now selector }
+{
+    let Some((count, entries)) = read_u32(bytes) else { return None };
+    let mut rest = entries;
+    let mut left = if selector < count as u64 { selector as u32 } else { count };
+    while left != 0 {
+        let Some((_, tail)) = read_u32(rest) else { return None };
+        rest = tail;
+        left -= 1;
+    }
+    let Some((depth, _)) = read_u32(rest) else { return None };
+    Some(depth)
+}
+
+/// Discard intervening operands. At most one value passes to the target.
+#[total]
+fn unwind(mut values: Vec<u64>, base: usize, carry: bool) -> Option<Vec<u64>>
+    ensures { result ≡ specs.unwind values base carry }
+{
+    if carry {
+        let Some(value) = values.pop() else { return None };
+        values.truncate(base);
+        values.push(value);
+    } else {
+        values.truncate(base);
+    }
+    Some(values)
+}
+
+#[total]
+fn transfer(
+    code: &[Instruction<'_>], next: usize, mut labels: Vec<Label>,
+    values: Vec<u64>, depth: usize, returns: bool,
+) -> Option<(Control, Vec<u64>)>
+    ensures {
+        result ≡ specs.transfer (specs.instructions code.now) next labels values depth returns
+    }
+{
+    if depth == labels.len() {
+        let Some(values) = unwind(values, 0, returns) else { return None };
+        return Some(((code.len(), Vec::new()), values));
+    }
+    if depth > labels.len() { return None; }
+    let keep = labels.len() - depth;
+    let (entry, base, carry) = labels[keep - 1];
+    let Some(values) = unwind(values, base, carry) else { return None };
+    labels.truncate(keep);
+    if let Some(start) = entry {
+        return Some(((start, labels), values));
+    }
+    let Some(end) = skip(code, next, depth, false) else { return None };
+    Some(((end, labels), values))
+}
+
+#[total]
+fn enter(
+    code: &[Instruction<'_>], next: usize, mut labels: Vec<Label>,
+    mut values: Vec<u64>, op: u8, bytes: &[u8],
+) -> Option<(Control, Vec<u64>)>
+    ensures { result ≡ specs.open_label (specs.instructions code.now) next labels values op bytes.now }
+{
+    let Some((tag, _)) = bytes.split_first() else { return None };
+    let mut pc = next;
+    if op == 4 {
+        let Some(test) = values.pop() else { return None };
+        if test == 0 {
+            let Some(alternative) = skip(code, next, 0, true) else { return None };
+            pc = alternative;
+        }
+    }
+    let entry = if op == 3 { Some(next) } else { None };
+    labels.push((entry, values.len(), op != 3 && *tag != 0x40));
+    Some(((pc, labels), values))
+}
+
+#[total]
+pub fn branch(
+    code: &[Instruction<'_>], control: Control, mut values: Vec<u64>,
+    item: Instruction<'_>, returns: bool,
+) -> Option<(Control, Vec<u64>)>
+    ensures {
+        result ≡ specs.control (specs.instructions code.now) control values (specs.instruction item) returns
+    }
+{
+    let (next, mut labels) = control;
+    let (op, bytes) = item;
+    if op <= 4 {
+        return enter(code, next, labels, values, op, bytes);
+    }
+    if op == 5 {
+        let Some(end) = skip(code, next, 0, false) else { return None };
+        return Some(((end, labels), values));
+    }
+    if op == 0x0b {
+        let Some(_) = labels.pop() else { return None };
+        return Some(((next, labels), values));
+    }
+    let depth = if op == 0x0f {
+        labels.len()
+    } else if op == 0x0e {
+        let Some(selector) = values.pop() else { return None };
+        let Some(index) = target(bytes, selector) else { return None };
+        index as usize
+    } else {
+        if op == 0x0d {
+            let Some(test) = values.pop() else { return None };
+            if test == 0 { return Some(((next, labels), values)); }
+        }
+        let Some((index, _)) = read_u32(bytes) else { return None };
+        index as usize
+    };
+    transfer(code, next, labels, values, depth, returns)
+}

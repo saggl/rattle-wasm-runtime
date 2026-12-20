@@ -4,8 +4,8 @@ A research project for a WebAssembly 1.0 interpreter in Rattle. The
 [module decoder](src/decoder.rt) reads all 11 standard sections, checks
 custom section names and decodes all WebAssembly 1.0 instruction families.
 The [validator](src/validation.rt) checks the types of decoded function
-bodies. The [interpreter](src/execute.rt) runs straight-line integer
-exports from self-contained modules. Do not rely on it for security isolation.
+bodies. The [interpreter](src/execute.rt) runs integer exports with structured
+control flow and linear memory. Do not rely on it for security isolation.
 
 ## Build and test
 
@@ -119,8 +119,8 @@ header and every section boundary before printing anything.
 
 All modes exit with 0 on success, 1 for invalid or unsupported input at
 the selected layer, and 2 for an I/O error or invalid arguments.
-`--invoke` exits with 3 on a WebAssembly trap. It produces no output
-on failure.
+`--invoke` exits with 3 on a WebAssembly trap and 4 when its instruction
+budget runs out. It produces no output on failure.
 
 ## What is checked
 
@@ -287,14 +287,22 @@ Successful validation leaves import linking and instantiation unchecked.
 
 ### Integer execution
 
-`--invoke` accepts modules without imports, start functions, globals
-or tables. The selected export must take integer parameters and
-return at most one integer. Its body can read parameters, push integer constants,
-use `nop`, `drop`, `select` and `unreachable`, and apply the Core 1.0
-integer operations, including wrap and extend. It also supports integer
-loads and stores, `memory.size` and `memory.grow`. Other instructions,
-including calls, structured control flow and access to additional locals,
-are unsupported. The validator still checks every function in the module.
+`--invoke` accepts modules without imports or a start function. The selected
+export must take integer parameters and return at most one integer.
+It can use integer constants and operations, `nop`, `drop`, `select`,
+`unreachable`, locals, structured control flow, integer loads and stores,
+`memory.size` and `memory.grow`. The interpreter rejects calls, global
+accesses and floating-point arithmetic if execution reaches them.
+The validator checks every function, including code that never runs.
+
+The [local variable store](src/locals.rt) starts with the arguments and
+zeroes for other locals. It records assignments without expanding declared
+groups. The [control stack](src/control.rt) tracks block boundaries, loop
+entry points and branch results. A branch to the outermost label returns
+from the function. Every executed instruction consumes one step. The
+budget is the larger of 100,000 and the decoded instruction count, so
+even a long straight-line body can finish. This limit ensures termination
+of the prototype. It is not part of the WebAssembly standard.
 
 The [integer operations](src/integer.rt) use bit patterns for both signed
 and unsigned arithmetic. Division by zero, remainder by zero and signed
@@ -400,6 +408,11 @@ from the official `block`, `loop`, `if`, `br`, `br_if` and `br_table` suites.
 These include modules with type errors or unknown labels. The tests skip
 14 malformed text cases and check all three binary branch table count
 cases from `binary.wast` directly.
+
+The interpreter also runs 208 independent return assertions selected from
+these six suites and the `local_get`, `local_set`, `local_tee` and `return`
+suites. Tests requiring state shared across invocations are outside this
+run. A separate example checks that an endless loop exhausts its budget.
 
 Additional cases cover truncation, trailing bytes, every possible fifth
 byte following four `ff` bytes, section ordering, payload lengths, value

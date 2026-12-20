@@ -7,7 +7,7 @@ from Rattle.core.specs.Lemmas.Auto use auto
 from Rattle.core.specs.Lemmas.Text.Str use test_in, test_out
 from Rattle.wasm.crate.needs use
     execute-step-returns-else-binary-goal,
-    execute-step-returns-else-get-goal, execute-run-returns-else-get-goal, execute-run-returns-else-get-2-goal,
+    execute-run-returns-else-get-goal, execute-run-returns-else-get-2-goal,
     validation-global_type-returns-else-get-goal,
     decoder-decode-returns-goal,
     code-decode-loop-func-preserved-goal, code-instructions-loop-remaining-preserved-goal,
@@ -18,15 +18,15 @@ from Rattle.wasm.crate.needs use
     exports-decode-loop-left-preserved-goal, globals-decode-loop-left-preserved-goal,
     imports-decode-loop-left-preserved-goal, signatures-decode-loop-left-preserved-goal
 from Rattle.wasm.specs use
-    execute_step, execute_rule, BorrowedCode, code_values,
-    Context, Local, Instruction, State, step, step_rule,
+    execute_step, execute_rule, BorrowedInstruction, instructions, BorrowedCode, code_values,
+    Context, Local, Instruction, State, step, step_rule, Control, Activation, tick, tick_rule,
     element_value, data_value, code_value, immediate, immediate_rule, instruction, nest, nest_rule,
     BorrowedGlobal, globals, BorrowedSignature, declaration, declarations, export_value,
     global_value, import_value, signature, signatures
 from RattleGenerated.Prelude use List, None, Some, refl, ℕ, ◌≡◌
 from std.Bool use Bool
 from Prim.Native.Nat use suc, zero
-from native.List use get_elem?, get_elem?-eq-none, length-append
+from native.List use get_elem?, get_elem?-eq-none, length-append, map-drop
 from std.List use [], map-append, ◌∷◌
 
 -- Looking up a borrowed type and then reading its slices agrees with
@@ -73,13 +73,26 @@ lookup_code [] _ = refl
 lookup_code (_ ∷ _) zero = refl
 lookup_code (_ ∷ rest) (suc index) = lookup_code rest index
 
-pub execute_eq : (values args : List ℕ) (item : Instruction) →
-    execute_step values args item ≡ execute_rule values args item
+pub execute_eq : (values : List ℕ) (item : Instruction) →
+    execute_step values item ≡ execute_rule values item
 unfolding execute_step
-execute_eq _ _ _ = refl
+execute_eq _ _ = refl
+
+pub lookup_instruction : (items : List BorrowedInstruction) (index : ℕ) →
+    get_elem? (instructions items) index ≡
+      (elim (get_elem? items index) [ Some item ↦ Some (instruction item) | None ↦ None ])
+lookup_instruction [] _ = refl
+lookup_instruction (_ ∷ _) zero = refl
+lookup_instruction (_ ∷ rest) (suc index) = lookup_instruction rest index
+
+pub tick_eq : (code : List Instruction) (next : Control) (frame : Activation)
+    (args : List ℕ) (item : Instruction) (returns : Bool) →
+    tick code next frame args item returns ≡ tick_rule code next frame args item returns
+unfolding tick
+tick_eq _ _ _ _ _ _ = refl
 
 pub ruleset default_tactic = (auto, test_in, test_out, lookup_global, lookup_signature,
-                              lookup_declaration, immediate_eq, nest_eq, step_eq, lookup_code, execute_eq)
+                              lookup_declaration, immediate_eq, nest_eq, step_eq, lookup_code, lookup_instruction, execute_eq, tick_eq, map-drop)
 
 -- Prove progress separately so the payload proof only needs the facts about this section.
 pub sections-scan_with-loop-remaining-preserved {𝓁} : sections-scan_with-loop-remaining-preserved-goal {𝓁}
@@ -158,10 +171,6 @@ decoder-decode-returns known = grind auto steps 8000000
 pub validation-global_type-returns-else-get {𝓁} : validation-global_type-returns-else-get-goal {𝓁}
 validation-global_type-returns-else-get known =
     grind (auto, get_elem?-eq-none (globals known.args.globals.now) {n = known.loop-item.remaining})
-
-pub execute-step-returns-else-get {𝓁} : execute-step-returns-else-get-goal {𝓁}
-execute-step-returns-else-get known =
-    grind (auto, execute_eq, get_elem?-eq-none known.args.args.now {n = known.in-Some.field-0.0})
 
 pub execute-run-returns-else-get {𝓁} : execute-run-returns-else-get-goal {𝓁}
 execute-run-returns-else-get known =

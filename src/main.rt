@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 mod code;
+mod control;
 mod decoder;
 mod descriptors;
 mod execute;
@@ -11,6 +12,7 @@ mod imports;
 mod integer;
 mod leb128;
 mod limits;
+mod locals;
 mod memory;
 mod operators;
 mod sections;
@@ -45,6 +47,7 @@ fn main() -> u8 {
                 execute::Outcome::Completed => 0,
                 execute::Outcome::Unsupported => 1,
                 execute::Outcome::Trap => 3,
+                execute::Outcome::Exhausted => 4,
                 execute::Outcome::Returned(result) => {
                     if writeln!(io::stdout(), "{}", result).is_ok() { 0 } else { 2 }
                 }

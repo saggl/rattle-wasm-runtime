@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::code::{Body, Instruction};
+use crate::control;
+use crate::descriptors::Descriptor;
 use crate::exports::Export;
 use crate::functions::Declaration;
 use crate::integer;
-use crate::leb128::read_u32;
+use crate::locals::{self, Locals};
 use crate::memory::{self, Memory};
+use crate::segments::Element;
 use crate::validation;
 
 #[total]
@@ -36,20 +39,13 @@ fn accepts(params: &[u8], args: &[u64]) -> bool
     remaining.is_empty()
 }
 
-/// Execute only validated, straight-line integer instructions. Every other
-/// instruction fails closed, including operations on module state.
+/// Apply an integer or parametric instruction to the operand stack.
 #[total]
-fn step(mut stack: Vec<u64>, args: &[u64], item: Instruction<'_>) -> Option<Vec<u64>>
-    ensures { result ≡ specs.execute_step stack args.now (specs.instruction item) }
+fn step(mut stack: Vec<u64>, item: Instruction<'_>) -> Option<Vec<u64>>
+    ensures { result ≡ specs.execute_step stack (specs.instruction item) }
 {
     let (op, bytes) = item;
     if op == 1 { return Some(stack); }
-    if op == 0x20 {
-        let Some((index, _)) = read_u32(bytes) else { return None };
-        let Some(arg) = args.get(index as usize) else { return None };
-        stack.push(*arg);
-        return Some(stack);
-    }
     if op == 0x41 || op == 0x42 {
         let bits = integer::constant(bytes);
         stack.push(if op == 0x41 { bits % 4294967296 } else { bits });
@@ -76,6 +72,7 @@ fn step(mut stack: Vec<u64>, args: &[u64], item: Instruction<'_>) -> Option<Vec<
 pub enum Outcome {
     Returned(u64),
     Completed,
+    Exhausted,
     Trap,
     Unsupported,
 }
@@ -83,36 +80,78 @@ pub enum Outcome {
 impl std::marker::Model for Outcome {
     ghost Value = { specs.Outcome };
     ghost Returned = { specs.Returned };
+    ghost Exhausted = { specs.Exhausted };
     ghost Completed = { specs.Completed };
     ghost Trap = { specs.Trap };
     ghost Unsupported = { specs.Unsupported };
 }
 
-type Frame = (Vec<u64>, Memory);
+type Frame = (Vec<u64>, Memory, Locals);
 
 #[total]
 fn advance(frame: Frame, args: &[u64], item: Instruction<'_>) -> Option<Frame>
     ensures { result ≡ specs.advance frame args.now (specs.instruction item) }
 {
-    let (stack, memory) = frame;
+    let (stack, memory, locals) = frame;
     let (op, bytes) = item;
-    if op >= 0x28 && op <= 0x40 {
-        return memory::access(stack, memory, op, bytes);
+    if op >= 0x20 && op <= 0x22 {
+        let Some((next, locals)) = locals::access(stack, locals, args, op, bytes) else { return None };
+        return Some((next, memory, locals));
     }
-    let Some(next) = step(stack, args, item) else { return None };
-    Some((next, memory))
+    if op >= 0x28 && op <= 0x40 {
+        let Some((next, memory)) = memory::access(stack, memory, op, bytes) else { return None };
+        return Some((next, memory, locals));
+    }
+    let Some(next) = step(stack, item) else { return None };
+    Some((next, memory, locals))
 }
 
 #[total]
-fn evaluate(code: &[Instruction<'_>], args: &[u64], memory: Memory) -> Outcome
-    ensures { result ≡ specs.evaluate (specs.instructions code.now) args.now ([], memory) }
+fn finish(mut values: Vec<u64>) -> Outcome
+    ensures { result ≡ specs.finish_values values }
 {
-    let mut frame = (Vec::new(), memory);
-    for item in code {
-        let Some(next) = advance(frame, args, *item) else {
-            // The checked instruction stream rules out missing operands,
-            // malformed immediates and absent memories.
-            let op = item.0;
+    if values.is_empty() { return Outcome::Completed; }
+    if values.len() != 1 { return Outcome::Unsupported; }
+    let Some(value) = values.pop() else { return Outcome::Unsupported };
+    Outcome::Returned(value)
+}
+
+#[total]
+fn tick(
+    code: &[Instruction<'_>], next: control::Control, frame: Frame,
+    args: &[u64], item: Instruction<'_>, returns: bool,
+) -> Option<(control::Control, Frame)>
+    ensures {
+        result ≡ specs.tick (specs.instructions code.now) next frame args.now
+                    (specs.instruction item) returns
+    }
+{
+    if item.0 >= 2 && item.0 <= 0x0f {
+        let Some((dest, values)) = control::branch(code, next, frame.0, item, returns)
+            else { return None };
+        return Some((dest, (values, frame.1, frame.2)));
+    }
+    let Some(state) = advance(frame, args, item) else { return None };
+    Some((next, state))
+}
+
+/// Each iteration spends one instruction, including branches back to a loop.
+/// Straight-line functions always have enough steps to reach the final end.
+#[total]
+fn evaluate(code: &[Instruction<'_>], args: &[u64], memory: Memory, returns: bool) -> Outcome
+    ensures { result ≡ specs.evaluate (specs.instructions code.now) args.now memory returns }
+{
+    let mut frame = (Vec::new(), memory, Vec::new());
+    let mut control = (0usize, Vec::new());
+    let mut fuel = if code.len() < 100000 { 100000usize } else { code.len() };
+    while fuel != 0 {
+        if control.0 >= code.len() {
+            return finish(frame.0);
+        }
+        let item = code[control.0];
+        let op = item.0;
+        control.0 += 1;
+        let Some((dest, state)) = tick(code, control, frame, args, item, returns) else {
             if op == 0 || (op >= 0x28 && op <= 0x3e)
                 || (op >= 0x6d && op <= 0x70) || (op >= 0x7f && op <= 0x82)
             {
@@ -120,16 +159,12 @@ fn evaluate(code: &[Instruction<'_>], args: &[u64], memory: Memory) -> Outcome
             }
             return Outcome::Unsupported;
         };
-        frame = next;
+        control = dest;
+        frame = state;
+        fuel -= 1;
     }
-    if frame.0.is_empty() {
-        return Outcome::Completed;
-    }
-    if frame.0.len() != 1 {
-        return Outcome::Unsupported;
-    }
-    let Some(value) = frame.0.pop() else { return Outcome::Unsupported };
-    Outcome::Returned(value)
+    if control.0 < code.len() { return Outcome::Exhausted; }
+    finish(frame.0)
 }
 
 #[total]
@@ -148,7 +183,23 @@ fn run(
     if (tag != 0x40 && tag != 0x7f && tag != 0x7e) || !accepts(params, args) {
         return Outcome::Unsupported;
     }
-    evaluate(&body.1, args, memory)
+    evaluate(&body.1, args, memory, tag != 0x40)
+}
+
+/// No imported globals are available, so validated offsets are i32 constants.
+/// Reject out-of-range segments even when the export never uses the table.
+#[total]
+fn fits(table: Option<Descriptor>, segments: &[Element<'_>]) -> bool
+    ensures { result ≡ specs.table_fits (specs.table_size table) (specs.elements segments.now) }
+{
+    let size = if let Some(Descriptor::Table(min, _)) = table { min } else { 0 };
+    for part in segments {
+        let start = (integer::constant(part.2) % 4294967296) as u32;
+        if start > size || part.3.len() > (size - start) as usize {
+            return false;
+        }
+    }
+    true
 }
 
 /// Each invocation creates a fresh instance. Resolve data segments before
@@ -158,9 +209,7 @@ pub fn invoke(input: &[u8], name: &str, args: &[u64]) -> Outcome
     ensures { result ≡ specs.invoke input.now name.now args.now }
 {
     let Some(m) = validation::checked(input) else { return Outcome::Unsupported };
-    if !m.imports.is_empty() || m.start.is_some() || !m.globals.is_empty()
-        || m.table.is_some()
-    {
+    if !m.imports.is_empty() || m.start.is_some() || !fits(m.table, &m.elements) {
         return Outcome::Unsupported;
     }
     let Some(index) = exported(&m.exports, name) else { return Outcome::Unsupported };
