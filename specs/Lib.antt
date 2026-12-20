@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: Apache-2.0
 
 pub mod Linear
-pub from Rattle.wasm.specs.Linear use Writes, LinearMemory, address, record_write, write_bytes, read_byte, load_bytes, grow
+pub from Rattle.wasm.specs.Linear use Pages, LinearMemory, address, pad, put, write_bytes, read_byte, load_bytes, grow
 pub mod Conversions
 pub from Rattle.wasm.specs.Conversions use truncate, convert32, convert64, convert_float
 pub mod Floating
@@ -1575,22 +1575,35 @@ abbrev pub reserve : Option Descriptor → ℕ → Option ℕ
 reserve (Some (Memory min _)) left = cond (leb min left) (Some (left - min)) None
 reserve _ left = Some left
 
-abbrev pub initialize : LinearMemory → List GlobalRef → List ℕ → List DataSegment → Option LinearMemory
-initialize m _ _ [] = Some m
-initialize m refs values (segment ∷ rest) =
+abbrev Placements : Type 0
+Placements = List (ℕ × List ℕ)
+
+abbrev pub placement : ℕ × RefValue (List ℕ) → ℕ × List ℕ
+placement item = (item.0, item.1.now)
+
+abbrev pub placements : List (ℕ × RefValue (List ℕ)) → Placements
+placements = map placement
+
+abbrev pub prepare : ℕ → List GlobalRef → List ℕ → Placements → List DataSegment → Option Placements
+prepare _ _ _ items [] = Some items
+prepare pages refs values items (segment ∷ rest) =
     elim (const_value refs values segment.1 segment.2) [
       | None ↦ None
       | Some offset ↦ let size = length segment.3 in
           cond (ltb size (2 ^ 32))
-            (elim (address m.0 (offset % 2 ^ 32) 0 size) [
+            (elim (address pages (offset % 2 ^ 32) 0 size) [
               | None ↦ None
-              | Some addr ↦ initialize (write_bytes m addr segment.3) refs values rest
+              | Some addr ↦ prepare pages refs values (items ++ [ (addr, segment.3) ]) rest
             ]) None
     ]
 
+abbrev pub commit : Pages → Placements → Pages
+commit pages [] = pages
+commit pages (item ∷ rest) = commit (write_bytes pages item.0 item.1) rest
+
 abbrev pub store_bytes : LinearMemory → ℕ → ℕ → ℕ → Option LinearMemory
 store_bytes m addr width value =
-    cond (leb width 8) (Some (write_bytes m addr (take width (little_endian 8 value)))) None
+    cond (leb width 8) (Some (m.0, m.1, write_bytes m.2 addr (take width (little_endian 8 value)))) None
 
 abbrev pub access_width : ℕ → ℕ
 access_width op =
@@ -2186,16 +2199,16 @@ abbrev allocate_memory :
 allocate_memory (Some (slot, max)) _ memories refs values segments =
     elim (at_index memories slot) [
       | None ↦ None
-      | Some m ↦ elim (initialize (m.0, 0, []) refs values segments) [
+      | Some m ↦ elim (prepare m.0 refs values [] segments) [
           | None ↦ None
-          | Some writes ↦ Some (Some (slot, max), set memories slot (m.0, m.1, m.2 ++ writes.2))
+          | Some items ↦ Some (Some (slot, max), set memories slot (m.0, m.1, commit m.2 items))
         ]
     ]
 allocate_memory None (Some (Memory min max)) memories refs values segments =
     let local = empty_memory (Some (Memory min max)) in
-    elim (initialize (min, 0, []) refs values segments) [
+    elim (prepare min refs values [] segments) [
       | None ↦ None
-      | Some writes ↦ Some (Some (length memories, max), memories ++ [ (min, local.1, writes.2) ])
+      | Some items ↦ Some (Some (length memories, max), memories ++ [ (min, local.1, commit [] items) ])
     ]
 allocate_memory None _ memories _ _ segments = cond (eqb (length segments) 0) (Some (None, memories)) None
 

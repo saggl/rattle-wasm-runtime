@@ -5,10 +5,9 @@ use crate::segments::Data;
 use crate::{code, instance, operators};
 use crate::linking::{Global, MemoryRef};
 
-/// Each write stores just its starting address and the new bytes.
-/// Pages without a write read as zero, even after growing to the 4 GiB limit.
-pub type Write = (u32, Vec<u8>);
-pub type Memory = (u32, u32, Vec<Write>);
+/// Page slots are empty until first written. Growth changes only the logical size.
+pub type Pages = Vec<Vec<u8>>;
+pub type Memory = (u32, u32, Pages);
 
 /// Check the entire access before touching memory. The effective address
 /// is a 33-bit sum. Truncating it to i32 first could wrap into page zero.
@@ -29,53 +28,53 @@ fn address(pages: u32, base: u32, offset: u32, width: u32) -> Option<u32>
     Some(start as u32)
 }
 
+/// Each address selects a single page and a single byte within it.
 #[total]
-fn write(mut memory: Memory, start: u32, bytes: &[u8]) -> Memory
-    ensures { result ≡ specs.write_bytes memory start bytes.now }
+fn put(pages: &mut Pages, addr: u32, byte: u8)
+    ensures { pages.new ≡ specs.put pages.old addr byte }
 {
-    // A write at the same address can replace the last one if it covers every byte.
-    if let Some(last) = memory.2.last_mut() {
-        if last.0 == start && last.1.len() <= bytes.len() {
-            last.1.clear();
-            last.1.extend_from_slice(bytes);
-            return memory;
-        }
-    }
-    let mut copy = Vec::new();
-    copy.extend_from_slice(bytes);
-    memory.2.push((start, copy));
-    memory
+    let slot = (addr / 65536) as usize;
+    if slot >= pages.len() { pages.resize(slot + 1, Vec::new()); }
+    let page = &mut pages[slot];
+    if page.len() < 65536 { page.resize(65536, 0); }
+    page[(addr % 65536) as usize] = byte;
 }
 
-/// Later data segments and stores override earlier writes byte by byte.
 #[total]
-fn read(writes: &[Write], addr: u32) -> u8
-    ensures { result ≡ specs.read_byte writes.now addr 0 }
+fn write(mut pages: Pages, start: u32, bytes: &[u8]) -> Pages
+    ensures { result ≡ specs.write_bytes pages start bytes.now }
 {
-    let mut left = writes;
-    while let Some((item, rest)) = left.split_last() {
-        if addr >= item.0 {
-            let index = (addr - item.0) as usize;
-            if index < item.1.len() { return item.1[index]; }
-        }
-        left = rest;
+    let mut pos = start as u64;
+    for byte in bytes {
+        if pos >= 4294967296 { return pages; }
+        put(&mut pages, pos as u32, *byte);
+        pos += 1;
     }
-    0
+    pages
+}
+
+#[total]
+fn read(pages: &[Vec<u8>], addr: u32) -> u8
+    ensures { result ≡ specs.read_byte pages.now addr }
+{
+    let Some(page) = pages.get((addr / 65536) as usize) else { return 0 };
+    let Some(byte) = page.get((addr % 65536) as usize) else { return 0 };
+    *byte
 }
 
 /// Extend the most significant byte, then fold in the lower bytes.
 #[total]
-fn load(writes: &[Write], addr: u32, width: u32, signed: bool) -> Option<u64>
-    ensures { result ≡ specs.load_bytes width writes.now addr signed }
+fn load(pages: &[Vec<u8>], addr: u32, width: u32, signed: bool) -> Option<u64>
+    ensures { result ≡ specs.load_bytes width pages.now addr signed }
 {
-    let byte = read(writes, addr) as u64;
+    let byte = read(pages, addr) as u64;
     if width <= 1 {
         return Some(if signed && byte >= 128 { byte.wrapping_sub(256) } else { byte });
     }
     if addr == u32::MAX {
         return None;
     }
-    let Some(high) = load(writes, addr + 1, width - 1, signed) else { return None };
+    let Some(high) = load(pages, addr + 1, width - 1, signed) else { return None };
     Some(high.wrapping_mul(256).wrapping_add(byte))
 }
 
@@ -114,22 +113,37 @@ pub fn empty(desc: Option<Descriptor>) -> Memory
     (min, limit, Vec::new())
 }
 
-/// Apply the data segments to the memory selected by the instance.
+/// Check every offset and extent before changing a shared memory.
 #[total]
-pub fn initialize(
-    mut memory: Memory, globals: &[Global], values: &[u64], segments: &[Data<'_>],
-) -> Option<Memory>
-    ensures { result ≡ specs.initialize memory globals.now values.now (specs.data_segments segments.now) }
+pub fn prepare<'a>(
+    pages: u32, globals: &[Global], values: &[u64], segments: &[Data<'a>],
+) -> Option<Vec<(u32, &'a [u8])>>
+    ensures {
+        (elim result [ None ↦ None | Some items ↦ Some (specs.placements items) ]) ≡
+            specs.prepare pages globals.now values.now [] (specs.data_segments segments.now)
+    }
 {
+    let mut items = Vec::new();
     for segment in segments {
         let Some(offset) = instance::constant(globals, values, segment.1, segment.2) else { return None };
         let start = (offset % 4294967296) as u32;
         let size = segment.3.len();
         if size >= 4294967296 { return None; }
-        let Some(addr) = address(memory.0, start, 0, size as u32) else { return None };
-        memory = write(memory, addr, segment.3);
+        let Some(addr) = address(pages, start, 0, size as u32) else { return None };
+        items.push((addr, segment.3));
     }
-    Some(memory)
+    Some(items)
+}
+
+/// Apply the borrowed payloads in module order after all checks succeed.
+#[total]
+pub fn commit(mut pages: Pages, items: &[(u32, &[u8])]) -> Pages
+    ensures { result ≡ specs.commit pages (specs.placements items.now) }
+{
+    for item in items {
+        pages = write(pages, item.0, item.1);
+    }
+    pages
 }
 
 /// The exponent of an instruction's natural alignment determines its width.
@@ -182,8 +196,8 @@ pub fn apply(
         let Some(addr) = address(pages, (base % 4294967296) as u32, offset, size) else { return Err(memories) };
         let bytes = top.to_le_bytes();
         let Some((low, _)) = bytes.split_at_checked(size as usize) else { return Err(memories) };
-        let dest = &mut memories[slot];
-        *dest = write(std::mem::replace(dest, empty(None)), addr, low);
+        let dest = &mut memories[slot].2;
+        *dest = write(std::mem::take(dest), addr, low);
         return Ok((stack, memories, left));
     }
     let Some(addr) = address(pages, (top % 4294967296) as u32, offset, size) else { return Err(memories) };

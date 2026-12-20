@@ -1040,9 +1040,10 @@ linear = """(module
   (func (export "initial") (result i32) i32.const 0 i32.load)
   (func (export "overwrite") (result i32)
     i32.const 1 i32.const 4660 i32.store16 align=1 i32.const 0 i32.load)
-  (func (export "repeat") (param $n i32) (param $addr i32) (result i32) (local $sum i32)
+  (func (export "repeat") (param $n i32) (param $addr i32) (param $stride i32)
+        (result i32) (local $sum i32)
     (loop $again
-      i32.const 0 local.get $n i32.store
+      local.get $n i32.const 1 i32.and local.get $stride i32.mul local.get $n i32.store
       local.get $sum local.get $addr i32.load i32.add local.set $sum
       local.get $n i32.const 1 i32.sub local.tee $n br_if $again)
     local.get $sum)
@@ -1058,6 +1059,7 @@ linear = """(module
     i32.const 9 local.get 0 call_indirect (type $write)
     i32.const 0 i32.load local.get 0 i32.add)
   (func $fail (export "propagate") i32.const 0 call $old)
+  (func (export "load") (param i32) (result i64) local.get 0 i64.load)
   (func (export "last") (result i32)
     i32.const 65535 memory.grow drop
     i32.const -1 i32.const 255 i32.store8
@@ -1100,7 +1102,10 @@ run(mem, 0, b"4294967295\n", "--invoke", "grow", "65536")
 run(mem, 0, b"65536\n", "--invoke", "size", "65535")
 run(mem, 0, b"1\n", "--invoke", "size", "4294967295")
 run(mem, 0, b"0\n", "--invoke", "zero")
-run(mem, 0, b"4294967295\n", "--invoke", "last")
+# Touch the final byte, read a hole, then alternate stores across two pages.
+run(mem, 0, b"4294967295\n0\n%d\n60\n2\n1\n" % 0x0403FF01, "--invoke", "last",
+    "--invoke", "load", "2147483648", "--invoke", "initial",
+    "--invoke", "repeat", "10", "0", "65536", "--invoke", "load", "0", "--invoke", "load", "65536")
 run(mem, 3, b"", "--invoke", "wrap")
 
 # Only successful growth consumes pages. Each distinct instance starts with one.
@@ -1174,13 +1179,22 @@ grown = helper_module("grown", """(module
   (start $grow))""")
 consumer = helper_module("consumer", """(module
   (import "grown" "mem" (memory 2 2))
-  (func (export "size") (result i32) memory.size))""").read_bytes()
+  (data (i32.const 65532) "abcdefgh")
+  (data (i32.const 65535) "XY")
+  (func (export "size") (result i32) memory.size)
+  (func (export "read") (result i64) i32.const 65532 i64.load)
+  (func (export "overwrite") i32.const 65534 i32.const 0x12345678 i32.store))""").read_bytes()
 through_alias = [*spectest_link, "--link", "grown", str(grown), "--invoke", "size"]
 run(consumer, 0, b"2\n", *through_alias)
 run(consumer, 0, b"2\n", "--usage", "--memory-pages", "2", *through_alias,
     stderr=b"fuel=6 memory_pages=2 output_bytes=0\n")
 run(consumer, 1, b"", "--memory-pages", "1", *through_alias)
 run(consumer, 1, b"", "--link", "grown", str(grown), *spectest_link, "--instantiate")
+
+# Overlapping segments and an unaligned store both span the page boundary.
+run(consumer, 0, b"2\n%d\n%d\n" % (int.from_bytes(b"abcXYfgh", "little"),
+                                  int.from_bytes(b"ab\x78\x56\x34\x12gh", "little")),
+    *through_alias, "--invoke", "read", "--invoke", "overwrite", "--invoke", "read")
 
 # Inputs participate in normal linking, including re-exports and table calls.
 payload = output / "payload.bin"
@@ -1607,5 +1621,9 @@ print("Matched 84 linked instances, 77 link or segment failures and one startup 
 benchmark("Recursive Fibonacci(20)", calls[0][1], b"10946\n", "--invoke", "fib", "20")
 benchmark("Read a 64 KiB zero page", growth[3][1], b"0\n", "--invoke", "check-memory-zero", "0", "65535")
 linear_bytes = (output / "linear.0.wasm").read_bytes()
-benchmark("4,000 stores and loads at one address", linear_bytes, b"8002000\n", "--invoke", "repeat", "4000", "0")
-benchmark("4,000 stores with reads of untouched bytes", linear_bytes, b"0\n", "--invoke", "repeat", "4000", "4")
+benchmark("4,000 stores and loads at one address", linear_bytes, b"8002000\n",
+          "--invoke", "repeat", "4000", "0", "0")
+benchmark("4,000 stores with reads of untouched bytes", linear_bytes, b"0\n",
+          "--invoke", "repeat", "4000", "4", "0")
+benchmark("4,000 alternating stores with reads of untouched bytes", linear_bytes, b"0\n",
+          "--invoke", "repeat", "4000", "8", "4")

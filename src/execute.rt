@@ -481,16 +481,17 @@ fn allocate(
         if slot >= store.memories.len() { return Err(store); }
         store.memories[slot].0
     } else { local.0 };
-    let Some(mut writes) = memory::initialize((pages, 0, Vec::new()), &refs.globals, &store.globals, data)
+    let Some(items) = memory::prepare(pages, &refs.globals, &store.globals, data)
         else { return Err(store) };
     let Some((globs, mut values)) = instance::initialize(refs.globals, &store.globals, globals)
         else { return Err(store) };
     refs.globals = globs;
     if let Some((slot, _)) = refs.memory {
-        store.memories[slot].2.append(&mut writes.2);
+        let dest = &mut store.memories[slot].2;
+        *dest = memory::commit(std::mem::take(dest), &items);
     } else if let Some(Descriptor::Memory(_, max)) = memory {
         refs.memory = Some((store.memories.len(), max));
-        local.2 = writes.2;
+        local.2 = memory::commit(Vec::new(), &items);
         store.memories.push(local);
     } else if !data.is_empty() { return Err(store); }
     store.globals.append(&mut values);

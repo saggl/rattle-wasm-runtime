@@ -12,8 +12,7 @@ from Rattle.wasm.crate.given use
     indirect-addresses-given, indirect-initialize-given, execute-invoke-given, execute-requests-given,
     control-skip-given, control-target-given,
     locals-position-given,
-    memory-initialize-given,
-    memory-read-given,
+    memory-prepare-given, memory-write-given, memory-commit-given,
     linking-provider-given, linking-resolve-given, linking-exported-given, execute-accepts-given, execute-evaluate-given,
     validation-body-given, validation-bodies-given,
     validation-local_type-given, validation-global_type-given, validation-arguments-given, validation-same_labels-given,
@@ -29,8 +28,7 @@ from Rattle.wasm.specs use
     table_lookup, addresses, init_table, load_providers, empty_store,
     skip, skip_items, target_entry, target_label,
     local_position,
-    initialize, empty_memory,
-    read_byte, Writes,
+    prepare, placements, commit, write_bytes, Pages,
     provider, bindings, resolve_imports, exported, accepts, execution, requests,
     validate_steps, valid_body, valid_bodies, context, signature,
     local_type, group_type, global_type, arguments, same_labels,
@@ -307,20 +305,28 @@ execute-evaluate = record {
   loop-fuel-measure = λ now. now.fuel;
 }
 
-abbrev pub memory-read {𝓁} : memory-read-given {𝓁, _}
-memory-read = record {
-  loop-left = λ now. read_byte now.left.now now.addr 0 ≡ read_byte now.writes.now now.addr 0;
-  loop-left-measure = λ now. length now.left;
+abbrev pub memory-write {𝓁} : memory-write-given {𝓁, _}
+memory-write = record {
+  loop-byte = λ now. write_bytes now.pages now.pos now.byte-iterator
+      ≡ write_bytes now.args.pages now.start now.bytes.now;
+  loop-byte-measure = λ now. length now.byte-iterator;
 }
 
-abbrev pub memory-load-size : RefValue Writes → ℕ → ℕ → Bool → ℕ
+abbrev pub memory-load-size : RefValue Pages → ℕ → ℕ → Bool → ℕ
 memory-load-size _ _ width _ = width
 
-abbrev pub memory-initialize {𝓁} : memory-initialize-given {𝓁, _}
-memory-initialize = record {
-  loop-segment = λ now. initialize now.memory now.globals.now now.values.now (data_segments now.segment-iterator)
-        ≡ initialize now.args.memory now.globals.now now.values.now (data_segments now.segments.now);
+abbrev pub memory-prepare {𝓁} : memory-prepare-given {𝓁, _}
+memory-prepare = record {
+  loop-segment = λ now. prepare now.pages now.globals.now now.values.now (placements now.items) (data_segments now.segment-iterator)
+        ≡ prepare now.pages now.globals.now now.values.now [] (data_segments now.segments.now);
   loop-segment-measure = λ now. length now.segment-iterator;
+}
+
+abbrev pub memory-commit {𝓁} : memory-commit-given {𝓁, _}
+memory-commit = record {
+  loop-item = λ now. commit now.pages (placements now.item-iterator)
+        ≡ commit now.args.pages (placements now.items.now);
+  loop-item-measure = λ now. length now.item-iterator;
 }
 
 abbrev pub locals-position {𝓁} : locals-position-given {𝓁, _}

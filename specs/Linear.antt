@@ -1,54 +1,52 @@
 -- SPDX-License-Identifier: Apache-2.0
 
 from Prim.Native.Nat use suc, zero
-from native.List use get_elem?, set
+from native.List use get_or, replicate, set
 from std.List use ◌++◌
 from std.Bool use Bool, false, true
 from RattleGenerated.Prelude use
     List, None, Option, Some, [], cond, eqb, leb, ltb, length, take, ℕ,
-    ◌∷◌, ◌&&◌, ◌||◌, ◌+◌, ◌-◌, ◌*◌, ◌%◌, ◌^◌
+    ◌∷◌, ◌&&◌, ◌||◌, ◌+◌, ◌-◌, ◌*◌, ◌%◌, ◌/◌, ◌^◌
 
-abbrev pub Writes : Type 0
-Writes = List (ℕ × List ℕ)
+abbrev pub Pages : Type 0
+Pages = List (List ℕ)
 
 abbrev pub LinearMemory : Type 0
-LinearMemory = ℕ × ℕ × Writes
+LinearMemory = ℕ × ℕ × Pages
 
 abbrev pub address : ℕ → ℕ → ℕ → ℕ → Option ℕ
 address pages base offset width =
     let start = base + offset in
     cond (ltb start (2 ^ 32) && leb (start + width) (pages * 65536)) (Some start) None
 
-abbrev pub record_write : Writes → ℕ → List ℕ → Writes
-record_write writes start bytes =
-    let i = length writes - 1 in
-    let extended = writes ++ [ (start, bytes) ] in
-    elim (get_elem? writes i) [
-      | None ↦ extended
-      | Some last ↦ cond (eqb last.0 start && leb (length last.1) (length bytes))
-          (set writes i (start, bytes)) extended
-    ]
+-- A missing slot and an empty slot both denote a zero page.
+abbrev pub read_byte : Pages → ℕ → ℕ
+read_byte pages addr = get_or (get_or pages (addr / 65536) []) (addr % 65536) 0
 
-abbrev pub write_bytes : LinearMemory → ℕ → List ℕ → LinearMemory
-write_bytes m start bytes = (m.0, m.1, record_write m.2 start bytes)
+abbrev pub pad : {A : Type 0} → List A → ℕ → A → List A
+pad xs n d = cond (ltb (length xs) n) (take n xs ++ replicate (n - length xs) d) xs
 
-abbrev pub read_byte : Writes → ℕ → ℕ → ℕ
-read_byte [] _ value = value
-read_byte (w ∷ rest) addr value =
-    let i = addr - w.0 in
-    let next = cond (leb w.0 addr && ltb i (length w.1))
-        (elim (get_elem? w.1 i) [ Some x ↦ x | None ↦ value ]) value in
-    read_byte rest addr next
+abbrev pub put : Pages → ℕ → ℕ → Pages
+put pages addr byte =
+    let i = addr / 65536 in
+    let table = pad pages (i + 1) [] in
+    let page = pad (get_or table i []) 65536 0 in
+    set table i (set page (addr % 65536) byte)
 
-abbrev pub load_bytes : ℕ → Writes → ℕ → Bool → Option ℕ
-load_bytes zero writes addr signed =
-    let b = read_byte writes addr 0 in
+abbrev pub write_bytes : Pages → ℕ → List ℕ → Pages
+write_bytes pages _ [] = pages
+write_bytes pages addr (byte ∷ rest) = cond (ltb addr (2 ^ 32))
+    (write_bytes (put pages addr byte) (addr + 1) rest) pages
+
+abbrev pub load_bytes : ℕ → Pages → ℕ → Bool → Option ℕ
+load_bytes zero pages addr signed =
+    let b = read_byte pages addr in
     Some (cond (signed && leb 128 b) ((b + 2 ^ 64 - 256) % 2 ^ 64) b)
-load_bytes (suc n) writes addr signed =
-    let b = read_byte writes addr 0 in
+load_bytes (suc n) pages addr signed =
+    let b = read_byte pages addr in
     cond (eqb n 0) (Some (cond (signed && leb 128 b) ((b + 2 ^ 64 - 256) % 2 ^ 64) b))
       (cond (eqb addr (2 ^ 32 - 1)) None
-        (elim (load_bytes n writes (addr + 1) signed) [
+        (elim (load_bytes n pages (addr + 1) signed) [
           | None ↦ None
           | Some high ↦ Some (((high * 256) % 2 ^ 64 + b) % 2 ^ 64)
         ]))

@@ -59,11 +59,12 @@ toolchain, test tools and fixtures by SHA-256, runs the proof checker and tests
 without network access, and installs the executable in the build directory
 only after both pass. Later runs reuse the downloads.
 
-The check also times recursive Fibonacci, a 64 KiB memory scan and two
-loops that store to one address 4,000 times. One loop reads the latest
-value and the other reads untouched bytes. The check reports median wall time over
-five runs after one warm-up, including process startup and module
-validation. Compare runs on the same machine. Timing has no pass threshold.
+The check also times recursive Fibonacci, a 64 KiB memory scan and three
+loops of 4,000 stores each. The loops read either the latest value or
+untouched bytes, with stores to one address or alternating between two.
+Each benchmark reports median wall time over five runs after one warm-up,
+including process startup and module validation. Compare runs on the same
+machine. Timing has no pass threshold.
 
 With no arguments, the CLI reads up to five bytes from standard input and
 prints the decimal value and prefix length. It may read past the prefix.
@@ -575,23 +576,23 @@ If the initial size will not fit, execution ends with status 4 before
 segment placement. Failed linking or placement consumes no pages. An
 expected start trap retains the pages allocated up to the trap.
 
-Each local [memory](src/memory.rt) starts zeroed. The interpreter
-applies data segments in order and rejects an out-of-bounds segment before
-executing any instructions. It records each write's address and bytes. A new
-write reuses the most recent entry if it starts at the same address
-and covers all its bytes. Shorter writes preserve the previous entry so
-the remaining bytes stay visible.
+Each [memory](src/memory.rt) uses a directory of 64 KiB pages.
+Instantiation and growth reserve logical pages. The first write to a
+page allocates its bytes and extends the directory through that page
+if needed. Untouched pages read as zero, even across a gap in a 4 GiB
+memory. Repeated stores update the same bytes in place. Each byte lookup
+uses a page index and an offset, independent of the number of stores.
 
-Reads search from the newest write and stop at the first one covering
-each byte. The [proofs](proofs/Lib.antt) show that reusing the entry
-and searching backwards agree with applying every write in order.
-Unwritten bytes read as zero. Initial storage stays proportional to
-the data, even for a 4 GiB memory.
+The interpreter checks all data segments before writing any of them to
+shared memory, then applies them in order. Later writes replace only
+the bytes they cover, including when a write spans a page boundary.
+The [AnTT proofs](proofs/Lib.antt) show that an in-bounds write agrees
+with a flat byte array and preserves the bounds of one directory entry
+per logical page and at most 65,536 bytes per entry.
 
-The page budget limits logical Wasm memory only. Alternating stores
-between two addresses can still grow the write history without bound.
-Reading older or unwritten bytes after each such store can take
-quadratic time overall.
+The page budget limits logical Wasm memory. Writing a single byte can
+allocate a full page. The directory, spare allocation capacity and other
+runtime state also use host memory. The proofs do not bound process memory.
 
 The [address check](specs/Linear.antt) adds the offset to the unsigned
 base address without wrapping. The entire access must fit. An out-of-bounds
