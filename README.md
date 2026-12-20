@@ -59,9 +59,10 @@ toolchain, test tools and fixtures by SHA-256, runs the proof checker and tests
 without network access, and installs the executable in the build directory
 only after both pass. Later runs reuse the downloads.
 
-The check also times recursive Fibonacci, a 64 KiB memory scan and a loop
-that writes and reads one address 4,000 times. It reports median wall time
-over five runs after one warm-up, including process startup and module
+The check also times recursive Fibonacci, a 64 KiB memory scan and two
+loops that store to one address 4,000 times. One loop reads the latest
+value and the other reads untouched bytes. The check reports median wall time over
+five runs after one warm-up, including process startup and module
 validation. Compare runs on the same machine. Timing has no pass threshold.
 
 With no arguments, the CLI reads up to five bytes from standard input and
@@ -576,14 +577,21 @@ expected start trap retains the pages allocated up to the trap.
 
 Each local [memory](src/memory.rt) starts zeroed. The interpreter
 applies data segments in order and rejects an out-of-bounds segment before
-executing any instructions. It records the offset and bytes of each write.
+executing any instructions. It records each write's address and bytes. A new
+write reuses the most recent entry if it starts at the same address
+and covers all its bytes. Shorter writes preserve the previous entry so
+the remaining bytes stay visible.
+
 Reads search from the newest write and stop at the first one covering
-each byte. The [proof](proofs/Lib.antt) shows that this agrees with
-applying the writes in order. Unwritten bytes read as zero. Initial storage
-stays proportional to the data, even for a 4 GiB memory. The interpreter
-still retains the write history. Repeated reads of old or unwritten bytes
-interleaved with unrelated stores can take quadratic time. The page budget
-limits logical Wasm memory only. Host memory use can grow with every store.
+each byte. The [proofs](proofs/Lib.antt) show that reusing the entry
+and searching backwards agree with applying every write in order.
+Unwritten bytes read as zero. Initial storage stays proportional to
+the data, even for a 4 GiB memory.
+
+The page budget limits logical Wasm memory only. Alternating stores
+between two addresses can still grow the write history without bound.
+Reading older or unwritten bytes after each such store can take
+quadratic time overall.
 
 The [address check](specs/Linear.antt) adds the offset to the unsigned
 base address without wrapping. The entire access must fit. An out-of-bounds

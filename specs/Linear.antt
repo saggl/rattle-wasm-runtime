@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: Apache-2.0
 
 from Prim.Native.Nat use suc, zero
-from native.List use get_elem?
+from native.List use get_elem?, set
 from std.List use ◌++◌
 from std.Bool use Bool, false, true
 from RattleGenerated.Prelude use
@@ -19,8 +19,18 @@ address pages base offset width =
     let start = base + offset in
     cond (ltb start (2 ^ 32) && leb (start + width) (pages * 65536)) (Some start) None
 
+abbrev pub record_write : Writes → ℕ → List ℕ → Writes
+record_write writes start bytes =
+    let i = length writes - 1 in
+    let extended = writes ++ [ (start, bytes) ] in
+    elim (get_elem? writes i) [
+      | None ↦ extended
+      | Some last ↦ cond (eqb last.0 start && leb (length last.1) (length bytes))
+          (set writes i (start, bytes)) extended
+    ]
+
 abbrev pub write_bytes : LinearMemory → ℕ → List ℕ → LinearMemory
-write_bytes m start bytes = (m.0, m.1, m.2 ++ [ (start, bytes) ])
+write_bytes m start bytes = (m.0, m.1, record_write m.2 start bytes)
 
 abbrev pub read_byte : Writes → ℕ → ℕ → ℕ
 read_byte [] _ value = value

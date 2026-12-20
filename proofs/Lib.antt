@@ -6,7 +6,7 @@ mod proofs ⦃this_target : ThisTarget⦄ where
 from Rattle.core.specs.Lemmas.Auto use auto
 from Rattle.core.specs.Lemmas.Text.Str use test_in, test_out
 from Rattle.wasm.crate.needs use
-    execute-step-returns-else-binary-goal, execute-step-returns-goal,
+    memory-write-returns-goal, execute-step-returns-else-binary-goal, execute-step-returns-goal,
     execute-step-returns-then-op-eq27-goal,
     validation-global_type-returns-else-get-goal,
     decoder-decode-returns-goal,
@@ -25,14 +25,14 @@ from Rattle.wasm.specs use
     BorrowedGlobal, globals, BorrowedSignature, declaration, declarations, export_value,
     global_value, import_value, signature, signatures,
     Instance, LinearMemory, Signatures, Import, provider, resolve_imports
-from RattleGenerated.Prelude use List, None, Some, refl, ℕ, ◌≡◌
+from RattleGenerated.Prelude use List, None, Some, refl, ℕ, length, ◌≡◌, ◌-◌
 from std.Bool use Bool, cond
 from RattleIeee.Float use Float, nan, inf, fin, is_nan
 from Rattle.core.specs.Numbers.Bits use of_f32
 from Rattle.core.specs.Numbers.F64 use to_bits
-from Rattle.wasm.specs use encode32, encode64, read_byte, Writes
+from Rattle.wasm.specs use encode32, encode64, read_byte, record_write, Writes
 from Prim.Native.Nat use suc, zero
-from native.List use get_elem?, get_elem?-eq-none, length-append, map-drop
+from native.List use get_elem?, get_elem?-eq-none, get_elem?-eq-get_or, set-get_or, length-append, map-drop
 from std.List use [], map-append, ◌∷◌, ◌++◌
 
 -- A missing provider prevents linking even after an arbitrary prefix of
@@ -135,6 +135,17 @@ read_last [] _ _ _ = refl
 read_last (first ∷ rest) last addr value =
     read_last rest last addr (read_byte [ first ] addr value)
 
+-- Reusing the last entry must give the same byte at every address as
+-- keeping the entire history and appending the new write.
+pub record_write_eq : (writes : Writes) (start : ℕ) (bytes : List ℕ) (addr value : ℕ) →
+    read_byte (record_write writes start bytes) addr value ≡
+    read_byte (writes ++ [ (start, bytes) ]) addr value
+record_write_eq [] _ _ _ _ = refl
+record_write_eq (last ∷ []) start bytes addr value =
+    grind (auto, get_elem?-eq-get_or bytes 0 {n = addr - start})
+record_write_eq (first ∷ second ∷ rest) start bytes addr value =
+    grind (auto, record_write_eq (second ∷ rest) start bytes addr (read_byte [ first ] addr value))
+
 pub ruleset default_tactic = (auto, read_last, encode32_eq, encode64_eq, test_in, test_out, lookup_global, lookup_signature,
                               lookup_declaration, immediate_eq, nest_eq, step_eq, lookup_code, lookup_instruction, unary_eq, binary_eq, execute_eq, tick_eq, map-drop)
 
@@ -224,3 +235,10 @@ execute-step-returns known = grind (auto, execute_eq)
 
 pub execute-step-returns-else-binary {𝓁} : execute-step-returns-else-binary-goal {𝓁}
 execute-step-returns-else-binary known = grind (auto, execute_eq)
+
+pub memory-write-returns {𝓁} : memory-write-returns-goal {𝓁}
+memory-write-returns known =
+    let writes = known.args.memory.2 in
+    let i = length writes - 1 in
+    let d : ℕ × List ℕ = (known.args.start, known.args.bytes.now) in
+    grind (auto, get_elem?-eq-none writes {n = i}, get_elem?-eq-get_or writes d {n = i}, set-get_or writes i d)

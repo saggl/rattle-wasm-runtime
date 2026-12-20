@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: Apache-2.0
 
 pub mod Linear
-pub from Rattle.wasm.specs.Linear use Writes, LinearMemory, address, write_bytes, read_byte, load_bytes, grow
+pub from Rattle.wasm.specs.Linear use Writes, LinearMemory, address, record_write, write_bytes, read_byte, load_bytes, grow
 pub mod Conversions
 pub from Rattle.wasm.specs.Conversions use truncate, convert32, convert64, convert_float
 pub mod Floating

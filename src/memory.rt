@@ -33,6 +33,14 @@ fn address(pages: u32, base: u32, offset: u32, width: u32) -> Option<u32>
 fn write(mut memory: Memory, start: u32, bytes: &[u8]) -> Memory
     ensures { result ≡ specs.write_bytes memory start bytes.now }
 {
+    // A write at the same address can replace the last one if it covers every byte.
+    if let Some(last) = memory.2.last_mut() {
+        if last.0 == start && last.1.len() <= bytes.len() {
+            last.1.clear();
+            last.1.extend_from_slice(bytes);
+            return memory;
+        }
+    }
     let mut copy = Vec::new();
     copy.extend_from_slice(bytes);
     memory.2.push((start, copy));
