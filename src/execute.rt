@@ -130,8 +130,12 @@ fn advance(refs: &Bindings, frame: Frame, args: &[u64], item: Instruction<'_>) -
     }
     if op >= 0x28 && op <= 0x40 {
         let memories = std::mem::take(&mut store.memories);
-        return match memory::apply(refs.memory, stack, memories, op, bytes) {
-            Ok((next, memories)) => { store.memories = memories; Ok((next, store, locals)) }
+        return match memory::apply(refs.memory, stack, memories, store.pages_left, op, bytes) {
+            Ok((next, memories, left)) => {
+                store.memories = memories;
+                store.pages_left = left;
+                Ok((next, store, locals))
+            }
             Err(memories) => { store.memories = memories; Err(store) }
         };
     }
@@ -509,6 +513,7 @@ fn instantiate<'a>(
         if let Expect::LinkFailure = expect { return Ok((instances, store, budget)); }
         return Err(Fault::Unsupported);
     };
+    let Some(left) = memory::reserve(m.memory, store.pages_left) else { return Err(Fault::Exhausted) };
     let id = instances.len();
     let (refs, mut store) = match allocate(
         id, imports, store, m.table, m.memory, &m.globals, &m.elements, &m.data_segments,
@@ -519,6 +524,7 @@ fn instantiate<'a>(
             return Err(Fault::Unsupported);
         }
     };
+    store.pages_left = left;
     if let Expect::LinkFailure = expect { return Err(Fault::Unsupported); }
     let start = if let Some(i) = m.start {
         Some(linking::address(id, &refs.functions, i))
@@ -608,12 +614,12 @@ fn output_provider<'a>(
 #[total]
 pub fn invoke(
     providers: &[(&str, Provider)], input: &[u8], expect: Expect, items: &[Request<'_>],
-    budget: Option<u64>,
+    budget: Option<u64>, pages: u64,
 ) -> Result<Response, Fault>
-    ensures { result ≡ specs.invoke providers.now input.now expect items.now budget }
+    ensures { result ≡ specs.invoke providers.now input.now expect items.now budget pages }
 {
     let store = Box::new(instance::Store {
-        memories: Vec::new(), globals: Vec::new(), entries: Vec::new(), output: None,
+        memories: Vec::new(), pages_left: pages, globals: Vec::new(), entries: Vec::new(), output: None,
     });
     let mut world = (Vec::new(), store, budget);
     for item in providers {

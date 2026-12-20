@@ -96,7 +96,9 @@ header and every section boundary before printing anything.
   for the command, including `--instantiate`.
 - Use [`--fuel N`](#execution-fuel) once before the execution command to
   share `N` interpreter steps across all start functions and calls.
-  You can put it before, between or after provider options.
+- Use [`--memory-pages N`](#linear-memory) once to cap the total size of
+  all Wasm memories at `N` pages of 64 KiB each. Both limits can appear
+  before, between or after provider options, ahead of the execution command.
 - `--invoke-from NAME FUNCTION [ARG ...]` and `--get-from NAME GLOBAL`
   select a provider. For example, `leb128 --link counter counter.wasm
   --invoke run --get-from counter count < app.wasm` calls the application's
@@ -158,7 +160,8 @@ header and every section boundary before printing anything.
 All modes exit with 0 on success, 1 for invalid or unsupported input at
 the selected layer, and 2 for an I/O error or invalid arguments.
 Execution exits with 3 on a WebAssembly trap and 4 when it exceeds the
-call depth, instruction or output limit. A failed call stops the sequence.
+call depth, instruction or output limit, or when initial memory exceeds
+the page budget. A failed call stops the sequence.
 The CLI prints results only after every call succeeds.
 
 ### Execution fuel
@@ -243,7 +246,7 @@ cat > copy.wat <<'WAT'
 WAT
 wat2wasm copy.wat -o copy.wasm
 printf '\000\200\377' > payload.bin
-"$HOME/tmp/rattle-wasm-runtime/leb128" --input payload payload.bin --output sink 3 --fuel 18 \
+"$HOME/tmp/rattle-wasm-runtime/leb128" --input payload payload.bin --output sink 3 --fuel 18 --memory-pages 0 \
   --invoke copy 0 --invoke copy 1 --invoke copy 2 < copy.wasm > copied.bin
 cmp payload.bin copied.bin
 ```
@@ -489,6 +492,16 @@ trap. A negative fraction greater than −1 converts to unsigned zero.
 
 ### Linear memory
 
+`--memory-pages` accepts an unsigned decimal count from 0 through 2⁶⁴ − 1.
+Each memory definition consumes its initial size once, including in linked
+modules. Imports and re-exports share that memory. For example, two
+one-page memories under `--memory-pages 3` leave one page for either to
+grow. A zero budget still allows memories with zero initial pages.
+
+If the initial size will not fit, execution ends with status 4 before
+segment placement. Failed linking or placement consumes no pages. An
+expected start trap retains the pages allocated up to the trap.
+
 Each local [memory](src/memory.rt) starts zeroed. The interpreter
 applies data segments in order and rejects an out-of-bounds segment before
 executing any instructions. It records the offset and bytes of each write.
@@ -497,13 +510,18 @@ each byte. The [proof](proofs/Lib.antt) shows that this agrees with
 applying the writes in order. Unwritten bytes read as zero. Initial storage
 stays proportional to the data, even for a 4 GiB memory. The interpreter
 still retains the write history. Repeated reads of old or unwritten bytes
-interleaved with unrelated stores can take quadratic time.
+interleaved with unrelated stores can take quadratic time. The page budget
+limits logical Wasm memory only. Host memory use can grow with every store.
 
 The [address check](specs/Linear.antt) adds the offset to the unsigned
 base address without wrapping. The entire access must fit. An out-of-bounds
 load or store traps, including an access that crosses the last byte.
 Growth returns the old size in 64 KiB pages or `4294967295` if it would
-exceed the declared maximum or 65,536 pages. Existing data survives growth.
+exceed the declared maximum, 65,536 pages per memory or the remaining
+command budget. Omitting `--memory-pages` leaves the per-memory limits in
+effect. The [growth contract](src/memory.rt) preserves the sum of the
+memory size and remaining budget. Failed growth leaves both the memory
+and the budget unchanged. Existing data survives growth.
 
 ### Proofs and tests
 

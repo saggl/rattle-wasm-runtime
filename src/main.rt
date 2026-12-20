@@ -46,13 +46,16 @@ fn main() -> u8 {
         let mut flag = flag;
         let mut providers = Vec::new();
         let mut fuel = None;
-        while flag == b"--link" || flag == b"--input" || flag == b"--output" || flag == b"--fuel" {
+        let mut pages = None;
+        while flag == b"--link" || flag == b"--input" || flag == b"--output"
+            || flag == b"--fuel" || flag == b"--memory-pages" {
             let Some(raw) = args.next_bytes() else { return 2 };
             let Ok(first) = std::str::from_utf8(raw) else { return 2 };
-            if flag == b"--fuel" {
-                if fuel.is_some() { return 2; }
+            if flag == b"--fuel" || flag == b"--memory-pages" {
                 let Ok(limit) = first.parse::<u64>() else { return 2 };
-                fuel = Some(limit);
+                let slot = if flag == b"--fuel" { &mut fuel } else { &mut pages };
+                if slot.is_some() { return 2; }
+                *slot = Some(limit);
             } else {
                 let name = first;
                 let Some(raw) = args.next_bytes() else { return 2 };
@@ -118,7 +121,7 @@ fn main() -> u8 {
                 items.push((name, if global { None } else { Some(values) }, target));
             }
             if io::stdin().read_to_end(&mut input).is_err() { return 2; }
-            return match execute::invoke(&providers, &input, expect, &items, fuel) {
+            return match execute::invoke(&providers, &input, expect, &items, fuel, pages.unwrap_or(u64::MAX)) {
                 Err(execute::Fault::Unsupported) => 1,
                 Err(execute::Fault::Trap) => 3,
                 Err(execute::Fault::Exhausted) => 4,
@@ -149,7 +152,7 @@ fn main() -> u8 {
         let show_tables = flag == b"--tables";
         let show_memories = flag == b"--memories";
         if args.next_bytes().is_some()
-            || !providers.is_empty() || fuel.is_some()
+            || !providers.is_empty() || fuel.is_some() || pages.is_some()
             || !(show_types || show_imports || show_functions || show_tables || show_memories
                 || show_globals || show_exports || show_start || show_elements || show_data
                 || show_code || show_module || validate || flag == b"--sections")

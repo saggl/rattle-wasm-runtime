@@ -71,17 +71,30 @@ fn load(writes: &[Write], addr: u32, width: u32, signed: bool) -> Option<u64>
     Some(high.wrapping_mul(256).wrapping_add(byte))
 }
 
+/// Only a local definition needs new pages. Imported memories already have a slot.
 #[total]
-fn grow(mut memory: Memory, by: u32) -> (Memory, u64)
-    ensures { result ≡ specs.grow memory by }
+pub fn reserve(desc: Option<Descriptor>, left: u64) -> Option<u64>
+    ensures value { result ≡ specs.reserve desc left }
+    ensures budget { elim result [ None ↦ ⊤ | Some rest ↦ rest + (specs.empty_memory desc).0 ≡ left ] }
+{
+    let Some(Descriptor::Memory(min, _)) = desc else { return Some(left) };
+    if min as u64 > left { return None; }
+    Some(left - min as u64)
+}
+
+#[total]
+fn grow(mut memory: Memory, by: u32, left: u64) -> (Memory, u64, u64)
+    ensures value { result ≡ specs.grow memory by left }
+    ensures budget { result.0.0 + result.2 ≡ memory.0 + left }
+    ensures failure { result.1 ≡ 4294967295 → (result.0 ≡ memory) × (result.2 ≡ left) }
 {
     let old = memory.0;
     let new = old as u64 + by as u64;
-    if new > memory.1 as u64 || new > 65536 {
-        return (memory, 0xffff_ffff);
+    if new > memory.1 as u64 || new > 65536 || by as u64 > left {
+        return (memory, 0xffff_ffff, left);
     }
     memory.0 = new as u32;
-    (memory, old as u64)
+    (memory, old as u64, left - by as u64)
 }
 
 #[total]
@@ -128,10 +141,11 @@ fn width(op: u8) -> u32
 /// writes replace a memory, after all checks for that instruction pass.
 #[total]
 pub fn apply(
-    target: Option<MemoryRef>, mut stack: Vec<u64>, mut memories: Vec<Memory>, op: u8, bytes: &[u8],
-) -> Result<(Vec<u64>, Vec<Memory>), Vec<Memory>>
+    target: Option<MemoryRef>, mut stack: Vec<u64>, mut memories: Vec<Memory>,
+    left: u64, op: u8, bytes: &[u8],
+) -> Result<(Vec<u64>, Vec<Memory>, u64), Vec<Memory>>
     ensures {
-        result ≡ elim (specs.apply_memory target stack memories op bytes.now) [
+        result ≡ elim (specs.apply_memory target stack memories left op bytes.now) [
           | None ↦ Err memories
           | Some state ↦ Ok state
         ]
@@ -142,15 +156,16 @@ pub fn apply(
     let pages = memories[slot].0;
     if op == 0x3f {
         stack.push(pages as u64);
-        return Ok((stack, memories));
+        return Ok((stack, memories, left));
     }
     let Some(top) = stack.pop() else { return Err(memories) };
     if op == 0x40 {
         let dest = &mut memories[slot];
-        let (next, old) = grow(std::mem::replace(dest, empty(None)), (top % 4294967296) as u32);
+        let by = (top % 4294967296) as u32;
+        let (next, old, left) = grow(std::mem::replace(dest, empty(None)), by, left);
         *dest = next;
         stack.push(old);
-        return Ok((stack, memories));
+        return Ok((stack, memories, left));
     }
     let Some((_, offset, _)) = code::memarg(bytes) else { return Err(memories) };
     let size = width(op);
@@ -161,12 +176,12 @@ pub fn apply(
         let Some((low, _)) = bytes.split_at_checked(size as usize) else { return Err(memories) };
         let dest = &mut memories[slot];
         *dest = write(std::mem::replace(dest, empty(None)), addr, low);
-        return Ok((stack, memories));
+        return Ok((stack, memories, left));
     }
     let Some(addr) = address(pages, (top % 4294967296) as u32, offset, size) else { return Err(memories) };
     let signed = op == 0x2c || op == 0x2e || op == 0x30 || op == 0x32 || op == 0x34;
     let Some(value) = load(&memories[slot].2, addr, size, signed) else { return Err(memories) };
     let narrow = op == 0x28 || (op >= 0x2c && op <= 0x2f);
     stack.push(if narrow { value % 4294967296 } else { value });
-    Ok((stack, memories))
+    Ok((stack, memories, left))
 }

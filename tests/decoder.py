@@ -975,11 +975,12 @@ run(composition, 4, b"", "--fuel", "0", "--invoke", "trap")
 run(composition, 3, b"", "--fuel", "1", "--invoke", "trap")
 run(composition, 4, b"", "--fuel", "10", "--invoke", "forever")
 run(composition, 0, b"7\n", "--fuel", "18446744073709551615", "--invoke", "early")
-for limit in ("", "-1", "abc", "18446744073709551616"):
-    run(composition, 2, b"", "--fuel", limit, "--instantiate")
-run(composition, 2, b"", "--fuel")
-run(composition, 2, b"", "--fuel", "0", "--fuel", "1", "--instantiate")
-run(composition, 2, b"", "--fuel", "1", "--validate")
+for option in ("--fuel", "--memory-pages"):
+    for limit in ("", "-1", "abc", "18446744073709551616"):
+        run(composition, 2, b"", option, limit, "--instantiate")
+    run(composition, 2, b"", option)
+    run(composition, 2, b"", option, "0", option, "1", "--instantiate")
+    run(composition, 2, b"", option, "1", "--validate")
 
 
 # The first group in align.wast uses every load and store at its natural alignment.
@@ -1092,10 +1093,26 @@ run(mem, 0, b"1\n", "--invoke", "size", "4294967295")
 run(mem, 0, b"0\n", "--invoke", "zero")
 run(mem, 0, b"4294967295\n", "--invoke", "last")
 run(mem, 3, b"", "--invoke", "wrap")
+
+# Only successful growth consumes pages. Each distinct instance starts with one.
+run(header, 0, b"", "--memory-pages", "0", "--instantiate")
+run(mem, 4, b"", "--memory-pages", "0", "--instantiate")
+run(mem, 4, b"", *provider, "--memory-pages", "1", "--instantiate")
+run(mem, 0, b"4294967295\n1\n%d\n2\n" % 0x0403FF01, "--memory-pages", "2",
+    "--invoke", "grow", "2", "--invoke", "grow", "1", "--invoke", "preserve", "--invoke", "grow", "0")
+grow_counter = ["--invoke-from", "counter", "grow", "1"]
+run(mem, 0, b"1\n4294967295\n1\n", "--memory-pages", "3", *provider, *grow_counter,
+    "--invoke", "grow", "1", "--invoke", "size", "4294967295")
+run(mem, 0, b"4294967295\n1\n65536\n", *provider, "--memory-pages", "65538",
+    "--invoke", "grow", "65536", "--invoke", "grow", "65535", "--invoke", "grow", "0")
+
 bad = linear.replace("(data (i32.const 1) ", "(data (i32.const 65536) ")
 [(case, mem)] = script_modules("bad_segment", bad)
 run(mem, 1, b"", "--invoke", "initial")
 run(mem, 1, b"", "--instantiate")
+# Budget exhaustion is distinct from a link failure. Failed placement frees the reservation.
+for pages, status, result in (("1", 4, b""), ("2", 0, b"1\n")):
+    run(mem, status, result, *provider, "--memory-pages", pages, "--expect-link-failure", *grow_counter)
 bad = linear.replace("(start $bump)", "(start $fail)")
 [(case, mem)] = script_modules("trapping_start", bad)
 run(mem, 3, b"", "--invoke", "initial")
@@ -1105,6 +1122,7 @@ run(header, 3, b"", "--link", "bad", str(output / "trapping_start.0.wasm"), "--i
 # Neither startup failure nor a later fault exposes the failed module's exports.
 observe = [*provider, "--expect-start-trap", "--get-from", "counter", "current"]
 run(mem, 0, b"0\n", *observe)
+run(mem, 0, b"0\n4294967295\n", "--memory-pages", "2", *observe, *grow_counter)
 run(mem, 1, b"", *observe, "--invoke", "initial")
 run(header, 1, b"", *observe)
 run(header, 2, b"", "--expect-start-trap", "--invoke", "initial")
@@ -1144,7 +1162,10 @@ grown = helper_module("grown", """(module
 consumer = helper_module("consumer", """(module
   (import "grown" "mem" (memory 2 2))
   (func (export "size") (result i32) memory.size))""").read_bytes()
-run(consumer, 0, b"2\n", *spectest_link, "--link", "grown", str(grown), "--invoke", "size")
+through_alias = [*spectest_link, "--link", "grown", str(grown), "--invoke", "size"]
+run(consumer, 0, b"2\n", *through_alias)
+run(consumer, 0, b"2\n", "--memory-pages", "2", *through_alias)
+run(consumer, 1, b"", "--memory-pages", "1", *through_alias)
 run(consumer, 1, b"", "--link", "grown", str(grown), *spectest_link, "--instantiate")
 
 # Inputs participate in normal linking, including re-exports and table calls.
@@ -1218,7 +1239,8 @@ send = ["--invoke-from", "sink", "write", "10"]
 run(header, 0, b"\x00\n\xff", *supplied, *sink, *linked, *send, "--invoke-from", "writer", "put", "255")
 # Six steps per start, eight for copy (including both host calls), one for put.
 check_fuel(binary, 6, b"\x00", *supplied, *sink, "--instantiate")
-check_fuel(binary, 15, b"\x00\x80\xff", *supplied, *sink, *copy, "--get-from", "payload", "length")
+check_fuel(binary, 15, b"\x00\x80\xff", *supplied, "--memory-pages", "0", *sink, *copy,
+           "--get-from", "payload", "length")
 check_fuel(binary, 13, b"\x00\x00\n", *supplied, *sink, *linked, *send)
 run(binary, 4, b"", *supplied, *sink, *linked, "--fuel", "11", "--instantiate")
 run(binary, 2, b"", "--fuel", "12", *supplied, "--fuel", "12", *sink, "--instantiate")

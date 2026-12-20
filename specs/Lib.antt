@@ -1571,6 +1571,10 @@ abbrev pub empty_memory : Option Descriptor → LinearMemory
 empty_memory (Some (Memory min max)) = (min, elim max [ Some size ↦ size | None ↦ 65536 ], [])
 empty_memory _ = (0, 0, [])
 
+abbrev pub reserve : Option Descriptor → ℕ → Option ℕ
+reserve (Some (Memory min _)) left = cond (leb min left) (Some (left - min)) None
+reserve _ left = Some left
+
 abbrev pub initialize : LinearMemory → List GlobalRef → List ℕ → List DataSegment → Option LinearMemory
 initialize m _ _ [] = Some m
 initialize m refs values (segment ∷ rest) =
@@ -1593,7 +1597,7 @@ access_width op =
     let exp = alignment op in
     cond (eqb exp 3) 8 (cond (eqb exp 2) 4 (cond (eqb exp 1) 2 1))
 
--- Only stores and memory.grow supply a replacement memory.
+-- Only stores supply a replacement memory here. Growth also updates the page budget.
 abbrev FrameState : Type 0
 FrameState = List ℕ × Option LinearMemory
 
@@ -1630,14 +1634,12 @@ memory_access stack m op bytes =
     cond (eqb op 63) (Some (stack ++ [ m.0 ], None))
       (elim (get_elem? stack i) [
         | None ↦ None
-        | Some top ↦ cond (eqb op 64)
-            (let pair = grow m (top % 2 ^ 32) in Some (rest ++ [ pair.1 ], Some pair.0))
-            (elim (memarg bytes) [
-              | None ↦ None
-              | Some arg ↦ cond (leb 54 op)
-                  (memory_store rest m arg.1 (access_width op) top)
-                  (memory_load rest m op arg.1 (access_width op) top)
-            ])
+        | Some top ↦ elim (memarg bytes) [
+            | None ↦ None
+            | Some arg ↦ cond (leb 54 op)
+                (memory_store rest m arg.1 (access_width op) top)
+                (memory_load rest m op arg.1 (access_width op) top)
+          ]
       ])
 
 abbrev LocalState : Type 0
@@ -1678,17 +1680,24 @@ local_access values locals args op bytes =
     ]
 
 abbrev pub apply_memory :
-    Option MemoryRef → List ℕ → List LinearMemory → ℕ → List ℕ → Option (List ℕ × List LinearMemory)
-apply_memory target values memories op bytes =
+    Option MemoryRef → List ℕ → List LinearMemory → ℕ → ℕ → List ℕ → Option (List ℕ × List LinearMemory × ℕ)
+apply_memory target values memories left op bytes =
     elim target [
       | None ↦ None
       | Some (slot, _) ↦ elim (at_index memories slot) [
           | None ↦ None
-          | Some m ↦ elim (memory_access values m op bytes) [
-              | None ↦ None
-              | Some (stack, None) ↦ Some (stack, memories)
-              | Some (stack, Some next) ↦ Some (stack, set memories slot next)
-            ]
+          | Some m ↦ cond (eqb op 64)
+              (let i = length values - 1 in
+               elim (get_elem? values i) [
+                 | None ↦ None
+                 | Some top ↦ let step = grow m (top % 2 ^ 32) left in
+                     Some (take i values ++ [ step.1 ], set memories slot step.0, step.2)
+               ])
+              (elim (memory_access values m op bytes) [
+                | None ↦ None
+                | Some (stack, None) ↦ Some (stack, memories, left)
+                | Some (stack, Some next) ↦ Some (stack, set memories slot next, left)
+              ])
         ]
     ]
 
@@ -1697,17 +1706,18 @@ Entry = ℕ × ℕ × List Address
 
 pub record Store : Type 0 where
     pub memories : List LinearMemory
+    pub pages_left : ℕ
     pub globals : List ℕ
     pub entries : List Entry
     pub output : Option (ℕ × List ℕ)
 
-abbrev pub shared : List LinearMemory → List ℕ → List Entry → Option (ℕ × List ℕ) → Store
-shared memories globals entries output = record {
-    memories = memories; globals = globals; entries = entries; output = output;
+abbrev pub shared : List LinearMemory → ℕ → List ℕ → List Entry → Option (ℕ × List ℕ) → Store
+shared memories pages_left globals entries output = record {
+    memories = memories; pages_left = pages_left; globals = globals; entries = entries; output = output;
 }
 
-abbrev pub empty_store : Store
-empty_store = shared [] [] [] None
+abbrev pub empty_store : ℕ → Store
+empty_store pages = shared [] pages [] [] None
 
 abbrev pub initial_globals :
     List GlobalRef → List ℕ → List ℕ → List Definition → Option (List GlobalRef × List ℕ)
@@ -1749,12 +1759,12 @@ advance refs frame args item =
       (cond (eqb item.0 35 || eqb item.0 36)
         (elim (global_access refs.globals frame.0 frame.1.globals item.0 item.1) [
           | None ↦ None
-          | Some pair ↦ Some (pair.0, shared frame.1.memories pair.1 frame.1.entries frame.1.output, frame.2)
+          | Some pair ↦ Some (pair.0, shared frame.1.memories frame.1.pages_left pair.1 frame.1.entries frame.1.output, frame.2)
         ])
         (cond (leb 40 item.0 && leb item.0 64)
-          (elim (apply_memory refs.memory frame.0 frame.1.memories item.0 item.1) [
+          (elim (apply_memory refs.memory frame.0 frame.1.memories frame.1.pages_left item.0 item.1) [
             | None ↦ None
-            | Some pair ↦ Some (pair.0, shared pair.1 frame.1.globals frame.1.entries frame.1.output, frame.2)
+            | Some pair ↦ Some (pair.0, shared pair.1 pair.2 frame.1.globals frame.1.entries frame.1.output, frame.2)
           ])
           (elim (execute_step frame.0 item) [
             | None ↦ None
@@ -2028,7 +2038,7 @@ write_byte store value =
       (elim store.output [
         | None ↦ Err (Unsupported, store)
         | Some (limit, bytes) ↦ cond (ltb (length bytes) limit)
-            (Ok (shared store.memories store.globals store.entries (Some (limit, bytes ++ [ value ]))))
+            (Ok (shared store.memories store.pages_left store.globals store.entries (Some (limit, bytes ++ [ value ]))))
             (Err (Exhausted, store))
       ])
 
@@ -2196,7 +2206,7 @@ allocate id refs store table memory globals elements data_segments =
               | None ↦ None
               | Some (globs, values) ↦
                   Some (bindings refs.functions globs tab mem,
-                        shared memories (store.globals ++ values) (store.entries ++ entries) store.output)
+                        shared memories store.pages_left (store.globals ++ values) (store.entries ++ entries) store.output)
             ]
         ]
     ]
@@ -2219,27 +2229,31 @@ instantiate (instances, store, budget) name input expect =
       | None ↦ Err Unsupported
       | Some m ↦ elim (resolve_imports instances store.memories m.types (bindings [] [] None None) m.imports) [
           | None ↦ failure
-          | Some imports ↦
-              let id = length instances in
-              elim (allocate id imports store m.table m.memory m.globals m.elements m.data_segments) [
-                | None ↦ failure
-                | Some (refs, state) ↦
-                    let expect_trap : Bool = elim expect [ StartTrap ↦ true | _ ↦ false ] in
-                    let next = instances ++ [ linked name m.types m.functions (Wasm m.code) m.exports refs ] in
-                    elim expect [
-                      | LinkFailure ↦ Err Unsupported
-                      | _ ↦ elim m.start [
-                          | None ↦ cond expect_trap (Err Unsupported) (Ok (next, state, budget))
-                          | Some i ↦
-                              let (outcome, left) = run next (func_addr id refs.functions i) [] state budget in
-                              elim outcome [
-                                | Err (Trap, updated) ↦ cond expect_trap (Ok (next, updated, left)) (Err Trap)
-                                | Err (fault, _) ↦ Err fault
-                                | Ok (updated, _) ↦ cond expect_trap (Err Unsupported) (Ok (next, updated, left))
-                              ]
+          | Some imports ↦ elim (reserve m.memory store.pages_left) [
+              | None ↦ Err Exhausted
+              | Some pages ↦
+                  let id = length instances in
+                  elim (allocate id imports store m.table m.memory m.globals m.elements m.data_segments) [
+                    | None ↦ failure
+                    | Some (refs, allocated) ↦
+                        let state = shared allocated.memories pages allocated.globals allocated.entries allocated.output in
+                        let expect_trap : Bool = elim expect [ StartTrap ↦ true | _ ↦ false ] in
+                        let next = instances ++ [ linked name m.types m.functions (Wasm m.code) m.exports refs ] in
+                        elim expect [
+                          | LinkFailure ↦ Err Unsupported
+                          | _ ↦ elim m.start [
+                              | None ↦ cond expect_trap (Err Unsupported) (Ok (next, state, budget))
+                              | Some i ↦
+                                  let (outcome, left) = run next (func_addr id refs.functions i) [] state budget in
+                                  elim outcome [
+                                    | Err (Trap, updated) ↦ cond expect_trap (Ok (next, updated, left)) (Err Trap)
+                                    | Err (fault, _) ↦ Err fault
+                                    | Ok (updated, _) ↦ cond expect_trap (Err Unsupported) (Ok (next, updated, left))
+                                  ]
+                            ]
                         ]
-                    ]
-              ]
+                  ]
+            ]
         ]
     ]
 
@@ -2256,7 +2270,7 @@ input_provider (instances, store, budget) name bytes =
     let refs = bindings [] [ (length store.globals, 127, false) ] None None in
     let m = linked name [ sig ] [ (0, sig) ] (Input bytes) exports refs in
     cond (ltb 4294967295 (length bytes)) (Err Unsupported)
-        (Ok (instances ++ [ m ], shared store.memories (store.globals ++ [ length bytes ]) store.entries store.output, budget))
+        (Ok (instances ++ [ m ], shared store.memories store.pages_left (store.globals ++ [ length bytes ]) store.entries store.output, budget))
 
 -- Provide exactly one write : i32 → () function, with a single shared byte budget.
 abbrev pub output_provider : World → List ℕ → ℕ → Result World Fault
@@ -2266,7 +2280,7 @@ output_provider (instances, store, budget) name limit =
     let m = linked name [ sig ] [ (0, sig) ] Output exports (bindings [] [] None None) in
     elim store.output [
       | Some _ ↦ Err Unsupported
-      | None ↦ Ok (instances ++ [ m ], shared store.memories store.globals store.entries (Some (limit, [])), budget)
+      | None ↦ Ok (instances ++ [ m ], shared store.memories store.pages_left store.globals store.entries (Some (limit, [])), budget)
     ]
 
 abbrev Providers : Type 0
@@ -2288,9 +2302,9 @@ load_providers world (item ∷ rest) =
         ]
     ]
 
-abbrev pub invoke : Providers → List ℕ → Expect → Requests → Option ℕ → Result Response Fault
-invoke providers input expect items budget =
-    elim (load_providers ([], empty_store, budget) providers) [
+abbrev pub invoke : Providers → List ℕ → Expect → Requests → Option ℕ → ℕ → Result Response Fault
+invoke providers input expect items budget pages =
+    elim (load_providers ([], empty_store pages, budget) providers) [
       | Err fault ↦ Err fault
       | Ok world ↦ let id = length world.0 in
           elim (instantiate world [] input expect) [

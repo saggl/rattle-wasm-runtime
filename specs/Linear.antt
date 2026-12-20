@@ -43,7 +43,8 @@ load_bytes (suc n) writes addr signed =
           | Some high ↦ Some (((high * 256) % 2 ^ 64 + b) % 2 ^ 64)
         ]))
 
-abbrev pub grow : LinearMemory → ℕ → LinearMemory × ℕ
-grow m by =
+abbrev pub grow : LinearMemory → ℕ → ℕ → LinearMemory × ℕ × ℕ
+grow m by left =
     let new = m.0 + by in
-    cond (leb new m.1 && leb new 65536) ((new, m.1, m.2), m.0) (m, 2 ^ 32 - 1)
+    cond (leb new m.1 && leb new 65536 && leb by left)
+        ((new, m.1, m.2), m.0, left - by) (m, 2 ^ 32 - 1, left)

@@ -388,7 +388,7 @@ execute-requests = record {
 abbrev pub execute-invoke {𝓁} : execute-invoke-given {𝓁, _}
 execute-invoke = record {
   loop-item = λ now. load_providers now.world now.item-iterator
-      ≡ load_providers ([], empty_store, now.budget) now.providers.now;
+      ≡ load_providers ([], empty_store now.pages, now.budget) now.providers.now;
   loop-item-measure = λ now. length now.item-iterator;
 }
 

@@ -11,6 +11,8 @@ use crate::memory::Memory;
 #[derive(Drop)]
 pub struct Store {
     pub memories: Vec<Memory>,
+    /// Pages still available for new memories and growth across all instances.
+    pub pages_left: u64,
     pub globals: Vec<u64>,
     pub entries: Vec<Entry>,
     /// A single optional byte budget and the bytes written so far.
@@ -19,7 +21,10 @@ pub struct Store {
 
 impl std::marker::Model for Store {
     ghost Value = { specs.Store };
-    ghost Store = { λ memories globals entries output. specs.shared memories globals entries output };
+    ghost Store = {
+        λ memories pages_left globals entries output.
+            specs.shared memories pages_left globals entries output
+    };
 }
 
 /// Preserve the original little-endian bit patterns of float constants.
