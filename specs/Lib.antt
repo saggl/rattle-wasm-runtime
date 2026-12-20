@@ -1453,17 +1453,21 @@ bindings funcs globs table memory = record {
     functions = funcs; globals = globs; table = table; memory = memory;
 }
 
+pub data Implementation : Type 0 where
+    Wasm : List Code → Implementation
+    Input : List ℕ → Implementation
+
 pub record Instance : Type 0 where
     pub name : List ℕ
     pub types : Signatures
     pub funcs : List Declaration
-    pub bodies : List Code
+    pub code : Implementation
     pub exports : List Export
     pub refs : Bindings
 
-abbrev pub linked : List ℕ → Signatures → List Declaration → List Code → List Export → Bindings → Instance
-linked name types funcs bodies exports refs = record {
-    name = name; types = types; funcs = funcs; bodies = bodies; exports = exports; refs = refs;
+abbrev pub linked : List ℕ → Signatures → List Declaration → Implementation → List Export → Bindings → Instance
+linked name types funcs code exports refs = record {
+    name = name; types = types; funcs = funcs; code = code; exports = exports; refs = refs;
 }
 
 abbrev pub at_index : {A : Type 0} → List A → ℕ → Option A
@@ -2012,15 +2016,25 @@ cycle instances (active, callers, store) =
     let pending : Invocation = (active.0, active.1, active.2, next, active.4, active.5) in
     elim (at_index instances active.0.0) [
       | None ↦ Failed Unsupported store
-      | Some m ↦ elim (at_index m.bodies active.0.1) [
-          | None ↦ Failed Unsupported store
-          | Some body ↦ cond (leb (length body.1) pc)
-              (resume active.4 callers store)
-              (elim (get_elem? body.1 pc) [
+      | Some m ↦ elim m.code [
+          | Input bytes ↦ cond (eqb active.0.1 0)
+              (elim (at_index active.1 0) [
                 | None ↦ Failed Unsupported store
-                | Some item ↦ call_instruction instances m body.1 (pending, callers, store) item
-              ])
-          ]
+                | Some offset ↦ elim (at_index bytes offset) [
+                    | None ↦ Failed Trap store
+                    | Some byte ↦ resume [ byte ] callers store
+                  ]
+              ]) (Failed Unsupported store)
+          | Wasm bodies ↦ elim (at_index bodies active.0.1) [
+              | None ↦ Failed Unsupported store
+              | Some body ↦ cond (leb (length body.1) pc)
+                  (resume active.4 callers store)
+                  (elim (get_elem? body.1 pc) [
+                    | None ↦ Failed Unsupported store
+                    | Some item ↦ call_instruction instances m body.1 (pending, callers, store) item
+                  ])
+            ]
+        ]
     ]
 
 abbrev pub execution : ℕ → List Instance → Machine → Outcome
@@ -2032,17 +2046,24 @@ execution (suc fuel) instances machine =
       | Next next ↦ execution fuel instances next
     ]
 
+abbrev pub code_size : Implementation → ℕ → Option ℕ
+code_size (Input _) _ = Some 0
+code_size (Wasm bodies) index = elim (at_index bodies index) [
+    | None ↦ None
+    | Some body ↦ Some (length body.1)
+  ]
+
 abbrev pub run : List Instance → Address → List ℕ → Store → Outcome
 run instances index args store =
     elim (at_index instances index.0) [
       | None ↦ Err (Unsupported, store)
       | Some m ↦ elim (at_index m.funcs index.1) [
           | None ↦ Err (Unsupported, store)
-          | Some (_, (params, results)) ↦ elim (at_index m.bodies index.1) [
+          | Some (_, (params, results)) ↦ elim (code_size m.code index.1) [
               | None ↦ Err (Unsupported, store)
-              | Some body ↦
+              | Some size ↦
                   let t = result_type results in
-                  let limit = cond (ltb (length body.1) 1500000) 1500000 (length body.1) in
+                  let limit = cond (ltb size 1500000) 1500000 size in
                   let entry : Invocation = (index, args, cond (eqb t 64) false true, (0, []), [], []) in
                   cond (accepts params args)
                     (execution (limit + 1) instances (entry, [], store)) (Err (Unsupported, store))
@@ -2157,7 +2178,7 @@ instantiate (instances, store) name input expect =
                 | None ↦ failure
                 | Some (refs, state) ↦
                     let expect_trap : Bool = elim expect [ StartTrap ↦ true | _ ↦ false ] in
-                    let next = instances ++ [ linked name m.types m.functions m.code m.exports refs ] in
+                    let next = instances ++ [ linked name m.types m.functions (Wasm m.code) m.exports refs ] in
                     elim expect [
                       | LinkFailure ↦ Err Unsupported
                       | _ ↦ elim m.start [
@@ -2173,15 +2194,33 @@ instantiate (instances, store) name input expect =
         ]
     ]
 
+pub data Provider : Type 0 where
+    WasmModule : List ℕ → Provider
+    Bytes : List ℕ → Provider
+
+-- The host supplies only bytes. Export read : i32 → i32 and immutable length : i32.
+abbrev pub input_provider : World → List ℕ → List ℕ → Result World Fault
+input_provider (instances, store) name bytes =
+    let sig : List ℕ × List ℕ = ([ 127 ], [ 127 ]) in
+    let exports : List Export = [ ([ 114, 101, 97, 100 ], 0, 0), ([ 108, 101, 110, 103, 116, 104 ], 3, 0) ] in
+    let refs = bindings [] [ (length store.1, 127, false) ] None None in
+    let m = linked name [ sig ] [ (0, sig) ] (Input bytes) exports refs in
+    cond (ltb 4294967295 (length bytes)) (Err Unsupported)
+        (Ok (instances ++ [ m ], (store.0, store.1 ++ [ length bytes ], store.2)))
+
 abbrev Providers : Type 0
-Providers = List (RefValue (List ℕ) × List ℕ)
+Providers = List (RefValue (List ℕ) × Provider)
 
 abbrev pub load_providers : World → Providers → Result World Fault
 load_providers world [] = Ok world
 load_providers world (item ∷ rest) =
+    let loaded : Result World Fault = elim item.1 [
+      | WasmModule bytes ↦ instantiate world item.0.now bytes Success
+      | Bytes bytes ↦ input_provider world item.0.now bytes
+    ] in
     elim (provider world.0 item.0.now world.0) [
       | Some _ ↦ Err Unsupported
-      | None ↦ elim (instantiate world item.0.now item.1 Success) [
+      | None ↦ elim loaded [
           | Err fault ↦ Err fault
           | Ok next ↦ load_providers next rest
         ]

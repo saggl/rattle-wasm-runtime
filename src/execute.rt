@@ -3,13 +3,14 @@
 use crate::code::Instruction;
 use crate::control;
 use crate::descriptors::Descriptor;
-use crate::linking::{self, Address, Bindings, Instance};
+use crate::linking::{self, Address, Bindings, Implementation, Instance};
 use crate::{conversions, floating, indirect, integer};
 use crate::locals::{self, Locals};
 use crate::instance::{self, Store};
 use crate::memory;
 use crate::validation;
 
+/// Arguments use unsigned decimal bit patterns at the CLI boundary.
 #[total]
 fn accepts(params: &[u8], args: &[u64]) -> bool
     ensures { result ≡ specs.accepts params.now args.now }
@@ -258,7 +259,18 @@ fn cycle(
 {
     let addr = machine.0.0;
     let Some(m) = instances.get(addr.0) else { return Transition::Failed(Fault::Unsupported, machine.2) };
-    let Some(body) = m.bodies.get(addr.1) else { return Transition::Failed(Fault::Unsupported, machine.2) };
+    let bodies = match &m.code {
+        Implementation::Wasm(bodies) => bodies,
+        Implementation::Input(bytes) => {
+            if addr.1 != 0 { return Transition::Failed(Fault::Unsupported, machine.2); }
+            let Some(offset) = machine.0.1.get(0) else { return Transition::Failed(Fault::Unsupported, machine.2) };
+            if *offset >= bytes.len() as u64 { return Transition::Failed(Fault::Trap, machine.2); }
+            let mut values = Vec::new();
+            values.push(bytes[*offset as usize] as u64);
+            return resume(values, machine.1, machine.2);
+        }
+    };
+    let Some(body) = bodies.get(addr.1) else { return Transition::Failed(Fault::Unsupported, machine.2) };
     let pc = machine.0.3.0;
     if pc >= body.1.len() {
         return resume(machine.0.4, machine.1, machine.2);
@@ -290,6 +302,20 @@ fn evaluate(
 }
 
 #[total]
+fn code_size(code: &Implementation<'_>, index: usize) -> Option<usize>
+    ensures value { result ≡ specs.code_size code.now index }
+    ensures fits { elim result [ None ↦ ⊤ | Some size ↦ size + 1 < 2 ^ 64 ] }
+{
+    match code {
+        Implementation::Input(_) => Some(0),
+        Implementation::Wasm(bodies) => {
+            let Some(body) = bodies.get(index) else { return None };
+            Some(body.1.len())
+        }
+    }
+}
+
+#[total]
 fn run(
     instances: &[Instance<'_>], index: Address, args: &[u64], store: Store,
 ) -> Outcome
@@ -297,7 +323,7 @@ fn run(
 {
     let Some(m) = instances.get(index.0) else { return Err((Fault::Unsupported, store)) };
     let Some(func) = m.funcs.get(index.1) else { return Err((Fault::Unsupported, store)) };
-    let Some(body) = m.bodies.get(index.1) else { return Err((Fault::Unsupported, store)) };
+    let Some(size) = code_size(&m.code, index.1) else { return Err((Fault::Unsupported, store)) };
     let (params, results) = func.1;
     let tag = validation::result_type(results);
     if !accepts(params, args) {
@@ -306,7 +332,7 @@ fn run(
     let mut params = Vec::new();
     params.extend_from_slice(args);
     let entry = (index, params, tag != 0x40, (0, Vec::new()), Vec::new(), Vec::new());
-    let limit = if body.1.len() < 1500000 { 1500000u64 } else { body.1.len() as u64 };
+    let limit = if size < 1500000 { 1500000u64 } else { size as u64 };
     evaluate(instances, (entry, Vec::new(), store), limit + 1)
 }
 
@@ -440,7 +466,7 @@ fn instantiate<'a>(
         Some(linking::address(id, &refs.functions, i))
     } else { None };
     instances.push(Instance {
-        name, types: m.types, funcs: m.functions, bodies: m.code, exports: m.exports, refs,
+        name, types: m.types, funcs: m.functions, code: Implementation::Wasm(m.code), exports: m.exports, refs,
     });
     if let Some(first) = start {
         match run(&instances, first, &[], store) {
@@ -456,17 +482,57 @@ fn instantiate<'a>(
     Ok((instances, store))
 }
 
+#[derive(Drop)]
+pub enum Provider {
+    Module(Vec<u8>),
+    Bytes(Vec<u8>),
+}
+
+impl std::marker::Model for Provider {
+    ghost Value = { specs.Provider };
+    ghost Module = { specs.WasmModule };
+    ghost Bytes = { specs.Bytes };
+}
+
+/// An input owns no guest memory. Its only state in the store is an immutable i32 length.
+#[total]
+fn input_provider<'a>(
+    mut world: World<'a>, name: &'a str, bytes: &'a [u8],
+) -> Result<World<'a>, Fault>
+    ensures { result ≡ specs.input_provider world name.now bytes.now }
+{
+    if bytes.len() > 0xffff_ffff { return Err(Fault::Unsupported); }
+    let sig: crate::signatures::Signature<'a> = (b"\x7f", b"\x7f");
+    let mut types = Vec::new();
+    types.push(sig);
+    let mut funcs = Vec::new();
+    funcs.push((0, sig));
+    let mut exports = Vec::new();
+    exports.push(("read", 0, 0));
+    exports.push(("length", 3, 0));
+    let mut globals = Vec::new();
+    globals.push((world.1.1.len(), 0x7f, false));
+    world.1.1.push(bytes.len() as u64);
+    let refs = Bindings { functions: Vec::new(), globals, table: None, memory: None };
+    world.0.push(Instance { name, types, funcs, code: Implementation::Input(bytes), exports, refs });
+    Ok(world)
+}
+
 /// Providers can import only earlier names. No module name is a file path.
 #[total]
 pub fn invoke(
-    providers: &[(&str, Vec<u8>)], input: &[u8], expect: Expect, items: &[Request<'_>],
+    providers: &[(&str, Provider)], input: &[u8], expect: Expect, items: &[Request<'_>],
 ) -> Result<Vec<u64>, Fault>
     ensures { result ≡ specs.invoke providers.now input.now expect items.now }
 {
     let mut world = (Vec::new(), (Vec::new(), Vec::new(), Vec::new()));
     for item in providers {
         if linking::provider(&world.0, item.0).is_some() { return Err(Fault::Unsupported); }
-        match instantiate(world, item.0, &item.1, Expect::Success) {
+        let loaded = match &item.1 {
+            Provider::Module(bytes) => instantiate(world, item.0, bytes, Expect::Success),
+            Provider::Bytes(bytes) => input_provider(world, item.0, bytes),
+        };
+        match loaded {
             Err(fault) => return Err(fault),
             Ok(next) => world = next,
         }

@@ -89,6 +89,8 @@ header and every section boundary before printing anything.
   can import earlier providers. Duplicate names, missing exports and
   incompatible types fail with status 1. Only paths supplied on the command
   line are opened. Import names never trigger file or host API lookups.
+- Use [`--input NAME FILE`](#read-only-input) to supply a read-only byte
+  sequence. It shares the provider namespace and ordering rules of `--link`.
 - `--invoke-from NAME FUNCTION [ARG ...]` and `--get-from NAME GLOBAL`
   select a provider. For example, `leb128 --link counter counter.wasm
   --invoke run --get-from counter count < app.wasm` calls the application's
@@ -152,6 +154,35 @@ the selected layer, and 2 for an I/O error or invalid arguments.
 Execution exits with 3 on a WebAssembly trap and 4 when it reaches the
 call depth or instruction limit. A failed call stops the sequence.
 The CLI prints results only after every call succeeds.
+
+### Read-only input
+
+The CLI reads each `--input` file once before starting any module. It accepts
+empty files and up to 16 MiB per file. A larger file or a read error ends the
+command with status 2. The guest receives no path or file handle. Any module
+linked after the input can import it and share its contents with others.
+
+The input exports an immutable `i32` global named `length` and a function
+`read` that takes an unsigned `i32` byte offset. It returns an `i32` from
+0 to 255. An offset at or beyond `length` traps, including every read from
+an empty input. Reads leave the WebAssembly store unchanged.
+
+This example uses WABT's `wat2wasm` to build a module that reads the last
+byte of a nonempty input.
+
+```sh
+cat > last.wat <<'WAT'
+(module
+  (import "payload" "length" (global $n i32))
+  (import "payload" "read" (func $read (param i32) (result i32)))
+  (func (export "last") (result i32)
+    global.get $n i32.const 1 i32.sub call $read))
+WAT
+wat2wasm last.wat -o last.wasm
+printf '\000\377' > payload.bin
+"$HOME/tmp/rattle-wasm-runtime/leb128" --input payload payload.bin --invoke last < last.wasm
+# 255
+```
 
 ## What is checked
 
@@ -362,7 +393,8 @@ An absent entry or signature mismatch traps.
 
 The prototype permits 1,024 active calls. The start function and each
 requested export get separate budgets. Each instruction and each function
-completion consumes one step. The initial budget is one plus the larger
+completion consumes one step. A host `read` completes in one step and uses
+the same call stack as a Wasm function. The initial budget is one plus the larger
 of 1,500,000 and the entry function's instruction count. This allows a
 full 64 KiB page scan in the official memory growth tests.
 These limits bound recursion and loops in the prototype. WebAssembly
@@ -544,8 +576,9 @@ structurally equivalent types.
 
 Additional cases cover truncation, trailing bytes, every possible fifth
 byte following four `ff` bytes, section ordering, payload lengths, value
-tags, signature order and result arity. The CLI's I/O and text formatting
-are outside the proofs.
+tags, signature order and result arity. For read-only input, the AnTT model
+starts with the supplied bytes and covers linking, reads and traps. The
+CLI's file handling, 16 MiB limit and text formatting are outside the proofs.
 
 The build trusts the [rattleup community distribution](https://github.com/mikamika06/rattleup/releases/tag/rattle-3237c1496),
 including its compiler and prechecked dependencies. Rattle is an unmaintained

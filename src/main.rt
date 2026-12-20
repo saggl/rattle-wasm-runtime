@@ -45,13 +45,24 @@ fn main() -> u8 {
     if let Some(flag) = args.next_bytes() {
         let mut flag = flag;
         let mut providers = Vec::new();
-        while flag == b"--link" {
+        while flag == b"--link" || flag == b"--input" {
             let Some(raw) = args.next_bytes() else { return 2 };
             let Ok(name) = std::str::from_utf8(raw) else { return 2 };
             let Some(file) = args.next_bytes() else { return 2 };
             let Ok(path) = std::str::from_utf8(file) else { return 2 };
-            let Ok(bytes) = std::fs::read(path) else { return 2 };
-            providers.push((name, bytes));
+            let provider = if flag == b"--input" {
+                let Ok(file) = std::fs::File::open(path) else { return 2 };
+                let limit = 16 * 1024 * 1024usize;
+                let mut bytes = Vec::new();
+                // Read one extra byte to distinguish an exact fit from truncation.
+                if file.take(limit as u64 + 1).read_to_end(&mut bytes).is_err()
+                    || bytes.len() > limit { return 2; }
+                execute::Provider::Bytes(bytes)
+            } else {
+                let Ok(bytes) = std::fs::read(path) else { return 2 };
+                execute::Provider::Module(bytes)
+            };
+            providers.push((name, provider));
             let Some(next) = args.next_bytes() else { return 2 };
             flag = next;
         }

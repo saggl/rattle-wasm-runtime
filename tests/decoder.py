@@ -1127,6 +1127,68 @@ consumer = helper_module("consumer", """(module
 run(consumer, 0, b"2\n", *spectest_link, "--link", "grown", str(grown), "--invoke", "size")
 run(consumer, 1, b"", "--link", "grown", str(grown), *spectest_link, "--instantiate")
 
+# Inputs participate in normal linking, including re-exports and table calls.
+payload = output / "payload.bin"
+payload.write_bytes(b"\x00\x80\xff")
+supplied = ["--input", "payload", str(payload)]
+relay = helper_module("relay", """(module
+  (import "payload" "length" (global i32))
+  (import "payload" "read" (func (param i32) (result i32)))
+  (export "size" (global 0))
+  (export "byte" (func 0)))""")
+reader = helper_module("reader", """(module
+  (type $byte (func (param i32) (result i32)))
+  (import "relay" "size" (global $n i32))
+  (import "relay" "byte" (func $read (type $byte)))
+  (table 1 funcref)
+  (elem (i32.const 0) $read)
+  (memory 1)
+  (func $copy i32.const 0 global.get $n i32.const 1 i32.sub call $read i32.store8)
+  (start $copy)
+  (func (export "saved") (result i32) i32.const 0 i32.load8_u)
+  (func (export "at") (param i32) (result i32)
+    local.get 0 i32.const 0 call_indirect (type $byte)))""").read_bytes()
+forward = ["--link", "relay", str(relay)]
+run(reader, 0, b"3\n255\n0\n128\n255\n", *supplied, *forward, "--get-from", "relay", "size",
+    "--invoke", "saved", "--invoke", "at", "0", "--invoke-from", "relay", "byte", "1",
+    "--invoke", "at", "2")
+for index in ("3", "4294967295"):
+    run(reader, 3, b"", *supplied, *forward, "--invoke", "saved", "--invoke", "at", index)
+run(reader, 1, b"", *forward, *supplied, "--instantiate")
+run(relay.read_bytes(), 1, b"", "--instantiate")
+run(header, 1, b"", *supplied, *supplied, "--instantiate")
+run(header, 1, b"", *supplied, "--link", "payload", str(relay), "--instantiate")
+run(header, 1, b"", *supplied, "--invoke-from", "payload", "read", "4294967296")
+run(header, 2, b"", *supplied, "--validate")
+run(header, 2, b"", "--input", "payload", str(output / "absent.bin"), "--instantiate")
+run(header, 2, b"", "--input", "payload")
+for decl in ('"read" (func (param i64) (result i32))', '"length" (global (mut i32))',
+             '"memory" (memory 1)', '"write" (func (param i32 i32))'):
+    wrong = helper_module("wrong", f'(module (import "payload" {decl}))')
+    run(wrong.read_bytes(), 0, b"3\n", *supplied, "--expect-link-failure",
+        "--get-from", "payload", "length")
+
+# Even a module with a trapping start is just data when passed as input.
+other = output / "trapping_start.0.wasm"
+run(header, 0, b"97\n128\n3\n%d\n1\n" % other.stat().st_size, *provider, *supplied,
+    "--input", "other", str(other), "--invoke-from", "other", "read", "1",
+    "--invoke-from", "payload", "read", "1", "--get-from", "payload", "length",
+    "--get-from", "other", "length", "--invoke-from", "counter", "count")
+payload.write_bytes(b"")
+run(header, 0, b"0\n", *supplied, "--get-from", "payload", "length")
+run(header, 3, b"", *supplied, "--invoke-from", "payload", "read", "0")
+run(reader, 0, b"0\n", *supplied, *forward, "--expect-start-trap", "--get-from", "payload", "length")
+with payload.open("wb") as stream:
+    stream.seek(16 * 1024 * 1024 - 1)
+    stream.write(b"\xff")
+run(header, 0, b"16777216\n255\n", *supplied, "--get-from", "payload", "length",
+    "--invoke-from", "payload", "read", "16777215")
+with payload.open("ab") as stream:
+    stream.write(b"\x00")
+run(header, 2, b"", *supplied, "--instantiate")
+payload.unlink()
+print("Passed read-only input imports, calls, bounds and file size limits")
+
 
 # Function bodies decode independently of linking and instantiation. The
 # named functions, globals and types in linking.wast resolve to these indices.

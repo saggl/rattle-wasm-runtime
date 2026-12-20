@@ -30,11 +30,23 @@ impl Model for Bindings {
 }
 
 #[derive(Drop)]
+pub enum Implementation<'a> {
+    Wasm(Vec<Body<'a>>),
+    Input(&'a [u8]),
+}
+
+impl<'a> Model for Implementation<'a> {
+    ghost Value = { specs.Implementation };
+    ghost Wasm = { λ bodies. specs.Wasm (specs.code_values bodies) };
+    ghost Input = { λ bytes. specs.Input bytes.now };
+}
+
+#[derive(Drop)]
 pub struct Instance<'a> {
     pub name: &'a str,
     pub types: Vec<Signature<'a>>,
     pub funcs: Vec<Declaration<'a>>,
-    pub bodies: Vec<Body<'a>>,
+    pub code: Implementation<'a>,
     pub exports: Vec<Export<'a>>,
     pub refs: Bindings,
 }
@@ -42,9 +54,9 @@ pub struct Instance<'a> {
 impl<'a> Model for Instance<'a> {
     ghost Value = { specs.Instance };
     ghost Instance = {
-        λ name types funcs bodies exports refs.
+        λ name types funcs code exports refs.
           specs.linked name.now (specs.signatures types) (specs.declarations funcs)
-                       (specs.code_values bodies) (specs.exports exports) refs
+                       code (specs.exports exports) refs
     };
 }
 
@@ -69,7 +81,6 @@ pub fn exported(items: &[Export<'_>], name: &str, kind: u8) -> Option<u32>
     None
 }
 
-/// Arguments use unsigned decimal bit patterns at the CLI boundary.
 #[total]
 pub fn provider(instances: &[Instance<'_>], name: &str) -> Option<usize>
     ensures { result ≡ specs.provider instances.now name.now instances.now }
