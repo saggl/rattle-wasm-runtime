@@ -59,8 +59,8 @@ toolchain, test tools and fixtures by SHA-256, runs the proof checker and tests
 without network access, and installs the executable in the build directory
 only after both pass. Later runs reuse the downloads.
 
-The check also times recursive Fibonacci and a 64 KiB memory scan on
-the pinned modules. It checks every result and reports median wall time
+The check also times recursive Fibonacci, a 64 KiB memory scan and a loop
+that writes and reads one address 4,000 times. It reports median wall time
 over five runs after one warm-up, including process startup and module
 validation. Compare runs on the same machine. Timing has no pass threshold.
 
@@ -393,10 +393,12 @@ trap. A negative fraction greater than −1 converts to unsigned zero.
 Each local [memory](src/memory.rt) starts zeroed. The interpreter
 applies data segments in order and rejects an out-of-bounds segment before
 executing any instructions. It records the offset and bytes of each write.
-On a read, the last write covering a byte wins. Unwritten bytes read as
-zero. This keeps initial storage proportional to the data, even for a
-4 GiB memory. A read scans prior writes, so many interleaved loads and
-stores can take quadratic time.
+Reads search from the newest write and stop at the first one covering
+each byte. The [proof](proofs/Lib.antt) shows that this agrees with
+applying the writes in order. Unwritten bytes read as zero. Initial storage
+stays proportional to the data, even for a 4 GiB memory. The interpreter
+still retains the write history. Repeated reads of old or unwritten bytes
+interleaved with unrelated stores can take quadratic time.
 
 The [address check](specs/Linear.antt) adds the offset to the unsigned
 base address without wrapping. The entire access must fit. An out-of-bounds

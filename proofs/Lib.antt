@@ -29,10 +29,10 @@ from std.Bool use Bool, cond
 from RattleIeee.Float use Float, nan, inf, fin, is_nan
 from Rattle.core.specs.Numbers.Bits use of_f32
 from Rattle.core.specs.Numbers.F64 use to_bits
-from Rattle.wasm.specs use encode32, encode64
+from Rattle.wasm.specs use encode32, encode64, read_byte, Writes
 from Prim.Native.Nat use suc, zero
 from native.List use get_elem?, get_elem?-eq-none, length-append, map-drop
-from std.List use [], map-append, ◌∷◌
+from std.List use [], map-append, ◌∷◌, ◌++◌
 
 -- Looking up a borrowed type and then reading its slices agrees with
 -- looking up the same index in the list of mathematical signatures.
@@ -116,7 +116,14 @@ encode64_eq (nan _ _ _) = refl
 encode64_eq (inf _) = refl
 encode64_eq (fin _ _ _) = refl
 
-pub ruleset default_tactic = (auto, encode32_eq, encode64_eq, test_in, test_out, lookup_global, lookup_signature,
+-- A final write either supplies the byte or leaves its previous value intact.
+pub read_last : (writes : Writes) (last : ℕ × List ℕ) (addr value : ℕ) →
+    read_byte (writes ++ [ last ]) addr value ≡ read_byte [ last ] addr (read_byte writes addr value)
+read_last [] _ _ _ = refl
+read_last (first ∷ rest) last addr value =
+    read_last rest last addr (read_byte [ first ] addr value)
+
+pub ruleset default_tactic = (auto, read_last, encode32_eq, encode64_eq, test_in, test_out, lookup_global, lookup_signature,
                               lookup_declaration, immediate_eq, nest_eq, step_eq, lookup_code, lookup_instruction, unary_eq, binary_eq, execute_eq, tick_eq, map-drop)
 
 -- Prove progress separately so the payload proof only needs the facts about this section.

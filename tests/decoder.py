@@ -1010,6 +1010,12 @@ linear = """(module
   (func (export "initial") (result i32) i32.const 0 i32.load)
   (func (export "overwrite") (result i32)
     i32.const 1 i32.const 4660 i32.store16 align=1 i32.const 0 i32.load)
+  (func (export "repeat") (param $n i32) (result i32) (local $sum i32)
+    (loop $again
+      i32.const 0 local.get $n i32.store
+      local.get $sum i32.const 0 i32.load i32.add local.set $sum
+      local.get $n i32.const 1 i32.sub local.tee $n br_if $again)
+    local.get $sum)
   (func (export "store") i32.const 65535 i32.const -1 i32.store8)
   (func (export "cross") i32.const 65535 i32.const -1 i32.store16)
   (func (export "grow") (param i32) (result i32) local.get 0 memory.grow)
@@ -1416,7 +1422,8 @@ if linked_counts != {0: 84, 1: 77, 3: 1}:
     raise SystemExit(f"unexpected linked instance counts {linked_counts}")
 print("Matched 84 linked instances, 77 link or segment failures and one startup trap")
 
-# Use the same pinned binaries as the execution checks. The measurements
-# have no pass threshold. Every warm-up and timed run must still be correct.
+# Reuse the execution fixtures. Every warm-up and timed run must still be correct.
 benchmark("Recursive Fibonacci(20)", calls[0][1], b"10946\n", "--invoke", "fib", "20")
 benchmark("Read a 64 KiB zero page", growth[3][1], b"0\n", "--invoke", "check-memory-zero", "0", "65535")
+benchmark("4,000 stores and loads at one address", (output / "linear.0.wasm").read_bytes(),
+          b"8002000\n", "--invoke", "repeat", "4000")

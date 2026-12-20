@@ -44,16 +44,15 @@ fn write(mut memory: Memory, start: u32, bytes: &[u8]) -> Memory
 fn read(writes: &[Write], addr: u32) -> u8
     ensures { result ≡ specs.read_byte writes.now addr 0 }
 {
-    let mut value = 0u8;
-    for item in writes {
+    let mut left = writes;
+    while let Some((item, rest)) = left.split_last() {
         if addr >= item.0 {
             let index = (addr - item.0) as usize;
-            if index < item.1.len() {
-                value = item.1[index];
-            }
+            if index < item.1.len() { return item.1[index]; }
         }
+        left = rest;
     }
-    value
+    0
 }
 
 /// Extend the most significant byte, then fold in the lower bytes.

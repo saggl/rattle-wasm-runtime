@@ -308,8 +308,8 @@ execute-evaluate = record {
 
 abbrev pub memory-read {𝓁} : memory-read-given {𝓁, _}
 memory-read = record {
-  loop-item = λ now. read_byte now.item-iterator now.addr now.value ≡ read_byte now.writes.now now.addr 0;
-  loop-item-measure = λ now. length now.item-iterator;
+  loop-left = λ now. read_byte now.left.now now.addr 0 ≡ read_byte now.writes.now now.addr 0;
+  loop-left-measure = λ now. length now.left;
 }
 
 abbrev pub memory-load-size : RefValue Writes → ℕ → ℕ → Bool → ℕ
