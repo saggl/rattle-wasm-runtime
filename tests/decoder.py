@@ -717,9 +717,6 @@ def script_modules(name, text=None, invoke=None, fields=None):
                 continue
             if fields is not None and action["field"] not in fields:
                 continue
-            # This full-page scan exceeds the current per-export step budget.
-            if name == "memory_grow" and action["field"] == "check-memory-zero":
-                continue
             call = ["--invoke", action["field"], *(arg["value"] for arg in action["args"])]
             if command["type"] in ("assert_trap", "assert_exhaustion"):
                 # The CLI stops on a fault. In these scripts the failing calls
@@ -1164,7 +1161,7 @@ call_exports = {
 script_modules("call", invoke=(28, 1), fields=call_exports)
 script_modules("call_indirect", invoke=(45, 9), fields=call_exports)
 script_modules("globals", invoke=(37, 1))
-script_modules("memory_grow", invoke=(71, 7))
+script_modules("memory_grow", invoke=(77, 7))
 script_modules("load", invoke=(37, 0))
 script_modules("store", invoke=(9, 0))
 script_modules("stack", invoke=(3, 0))

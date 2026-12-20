@@ -11,7 +11,7 @@ from Rattle.wasm.crate.given use
     indirect-lookup-given,
     execute-fits-given, execute-requests-given,
     control-skip-given, control-target-given,
-    locals-read-given,
+    locals-position-given,
     memory-initialize-given,
     memory-read-given,
     execute-exported-given, execute-accepts-given, execute-evaluate-given,
@@ -28,7 +28,7 @@ from Rattle.wasm.specs use
     initial_globals,
     table_lookup, table_size, table_fits,
     skip, skip_items, target_entry, target_label,
-    local_writes, local_read,
+    local_position,
     initialize, empty_memory,
     read_byte, Writes,
     exported, accepts, execution, requests,
@@ -325,10 +325,11 @@ memory-initialize = record {
   loop-segment-measure = λ now. length now.segment-iterator;
 }
 
-abbrev pub locals-read {𝓁} : locals-read-given {𝓁, _}
-locals-read = record {
-  loop-item = λ now. local_writes now.item-iterator now.index now.value
-        ≡ local_read now.locals.now now.args.args.now now.index;
+abbrev pub locals-position {𝓁} : locals-position-given {𝓁, _}
+locals-position = record {
+  loop-item = λ now.
+      (now.slot + length now.item-iterator ≡ length now.locals.now)
+      × (local_position now.item-iterator now.index now.slot ≡ local_position now.locals.now now.index 0);
   loop-item-measure = λ now. length now.item-iterator;
 }
 

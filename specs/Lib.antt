@@ -1476,16 +1476,24 @@ memory_access stack m op bytes =
 abbrev LocalState : Type 0
 LocalState = List (ℕ × ℕ)
 
-abbrev pub local_writes : LocalState → ℕ → ℕ → ℕ
-local_writes [] _ value = value
-local_writes (item ∷ rest) index value =
-    local_writes rest index (cond (eqb item.0 index) item.1 value)
+abbrev pub local_position : LocalState → ℕ → ℕ → ℕ
+local_position [] _ slot = slot
+local_position (item ∷ rest) index slot =
+    cond (eqb item.0 index) slot (local_position rest index (slot + 1))
 
-abbrev pub local_read : LocalState → List ℕ → ℕ → ℕ
+abbrev local_read : LocalState → List ℕ → ℕ → ℕ
 local_read locals args index =
-    let initial : ℕ = cond (ltb index (length args))
-          (elim (get_elem? args index) [ None ↦ 0 | Some x ↦ x ]) 0 in
-    local_writes locals index initial
+    let slot = local_position locals index 0 in
+    cond (ltb slot (length locals))
+      (elim (get_elem? locals slot) [ None ↦ 0 | Some x ↦ x.1 ])
+      (cond (ltb index (length args)) (elim (get_elem? args index) [ None ↦ 0 | Some x ↦ x ]) 0)
+
+abbrev local_write : LocalState → ℕ → ℕ → LocalState
+local_write locals index value =
+    let slot = local_position locals index 0 in
+    cond (ltb slot (length locals))
+      (set locals slot (index, value))
+      (locals ++ [ (index, value) ])
 
 abbrev pub local_access :
     List ℕ → LocalState → List ℕ → ℕ → List ℕ → Option (List ℕ × LocalState)
@@ -1498,7 +1506,7 @@ local_access values locals args op bytes =
           (Some (values ++ [ local_read locals args index.0 ], locals))
           (elim (get_elem? values top) [
             | None ↦ None
-            | Some x ↦ Some (cond (eqb op 34) (rest ++ [ x ]) rest, locals ++ [ (index.0, x) ])
+            | Some x ↦ Some (cond (eqb op 34) (rest ++ [ x ]) rest, local_write locals index.0 x)
           ])
     ]
 
@@ -1830,7 +1838,7 @@ run types funcs segments bodies index args store =
           | None ↦ Err Unsupported
           | Some body ↦
               let t = result_type results in
-              let limit = cond (ltb (length body.1) 500000) 500000 (length body.1) in
+              let limit = cond (ltb (length body.1) 1500000) 1500000 (length body.1) in
               let entry : Invocation = (index, args, cond (eqb t 64) false true, (0, []), [], []) in
               cond (integer_signature params t args)
                 (execution (limit + 1) types funcs segments bodies (entry, [], store)) (Err Unsupported)

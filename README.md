@@ -307,8 +307,9 @@ function prevents the exports from running. Each successful call passes
 its memory and globals to the next call.
 
 The [local variable store](src/locals.rt) starts with the arguments and
-zeroes for other locals. It records assignments without expanding declared
-groups. The [control stack](src/control.rt) tracks block boundaries, loop
+zeroes for other locals. It keeps one slot per assigned local, so a loop
+can update the same local repeatedly without growing the store. Declaring
+unused locals takes no extra slots. The [control stack](src/control.rt) tracks block boundaries, loop
 entry points and branch results. A branch to the outermost label returns
 from the function.
 
@@ -322,7 +323,8 @@ An absent entry or signature mismatch traps.
 The prototype permits 1,024 active calls. The start function and each
 requested export get separate budgets. Each instruction and each function
 completion consumes one step. The initial budget is one plus the larger
-of 500,000 and the entry function's instruction count.
+of 1,500,000 and the entry function's instruction count. This allows a
+full 64 KiB page scan in the official memory growth tests.
 These limits bound recursion and loops in the prototype. WebAssembly
 itself does not specify those numbers.
 
@@ -443,8 +445,8 @@ It replays the preceding successful calls when checking a trap or exhaustion
 that ends the command. The selected failures have no side effects needed by
 later assertions. Stateful cases include the six reads in `start.wast`,
 the integer operations in `globals.wast`, all 36 assertions in
-`memory_size.wast` and 78 in `memory_grow.wast`. Six full-page scans in
-`memory_grow.wast` exceed the step budget. The tests also run 49 return
+`memory_size.wast` and all 84 in `memory_grow.wast`, including six
+full-page scans for zero initialization. The tests also run 49 return
 assertions from `load.wast`, `store.wast` and `stack.wast`.
 
 The [direct](https://github.com/WebAssembly/spec/blob/wg-1.0/test/core/call.wast)
