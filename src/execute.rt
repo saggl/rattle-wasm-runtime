@@ -5,7 +5,7 @@ use crate::control;
 use crate::descriptors::Descriptor;
 use crate::exports::Export;
 use crate::functions::Declaration;
-use crate::{indirect, integer};
+use crate::{floating, indirect, integer};
 use crate::signatures::Signature;
 use crate::locals::{self, Locals};
 use crate::instance::{self, Store};
@@ -33,7 +33,7 @@ fn accepts(params: &[u8], args: &[u64]) -> bool
     let mut remaining = args;
     for tag in params {
         let Some((arg, tail)) = remaining.split_first() else { return false };
-        if *tag != 0x7e && (*tag != 0x7f || *arg > 0xffff_ffff) {
+        if (*tag == 0x7f || *tag == 0x7d) && *arg > 0xffff_ffff {
             return false;
         }
         remaining = tail;
@@ -41,21 +41,36 @@ fn accepts(params: &[u8], args: &[u64]) -> bool
     remaining.is_empty()
 }
 
-/// Apply an integer or parametric instruction to the operand stack.
+#[total]
+fn unary(op: u8, value: u64) -> Option<u64>
+    ensures { result ≡ specs.numeric_unary op value }
+{
+    if let Some(result) = integer::unary(op, value) { return Some(result); }
+    floating::unary(op, value)
+}
+
+#[total]
+fn binary(op: u8, x: u64, y: u64) -> Option<u64>
+    ensures { result ≡ specs.numeric_binary op x y }
+{
+    if let Some(result) = integer::binary(op, x, y) { return Some(result); }
+    floating::binary(op, x, y)
+}
+
+/// Apply a numeric or parametric instruction to the operand stack.
 #[total]
 fn step(mut stack: Vec<u64>, item: Instruction<'_>) -> Option<Vec<u64>>
     ensures { result ≡ specs.execute_step stack (specs.instruction item) }
 {
     let (op, bytes) = item;
     if op == 1 { return Some(stack); }
-    if op == 0x41 || op == 0x42 {
-        let bits = integer::constant(bytes);
-        stack.push(if op == 0x41 { bits % 4294967296 } else { bits });
+    if op >= 0x41 && op <= 0x44 {
+        stack.push(instance::constant(op, bytes));
         return Some(stack);
     }
     let Some(top) = stack.pop() else { return None };
     if op == 0x1a { return Some(stack); }
-    if let Some(value) = integer::unary(op, top) {
+    if let Some(value) = unary(op, top) {
         stack.push(value);
         return Some(stack);
     }
@@ -65,7 +80,7 @@ fn step(mut stack: Vec<u64>, item: Instruction<'_>) -> Option<Vec<u64>>
         stack.push(if top == 0 { next } else { first });
         return Some(stack);
     }
-    let Some(value) = integer::binary(op, next, top) else { return None };
+    let Some(value) = binary(op, next, top) else { return None };
     stack.push(value);
     Some(stack)
 }
@@ -180,7 +195,7 @@ fn enter(
     let base = caller.4.len() - params.len();
     let args = caller.4.split_off(base);
     let tag = validation::result_type(results);
-    if (tag != 0x40 && tag != 0x7f && tag != 0x7e) || !accepts(params, &args) {
+    if !accepts(params, &args) {
         return Transition::Failed(Fault::Unsupported);
     }
     if callers.len() >= 1023 { return Transition::Failed(Fault::Exhausted); }
@@ -298,7 +313,7 @@ fn run(
     let Some(body) = env.bodies.get(index as usize) else { return Err(Fault::Unsupported) };
     let (params, results) = func.1;
     let tag = validation::result_type(results);
-    if (tag != 0x40 && tag != 0x7f && tag != 0x7e) || !accepts(params, args) {
+    if !accepts(params, args) {
         return Err(Fault::Unsupported);
     }
     let mut params = Vec::new();

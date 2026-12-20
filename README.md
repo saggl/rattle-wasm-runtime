@@ -4,9 +4,9 @@ A research project for a WebAssembly 1.0 interpreter in Rattle. The
 [module decoder](src/decoder.rt) reads all 11 standard sections, checks
 custom section names and decodes all WebAssembly 1.0 instruction families.
 The [validator](src/validation.rt) checks the types of decoded function
-bodies. The [interpreter](src/execute.rt) runs integer exports with calls,
-structured control flow, globals and linear memory. Do not rely on it for
-security isolation.
+bodies. The [interpreter](src/execute.rt) runs self-contained modules
+with calls, structured control flow, globals and linear memory.
+Do not rely on it for security isolation.
 
 ## Build and test
 
@@ -68,7 +68,8 @@ header and every section boundary before printing anything.
 
 - `--invoke NAME [ARG ...]` validates the module and runs one exported
   function. Arguments and results are unsigned decimal bit patterns,
-  so `4294967295` represents `i32` minus one. A function without a
+  so `4294967295` represents `i32` minus one and `1065353216` represents
+  `f32` positive one. A function without a
   result produces no output. For the `add`
   module above, `leb128 --invoke add 20 22 < add.wasm` prints `42`.
   Repeat `--invoke` to call exports on the same instance in order.
@@ -292,12 +293,13 @@ Successful validation leaves import linking and instantiation unchecked.
 
 ### Integer execution
 
-`--invoke` accepts modules without imports. The selected
-export must take integer parameters and return at most one integer.
-It can use integer constants and operations, `nop`, `drop`, `select`,
-`unreachable`, locals, globals, structured control flow, integer loads and
+`--invoke` accepts modules without imports. Parameters and results use the
+four WebAssembly 1.0 numeric types. The interpreter supports integer
+operations, numeric constants, `nop`, `drop`, `select`,
+`unreachable`, locals, globals, structured control flow, loads and
 stores, `memory.size` and `memory.grow`. Direct and indirect calls can use the
-same subset. The interpreter rejects floating-point arithmetic if reached.
+same subset. The interpreter rejects floating-point arithmetic and numeric
+conversions involving floats if reached.
 The validator checks every function, including code that never runs.
 
 Each command creates a [fresh instance](src/instance.rt). The interpreter
@@ -336,6 +338,11 @@ these operations at both widths.
 
 ### Linear memory
 
+The [floating-point operations](src/floating.rt) compare `f32` and `f64`
+values using Rattle's IEEE 754 model. Reinterpretation, `abs`, `neg` and
+`copysign` operate directly on the bits. This preserves NaN payloads,
+including the quiet bit, and distinguishes the signs of zero.
+
 Each instance starts with [fresh memory](src/memory.rt). The interpreter
 applies data segments in order and rejects an out-of-bounds segment before
 executing any instructions. It records the offset and bytes of each write.
@@ -369,9 +376,9 @@ exports, segments, instructions or bodies. Lookup proofs relate the borrowed
 type and function tables to the signatures and declarations in the specification.
 The translation of the written standard into AnTT still requires human review.
 
-The validator tests compare exit status and empty output against 928 binary
+The validator tests compare exit status and empty output against 946 binary
 cases from the pinned WebAssembly 1.0 suite. They cover 188 valid modules,
-736 invalid modules and four malformed binaries. The valid group includes
+754 invalid modules and four malformed binaries. The valid group includes
 40 modules with expected linking or instantiation failures.
 
 [Executable tests](tests/decoder.py) check 61 unsigned and 20 signed fields from
@@ -401,7 +408,7 @@ to binary. In temporary copies, the tests spell four table references as
 them. The declaration checks include a start function that traps and 26
 modules whose segments fail to fit at instantiation. The interpreter tests
 read memory after startup in both self-contained examples with a `get`
-export. They also exercise the integer getters and setters in
+export. They also exercise all four numeric types in
 [globals.wast](https://github.com/WebAssembly/spec/blob/wg-1.0/test/core/globals.wast),
 mutations across calls and a trap during startup.
 
@@ -411,13 +418,14 @@ and local indices against the original text for all 123 functions. They
 also run the 700 return assertions and 18 trap assertions from
 [i32.wast](https://github.com/WebAssembly/spec/blob/wg-1.0/test/core/i32.wast)
 and [i64.wast](https://github.com/WebAssembly/spec/blob/wg-1.0/test/core/i64.wast).
-Floating-point execution remains outside this subset.
+The `f32_cmp` and `f64_cmp` suites supply 4,800 comparisons. The
+`f32_bitwise` and `f64_bitwise` suites supply 720 exact bit-pattern checks.
 
 For memory instructions, the decoder tests inspect the first 23 modules from
 [align.wast](https://github.com/WebAssembly/spec/blob/wg-1.0/test/core/align.wast)
 and all six from [memory_size.wast](https://github.com/WebAssembly/spec/blob/wg-1.0/test/core/memory_size.wast).
 The decoder reads the bodies of the two modules with invalid result types.
-The interpreter tests run 222 return assertions and 26 trap assertions from
+The interpreter tests run 251 return assertions and 32 trap assertions from
 [address.wast](https://github.com/WebAssembly/spec/blob/wg-1.0/test/core/address.wast)
 and [memory.wast](https://github.com/WebAssembly/spec/blob/wg-1.0/test/core/memory.wast).
 Additional cases exercise overlapping segments and stores, growth failure,
@@ -436,7 +444,7 @@ These include modules with type errors or unknown labels. The tests skip
 14 malformed text cases and check all three binary branch table count
 cases from `binary.wast` directly.
 
-The interpreter also runs 208 return assertions selected from
+The interpreter also runs 627 return assertions and one trap selected from
 these six suites and the `local_get`, `local_set`, `local_tee` and `return`
 suites. A separate example checks that an endless loop exhausts its budget.
 
@@ -444,14 +452,14 @@ The test runner executes successful calls in script order on each instance.
 It replays the preceding successful calls when checking a trap or exhaustion
 that ends the command. The selected failures have no side effects needed by
 later assertions. Stateful cases include the six reads in `start.wast`,
-the integer operations in `globals.wast`, all 36 assertions in
+all 46 assertions in `globals.wast`, all 36 assertions in
 `memory_size.wast` and all 84 in `memory_grow.wast`, including six
 full-page scans for zero initialization. The tests also run 49 return
 assertions from `load.wast`, `store.wast` and `stack.wast`.
 
 The [direct](https://github.com/WebAssembly/spec/blob/wg-1.0/test/core/call.wast)
 and [indirect](https://github.com/WebAssembly/spec/blob/wg-1.0/test/core/call_indirect.wast)
-call suites supply 73 return, 10 trap and four exhaustion assertions.
+call suites supply 135 return, 14 trap and four exhaustion assertions.
 These include factorial, Fibonacci, mutual recursion and dispatch through
 structurally equivalent types.
 

@@ -6,6 +6,7 @@ mod decoder;
 mod descriptors;
 mod execute;
 mod exports;
+mod floating;
 mod functions;
 mod globals;
 mod imports;

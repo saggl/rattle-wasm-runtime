@@ -1,0 +1,56 @@
+// SPDX-License-Identifier: Apache-2.0
+
+/// Float values travel through the stack, globals and memory as raw bits.
+/// Clearing or toggling the sign must preserve even a signaling NaN payload.
+#[total]
+pub fn unary(op: u8, bits: u64) -> Option<u64>
+    ensures { result ≡ specs.float_unary op bits }
+{
+    if op == 0x8b { return Some(bits & 0x7fff_ffff); }
+    if op == 0x8c { return Some(bits ^ 0x8000_0000); }
+    if op == 0x99 { return Some(bits & 0x7fff_ffff_ffff_ffff); }
+    if op == 0x9a { return Some(bits ^ 0x8000_0000_0000_0000); }
+    // Reinterpretation preserves the complete bit pattern.
+    if op >= 0xbc && op <= 0xbf { return Some(bits); }
+    None
+}
+
+macro_rules! comparison {
+    ($name:ident, $float:ident) => {
+        #[total]
+        fn $name(op: u8, x: $float, y: $float) -> bool
+            ensures { result ≡ specs.float_compare op x y }
+        {
+            if op == 0x5b { return x == y; }
+            if op == 0x5c { return x != y; }
+            if op == 0x5d { return x < y; }
+            if op == 0x5e { return x > y; }
+            if op == 0x5f { return x <= y; }
+            x >= y
+        }
+    };
+}
+
+comparison!(compare32, f32);
+comparison!(compare64, f64);
+
+#[total]
+pub fn binary(op: u8, x: u64, y: u64) -> Option<u64>
+    ensures { result ≡ specs.float_binary op x y }
+{
+    if op >= 0x5b && op <= 0x60 {
+        let a = f32::from_bits((x % 4294967296) as u32);
+        let b = f32::from_bits((y % 4294967296) as u32);
+        return Some(compare32(op, a, b) as u64);
+    }
+    if op >= 0x61 && op <= 0x66 {
+        return Some(compare64(op - 6, f64::from_bits(x), f64::from_bits(y)) as u64);
+    }
+    if op == 0x98 {
+        return Some((x & 0x7fff_ffff) | (y & 0x8000_0000));
+    }
+    if op == 0xa6 {
+        return Some((x & 0x7fff_ffff_ffff_ffff) | (y & 0x8000_0000_0000_0000));
+    }
+    None
+}

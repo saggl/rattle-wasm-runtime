@@ -8,13 +8,23 @@ use crate::memory::Memory;
 /// Mutable state shared across function calls in one instance.
 pub type Store = (Memory, Vec<u64>);
 
-/// Preserve floating-point bit patterns when initializing globals.
+/// Preserve the original little-endian bit patterns of float constants.
 #[total]
-pub fn bits(bytes: &[u8]) -> u64
+fn bits(bytes: &[u8]) -> u64
     ensures { result ≡ specs.fixed_bits bytes.now }
 {
     let Some((first, rest)) = bytes.split_first() else { return 0 };
     bits(rest).wrapping_mul(256).wrapping_add(*first as u64)
+}
+
+/// Global initializers and function bodies use the same constant encoding.
+#[total]
+pub fn constant(op: u8, bytes: &[u8]) -> u64
+    ensures { result ≡ specs.numeric_constant op bytes.now }
+{
+    if op == 0x41 { return integer::constant(bytes) % 4294967296; }
+    if op == 0x42 { return integer::constant(bytes); }
+    bits(bytes)
 }
 
 /// Without imports every validated initializer is a numeric constant.
@@ -24,14 +34,7 @@ pub fn initialize(items: &[Global<'_>]) -> Vec<u64>
 {
     let mut values = Vec::new();
     for item in items {
-        let value = if item.2 == 0x41 {
-            integer::constant(item.3) % 4294967296
-        } else if item.2 == 0x42 {
-            integer::constant(item.3)
-        } else {
-            bits(item.3)
-        };
-        values.push(value);
+        values.push(constant(item.2, item.3));
     }
     values
 }

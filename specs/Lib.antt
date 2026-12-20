@@ -2,6 +2,8 @@
 
 pub mod Linear
 pub from Rattle.wasm.specs.Linear use Writes, LinearMemory, address, write_bytes, read_byte, load_bytes, grow
+pub mod Floating
+pub from Rattle.wasm.specs.Floating use float_unary, float_binary, float_compare
 pub mod Integer
 pub from Rattle.wasm.specs.Integer use constant_bits, binary_integer, unary_integer, compare, count_bits, divide, shift, arithmetic
 pub mod Operators
@@ -1356,7 +1358,30 @@ abbrev pub accepts : List ℕ → List ℕ → Bool
 accepts [] args = eqb (length args) 0
 accepts (_ ∷ _) [] = false
 accepts (t ∷ params) (x ∷ args) =
-    (eqb t 126 || (eqb t 127 && ltb x (2 ^ 32))) && accepts params args
+    cond (eqb t 127 || eqb t 125) (ltb x (2 ^ 32)) true && accepts params args
+
+abbrev pub fixed_bits : List ℕ → ℕ
+fixed_bits [] = 0
+fixed_bits (b ∷ rest) = ((fixed_bits rest * 256) % 2 ^ 64 + b) % 2 ^ 64
+
+abbrev pub numeric_constant : ℕ → List ℕ → ℕ
+numeric_constant op bytes =
+    cond (eqb op 65) (constant_bits bytes % 2 ^ 32)
+      (cond (eqb op 66) (constant_bits bytes) (fixed_bits bytes))
+
+abbrev pub numeric_unary_rule : ℕ → ℕ → Option ℕ
+numeric_unary_rule op x =
+    elim (unary_integer op x) [ Some v ↦ Some v | None ↦ float_unary op x ]
+
+unfoldable pub numeric_unary : ℕ → ℕ → Option ℕ
+numeric_unary = numeric_unary_rule
+
+abbrev pub numeric_binary_rule : ℕ → ℕ → ℕ → Option ℕ
+numeric_binary_rule op x y =
+    elim (binary_integer op x y) [ Some v ↦ Some v | None ↦ float_binary op x y ]
+
+unfoldable pub numeric_binary : ℕ → ℕ → ℕ → Option ℕ
+numeric_binary = numeric_binary_rule
 
 abbrev execute_binary : List ℕ → ℕ → ℕ → ℕ → Option (List ℕ)
 execute_binary values op next top =
@@ -1366,7 +1391,7 @@ execute_binary values op next top =
         | None ↦ None
         | Some first ↦ Some (take i values ++ [ cond (eqb top 0) next first ])
       ])
-      (elim (binary_integer op next top) [
+      (elim (numeric_binary op next top) [
         | None ↦ None
         | Some value ↦ Some (values ++ [ value ])
       ])
@@ -1375,7 +1400,7 @@ abbrev execute_pop : List ℕ → ℕ → ℕ → Option (List ℕ)
 execute_pop values op top =
     let i = length values - 1 in
     cond (eqb op 26) (Some values)
-      (elim (unary_integer op top) [
+      (elim (numeric_unary op top) [
         | Some value ↦ Some (values ++ [ value ])
         | None ↦ elim (get_elem? values i) [
             | None ↦ None
@@ -1387,8 +1412,8 @@ abbrev pub execute_rule : List ℕ → Instruction → Option (List ℕ)
 execute_rule values (op, bytes) =
     let i = length values - 1 in
     cond (eqb op 1) (Some values)
-      (cond (eqb op 65 || eqb op 66)
-        (Some (values ++ [ cond (eqb op 65) (constant_bits bytes % 2 ^ 32) (constant_bits bytes) ]))
+      (cond (leb 65 op && leb op 68)
+        (Some (values ++ [ numeric_constant op bytes ]))
         (elim (get_elem? values i) [
           | None ↦ None
           | Some top ↦ execute_pop (take i values) op top
@@ -1513,16 +1538,10 @@ local_access values locals args op bytes =
 abbrev Store : Type 0
 Store = LinearMemory × List ℕ
 
-abbrev pub fixed_bits : List ℕ → ℕ
-fixed_bits [] = 0
-fixed_bits (b ∷ rest) = ((fixed_bits rest * 256) % 2 ^ 64 + b) % 2 ^ 64
-
 abbrev pub initial_globals : List ℕ → List Definition → List ℕ
 initial_globals values [] = values
 initial_globals values (item ∷ rest) =
-    let x = cond (eqb item.2 65) (constant_bits item.3 % 2 ^ 32)
-      (cond (eqb item.2 66) (constant_bits item.3) (fixed_bits item.3)) in
-    initial_globals (values ++ [ x ]) rest
+    initial_globals (values ++ [ numeric_constant item.2 item.3 ]) rest
 
 abbrev pub global_access : List ℕ → List ℕ → ℕ → List ℕ → Option (List ℕ × List ℕ)
 global_access values globs op bytes =
@@ -1728,10 +1747,6 @@ finish_values values store =
     cond (ltb 1 (length values)) (Failed Unsupported)
       (Finished store (get_elem? values (length values - 1)))
 
-abbrev integer_signature : List ℕ → ℕ → List ℕ → Bool
-integer_signature params tag args =
-    (eqb tag 64 || eqb tag 127 || eqb tag 126) && accepts params args
-
 abbrev pub call_enter : List Declaration → Invocation → List Invocation → Store → ℕ → Transition
 call_enter funcs caller callers store index =
     elim (get_elem? funcs index) [
@@ -1743,7 +1758,7 @@ call_enter funcs caller callers store index =
           let tag = result_type results in
           let saved : Invocation = (caller.0, caller.1, caller.2, caller.3, take base caller.4, caller.5) in
           let dest : Invocation = (index, args, cond (eqb tag 64) false true, (0, []), [], []) in
-          cond (leb (length params) top && integer_signature params tag args)
+          cond (leb (length params) top && accepts params args)
               (cond (leb 1023 (length callers)) (Failed Exhausted)
                 (Next (dest, callers ++ [ saved ], store))) (Failed Unsupported)
     ]
@@ -1840,7 +1855,7 @@ run types funcs segments bodies index args store =
               let t = result_type results in
               let limit = cond (ltb (length body.1) 1500000) 1500000 (length body.1) in
               let entry : Invocation = (index, args, cond (eqb t 64) false true, (0, []), [], []) in
-              cond (integer_signature params t args)
+              cond (accepts params args)
                 (execution (limit + 1) types funcs segments bodies (entry, [], store)) (Err Unsupported)
         ]
     ]

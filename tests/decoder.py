@@ -677,7 +677,7 @@ print("Passed export names, aliases, declaration checks and all four index space
 validation_counts = {0: 0, 1: 0}
 
 
-def script_modules(name, text=None, invoke=None, fields=None):
+def script_modules(name, text=None, invoke=None, skip=()):
     output = Path(sys.argv[1]).parent
     source = fixtures / f"{name}.wast"
     if name in ("elem", "data"):
@@ -697,7 +697,6 @@ def script_modules(name, text=None, invoke=None, fields=None):
     modules = []
     returned = trapped = exhausted = 0
     active = None
-    instances = 0
     calls = []
     results = bytearray()
 
@@ -711,11 +710,7 @@ def script_modules(name, text=None, invoke=None, fields=None):
         if invoke and "action" in command:
             action = command["action"]
             expected = command.get("expected", [])
-            if name == "address" and instances > 2:
-                continue
-            if any(v["type"] not in ("i32", "i64") for v in expected + action["args"]):
-                continue
-            if fields is not None and action["field"] not in fields:
+            if command["type"] == "assert_return" and action["field"] in skip:
                 continue
             call = ["--invoke", action["field"], *(arg["value"] for arg in action["args"])]
             if command["type"] in ("assert_trap", "assert_exhaustion"):
@@ -743,7 +738,6 @@ def script_modules(name, text=None, invoke=None, fields=None):
         if case == "module":
             check_calls()
             active = data
-            instances += 1
         # A valid binary can still fail when linking imports or running the start function.
         if case in ("module", "assert_unlinkable", "assert_uninstantiable"):
             status = 0
@@ -764,7 +758,7 @@ def script_modules(name, text=None, invoke=None, fields=None):
 
 
 # Each first module exports one function per operation, with one or two local.get
-# operands. Only the integer suites also run their execution assertions.
+# operands. Use the complete script for each implemented numeric family.
 operations = set()
 for name in ("i32", "i64", "f32", "f64", "f32_bitwise", "f64_bitwise", "f32_cmp", "f64_cmp", "conversions"):
     source = (fixtures / f"{name}.wast").read_text().split("\n)", 1)[0] + "\n)"
@@ -776,6 +770,11 @@ for name in ("i32", "i64", "f32", "f64", "f32_bitwise", "f64_bitwise", "f32_cmp"
         run(data, 2, b"", "--invoke", "add", "bad", "1")
         if name == "i32":
             run(data, 1, b"", "--invoke", "add", "4294967296", "0")
+    elif name.endswith(("_cmp", "_bitwise")):
+        returns = 2400 if name.endswith("_cmp") else 360
+        case, data = script_modules(name, invoke=(returns, 0))[0]
+        if name == "f32_bitwise":
+            run(data, 1, b"", "--invoke", "abs", "4294967296")
     else:
         [(case, data)] = script_modules(name, source)
     operators = re.findall(r"\(([if]\d+\.\w+) \(local\.get \$x\)( \(local\.get \$y\))?\)", source)
@@ -797,6 +796,10 @@ program = """(module
     nop i32.const 5 drop
     i32.const -1 i32.const -2 local.get 0 select i64.extend_i32_s
     i64.const -1 i32.wrap_i64 i64.extend_i32_u i64.add)
+  (func (export "raw") (param i64) (result i64)
+    local.get 0 f64.reinterpret_i64 i64.reinterpret_f64)
+  (func (export "sign") (result i32)
+    f32.const -0 i32.reinterpret_f32 f32.reinterpret_i32 i32.reinterpret_f32)
   (func (export "trap") (result i32) unreachable)
   (func (export "block") (result i32) block (result i32) i32.const 1 end)
   (func (export "forever") (loop br 0))
@@ -806,6 +809,8 @@ program = """(module
 [(case, composition)] = script_modules("composition", program)
 run(composition, 0, b"4294967294\n", "--invoke", "pick", "1")
 run(composition, 0, b"4294967293\n", "--invoke", "pick", "0")
+payload = str(0xfff0000000000001)
+run(composition, 0, (payload + "\n2147483648\n").encode(), "--invoke", "raw", payload, "--invoke", "sign")
 run(composition, 3, b"", "--invoke", "trap")
 run(composition, 0, b"1\n", "--invoke", "block")
 run(composition, 4, b"", "--invoke", "forever")
@@ -843,8 +848,8 @@ for case, data in modules:
         expected += b"(code (local.get 0) (memory.grow) (drop) (end))\n"
     check_declarations("--code", data, expected)
 print("Passed all 25 memory instructions from align.wast and memory_size.wast")
-script_modules("address", invoke=(178, 26))
-script_modules("memory", invoke=(44, 0))
+script_modules("address", invoke=(206, 32))
+script_modules("memory", invoke=(45, 0))
 
 # Each invocation starts from the same data segments. Exercise growth and
 # overlapping writes inside a single invocation, including the last byte of 4 GiB.
@@ -946,23 +951,13 @@ print(f"Passed function bodies in all {len(modules)} modules from linking.wast")
 # Compare the ordered control instructions, including result types and every
 # branch label. Type errors and unknown labels still have valid encodings.
 control = rb"(?:block|loop|if|else|end|br|br_if|br_table)\b"
-# Each CLI call creates a fresh instance. Select independent integer examples
-# that do not require a preceding call, floating-point arithmetic or a callee.
-control_exports = {
-    "type-local-i32", "type-local-i64", "type-param-i32", "type-param-i64",
-    "type-i32", "type-i64", "type-i32-value", "type-i64-value", "nullary",
-    "empty", "empty-value", "singular", "singleton", "singleton-value",
-    "multiple", "multiple-value", "large", "while", "for", "effects",
-    "break-bare", "break-inner", "break-repeated", "break-value",
-    "as-return-value", "as-br-value", "as-local.set-value", "as-local.tee-value",
-    "nested-br-value", "nested-br_if-value", "nested-br_if-value-cond",
-    "nested-br_table-value", "nested-br_table-value-index", "nested-br_table-loop-block",
-}
-for name, count, returns in (
-    ("block", 128, 11), ("loop", 13, 23), ("if", 53, 21),
-    ("br", 21, 13), ("br_if", 30, 20), ("br_table", 22, 91),
+# The nesting example uses floating-point arithmetic.
+for name, count, returns, traps in (
+    ("block", 128, 41, 0), ("loop", 13, 50, 0), ("if", 53, 87, 1),
+    ("br", 21, 63, 0), ("br_if", 30, 88, 0), ("br_table", 22, 146, 0),
 ):
-    modules = script_modules(name, invoke=(returns, 0), fields=control_exports)
+    skip = ("nesting",) if name == "loop" else ()
+    modules = script_modules(name, invoke=(returns, traps), skip=skip)
     binaries = [data for case, data in modules if case in ("module", "assert_invalid")]
     if len(binaries) != count:
         raise SystemExit(f"unexpected {name}.wast binary count {len(binaries)}")
@@ -1149,24 +1144,23 @@ for mode, section_id, target in (("--elements", 9, table_zero), ("--data", 11, m
 
 # Reuse the script checks for the other typing rules, including invalid bodies
 # that are unnecessary for the section-specific decoder output comparisons.
-for name, returns in (("local_get", 6), ("local_set", 6), ("local_tee", 8), ("return", 9)):
-    script_modules(name, invoke=(returns, 0), fields=control_exports)
-call_exports = {
-    "type-i32", "type-i64", "type-first-i32", "type-first-i64", "type-second-i64",
-    "type-index", "fac", "fac-acc", "fib", "even", "odd", "fac-i32", "fac-i64",
-    "fib-i32", "fib-i64", "dispatch", "dispatch-structural-i32", "dispatch-structural-i64",
-    "as-call_indirect-first", "as-call_indirect-mid", "as-call_indirect-last",
-    "runaway", "mutual-runaway",
-}
-script_modules("call", invoke=(28, 1), fields=call_exports)
-script_modules("call_indirect", invoke=(45, 9), fields=call_exports)
-script_modules("globals", invoke=(37, 1))
+# Skip the exports that require float arithmetic or numeric conversions.
+script_modules("local_get", invoke=(18, 0), skip=("read",))
+script_modules("local_set", invoke=(18, 0), skip=("write",))
+script_modules("local_tee", invoke=(53, 0), skip=("write", "result"))
+script_modules("return", invoke=(63, 0))
+script_modules("call", invoke=(59, 1), skip=("as-unary-operand",))
+script_modules("call_indirect", invoke=(76, 13), skip=(
+    "dispatch-structural-f32", "dispatch-structural-f64",
+    "fac-f32", "fac-f64", "fib-f32", "fib-f64", "as-unary-operand",
+))
+script_modules("globals", invoke=(45, 1))
 script_modules("memory_grow", invoke=(77, 7))
 script_modules("load", invoke=(37, 0))
 script_modules("store", invoke=(9, 0))
 script_modules("stack", invoke=(3, 0))
-for name in ("select", "unreachable"):
-    script_modules(name)
-if validation_counts != {0: 192, 1: 740}:
+script_modules("select", invoke=(88, 6))
+script_modules("unreachable", invoke=(4, 57))
+if validation_counts != {0: 192, 1: 758}:
     raise SystemExit(f"unexpected validation counts {validation_counts}")
-print("Matched 928 validation cases from wg-1.0 and four execution examples")
+print("Matched 946 validation cases from wg-1.0 and four execution examples")

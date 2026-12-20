@@ -8,7 +8,8 @@ from Rattle.core.specs.Lemmas.Text.Str use test_in, test_out
 from Rattle.wasm.crate.needs use
     indirect-resolve-returns-else-get-goal,
     execute-enter-returns-else-get-goal, execute-cycle-returns-else-get-goal,
-    execute-step-returns-else-binary-goal,
+    execute-step-returns-else-binary-goal, execute-step-returns-goal,
+    execute-step-returns-then-op-eq27-goal,
     execute-run-returns-else-get-goal, execute-run-returns-else-get-2-goal,
     validation-global_type-returns-else-get-goal,
     decoder-decode-returns-goal,
@@ -20,6 +21,7 @@ from Rattle.wasm.crate.needs use
     exports-decode-loop-left-preserved-goal, globals-decode-loop-left-preserved-goal,
     imports-decode-loop-left-preserved-goal, signatures-decode-loop-left-preserved-goal
 from Rattle.wasm.specs use
+    numeric_unary, numeric_unary_rule, numeric_binary, numeric_binary_rule,
     execute_step, execute_rule, BorrowedInstruction, instructions, BorrowedCode, code_values,
     Context, Local, Instruction, State, step, step_rule, Control, Activation, tick, tick_rule,
     element_value, data_value, code_value, immediate, immediate_rule, instruction, nest, nest_rule,
@@ -75,6 +77,16 @@ lookup_code [] _ = refl
 lookup_code (_ ∷ _) zero = refl
 lookup_code (_ ∷ rest) (suc index) = lookup_code rest index
 
+-- Keep the arithmetic cases local to the numeric helpers. Stack transitions
+-- need only the result of dispatch, even if a particular operation traps.
+pub unary_eq : (op x : ℕ) → numeric_unary op x ≡ numeric_unary_rule op x
+unfolding numeric_unary
+unary_eq _ _ = refl
+
+pub binary_eq : (op x y : ℕ) → numeric_binary op x y ≡ numeric_binary_rule op x y
+unfolding numeric_binary
+binary_eq _ _ _ = refl
+
 pub execute_eq : (values : List ℕ) (item : Instruction) →
     execute_step values item ≡ execute_rule values item
 unfolding execute_step
@@ -94,7 +106,7 @@ unfolding tick
 tick_eq _ _ _ _ _ _ = refl
 
 pub ruleset default_tactic = (auto, test_in, test_out, lookup_global, lookup_signature,
-                              lookup_declaration, immediate_eq, nest_eq, step_eq, lookup_code, lookup_instruction, execute_eq, tick_eq, map-drop)
+                              lookup_declaration, immediate_eq, nest_eq, step_eq, lookup_code, lookup_instruction, unary_eq, binary_eq, execute_eq, tick_eq, map-drop)
 
 -- Prove progress separately so the payload proof only needs the facts about this section.
 pub sections-scan_with-loop-remaining-preserved {𝓁} : sections-scan_with-loop-remaining-preserved-goal {𝓁}
@@ -182,8 +194,14 @@ pub execute-run-returns-else-get-2 {𝓁} : execute-run-returns-else-get-2-goal 
 execute-run-returns-else-get-2 known =
     grind (auto, get_elem?-eq-none (code_values known.args.env.bodies.now) {n = known.args.index})
 
+pub execute-step-returns-then-op-eq27 {𝓁} : execute-step-returns-then-op-eq27-goal {𝓁}
+execute-step-returns-then-op-eq27 known = grind (auto, execute_eq)
+
+pub execute-step-returns {𝓁} : execute-step-returns-goal {𝓁}
+execute-step-returns known = grind (auto, execute_eq)
+
 pub execute-step-returns-else-binary {𝓁} : execute-step-returns-else-binary-goal {𝓁}
-execute-step-returns-else-binary known = grind (auto, execute_eq) steps 8000000
+execute-step-returns-else-binary known = grind (auto, execute_eq)
 
 pub execute-enter-returns-else-get {𝓁} : execute-enter-returns-else-get-goal {𝓁}
 execute-enter-returns-else-get known =

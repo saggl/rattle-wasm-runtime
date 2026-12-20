@@ -1,0 +1,38 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+from Prim.Native.Nat use bit_and, bit_or, bit_xor
+from RattleIeee.Compare use eq, ne, lt, le
+from RattleIeee.Float use Float
+from Rattle.core.specs.Numbers.Bits use to_f32
+from Rattle.core.specs.Numbers.F64 use from_bits
+from std.Bool use Bool
+from RattleGenerated.Prelude use
+    None, Option, Some, cond, eqb, leb, ℕ, ◌&&◌, ◌-◌, ◌%◌, ◌^◌
+
+abbrev pub float_unary : ℕ → ℕ → Option ℕ
+float_unary op bits =
+    cond (eqb op 139) (Some (bit_and bits (2 ^ 31 - 1)))
+    (cond (eqb op 140) (Some (bit_xor bits (2 ^ 31)))
+    (cond (eqb op 153) (Some (bit_and bits (2 ^ 63 - 1)))
+    (cond (eqb op 154) (Some (bit_xor bits (2 ^ 63)))
+    (cond (leb 188 op && leb op 191) (Some bits) None))))
+
+abbrev pub float_compare : ℕ → Float → Float → Bool
+float_compare op x y =
+    cond (eqb op 91) (eq x y)
+    (cond (eqb op 92) (ne x y)
+    (cond (eqb op 93) (lt x y)
+    (cond (eqb op 94) (lt y x)
+    (cond (eqb op 95) (le x y) (le y x)))))
+
+abbrev copy_sign : ℕ → ℕ → ℕ → ℕ
+copy_sign sign x y = bit_or (bit_and x (sign - 1)) (bit_and y sign)
+
+abbrev pub float_binary : ℕ → ℕ → ℕ → Option ℕ
+float_binary op x y =
+    cond (leb 91 op && leb op 96)
+        (Some (cond (float_compare op (to_f32 (x % 2 ^ 32)) (to_f32 (y % 2 ^ 32))) 1 0))
+    (cond (leb 97 op && leb op 102)
+        (Some (cond (float_compare (op - 6) (from_bits x) (from_bits y)) 1 0))
+    (cond (eqb op 152) (Some (copy_sign (2 ^ 31) x y))
+    (cond (eqb op 166) (Some (copy_sign (2 ^ 63) x y)) None)))
