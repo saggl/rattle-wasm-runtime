@@ -16,6 +16,7 @@ mod instance;
 mod integer;
 mod leb128;
 mod limits;
+mod linking;
 mod locals;
 mod memory;
 mod operators;
@@ -31,13 +32,30 @@ use limits::Kind;
 use std::env;
 use std::io::{self, Read, Write};
 
+#[total]
+fn request(flag: &[u8]) -> bool {
+    flag == b"--invoke" || flag == b"--get" || flag == b"--invoke-from" || flag == b"--get-from"
+}
+
 #[unconfined]
 fn main() -> u8 {
     let mut args = env::args();
     let _program = args.next_bytes();
     let mut input = Vec::new();
     if let Some(flag) = args.next_bytes() {
-        if flag == b"--invoke" || flag == b"--get" || flag == b"--instantiate" {
+        let mut flag = flag;
+        let mut providers = Vec::new();
+        while flag == b"--link" {
+            let Some(raw) = args.next_bytes() else { return 2 };
+            let Ok(name) = std::str::from_utf8(raw) else { return 2 };
+            let Some(file) = args.next_bytes() else { return 2 };
+            let Ok(path) = std::str::from_utf8(file) else { return 2 };
+            let Ok(bytes) = std::fs::read(path) else { return 2 };
+            providers.push((name, bytes));
+            let Some(next) = args.next_bytes() else { return 2 };
+            flag = next;
+        }
+        if request(flag) || flag == b"--instantiate" {
             let mut items = Vec::new();
             let mut next = Some(flag);
             if flag == b"--instantiate" {
@@ -45,13 +63,18 @@ fn main() -> u8 {
                 next = None;
             }
             while let Some(action) = next {
+                let target = if action == b"--invoke-from" || action == b"--get-from" {
+                    let Some(raw) = args.next_bytes() else { return 2 };
+                    let Ok(module) = std::str::from_utf8(raw) else { return 2 };
+                    Some(module)
+                } else { None };
                 let Some(bytes) = args.next_bytes() else { return 2 };
                 let Ok(name) = std::str::from_utf8(bytes) else { return 2 };
                 let mut values = Vec::new();
-                let global = action == b"--get";
+                let global = action == b"--get" || action == b"--get-from";
                 next = None;
                 while let Some(bytes) = args.next_bytes() {
-                    if bytes == b"--invoke" || bytes == b"--get" {
+                    if request(bytes) {
                         next = Some(bytes);
                         break;
                     }
@@ -60,10 +83,10 @@ fn main() -> u8 {
                     let Ok(value) = text.parse::<u64>() else { return 2 };
                     values.push(value);
                 }
-                items.push((name, if global { None } else { Some(values) }));
+                items.push((name, if global { None } else { Some(values) }, target));
             }
             if io::stdin().read_to_end(&mut input).is_err() { return 2; }
-            return match execute::invoke(&input, &items) {
+            return match execute::invoke(&providers, &input, &items) {
                 Err(execute::Fault::Unsupported) => 1,
                 Err(execute::Fault::Trap) => 3,
                 Err(execute::Fault::Exhausted) => 4,
@@ -89,6 +112,7 @@ fn main() -> u8 {
         let show_tables = flag == b"--tables";
         let show_memories = flag == b"--memories";
         if args.next_bytes().is_some()
+            || !providers.is_empty()
             || !(show_types || show_imports || show_functions || show_tables || show_memories
                 || show_globals || show_exports || show_start || show_elements || show_data
                 || show_code || show_module || validate || flag == b"--sections")

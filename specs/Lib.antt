@@ -1350,7 +1350,7 @@ checked_module input =
           cond (valid_bodies ctx m.functions m.code) (Some m) None
     ]
 
--- Resolve a function or global in the validated module's export namespace.
+-- Resolve an export by name and kind.
 abbrev pub exported : List Export → List ℕ → ℕ → Option ℕ
 exported [] _ _ = None
 exported (item ∷ rest) name kind =
@@ -1432,21 +1432,152 @@ pub data Fault : Type 0 where
     Trap : Fault
     Unsupported : Fault
 
--- Linear memory for modules without imports.
+-- Core 1.0 §4.2. Function addresses survive re-export through any number of modules.
+abbrev pub Address : Type 0
+Address = ℕ × ℕ
+abbrev pub GlobalRef : Type 0
+GlobalRef = ℕ × ℕ × Bool
+abbrev pub TableRef : Type 0
+TableRef = ℕ × ℕ × Option ℕ
+abbrev pub MemoryRef : Type 0
+MemoryRef = ℕ × Option ℕ
+
+pub record Bindings : Type 0 where
+    pub functions : List Address
+    pub globals : List GlobalRef
+    pub table : Option TableRef
+    pub memory : Option MemoryRef
+
+abbrev pub bindings : List Address → List GlobalRef → Option TableRef → Option MemoryRef → Bindings
+bindings funcs globs table memory = record {
+    functions = funcs; globals = globs; table = table; memory = memory;
+}
+
+pub record Instance : Type 0 where
+    pub name : List ℕ
+    pub types : Signatures
+    pub funcs : List Declaration
+    pub bodies : List Code
+    pub exports : List Export
+    pub refs : Bindings
+
+abbrev pub linked : List ℕ → Signatures → List Declaration → List Code → List Export → Bindings → Instance
+linked name types funcs bodies exports refs = record {
+    name = name; types = types; funcs = funcs; bodies = bodies; exports = exports; refs = refs;
+}
+
+abbrev pub at_index : {A : Type 0} → List A → ℕ → Option A
+at_index xs i = cond (ltb i (length xs)) (get_elem? xs i) None
+
+abbrev pub func_addr : ℕ → List Address → ℕ → Address
+func_addr id funcs i =
+    elim (at_index funcs i) [ Some addr ↦ addr | None ↦ (id, i - length funcs) ]
+
+abbrev pub provider : List Instance → List ℕ → List Instance → Option ℕ
+provider _ _ [] = None
+provider all name (m ∷ rest) =
+    cond (text_eq m.name name) (Some (length all - length (m ∷ rest))) (provider all name rest)
+
+abbrev pub matches_function : List Instance → Address → (List ℕ × List ℕ) → Bool
+matches_function instances addr sig =
+    elim (at_index instances addr.0) [
+      | None ↦ false
+      | Some m ↦ elim (at_index m.funcs addr.1) [
+          | None ↦ false
+          | Some f ↦ list_eq eqb f.1.0 sig.0 && list_eq eqb f.1.1 sig.1
+        ]
+    ]
+
+abbrev pub within_limits : ℕ → Option ℕ → ℕ → Option ℕ → Bool
+within_limits size max min limit =
+    leb min size && elim limit [
+      | None ↦ true
+      | Some end ↦ elim max [ None ↦ false | Some bound ↦ leb bound end ]
+    ]
+
+abbrev pub bind_import : List Instance → List LinearMemory → Signatures → Bindings → Import → Option Bindings
+bind_import instances memories types refs item =
+    elim (provider instances item.0 instances) [
+      | None ↦ None
+      | Some id ↦ elim (at_index instances id) [
+        | None ↦ None
+        | Some m ↦ elim item.2 [
+          | Func t ↦ elim (lookup types t) [
+              | None ↦ None
+              | Some sig ↦ elim (exported m.exports item.1 0) [
+                  | None ↦ None
+                  | Some index ↦ let addr = func_addr id m.refs.functions index in
+                      cond (matches_function instances addr sig)
+                        (Some (bindings (refs.functions ++ [ addr ]) refs.globals refs.table refs.memory)) None
+                ]
+            ]
+          | Table min max ↦ elim (exported m.exports item.1 1) [
+              | None ↦ None
+              | Some _ ↦ elim m.refs.table [
+                  | None ↦ None
+                  | Some tab ↦ cond (within_limits tab.1 tab.2 min max)
+                      (Some (bindings refs.functions refs.globals (Some tab) refs.memory)) None
+                ]
+            ]
+          | Memory min max ↦ elim (exported m.exports item.1 2) [
+              | None ↦ None
+              | Some _ ↦ elim m.refs.memory [
+                  | None ↦ None
+                  | Some mem ↦ elim (at_index memories mem.0) [
+                      | None ↦ None
+                      | Some actual ↦ cond (within_limits actual.0 mem.1 min max)
+                          (Some (bindings refs.functions refs.globals refs.table (Some mem))) None
+                    ]
+                ]
+            ]
+          | Global tag mutable ↦ elim (exported m.exports item.1 3) [
+              | None ↦ None
+              | Some index ↦ elim (at_index m.refs.globals index) [
+                  | None ↦ None
+                  | Some g ↦ cond (eqb g.1 tag && cond g.2 mutable (cond mutable false true))
+                      (Some (bindings refs.functions (refs.globals ++ [ g ]) refs.table refs.memory)) None
+                ]
+            ]
+        ]
+      ]
+    ]
+
+abbrev pub resolve_imports :
+    List Instance → List LinearMemory → Signatures → Bindings → List Import → Option Bindings
+resolve_imports _ _ _ refs [] = Some refs
+resolve_imports instances memories types refs (item ∷ rest) =
+    elim (bind_import instances memories types refs item) [
+      | None ↦ None
+      | Some next ↦ resolve_imports instances memories types next rest
+    ]
+
+abbrev pub read_global : List GlobalRef → List ℕ → ℕ → Option ℕ
+read_global refs values index =
+    elim (at_index refs index) [ None ↦ None | Some g ↦ at_index values g.0 ]
+
+abbrev pub const_value : List GlobalRef → List ℕ → ℕ → List ℕ → Option ℕ
+const_value refs values op bytes =
+    cond (eqb op 35) (elim (read_u32 bytes) [
+      | None ↦ None
+      | Some (index, _) ↦ read_global refs values index
+    ]) (Some (numeric_constant op bytes))
+
 abbrev pub empty_memory : Option Descriptor → LinearMemory
 empty_memory (Some (Memory min max)) = (min, elim max [ Some size ↦ size | None ↦ 65536 ], [])
 empty_memory _ = (0, 0, [])
 
-abbrev pub initialize : LinearMemory → List DataSegment → Option LinearMemory
-initialize m [] = Some m
-initialize m (segment ∷ rest) =
-    let start = constant_bits segment.2 % 2 ^ 32 in
-    let size = length segment.3 in
-    cond (ltb size (2 ^ 32))
-      (elim (address m.0 start 0 size) [
-        | None ↦ None
-        | Some addr ↦ initialize (write_bytes m addr segment.3) rest
-      ]) None
+abbrev pub initialize : LinearMemory → List GlobalRef → List ℕ → List DataSegment → Option LinearMemory
+initialize m _ _ [] = Some m
+initialize m refs values (segment ∷ rest) =
+    elim (const_value refs values segment.1 segment.2) [
+      | None ↦ None
+      | Some offset ↦ let size = length segment.3 in
+          cond (ltb size (2 ^ 32))
+            (elim (address m.0 (offset % 2 ^ 32) 0 size) [
+              | None ↦ None
+              | Some addr ↦ initialize (write_bytes m addr segment.3) refs values rest
+            ]) None
+    ]
 
 abbrev pub store_bytes : LinearMemory → ℕ → ℕ → ℕ → Option LinearMemory
 store_bytes m addr width value =
@@ -1540,47 +1671,71 @@ local_access values locals args op bytes =
           ])
     ]
 
+abbrev pub apply_memory :
+    Option MemoryRef → List ℕ → List LinearMemory → ℕ → List ℕ → Option (List ℕ × List LinearMemory)
+apply_memory target values memories op bytes =
+    elim target [
+      | None ↦ None
+      | Some (slot, _) ↦ elim (at_index memories slot) [
+          | None ↦ None
+          | Some m ↦ elim (memory_access values m op bytes) [
+              | None ↦ None
+              | Some pair ↦ Some (pair.0, set memories slot pair.1)
+            ]
+        ]
+    ]
+
+abbrev pub Entry : Type 0
+Entry = ℕ × ℕ × List Address
+
 abbrev Store : Type 0
-Store = LinearMemory × List ℕ
+Store = List LinearMemory × List ℕ × List Entry
 
-abbrev pub initial_globals : List ℕ → List Definition → List ℕ
-initial_globals values [] = values
-initial_globals values (item ∷ rest) =
-    initial_globals (values ++ [ numeric_constant item.2 item.3 ]) rest
+abbrev pub initial_globals :
+    List GlobalRef → List ℕ → List Definition → Option (List GlobalRef × List ℕ)
+initial_globals refs values [] = Some (refs, values)
+initial_globals refs values (item ∷ rest) =
+    elim (const_value refs values item.2 item.3) [
+      | None ↦ None
+      | Some x ↦ initial_globals (refs ++ [ (length values, item.0, item.1) ]) (values ++ [ x ]) rest
+    ]
 
-abbrev pub global_access : List ℕ → List ℕ → ℕ → List ℕ → Option (List ℕ × List ℕ)
-global_access values globs op bytes =
+abbrev pub global_access : List GlobalRef → List ℕ → List ℕ → ℕ → List ℕ → Option (List ℕ × List ℕ)
+global_access refs values globs op bytes =
     let top = length values - 1 in
     elim (read_u32 bytes) [
       | None ↦ None
-      | Some (i, _) ↦ cond (ltb i (length globs))
-          (cond (eqb op 35)
-            (elim (get_elem? globs i) [ None ↦ None | Some x ↦ Some (values ++ [ x ], globs) ])
-            (elim (get_elem? values top) [
-              | None ↦ None
-              | Some x ↦ Some (take top values, set globs i x)
-            ])) None
+      | Some (index, _) ↦ elim (at_index refs index) [
+        | None ↦ None
+        | Some (i, _, _) ↦ cond (ltb i (length globs))
+            (cond (eqb op 35)
+              (elim (get_elem? globs i) [ None ↦ None | Some x ↦ Some (values ++ [ x ], globs) ])
+              (elim (get_elem? values top) [
+                | None ↦ None
+                | Some x ↦ Some (take top values, set globs i x)
+              ])) None
+        ]
     ]
 
 abbrev pub Activation : Type 0
 Activation = List ℕ × Store × LocalState
 
-abbrev pub advance : Activation → List ℕ → Instruction → Option Activation
-advance frame args item =
+abbrev pub advance : Bindings → Activation → List ℕ → Instruction → Option Activation
+advance refs frame args item =
     cond (leb 32 item.0 && leb item.0 34)
       (elim (local_access frame.0 frame.2 args item.0 item.1) [
         | None ↦ None
         | Some pair ↦ Some (pair.0, frame.1, pair.1)
       ])
       (cond (eqb item.0 35 || eqb item.0 36)
-        (elim (global_access frame.0 frame.1.1 item.0 item.1) [
+        (elim (global_access refs.globals frame.0 frame.1.1 item.0 item.1) [
           | None ↦ None
-          | Some pair ↦ Some (pair.0, (frame.1.0, pair.1), frame.2)
+          | Some pair ↦ Some (pair.0, (frame.1.0, pair.1, frame.1.2), frame.2)
         ])
         (cond (leb 40 item.0 && leb item.0 64)
-          (elim (memory_access frame.0 frame.1.0 item.0 item.1) [
+          (elim (apply_memory refs.memory frame.0 frame.1.0 item.0 item.1) [
             | None ↦ None
-            | Some pair ↦ Some (pair.0, (pair.1, frame.1.1), frame.2)
+            | Some pair ↦ Some (pair.0, (pair.1, frame.1.1, frame.1.2), frame.2)
           ])
           (elim (execute_step frame.0 item) [
             | None ↦ None
@@ -1718,24 +1873,24 @@ control code (next, labels) values (op, bytes) returns =
       (direct_branch code next labels values bytes returns))))))
 
 abbrev pub tick_rule :
-    List Instruction → Control → Activation → List ℕ → Instruction → Bool → Option (Control × Activation)
-tick_rule code next frame args item returns =
+    Bindings → List Instruction → Control → Activation → List ℕ → Instruction → Bool → Option (Control × Activation)
+tick_rule refs code next frame args item returns =
     cond (leb 2 item.0 && leb item.0 15)
       (elim (control code next frame.0 item returns) [
         | None ↦ None
         | Some (dest, values) ↦ Some (dest, (values, frame.1, frame.2))
       ])
-      (elim (advance frame args item) [
+      (elim (advance refs frame args item) [
         | None ↦ None
         | Some state ↦ Some (next, state)
       ])
 
 unfoldable pub tick :
-    List Instruction → Control → Activation → List ℕ → Instruction → Bool → Option (Control × Activation)
+    Bindings → List Instruction → Control → Activation → List ℕ → Instruction → Bool → Option (Control × Activation)
 tick = tick_rule
 
 abbrev Invocation : Type 0
-Invocation = ℕ × List ℕ × Bool × Control × List ℕ × LocalState
+Invocation = Address × List ℕ × Bool × Control × List ℕ × LocalState
 
 abbrev Machine : Type 0
 Machine = Invocation × List Invocation × Store
@@ -1753,9 +1908,11 @@ finish_values values store =
     cond (ltb 1 (length values)) (Failed Unsupported)
       (Finished store (get_elem? values (length values - 1)))
 
-abbrev pub call_enter : List Declaration → Invocation → List Invocation → Store → ℕ → Transition
-call_enter funcs caller callers store index =
-    elim (get_elem? funcs index) [
+abbrev pub call_enter : List Instance → Invocation → List Invocation → Store → Address → Transition
+call_enter instances caller callers store index =
+    elim (at_index instances index.0) [
+      | None ↦ Failed Unsupported
+      | Some m ↦ elim (at_index m.funcs index.1) [
       | None ↦ Failed Unsupported
       | Some (_, (params, results)) ↦
           let top = length caller.4 in
@@ -1767,6 +1924,7 @@ call_enter funcs caller callers store index =
           cond (leb (length params) top && accepts params args)
               (cond (leb 1023 (length callers)) (Failed Exhausted)
                 (Next (dest, callers ++ [ saved ], store))) (Failed Unsupported)
+      ]
     ]
 
 abbrev pub resume : List ℕ → List Invocation → Store → Transition
@@ -1782,30 +1940,47 @@ resume values callers store =
           Next ((caller.0, caller.1, caller.2, caller.3, stack, caller.5), take i callers, store)
     ]
 
-abbrev pub table_lookup : List Element → ℕ → Option ℕ → Option ℕ
-table_lookup [] _ found = found
-table_lookup (part ∷ rest) index found =
-    let start = constant_bits part.2 % 2 ^ 32 in
-    let at = index - start in
-    let next = cond (leb start index && ltb at (length part.3)) (get_elem? part.3 at) found in
-    table_lookup rest index next
+abbrev pub addresses : ℕ → List Address → List Address → List ℕ → List Address
+addresses _ _ result [] = result
+addresses id funcs result (i ∷ rest) = addresses id funcs (result ++ [ func_addr id funcs i ]) rest
 
-abbrev pub indirect :
-    Signatures → List Declaration → List Element → ℕ → ℕ → Option ℕ
-indirect types funcs segments expected slot =
-    elim (table_lookup segments slot None) [
+abbrev pub init_table : ℕ → Bindings → List ℕ → List Entry → List Element → Option (List Entry)
+init_table _ _ _ entries [] = Some entries
+init_table id refs values entries (part ∷ rest) =
+    elim refs.table [
       | None ↦ None
-      | Some index ↦ elim (lookup types expected) [
+      | Some (table, size, _) ↦ elim (const_value refs.globals values part.1 part.2) [
           | None ↦ None
-          | Some (params, results) ↦ elim (get_elem? funcs index) [
+          | Some offset ↦ let start = offset % 2 ^ 32 in
+              cond (leb (start + length part.3) size)
+                (init_table id refs values
+                  (entries ++ [ (table, start, addresses id refs.functions [] part.3) ]) rest) None
+        ]
+    ]
+
+abbrev pub table_lookup : List Entry → ℕ → ℕ → Option Address → Option Address
+table_lookup [] _ _ found = found
+table_lookup (part ∷ rest) table index found =
+    let at = index - part.1 in
+    let next = cond (eqb part.0 table && leb part.1 index && ltb at (length part.2))
+                    (get_elem? part.2 at) found in
+    table_lookup rest table index next
+
+abbrev pub indirect : List Instance → Instance → List Entry → ℕ → ℕ → Option Address
+indirect instances m entries expected slot =
+    elim m.refs.table [
+      | None ↦ None
+      | Some tab ↦ elim (table_lookup entries tab.0 slot None) [
+          | None ↦ None
+          | Some addr ↦ elim (lookup m.types expected) [
               | None ↦ None
-              | Some func ↦ cond (list_eq eqb func.1.0 params && list_eq eqb func.1.1 results) (Some index) None
+              | Some sig ↦ cond (matches_function instances addr sig) (Some addr) None
             ]
         ]
     ]
 
-abbrev pub call_instruction : Signatures → List Declaration → List Element → List Instruction → Machine → Instruction → Transition
-call_instruction types funcs segments code (active, callers, store) item =
+abbrev pub call_instruction : List Instance → Instance → List Instruction → Machine → Instruction → Transition
+call_instruction instances m code (active, callers, store) item =
     cond (eqb item.0 16 || eqb item.0 17)
       (elim (read_u32 item.1) [
         | None ↦ Failed Unsupported
@@ -1813,117 +1988,193 @@ call_instruction types funcs segments code (active, callers, store) item =
             (let top = length active.4 - 1 in
              elim (get_elem? active.4 top) [
                | None ↦ Failed Unsupported
-               | Some slot ↦ elim (indirect types funcs segments target (slot % 2 ^ 32)) [
+               | Some slot ↦ elim (indirect instances m store.2 target (slot % 2 ^ 32)) [
                    | None ↦ Failed Trap
-                   | Some index ↦ call_enter funcs
+                   | Some index ↦ call_enter instances
                        (active.0, active.1, active.2, active.3, take top active.4, active.5) callers store index
                  ]
              ])
-            (call_enter funcs active callers store target)
+            (call_enter instances active callers store (func_addr active.0.0 m.refs.functions target))
       ])
-      (elim (tick code active.3 (active.4, store, active.5) active.1 item active.2) [
+      (elim (tick m.refs code active.3 (active.4, store, active.5) active.1 item active.2) [
         | None ↦ Failed (failed_step item.0)
         | Some (dest, state) ↦
             Next ((active.0, active.1, active.2, dest, state.0, state.2), callers, state.1)
       ])
 
-abbrev pub cycle : Signatures → List Declaration → List Element → List Code → Machine → Transition
-cycle types funcs segments bodies (active, callers, store) =
+abbrev pub cycle : List Instance → Machine → Transition
+cycle instances (active, callers, store) =
     let pc = active.3.0 in
     let next : Control = (pc + 1, active.3.1) in
     let pending : Invocation = (active.0, active.1, active.2, next, active.4, active.5) in
-    elim (get_elem? bodies active.0) [
+    elim (at_index instances active.0.0) [
+      | None ↦ Failed Unsupported
+      | Some m ↦ elim (at_index m.bodies active.0.1) [
       | None ↦ Failed Unsupported
       | Some body ↦ cond (leb (length body.1) pc)
           (resume active.4 callers store)
           (elim (get_elem? body.1 pc) [
             | None ↦ Failed Unsupported
-            | Some item ↦ call_instruction types funcs segments body.1 (pending, callers, store) item
+            | Some item ↦ call_instruction instances m body.1 (pending, callers, store) item
           ])
+      ]
     ]
 
-abbrev pub execution : ℕ → Signatures → List Declaration → List Element → List Code → Machine → Outcome
-execution zero _ _ _ _ _ = Err Exhausted
-execution (suc fuel) types funcs segments bodies machine =
-    elim (cycle types funcs segments bodies machine) [
+abbrev pub execution : ℕ → List Instance → Machine → Outcome
+execution zero _ _ = Err Exhausted
+execution (suc fuel) instances machine =
+    elim (cycle instances machine) [
       | Finished store value ↦ Ok (store, value)
       | Failed fault ↦ Err fault
-      | Next next ↦ execution fuel types funcs segments bodies next
+      | Next next ↦ execution fuel instances next
     ]
 
-abbrev pub run : Signatures → List Declaration → List Element → List Code → ℕ → List ℕ → Store → Outcome
-run types funcs segments bodies index args store =
-    elim (get_elem? funcs index) [
+abbrev pub run : List Instance → Address → List ℕ → Store → Outcome
+run instances index args store =
+    elim (at_index instances index.0) [
       | None ↦ Err Unsupported
-      | Some (_, (params, results)) ↦ elim (get_elem? bodies index) [
+      | Some m ↦ elim (at_index m.funcs index.1) [
           | None ↦ Err Unsupported
-          | Some body ↦
-              let t = result_type results in
-              let limit = cond (ltb (length body.1) 1500000) 1500000 (length body.1) in
-              let entry : Invocation = (index, args, cond (eqb t 64) false true, (0, []), [], []) in
-              cond (accepts params args)
-                (execution (limit + 1) types funcs segments bodies (entry, [], store)) (Err Unsupported)
-        ]
-    ]
-
-abbrev pub table_size : Option Descriptor → ℕ
-table_size (Some (Table min _)) = min
-table_size _ = 0
-
-abbrev pub table_fits : ℕ → List Element → Bool
-table_fits _ [] = true
-table_fits size (part ∷ rest) =
-    let start = constant_bits part.2 % 2 ^ 32 in
-    leb (start + length part.3) size && table_fits size rest
-
-abbrev Requests : Type 0
-Requests = List (RefValue (List ℕ) × Option (List ℕ))
-
-abbrev pub requests :
-    Signatures → List Declaration → List Element → List Code → List Export →
-    Store → List ℕ → Requests → Result (List ℕ) Fault
-requests _ _ _ _ _ _ results [] = Ok results
-requests types funcs segments bodies names store results (item ∷ rest) =
-    elim item.1 [
-      | Some args ↦ elim (exported names item.0.now 0) [
-          | None ↦ Err Unsupported
-          | Some index ↦ elim (run types funcs segments bodies index args store) [
-              | Err fault ↦ Err fault
-              | Ok (next, value) ↦ requests types funcs segments bodies names next
-                  (elim value [ None ↦ results | Some x ↦ results ++ [ x ] ]) rest
+          | Some (_, (params, results)) ↦ elim (at_index m.bodies index.1) [
+              | None ↦ Err Unsupported
+              | Some body ↦
+                  let t = result_type results in
+                  let limit = cond (ltb (length body.1) 1500000) 1500000 (length body.1) in
+                  let entry : Invocation = (index, args, cond (eqb t 64) false true, (0, []), [], []) in
+                  cond (accepts params args)
+                    (execution (limit + 1) instances (entry, [], store)) (Err Unsupported)
             ]
         ]
-      | None ↦ elim (exported names item.0.now 3) [
-          | None ↦ Err Unsupported
-          | Some index ↦ cond (ltb index (length store.1))
-              (elim (get_elem? store.1 index) [
+    ]
+
+abbrev Requests : Type 0
+Requests = List (RefValue (List ℕ) × Option (List ℕ) × Option (RefValue (List ℕ)))
+
+abbrev request_id : List Instance → ℕ → Option (RefValue (List ℕ)) → Option ℕ
+request_id _ main None = Some main
+request_id instances main (Some name) =
+    elim (provider instances name.now instances) [
+      | None ↦ None
+      | Some i ↦ cond (ltb i main) (Some i) None
+    ]
+
+abbrev pub requests :
+    List Instance → ℕ → Store → List ℕ → Requests → Result (List ℕ) Fault
+requests _ _ _ results [] = Ok results
+requests instances main store results (item ∷ rest) =
+    elim (request_id instances main item.2) [
+      | None ↦ Err Unsupported
+      | Some id ↦ elim (at_index instances id) [
+        | None ↦ Err Unsupported
+        | Some m ↦
+          elim item.1 [
+            | Some args ↦ elim (exported m.exports item.0.now 0) [
                 | None ↦ Err Unsupported
-                | Some x ↦ requests types funcs segments bodies names store (results ++ [ x ]) rest
-              ]) (Err Unsupported)
+                | Some index ↦ elim (run instances (func_addr id m.refs.functions index) args store) [
+                    | Err fault ↦ Err fault
+                    | Ok (next, value) ↦ requests instances main next
+                        (elim value [ None ↦ results | Some x ↦ results ++ [ x ] ]) rest
+                  ]
+              ]
+            | None ↦ elim (exported m.exports item.0.now 3) [
+                | None ↦ Err Unsupported
+                | Some index ↦ elim (read_global m.refs.globals store.1 index) [
+                    | None ↦ Err Unsupported
+                    | Some x ↦ requests instances main store (results ++ [ x ]) rest
+                  ]
+              ]
+          ]
+      ]
+    ]
+
+abbrev pub apply_data :
+    Option MemoryRef → List LinearMemory → List GlobalRef → List ℕ → List DataSegment → Option (List LinearMemory)
+apply_data None memories _ _ segments = cond (eqb (length segments) 0) (Some memories) None
+apply_data (Some (slot, _)) memories refs values segments =
+    elim (at_index memories slot) [
+      | None ↦ None
+      | Some current ↦ elim (initialize current refs values segments) [
+          | None ↦ None
+          | Some next ↦ Some (set memories slot next)
         ]
     ]
 
-abbrev start_instance : Module → Store → Result Store Fault
-start_instance m store =
-    elim m.start [
-      | None ↦ Ok store
-      | Some first ↦ elim (run m.types m.functions m.elements m.code first [] store) [
-          | Err fault ↦ Err fault
-          | Ok (next, _) ↦ Ok next
-        ]
+abbrev pub allocate :
+    ℕ → Bindings → Store → Option Descriptor → Option Descriptor → List Definition →
+    List Element → List DataSegment → Option (Bindings × Store)
+allocate id refs store table memory globals elements data_segments =
+    elim (initial_globals refs.globals store.1 globals) [
+      | None ↦ None
+      | Some (globs, values) ↦
+          let tab : Option TableRef = elim table [
+            | Some (Table size max) ↦ Some (id, size, max)
+            | _ ↦ refs.table
+          ] in
+          elim (init_table id (bindings refs.functions globs tab refs.memory) values store.2 elements) [
+            | None ↦ None
+            | Some entries ↦
+                let mem : Option MemoryRef = elim memory [
+                  | Some (Memory _ max) ↦ Some (length store.0, max)
+                  | _ ↦ refs.memory
+                ] in
+                let memories : List LinearMemory = elim memory [
+                  | Some (Memory min max) ↦ store.0 ++ [ empty_memory (Some (Memory min max)) ]
+                  | _ ↦ store.0
+                ] in
+                elim (apply_data mem memories globs values data_segments) [
+                  | None ↦ None
+                  | Some next ↦ Some (bindings refs.functions globs tab mem, (next, values, entries))
+                ]
+          ]
     ]
 
-abbrev pub invoke : List ℕ → Requests → Result (List ℕ) Fault
-invoke input items =
+abbrev World : Type 0
+World = List Instance × Store
+
+abbrev pub instantiate : World → List ℕ → List ℕ → Result World Fault
+instantiate (instances, store) name input =
     elim (checked_module input) [
       | None ↦ Err Unsupported
-      | Some m ↦
-          cond (eqb (length m.imports) 0 && table_fits (table_size m.table) m.elements)
-            (elim (initialize (empty_memory m.memory) m.data_segments) [
-              | None ↦ Err Unsupported
-              | Some memory ↦ elim (start_instance m (memory, initial_globals [] m.globals)) [
-                  | Err fault ↦ Err fault
-                  | Ok store ↦ requests m.types m.functions m.elements m.code m.exports store [] items
-                ]
-            ]) (Err Unsupported)
+      | Some m ↦ elim (resolve_imports instances store.0 m.types (bindings [] [] None None) m.imports) [
+          | None ↦ Err Unsupported
+          | Some imports ↦
+              let id = length instances in
+              elim (allocate id imports store m.table m.memory m.globals m.elements m.data_segments) [
+                | None ↦ Err Unsupported
+                | Some (refs, state) ↦
+                    let next = instances ++ [ linked name m.types m.functions m.code m.exports refs ] in
+                    elim m.start [
+                      | None ↦ Ok (next, state)
+                      | Some i ↦ elim (run next (func_addr id refs.functions i) [] state) [
+                          | Err fault ↦ Err fault
+                          | Ok (updated, _) ↦ Ok (next, updated)
+                        ]
+                    ]
+              ]
+        ]
+    ]
+
+abbrev Providers : Type 0
+Providers = List (RefValue (List ℕ) × List ℕ)
+
+abbrev pub load_providers : World → Providers → Result World Fault
+load_providers world [] = Ok world
+load_providers world (item ∷ rest) =
+    elim (provider world.0 item.0.now world.0) [
+      | Some _ ↦ Err Unsupported
+      | None ↦ elim (instantiate world item.0.now item.1) [
+          | Err fault ↦ Err fault
+          | Ok next ↦ load_providers next rest
+        ]
+    ]
+
+abbrev pub invoke : Providers → List ℕ → Requests → Result (List ℕ) Fault
+invoke providers input items =
+    elim (load_providers ([], ([], [], [])) providers) [
+      | Err fault ↦ Err fault
+      | Ok world ↦ let id = length world.0 in
+          elim (instantiate world [] input) [
+            | Err fault ↦ Err fault
+            | Ok (instances, store) ↦ requests instances id store [] items
+          ]
     ]

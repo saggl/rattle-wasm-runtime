@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::globals::Global;
+use crate::indirect::Entry;
 use crate::integer;
 use crate::leb128::read_u32;
+use crate::linking::Global as GlobalRef;
 use crate::memory::Memory;
 
-/// Mutable state shared across function calls in one instance.
-pub type Store = (Memory, Vec<u64>);
+/// Shared store. Each module has its own mapping from indices to these addresses.
+pub type Store = (Vec<Memory>, Vec<u64>, Vec<Entry>);
 
 /// Preserve the original little-endian bit patterns of float constants.
 #[total]
@@ -19,7 +21,7 @@ fn bits(bytes: &[u8]) -> u64
 
 /// Global initializers and function bodies use the same constant encoding.
 #[total]
-pub fn constant(op: u8, bytes: &[u8]) -> u64
+pub fn numeric(op: u8, bytes: &[u8]) -> u64
     ensures { result ≡ specs.numeric_constant op bytes.now }
 {
     if op == 0x41 { return integer::constant(bytes) % 4294967296; }
@@ -27,27 +29,50 @@ pub fn constant(op: u8, bytes: &[u8]) -> u64
     bits(bytes)
 }
 
-/// Without imports every validated initializer is a numeric constant.
 #[total]
-pub fn initialize(items: &[Global<'_>]) -> Vec<u64>
-    ensures { result ≡ specs.initial_globals [] (specs.globals items.now) }
+pub fn read(refs: &[GlobalRef], values: &[u64], index: u32) -> Option<u64>
+    ensures { result ≡ specs.read_global refs.now values.now index }
 {
-    let mut values = Vec::new();
+    let Some(g) = refs.get(index as usize) else { return None };
+    let Some(value) = values.get(g.0) else { return None };
+    Some(*value)
+}
+
+/// Validation restricts global.get in constant expressions to immutable imports.
+#[total]
+pub fn constant(refs: &[GlobalRef], values: &[u64], op: u8, bytes: &[u8]) -> Option<u64>
+    ensures { result ≡ specs.const_value refs.now values.now op bytes.now }
+{
+    if op != 0x23 { return Some(numeric(op, bytes)); }
+    let Some((index, _)) = read_u32(bytes) else { return None };
+    read(refs, values, index)
+}
+
+#[total]
+pub fn initialize(
+    mut refs: Vec<GlobalRef>, mut values: Vec<u64>, items: &[Global<'_>],
+) -> Option<(Vec<GlobalRef>, Vec<u64>)>
+    ensures { result ≡ specs.initial_globals refs values (specs.globals items.now) }
+{
     for item in items {
-        values.push(constant(item.2, item.3));
+        let Some(value) = constant(&refs, &values, item.2, item.3) else { return None };
+        refs.push((values.len(), item.0, item.1));
+        values.push(value);
     }
-    values
+    Some((refs, values))
 }
 
 /// Whole-module validation checks index, mutability and operand type.
 #[total]
 pub fn access(
+    refs: &[GlobalRef],
     mut values: Vec<u64>, mut globals: Vec<u64>, op: u8, bytes: &[u8],
 ) -> Option<(Vec<u64>, Vec<u64>)>
-    ensures { result ≡ specs.global_access values globals op bytes.now }
+    ensures { result ≡ specs.global_access refs.now values globals op bytes.now }
 {
     let Some((index, _)) = read_u32(bytes) else { return None };
-    let i = index as usize;
+    let Some(g) = refs.get(index as usize) else { return None };
+    let i = g.0;
     if i >= globals.len() { return None; }
     if op == 0x23 {
         values.push(globals[i]);

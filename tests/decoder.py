@@ -689,11 +689,40 @@ print("Passed export names, aliases, declaration checks and all four index space
 
 validation_counts = {0: 0, 1: 0}
 instance_counts = {0: 0, 1: 0, 3: 0}
+linked_counts = {0: 0, 1: 0, 3: 0}
+
+output = Path(sys.argv[1]).parent
+
+
+def helper_module(name, text):
+    source = output / f"{name}.wast"
+    source.write_text(text)
+    subprocess.run([sys.argv[3], source, "-o", output / f"{name}.json"], check=True, timeout=10)
+    return output / f"{name}.0.wasm"
+
+
+# The specification suite's environment is an ordinary Wasm provider.
+# No host I/O is needed to exercise the signatures of the print functions.
+spectest = helper_module("spectest", """(module
+  (func (export "print"))
+  (func (export "print_i32") (param i32))
+  (func (export "print_i64") (param i64))
+  (func (export "print_f32") (param f32))
+  (func (export "print_f64") (param f64))
+  (func (export "print_i32_f32") (param i32 f32))
+  (func (export "print_f64_f64") (param f64 f64))
+  (global (export "global_i32") i32 (i32.const 666))
+  (global (export "global_i64") i64 (i64.const 666))
+  (global (export "global_f32") f32 (f32.const 666.6))
+  (global (export "global_f64") f64 (f64.const 666.6))
+  (table (export "table") 10 20 funcref)
+  (memory (export "memory") 1 2)
+)""")
+spectest_link = ["--link", "spectest", str(spectest)]
 
 
 def script_modules(name, text=None, invoke=None):
     official = text is None
-    output = Path(sys.argv[1]).parent
     source = fixtures / f"{name}.wast"
     if name in ("elem", "data"):
         # Current WABT reads the 1.0 target name as a segment name.
@@ -726,39 +755,59 @@ def script_modules(name, text=None, invoke=None):
     returned = trapped = exhausted = 0
     active = None
     named = {}
+    links = []
+    active_links = []
+    last = None
+    # In these scripts each registration immediately follows its definition.
+    registrations = {
+        commands[i - 1]["filename"]: c["as"]
+        for i, c in enumerate(commands) if c["type"] == "register"
+    }
     calls = []
     results = bytearray()
 
     def check_calls():
         if calls:
-            run(active, 0, bytes(results), *calls)
+            run(active, 0, bytes(results), *active_links, *calls)
             calls.clear()
             results.clear()
 
     for command in commands:
         if invoke and "action" in command:
             action = command["action"]
-            # Linux argv cannot represent NUL. The last names module and
-            # first func_ptrs module need a host function.
-            if "\0" in action["field"] or active is None:
-                continue
+            # The last two linking actions need a session that continues after a startup trap.
+            if active is None:
+                if name == "linking" and command["type"] == "assert_return":
+                    continue
+                raise SystemExit(f"missing active instance for {command}")
             expected = command.get("expected", [])
-            if action["type"] == "get":
-                call = ["--get", action["field"]]
-            else:
-                call = ["--invoke", action["field"], *(arg["value"] for arg in action["args"])]
-            if "module" in action:
-                # The named actions in exports.wast are independent reads.
-                if name != "exports" or command["type"] != "assert_return":
-                    raise SystemExit(f"unexpected named action {command}")
-                run(named[action["module"]], 0, (expected[0]["value"] + "\n").encode(), *call)
+            if "\0" in action["field"]:
+                # Linux argv cannot carry this name. Import the original function
+                # by its full UTF-8 bytes and call it through an ASCII alias.
+                field = "".join(f"\\{b:02x}" for b in action["field"].encode())
+                alias = helper_module("alias", f'''(module
+                    (import "names" "{field}" (func (result i32)))
+                    (export "alias" (func 0)))''')
+                run(alias.read_bytes(), 0, (expected[0]["value"] + "\n").encode(),
+                    "--link", "names", str(active_path), "--invoke", "alias")
+                returned += 1
+                continue
+            target = action.get("module")
+            call = ["--" + action["type"]]
+            if target and target != last and name != "exports":
+                call = [call[0] + "-from", named[target]]
+            call.append(action["field"])
+            call.extend(arg["value"] for arg in action.get("args", []))
+            if target and name == "exports":
+                # These named actions are independent reads.
+                run(named[target], 0, (expected[0]["value"] + "\n").encode(), *call)
                 returned += 1
                 continue
             if command["type"] in ("assert_trap", "assert_exhaustion"):
                 # The CLI stops on a fault. In these scripts the failing calls
                 # leave no changes needed later, so replay the successful prefix.
                 status = 3 if command["type"] == "assert_trap" else 4
-                run(active, status, b"", *calls, *call)
+                run(active, status, b"", *active_links, *calls, *call)
                 trapped += status == 3
                 exhausted += status == 4
             elif command["type"] in ("assert_return", "action"):
@@ -793,17 +842,26 @@ def script_modules(name, text=None, invoke=None):
         if status != 0:
             continue
         imports = subprocess.check_output([sys.argv[1], "--imports"], input=data, timeout=5)
+        providers = [*spectest_link, *links] if imports else []
+        if official:
+            status = {"module": 0, "assert_unlinkable": 1, "assert_uninstantiable": 3}[case]
+            run(data, status, b"", *providers, "--instantiate")
+            counts = linked_counts if imports else instance_counts
+            counts[status] += 1
         if case == "module":
             check_calls()
-            active = None if imports else data
-            if "name" in command:
-                named[command["name"]] = data
-        # Run the start function even if the script never invokes an export.
-        # Imported modules still need a linker, including negative link cases.
-        if official and not imports:
-            status = {"module": 0, "assert_unlinkable": 1, "assert_uninstantiable": 3}[case]
-            run(data, status, b"", "--instantiate")
-            instance_counts[status] += 1
+            active, active_path, last = data, path, command.get("name")
+            active_links = providers
+            if path.name in registrations or name in ("elem", "linking"):
+                label = registrations.get(path.name, path.name)
+                if last:
+                    named[last] = label
+                links.extend(["--link", label, str(path)])
+            elif last:
+                named[last] = data
+        elif case == "assert_uninstantiable":
+            check_calls()
+            active = None
     check_calls()
     if invoke:
         counts = returned, trapped, exhausted
@@ -954,6 +1012,15 @@ run(mem, 1, b"", "--invoke", "current")
 run(mem, 2, b"", "--get", "current", "1")
 run(mem, 2, b"", "--get")
 run(mem, 2, b"", "--instantiate", "extra")
+provider = ["--link", "counter", str(output / "linear.0.wasm")]
+run(mem, 0, b"1\n0\n1\n1\n", *provider, "--invoke-from", "counter", "count", "--get", "current",
+    "--invoke", "count", "--get-from", "counter", "current")
+run(mem, 1, b"", *provider, *provider, "--instantiate")
+run(mem, 1, b"", *provider, "--get-from", "missing", "current")
+run(mem, 2, b"", *provider, "--validate")
+run(mem, 2, b"", "--link", "absent", str(output / "missing.wasm"), "--instantiate")
+run(mem, 2, b"", "--link", "incomplete")
+run(mem, 2, b"", "--invoke-from", "counter")
 run(mem, 3, b"", "--invoke", "count", "--invoke", "cross")
 run(mem, 1, b"", "--invoke", "count", "--invoke", "missing")
 run(mem, 2, b"", "--invoke", "count", "--invoke")
@@ -982,11 +1049,24 @@ bad = linear.replace("(start $bump)", "(start $fail)")
 [(case, mem)] = script_modules("trapping_start", bad)
 run(mem, 3, b"", "--invoke", "initial")
 run(mem, 3, b"", "--instantiate")
+run(header, 3, b"", "--link", "bad", str(output / "trapping_start.0.wasm"), "--instantiate")
+
+# A re-export keeps the original maximum and the current size after growth.
+grown = helper_module("grown", """(module
+  (import "spectest" "memory" (memory 1))
+  (export "mem" (memory 0))
+  (func $grow (drop (memory.grow (i32.const 1))))
+  (start $grow))""")
+consumer = helper_module("consumer", """(module
+  (import "grown" "mem" (memory 2 2))
+  (func (export "size") (result i32) memory.size))""").read_bytes()
+run(consumer, 0, b"2\n", *spectest_link, "--link", "grown", str(grown), "--invoke", "size")
+run(consumer, 1, b"", "--link", "grown", str(grown), *spectest_link, "--instantiate")
 
 
 # Function bodies decode independently of linking and instantiation. The
 # named functions, globals and types in linking.wast resolve to these indices.
-modules = script_modules("linking")
+modules = script_modules("linking", invoke=(60, 19))
 expected_code = [
     b"(code (call 1) (end))\n(code (i32.const 02) (end))\n",
     b"(code (call 0) (end))\n(code (call 3) (end))\n(code (i32.const 03) (end))\n",
@@ -1082,7 +1162,7 @@ print("Passed start section boundaries, import ordering, index and signature che
 
 
 def check_segments(name, mode, examples, unlinkable):
-    modules = script_modules(name)
+    modules = script_modules(name, invoke=(12, 1) if name == "elem" else None)
     placement_failures = sum(case == "assert_unlinkable" for case, _ in modules)
     if len(modules) != len(examples) or placement_failures != unlinkable:
         raise SystemExit(f"unexpected {name}.wast cases")
@@ -1223,7 +1303,7 @@ script_modules("stack", invoke=(3, 0))
 script_modules("select", invoke=(88, 6))
 script_modules("unreachable", invoke=(4, 57))
 for name in (
-    "comments", "imports", "inline-module", "type", "unreached-invalid",
+    "comments", "inline-module", "type", "unreached-invalid",
 ):
     script_modules(name)
 
@@ -1239,14 +1319,15 @@ for name, counts in (
     ("float_misc", (440, 0)),
     ("forward", (4, 0)),
     ("func", (73, 0)),
-    ("func_ptrs", (16, 6)),
+    ("func_ptrs", (19, 6)),
+    ("imports", (21, 8)),
     ("int_exprs", (75, 14)),
     ("int_literals", (30, 0)),
     ("labels", (25, 0)),
     ("left-to-right", (95, 0)),
     ("memory_redundancy", (4, 0)),
     ("memory_trap", (5, 166)),
-    ("names", (477, 0)),
+    ("names", (479, 0)),
     ("nop", (83, 0)),
     ("skip-stack-guard-page", (0, 0, 10)),
     ("switch", (26, 0)),
@@ -1271,6 +1352,9 @@ print("Matched 2,527 validation cases from wg-1.0 and four execution examples")
 if instance_counts != {0: 696, 1: 18, 3: 1}:
     raise SystemExit(f"unexpected instance counts {instance_counts}")
 print("Matched 696 instances, 18 segment failures and one startup trap")
+if linked_counts != {0: 84, 1: 77, 3: 1}:
+    raise SystemExit(f"unexpected linked instance counts {linked_counts}")
+print("Matched 84 linked instances, 77 link or segment failures and one startup trap")
 
 # Use the same pinned binaries as the execution checks. The measurements
 # have no pass threshold. Every warm-up and timed run must still be correct.

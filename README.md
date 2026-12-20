@@ -4,8 +4,8 @@ A research project for a WebAssembly 1.0 interpreter in Rattle. The
 [module decoder](src/decoder.rt) reads all 11 standard sections, checks
 custom section names and decodes all WebAssembly 1.0 instruction families.
 The [validator](src/validation.rt) checks the types of decoded function
-bodies. The [interpreter](src/execute.rt) runs self-contained modules
-with calls, structured control flow, globals and linear memory.
+bodies. The [interpreter](src/execute.rt) runs standalone and linked modules
+with calls, structured control flow, globals, tables and linear memory.
 Do not rely on it for security isolation.
 
 ## Build and test
@@ -84,6 +84,15 @@ header and every section boundary before printing anything.
   gets its own line.
 - `--instantiate` validates the module, initializes its state and runs
   the start function if present. It requires no export and prints nothing.
+- Put `--link NAME FILE` before an execution command to provide a Wasm
+  instance under a UTF-8 name. Repeat it in dependency order. A provider
+  can import earlier providers. Duplicate names, missing exports and
+  incompatible types fail with status 1. Only paths supplied on the command
+  line are opened. Import names never trigger file or host API lookups.
+- `--invoke-from NAME FUNCTION [ARG ...]` and `--get-from NAME GLOBAL`
+  select a provider. For example, `leb128 --link counter counter.wasm
+  --invoke run --get-from counter count < app.wasm` calls the application's
+  `run` and reads the provider's `count` in the same session.
 - `--validate` decodes the entire module and checks every function body.
   It prints nothing. Run `leb128 --validate < example.wasm` and check for
   exit status 0. Status 1 means decoding or validation failed.
@@ -300,21 +309,29 @@ For example, a function containing just `drop` and `end` decodes with
 `--module` but fails `--validate` because its operand stack starts empty.
 Successful validation leaves import linking and instantiation unchecked.
 
-### Integer execution
+### Linking and execution
 
-Execution accepts modules without imports. Parameters and results use the
-four WebAssembly 1.0 numeric types. The interpreter supports numeric
+The [linker](src/linking.rt) matches imports by module name, export name and
+kind. It checks function parameter and result types, global value types
+and mutability, and table and memory limits. A supplied memory can meet a
+minimum through growth. A requested maximum requires a declared maximum
+no larger than the requested one. Reexports preserve the original addresses
+and limits.
+
+Parameters and results use the four WebAssembly 1.0 numeric types.
+The interpreter supports numeric
 operations and conversions, constants, `nop`, `drop`, `select`,
 `unreachable`, locals, globals, structured control flow, loads and
 stores, `memory.size` and `memory.grow`. Direct and indirect calls can use the
 same instructions.
 The validator checks every function, including code that never runs.
 
-Each command creates a [fresh instance](src/instance.rt). The interpreter
-checks the table and data segments, initializes globals from their constant
-expressions and runs the start function once if present. A trap in the start
-function prevents the exports from running. Each successful call passes
-its memory and globals to the next call.
+Each command creates a [fresh store](src/instance.rt) shared by the supplied
+modules. Each definition gets its own storage. Imports refer to the
+provider's storage. Immutable imported globals can supply initial values
+and segment offsets. The interpreter initializes each module's globals,
+checks and applies its segments, then runs its start function once if
+present. A startup trap ends the command.
 
 The [local variable store](src/locals.rt) starts with the arguments and
 zeroes for other locals. It keeps one slot per assigned local, so a loop
@@ -324,8 +341,9 @@ entry points and branch results. A branch to the outermost label returns
 from the function.
 
 The interpreter keeps an explicit call stack. Each function has its own
-arguments, locals, operands and control stack. All calls share linear
-memory and globals. For [indirect calls](src/indirect.rt), the last segment covering
+arguments, locals, operands and control stack. Each call uses the defining
+module's global, memory, table and function bindings, even across a
+reexport. For [indirect calls](src/indirect.rt), the last segment covering
 a table entry supplies its function. The interpreter compares parameter
 and result types, allowing equal signatures at distinct type indices.
 An absent entry or signature mismatch traps.
@@ -344,7 +362,7 @@ division of the minimum value by minus one trap. Signed remainder in
 that last case returns zero. The [AnTT model](specs/Integer.antt) specifies
 these operations at both widths.
 
-### Linear memory
+### Floating point
 
 The [floating-point operations](src/floating.rt) use Rattle's IEEE 754
 model for `f32` and `f64`. Arithmetic chooses a positive canonical NaN
@@ -358,7 +376,9 @@ the target precision. Conversion to an integer truncates toward zero and
 then checks the destination range. NaNs, infinities and out-of-range values
 trap. A negative fraction greater than −1 converts to unsigned zero.
 
-Each instance starts with [fresh memory](src/memory.rt). The interpreter
+### Linear memory
+
+Each local [memory](src/memory.rt) starts zeroed. The interpreter
 applies data segments in order and rejects an out-of-bounds segment before
 executing any instructions. It records the offset and bytes of each write.
 On a read, the last write covering a byte wins. Unwritten bytes read as
@@ -389,6 +409,8 @@ step shortens the remaining input, even for an empty payload. The
 preserves the sequence of decoded types, imports, functions, globals,
 exports, segments, instructions or bodies. Lookup proofs relate the borrowed
 type and function tables to the signatures and declarations in the specification.
+The execution contract starts with the supplied bytes and requests. It
+covers provider resolution, instantiation, calls, global reads and faults.
 The translation of the written standard into AnTT still requires human review.
 
 The [pinned WebAssembly 1.0 suite](https://github.com/WebAssembly/spec/tree/977f97014c962f7bd1291fcc6d28b41a924882bf/test/core)
@@ -399,14 +421,16 @@ modules with expected linking or instantiation failures. For all 701 modules
 in the six binary fixture files, the runner also compares WABT's output
 byte for byte with the original strings, including padded encodings.
 
-The interpreter tests check **15,688 returns, 430 traps and 15 resource
-limits** across 57 scripts. These counts exclude text-only syntax tests,
-linking, calls that require imports and one name containing a NUL byte
-that Linux cannot pass in an argument. The runner resolves the named
-modules in `exports.wast` for its independent function and global reads.
-Separate instantiation checks cover all 715 valid binaries in this set
-without imports. Of these, 696 start successfully, 18 have segments that
-do not fit and one traps in its start function.
+The interpreter tests check **15,786 returns, 458 traps and 15 resource
+limits** across 60 scripts. The runner supplies a Wasm implementation of
+the suite's `spectest` module with no-op print functions. It calls the
+export containing a NUL byte in `names.wast` through a Wasm alias because
+Linux cannot pass that name in an argument.
+
+Separate instantiation checks cover all 877 valid binaries. Of the 715
+without imports, 696 start successfully, 18 have segments that do not fit
+and one traps during startup. Of the 162 with imports, 84 start successfully,
+77 fail linking or segment placement and one traps during startup.
 
 [Executable tests](tests/decoder.py) check 61 unsigned and 20 signed fields from
 [binary-leb128.wast](https://github.com/WebAssembly/spec/blob/wg-1.0/test/core/binary-leb128.wast)
@@ -465,8 +489,11 @@ zero initialization and the last byte of a 4 GiB memory.
 The tests compare decoded function bodies in all 30 modules from
 [linking.wast](https://github.com/WebAssembly/spec/blob/wg-1.0/test/core/linking.wast).
 These cover imported and local function indices, global reads and writes,
-and indirect calls with different type indices. The tests instantiate the
-standalone modules only. Cross-module linking remains open.
+and indirect calls with different type indices. The runner checks 60 returns
+and 19 traps in this script. It omits two reads of a provider after another
+module's startup trap, which ends the CLI session. Failed link attempts run
+in separate processes, so these checks cannot detect a partial write left
+behind by a failed instantiation.
 
 For structured control flow, the tests compare the decoded instructions,
 result types and branch labels with WABT's `wasm-objdump` in 267 binaries

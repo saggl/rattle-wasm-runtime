@@ -1,0 +1,164 @@
+// SPDX-License-Identifier: Apache-2.0
+
+use crate::code::Body;
+use crate::descriptors::Descriptor;
+use crate::exports::Export;
+use crate::functions::Declaration;
+use crate::imports::Import;
+use crate::memory::Memory;
+use crate::signatures::Signature;
+use std::marker::Model;
+
+/// Defining instance and index among its locally defined functions.
+pub type Address = (usize, usize);
+/// Store address, value type and mutability.
+pub type Global = (usize, u8, bool);
+pub type Table = (usize, u32, Option<u32>);
+pub type MemoryRef = (usize, Option<u32>);
+
+#[derive(Drop)]
+pub struct Bindings {
+    pub functions: Vec<Address>,
+    pub globals: Vec<Global>,
+    pub table: Option<Table>,
+    pub memory: Option<MemoryRef>,
+}
+
+impl Model for Bindings {
+    ghost Value = { specs.Bindings };
+    ghost Bindings = { λ functions globals table memory. specs.bindings functions globals table memory };
+}
+
+#[derive(Drop)]
+pub struct Instance<'a> {
+    pub name: &'a str,
+    pub types: Vec<Signature<'a>>,
+    pub funcs: Vec<Declaration<'a>>,
+    pub bodies: Vec<Body<'a>>,
+    pub exports: Vec<Export<'a>>,
+    pub refs: Bindings,
+}
+
+impl<'a> Model for Instance<'a> {
+    ghost Value = { specs.Instance };
+    ghost Instance = {
+        λ name types funcs bodies exports refs.
+          specs.linked name.now (specs.signatures types) (specs.declarations funcs)
+                       (specs.code_values bodies) (specs.exports exports) refs
+    };
+}
+
+#[total]
+pub fn address(id: usize, functions: &[Address], index: u32) -> Address
+    ensures { result ≡ specs.func_addr id functions.now index }
+{
+    let i = index as usize;
+    if let Some(addr) = functions.get(i) { return *addr; }
+    (id, i - functions.len())
+}
+
+#[total]
+pub fn exported(items: &[Export<'_>], name: &str, kind: u8) -> Option<u32>
+    ensures { result ≡ specs.exported (specs.exports items.now) name.now kind }
+{
+    for item in items {
+        if item.0 == name && item.1 == kind {
+            return Some(item.2);
+        }
+    }
+    None
+}
+
+/// Arguments use unsigned decimal bit patterns at the CLI boundary.
+#[total]
+pub fn provider(instances: &[Instance<'_>], name: &str) -> Option<usize>
+    ensures { result ≡ specs.provider instances.now name.now instances.now }
+{
+    let mut left = instances;
+    while let Some((m, rest)) = left.split_first() {
+        if m.name == name { return Some(instances.len() - left.len()); }
+        left = rest;
+    }
+    None
+}
+
+#[total]
+pub fn matches(instances: &[Instance<'_>], addr: Address, sig: Signature<'_>) -> bool
+    ensures { result ≡ specs.matches_function instances.now addr (specs.signature sig) }
+{
+    let Some(m) = instances.get(addr.0) else { return false };
+    let Some(func) = m.funcs.get(addr.1) else { return false };
+    func.1.0 == sig.0 && func.1.1 == sig.1
+}
+
+/// Core 1.0 §4.5.2. A supplied maximum must fit the requested maximum.
+/// The current page count determines the minimum after memory.grow.
+#[total]
+fn limits(size: u32, max: Option<u32>, min: u32, limit: Option<u32>) -> bool
+    ensures { result ≡ specs.within_limits size max min limit }
+{
+    if size < min { return false; }
+    let Some(end) = limit else { return true };
+    let Some(bound) = max else { return false };
+    bound <= end
+}
+
+#[total]
+fn bind(
+    instances: &[Instance<'_>], memories: &[Memory], types: &[Signature<'_>],
+    mut refs: Bindings, item: Import<'_>,
+) -> Option<Bindings>
+    ensures {
+        result ≡ specs.bind_import instances.now memories.now (specs.signatures types.now)
+                                  refs (specs.import_value item)
+    }
+{
+    let Some(id) = provider(instances, item.0) else { return None };
+    let Some(m) = instances.get(id) else { return None };
+    match item.2 {
+        Descriptor::Func(t) => {
+            let Some(sig) = crate::functions::resolve(types, t) else { return None };
+            let Some(index) = exported(&m.exports, item.1, 0) else { return None };
+            let addr = address(id, &m.refs.functions, index);
+            if !matches(instances, addr, sig) { return None; }
+            refs.functions.push(addr);
+        }
+        Descriptor::Table(min, max) => {
+            let Some(_) = exported(&m.exports, item.1, 1) else { return None };
+            let Some(table) = m.refs.table else { return None };
+            if !limits(table.1, table.2, min, max) { return None; }
+            refs.table = Some(table);
+        }
+        Descriptor::Memory(min, max) => {
+            let Some(_) = exported(&m.exports, item.1, 2) else { return None };
+            let Some(mem) = m.refs.memory else { return None };
+            let Some(memory) = memories.get(mem.0) else { return None };
+            if !limits(memory.0, mem.1, min, max) { return None; }
+            refs.memory = Some(mem);
+        }
+        Descriptor::Global(tag, mutable) => {
+            let Some(index) = exported(&m.exports, item.1, 3) else { return None };
+            let Some(global) = m.refs.globals.get(index as usize) else { return None };
+            if global.1 != tag || global.2 != mutable { return None; }
+            refs.globals.push(*global);
+        }
+    }
+    Some(refs)
+}
+
+#[total]
+pub fn resolve(
+    instances: &[Instance<'_>], memories: &[Memory], types: &[Signature<'_>], items: &[Import<'_>],
+) -> Option<Bindings>
+    ensures {
+        result ≡ specs.resolve_imports instances.now memories.now (specs.signatures types.now)
+                        (specs.bindings [] [] None None) (specs.imports items.now)
+    }
+{
+    let mut refs = Bindings { functions: Vec::new(), globals: Vec::new(), table: None, memory: None };
+    for item in items {
+        let Some(next) = bind(instances, memories, types, refs, *item) else { return None };
+        refs = next;
+    }
+    Some(refs)
+}

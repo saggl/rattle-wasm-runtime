@@ -2,7 +2,8 @@
 
 use crate::descriptors::Descriptor;
 use crate::segments::Data;
-use crate::{code, integer, operators};
+use crate::{code, instance, operators};
+use crate::linking::{Global, MemoryRef};
 
 /// Each write stores just its starting address and the new bytes.
 /// Pages without a write read as zero, even after growing to the 4 GiB limit.
@@ -85,7 +86,7 @@ fn grow(mut memory: Memory, by: u32) -> (Memory, u64)
 }
 
 #[total]
-fn empty(desc: Option<Descriptor>) -> Memory
+pub fn empty(desc: Option<Descriptor>) -> Memory
     ensures { result ≡ specs.empty_memory desc }
 {
     let Some(Descriptor::Memory(min, max)) = desc else { return (0, 0, Vec::new()) };
@@ -93,19 +94,19 @@ fn empty(desc: Option<Descriptor>) -> Memory
     (min, limit, Vec::new())
 }
 
-/// A module without imports has only i32.const data offsets. Even empty
-/// segments must begin at or before the end of the declared memory.
+/// Apply the data segments to the memory selected by the instance.
 #[total]
-pub fn initialize(desc: Option<Descriptor>, segments: &[Data<'_>]) -> Option<Memory>
-    ensures { result ≡ specs.initialize (specs.empty_memory desc) (specs.data_segments segments.now) }
+pub fn initialize(
+    mut memory: Memory, globals: &[Global], values: &[u64], segments: &[Data<'_>],
+) -> Option<Memory>
+    ensures { result ≡ specs.initialize memory globals.now values.now (specs.data_segments segments.now) }
 {
-    let mut memory = empty(desc);
     for segment in segments {
-        let start = (integer::constant(segment.2) % 4294967296) as u32;
-        if segment.3.len() > u32::MAX as usize {
-            return None;
-        }
-        let Some(addr) = address(memory.0, start, 0, segment.3.len() as u32) else { return None };
+        let Some(offset) = instance::constant(globals, values, segment.1, segment.2) else { return None };
+        let start = (offset % 4294967296) as u32;
+        let size = segment.3.len();
+        if size >= 4294967296 { return None; }
+        let Some(addr) = address(memory.0, start, 0, size as u32) else { return None };
         memory = write(memory, addr, segment.3);
     }
     Some(memory)
@@ -161,4 +162,19 @@ pub fn access(mut stack: Vec<u64>, memory: Memory, op: u8, bytes: &[u8]) -> Opti
     let narrow = op == 0x28 || (op >= 0x2c && op <= 0x2f);
     stack.push(if narrow { value % 4294967296 } else { value });
     Some((stack, memory))
+}
+
+#[total]
+pub fn apply(
+    target: Option<MemoryRef>, values: Vec<u64>, mut memories: Vec<Memory>, op: u8, bytes: &[u8],
+) -> Option<(Vec<u64>, Vec<Memory>)>
+    ensures { result ≡ specs.apply_memory target values memories op bytes.now }
+{
+    let Some((slot, _)) = target else { return None };
+    if slot >= memories.len() { return None; }
+    let dest = &mut memories[slot];
+    let memory = std::mem::replace(dest, empty(None));
+    let Some((stack, next)) = access(values, memory, op, bytes) else { return None };
+    *dest = next;
+    Some((stack, memories))
 }

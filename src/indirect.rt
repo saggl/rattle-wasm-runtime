@@ -1,45 +1,63 @@
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::functions::{self, Declaration};
-use crate::integer;
+use crate::instance;
+use crate::linking::{self, Address, Bindings, Instance};
 use crate::segments::Element;
-use crate::signatures::Signature;
 
-/// Later segments overwrite earlier elements. An empty slot and an index
-/// outside the table both trap on call_indirect.
+/// A sparse table write holds the table address, starting slot and function addresses.
+pub type Entry = (usize, u32, Vec<Address>);
+
 #[total]
-fn lookup(segments: &[Element<'_>], index: u32) -> Option<u32>
-    ensures { result ≡ specs.table_lookup (specs.elements segments.now) index None }
+fn addresses(id: usize, functions: &[Address], indices: &[u32]) -> Vec<Address>
+    ensures { result ≡ specs.addresses id functions.now [] indices.now }
+{
+    let mut result = Vec::new();
+    for index in indices {
+        result.push(linking::address(id, functions, *index));
+    }
+    result
+}
+
+#[total]
+pub fn initialize(
+    id: usize, refs: &Bindings, globals: &[u64], mut entries: Vec<Entry>, segments: &[Element<'_>],
+) -> Option<Vec<Entry>>
+    ensures { result ≡ specs.init_table id refs.now globals.now entries (specs.elements segments.now) }
+{
+    for part in segments {
+        let Some((table, size, _)) = refs.table else { return None };
+        let Some(offset) = instance::constant(&refs.globals, globals, part.1, part.2) else { return None };
+        let start = (offset % 4294967296) as u32;
+        if start > size || part.3.len() > (size - start) as usize { return None; }
+        entries.push((table, start, addresses(id, &refs.functions, &part.3)));
+    }
+    Some(entries)
+}
+
+/// The last segment covering the slot wins, including writes through imports.
+#[total]
+fn lookup(entries: &[Entry], table: usize, index: u32) -> Option<Address>
+    ensures { result ≡ specs.table_lookup entries.now table index None }
 {
     let mut found = None;
-    for part in segments {
-        let start = (integer::constant(part.2) % 4294967296) as u32;
-        if index >= start {
-            let at = (index - start) as usize;
-            if at < part.3.len() {
-                found = Some(part.3[at]);
-            }
+    for part in entries {
+        if part.0 == table && index >= part.1 {
+            let at = (index - part.1) as usize;
+            if at < part.2.len() { found = Some(part.2[at]); }
         }
     }
     found
 }
 
-/// Function types are structural. Equal declarations may have distinct indices.
 #[total]
 pub fn resolve(
-    types: &[Signature<'_>], funcs: &[Declaration<'_>], segments: &[Element<'_>],
-    expected: u32, slot: u32,
-) -> Option<u32>
-    ensures {
-        result ≡ specs.indirect (specs.signatures types.now) (specs.declarations funcs.now)
-                        (specs.elements segments.now) expected slot
-    }
+    instances: &[Instance<'_>], m: &Instance<'_>, entries: &[Entry], expected: u32, slot: u32,
+) -> Option<Address>
+    ensures { result ≡ specs.indirect instances.now m.now entries.now expected slot }
 {
-    let Some(index) = lookup(segments, slot) else { return None };
-    let Some((params, results)) = functions::resolve(types, expected) else { return None };
-    let Some(func) = funcs.get(index as usize) else { return None };
-    if func.1.0 != params || func.1.1 != results {
-        return None;
-    }
-    Some(index)
+    let Some(table) = m.refs.table else { return None };
+    let Some(addr) = lookup(entries, table.0, slot) else { return None };
+    let Some(sig) = crate::functions::resolve(&m.types, expected) else { return None };
+    if linking::matches(instances, addr, sig) { return Some(addr); }
+    None
 }
