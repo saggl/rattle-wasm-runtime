@@ -28,7 +28,11 @@ from Rattle.wasm.specs use
     BorrowedGlobal, globals, BorrowedSignature, declaration, declarations, export_value,
     global_value, import_value, signature, signatures
 from RattleGenerated.Prelude use List, None, Some, refl, ℕ, ◌≡◌
-from std.Bool use Bool
+from std.Bool use Bool, cond
+from RattleIeee.Float use Float, nan, inf, fin, is_nan
+from Rattle.core.specs.Numbers.Bits use of_f32
+from Rattle.core.specs.Numbers.F64 use to_bits
+from Rattle.wasm.specs use encode32, encode64
 from Prim.Native.Nat use suc, zero
 from native.List use get_elem?, get_elem?-eq-none, length-append, map-drop
 from std.List use [], map-append, ◌∷◌
@@ -105,7 +109,17 @@ pub tick_eq : (code : List Instruction) (next : Control) (frame : Activation)
 unfolding tick
 tick_eq _ _ _ _ _ _ = refl
 
-pub ruleset default_tactic = (auto, test_in, test_out, lookup_global, lookup_signature,
+pub encode32_eq : (x : Float) → encode32 x ≡ cond (is_nan x) 2143289344 (of_f32 x)
+encode32_eq (nan _ _ _) = refl
+encode32_eq (inf _) = refl
+encode32_eq (fin _ _ _) = refl
+
+pub encode64_eq : (x : Float) → encode64 x ≡ cond (is_nan x) 9221120237041090560 (to_bits x)
+encode64_eq (nan _ _ _) = refl
+encode64_eq (inf _) = refl
+encode64_eq (fin _ _ _) = refl
+
+pub ruleset default_tactic = (auto, encode32_eq, encode64_eq, test_in, test_out, lookup_global, lookup_signature,
                               lookup_declaration, immediate_eq, nest_eq, step_eq, lookup_code, lookup_instruction, unary_eq, binary_eq, execute_eq, tick_eq, map-drop)
 
 -- Prove progress separately so the payload proof only needs the facts about this section.

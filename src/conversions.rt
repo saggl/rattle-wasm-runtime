@@ -1,0 +1,76 @@
+// SPDX-License-Identifier: Apache-2.0
+
+use crate::floating::{encode32, encode64};
+use std::num::casts::FloatCast;
+use std::num::MaybeNan;
+
+/// Widen f32 exactly. Range checks apply after truncation, so -0.5 is
+/// convertible to an unsigned zero. NaNs fail the ordered comparisons.
+#[total]
+fn truncate(op: u8, value: MaybeNan<f64>) -> Option<u64>
+    ensures { result ≡ specs.truncate op value }
+{
+    let n = value.trunc();
+    if op == 0xa8 || op == 0xaa {
+        if n >= MaybeNan::<f64>::new(-2147483648.0) && n < MaybeNan::<f64>::new(2147483648.0) {
+            let v: i32 = n.cast();
+            return Some(v.cast_unsigned() as u64);
+        }
+    } else if op == 0xa9 || op == 0xab {
+        if n >= MaybeNan::<f64>::new(0.0) && n < MaybeNan::<f64>::new(4294967296.0) {
+            let v: u32 = n.cast();
+            return Some(v as u64);
+        }
+    } else if op == 0xae || op == 0xb0 {
+        if n >= MaybeNan::<f64>::new(-9223372036854775808.0) && n < MaybeNan::<f64>::new(9223372036854775808.0) {
+            let v: i64 = n.cast();
+            return Some(v.cast_unsigned());
+        }
+    } else if n >= MaybeNan::<f64>::new(0.0) && n < MaybeNan::<f64>::new(18446744073709551616.0) {
+        return Some(n.cast());
+    }
+    None
+}
+
+/// Convert directly to the target width so i64 to f32 rounds only once.
+#[total]
+fn to_f32(op: u8, bits: u64) -> u64
+    ensures { result ≡ specs.convert32 op bits }
+{
+    let low = (bits % 4294967296) as u32;
+    let x: MaybeNan<f32> = if op == 0xb2 { low.cast_signed().cast() }
+        else if op == 0xb3 { low.cast() }
+        else if op == 0xb4 { bits.cast_signed().cast() }
+        else if op == 0xb5 { bits.cast() }
+        else { MaybeNan::<f64>::new(f64::from_bits(bits)).cast() };
+    encode32(f32::from_bits(x.to_bits()))
+}
+
+#[total]
+fn to_f64(op: u8, bits: u64) -> u64
+    ensures { result ≡ specs.convert64 op bits }
+{
+    let low = (bits % 4294967296) as u32;
+    let x: MaybeNan<f64> = if op == 0xb7 { low.cast_signed().cast() }
+        else if op == 0xb8 { low.cast() }
+        else if op == 0xb9 { bits.cast_signed().cast() }
+        else if op == 0xba { bits.cast() }
+        else { MaybeNan::<f32>::new(f32::from_bits(low)).cast() };
+    encode64(f64::from_bits(x.to_bits()))
+}
+
+#[total]
+pub fn convert(op: u8, bits: u64) -> Option<u64>
+    ensures { result ≡ specs.convert_float op bits }
+{
+    if op == 0xa8 || op == 0xa9 || op == 0xae || op == 0xaf {
+        let x = f32::from_bits((bits % 4294967296) as u32);
+        return truncate(op, MaybeNan::<f32>::new(x).cast());
+    }
+    if op == 0xaa || op == 0xab || op == 0xb0 || op == 0xb1 {
+        return truncate(op, MaybeNan::<f64>::new(f64::from_bits(bits)));
+    }
+    if op >= 0xb2 && op <= 0xb6 { return Some(to_f32(op, bits)); }
+    if op >= 0xb7 && op <= 0xbb { return Some(to_f64(op, bits)); }
+    None
+}

@@ -2,12 +2,58 @@
 
 from Prim.Native.Nat use bit_and, bit_or, bit_xor
 from RattleIeee.Compare use eq, ne, lt, le
-from RattleIeee.Float use Float
-from Rattle.core.specs.Numbers.Bits use to_f32
-from Rattle.core.specs.Numbers.F64 use from_bits
-from std.Bool use Bool
+from RattleIeee.Float use Float, Format, binary32, binary64, canonicalize, is_sign_negative, is_nan
+from RattleIeee.Arithmetic use add, sub, mul, div, to_whole, toward_positive, toward_negative, toward_zero, ties_even, sqrt
+from Rattle.core.specs.Numbers.Bits use to_f32, of_f32
+from Rattle.core.specs.Numbers.F64 use from_bits, to_bits
+from std.Bool use Bool, not
 from RattleGenerated.Prelude use
     None, Option, Some, cond, eqb, leb, ℕ, ◌&&◌, ◌-◌, ◌%◌, ◌^◌
+
+-- Arithmetic operates on IEEE values. Use the canonical NaN at the
+-- boundary between arithmetic and the raw bit representation of the stack.
+abbrev pub encode32 : Float → ℕ
+encode32 x = of_f32 (canonicalize x)
+
+abbrev pub encode64 : Float → ℕ
+encode64 x = to_bits (canonicalize x)
+
+abbrev round_op : Format → ℕ → Float → Float
+round_op f op x =
+    cond (eqb op 141) (to_whole toward_positive f x)
+    (cond (eqb op 142) (to_whole toward_negative f x)
+    (cond (eqb op 143) (to_whole toward_zero f x)
+    (cond (eqb op 144) (to_whole ties_even f x)
+      (sqrt f (canonicalize x)))))
+
+abbrev pub round32 : ℕ → Float → ℕ
+round32 op x = of_f32 (round_op binary32 op x)
+
+abbrev pub round64 : ℕ → Float → ℕ
+round64 op x = to_bits (round_op binary64 op x)
+
+abbrev extreme : ℕ → Float → Float → Float
+extreme op x y =
+    let first = cond (eq x y) (is_sign_negative x) (lt x y) in
+    let choose = cond (eqb op 150) first (not first) in
+    cond (is_nan x) (canonicalize x)
+      (cond (is_nan y) (canonicalize y)
+        (cond choose (canonicalize x) (canonicalize y)))
+
+abbrev calc_op : Format → ℕ → Float → Float → Float
+calc_op f op x y =
+    let a = canonicalize x in
+    let b = canonicalize y in
+    cond (eqb op 146) (add f a b)
+    (cond (eqb op 147) (sub f a b)
+    (cond (eqb op 148) (mul f a b)
+    (cond (eqb op 149) (div f a b) (extreme op x y))))
+
+abbrev pub calc32 : ℕ → Float → Float → ℕ
+calc32 op x y = of_f32 (calc_op binary32 op x y)
+
+abbrev pub calc64 : ℕ → Float → Float → ℕ
+calc64 op x y = to_bits (calc_op binary64 op x y)
 
 abbrev pub float_unary : ℕ → ℕ → Option ℕ
 float_unary op bits =
@@ -15,7 +61,9 @@ float_unary op bits =
     (cond (eqb op 140) (Some (bit_xor bits (2 ^ 31)))
     (cond (eqb op 153) (Some (bit_and bits (2 ^ 63 - 1)))
     (cond (eqb op 154) (Some (bit_xor bits (2 ^ 63)))
-    (cond (leb 188 op && leb op 191) (Some bits) None))))
+    (cond (leb 141 op && leb op 145) (Some (round32 op (to_f32 (bits % 2 ^ 32))))
+    (cond (leb 155 op && leb op 159) (Some (round64 (op - 14) (from_bits bits)))
+    (cond (leb 188 op && leb op 191) (Some bits) None))))))
 
 abbrev pub float_compare : ℕ → Float → Float → Bool
 float_compare op x y =
@@ -34,5 +82,9 @@ float_binary op x y =
         (Some (cond (float_compare op (to_f32 (x % 2 ^ 32)) (to_f32 (y % 2 ^ 32))) 1 0))
     (cond (leb 97 op && leb op 102)
         (Some (cond (float_compare (op - 6) (from_bits x) (from_bits y)) 1 0))
+    (cond (leb 146 op && leb op 151)
+        (Some (calc32 op (to_f32 (x % 2 ^ 32)) (to_f32 (y % 2 ^ 32))))
+    (cond (leb 160 op && leb op 165)
+        (Some (calc64 (op - 14) (from_bits x) (from_bits y)))
     (cond (eqb op 152) (Some (copy_sign (2 ^ 31) x y))
-    (cond (eqb op 166) (Some (copy_sign (2 ^ 63) x y)) None)))
+    (cond (eqb op 166) (Some (copy_sign (2 ^ 63) x y)) None)))))

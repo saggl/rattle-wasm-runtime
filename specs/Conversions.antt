@@ -1,0 +1,62 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleIeee.Compare use lt, le
+from RattleIeee.Float use Float, Format, binary32, binary64, canonicalize
+from RattleIeee.Arithmetic use to_whole, toward_zero
+from RattleIeee.Convert use of_int, rounded
+from RattleIntegers.Integer use pos, neg_ℤ
+from Rattle.core.specs.Numbers.Int use signed, unsigned
+from Rattle.core.specs.Numbers.Int.Conversions use float_as_unsigned, float_as_signed
+from Rattle.core.specs.Numbers.Bits use to_f32, of_f32
+from Rattle.core.specs.Numbers.F64 use from_bits, to_bits
+from RattleGenerated.Prelude use
+    None, Option, Some, cond, eqb, leb, ℕ, ◌&&◌, ◌||◌, ◌-◌, ◌%◌, ◌^◌
+
+-- Check the truncated number against the half-open target range. The
+-- saturating casts only run in range. NaNs fail the ordered comparisons.
+abbrev checked_signed : ℕ → Float → Option ℕ
+checked_signed bits n =
+    let bound = pos (2 ^ (bits - 1)) in
+    cond (le (of_int binary64 (neg_ℤ bound)) n && lt n (of_int binary64 bound))
+      (Some (unsigned bits (float_as_signed bits n))) None
+
+abbrev checked_unsigned : ℕ → Float → Option ℕ
+checked_unsigned bits n =
+    cond (le (of_int binary64 (pos 0)) n && lt n (of_int binary64 (pos (2 ^ bits))))
+      (Some (float_as_unsigned bits n)) None
+
+abbrev pub truncate : ℕ → Float → Option ℕ
+truncate op value =
+    let n = to_whole toward_zero binary64 value in
+    cond (eqb op 168 || eqb op 170) (checked_signed 32 n)
+    (cond (eqb op 169 || eqb op 171) (checked_unsigned 32 n)
+    (cond (eqb op 174 || eqb op 176) (checked_signed 64 n) (checked_unsigned 64 n)))
+
+abbrev narrow : ℕ → Float
+narrow bits = canonicalize (to_f32 (bits % 2 ^ 32))
+
+abbrev wide : ℕ → Float
+wide bits = canonicalize (from_bits bits)
+
+abbrev convert_int : Format → ℕ → ℕ → Float → Float
+convert_int f op bits other =
+    let low = bits % 2 ^ 32 in
+    cond (eqb op 178) (of_int f (signed 32 low))
+    (cond (eqb op 179) (of_int f (pos low))
+    (cond (eqb op 180) (of_int f (signed 64 bits))
+    (cond (eqb op 181) (of_int f (pos bits)) (rounded f other))))
+
+abbrev pub convert32 : ℕ → ℕ → ℕ
+convert32 op bits = of_f32 (convert_int binary32 op bits (wide bits))
+
+abbrev pub convert64 : ℕ → ℕ → ℕ
+convert64 op bits = to_bits (convert_int binary64 (op - 5) bits (narrow bits))
+
+abbrev pub convert_float : ℕ → ℕ → Option ℕ
+convert_float op bits =
+    cond (eqb op 168 || eqb op 169 || eqb op 174 || eqb op 175)
+        (truncate op (rounded binary64 (narrow bits)))
+    (cond (eqb op 170 || eqb op 171 || eqb op 176 || eqb op 177)
+        (truncate op (wide bits))
+    (cond (leb 178 op && leb op 182) (Some (convert32 op bits))
+    (cond (leb 183 op && leb op 187) (Some (convert64 op bits)) None)))

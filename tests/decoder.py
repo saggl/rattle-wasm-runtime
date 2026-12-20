@@ -677,7 +677,7 @@ print("Passed export names, aliases, declaration checks and all four index space
 validation_counts = {0: 0, 1: 0}
 
 
-def script_modules(name, text=None, invoke=None, skip=()):
+def script_modules(name, text=None, invoke=None):
     output = Path(sys.argv[1]).parent
     source = fixtures / f"{name}.wast"
     if name in ("elem", "data"):
@@ -688,6 +688,17 @@ def script_modules(name, text=None, invoke=None, skip=()):
         if text.count(original) != 4:
             raise SystemExit(f"unexpected {kind} references in {name}.wast")
         text = text.replace(original, f"({name} ({kind} {target}) ")
+    if name in ("f32", "f64", "conversions"):
+        # Express the old NaN assertions in WABT's current WAST grammar.
+        def nan_assertion(match):
+            kind, action, field = match.groups()
+            tag = field[:3] if name == "conversions" else name
+            return f"(assert_return {action} ({tag}.const nan:{kind}))"
+
+        text = re.sub(
+            r'^\(assert_return_(canonical|arithmetic)_nan (\(invoke "([^"]+)" .*\))\)$',
+            nan_assertion, source.read_text(), flags=re.MULTILINE,
+        )
     if text is not None:
         source = output / source.name
         source.write_text(text)
@@ -710,8 +721,6 @@ def script_modules(name, text=None, invoke=None, skip=()):
         if invoke and "action" in command:
             action = command["action"]
             expected = command.get("expected", [])
-            if command["type"] == "assert_return" and action["field"] in skip:
-                continue
             call = ["--invoke", action["field"], *(arg["value"] for arg in action["args"])]
             if command["type"] in ("assert_trap", "assert_exhaustion"):
                 # The CLI stops on a fault. In these scripts the failing calls
@@ -724,7 +733,12 @@ def script_modules(name, text=None, invoke=None, skip=()):
                 calls.extend(call)
                 returned += command["type"] == "assert_return"
                 if expected:
-                    results.extend((expected[0]["value"] + "\n").encode())
+                    value = expected[0]["value"]
+                    if value in ("nan:arithmetic", "nan:canonical"):
+                        # The interpreter chooses positive canonical NaNs for both.
+                        bits = {"f32": 0x7fc00000, "f64": 0x7ff8000000000000}
+                        value = str(bits[expected[0]["type"]])
+                    results.extend((value + "\n").encode())
             else:
                 raise SystemExit(f"unrecognized {name}.wast action {command}")
             continue
@@ -770,13 +784,15 @@ for name in ("i32", "i64", "f32", "f64", "f32_bitwise", "f64_bitwise", "f32_cmp"
         run(data, 2, b"", "--invoke", "add", "bad", "1")
         if name == "i32":
             run(data, 1, b"", "--invoke", "add", "4294967296", "0")
+    elif name in ("f32", "f64"):
+        case, data = script_modules(name, invoke=(2500, 0))[0]
     elif name.endswith(("_cmp", "_bitwise")):
         returns = 2400 if name.endswith("_cmp") else 360
         case, data = script_modules(name, invoke=(returns, 0))[0]
         if name == "f32_bitwise":
             run(data, 1, b"", "--invoke", "abs", "4294967296")
     else:
-        [(case, data)] = script_modules(name, source)
+        case, data = script_modules(name, invoke=(342, 67))[0]
     operators = re.findall(r"\(([if]\d+\.\w+) \(local\.get \$x\)( \(local\.get \$y\))?\)", source)
     if case != "module" or len(operators) != source.count("(func "):
         raise SystemExit(f"unexpected numeric functions in {name}.wast")
@@ -804,7 +820,7 @@ program = """(module
   (func (export "block") (result i32) block (result i32) i32.const 1 end)
   (func (export "forever") (loop br 0))
   (func (export "early") (result i32) i32.const 7 return unreachable)
-  (func (export "unsupported") (result i32) f32.const 0 i32.trunc_f32_s))
+  (func (export "trunc") (param f32) (result i32) local.get 0 i32.trunc_f32_s))
 """
 [(case, composition)] = script_modules("composition", program)
 run(composition, 0, b"4294967294\n", "--invoke", "pick", "1")
@@ -815,7 +831,8 @@ run(composition, 3, b"", "--invoke", "trap")
 run(composition, 0, b"1\n", "--invoke", "block")
 run(composition, 4, b"", "--invoke", "forever")
 run(composition, 0, b"7\n", "--invoke", "early")
-run(composition, 1, b"", "--invoke", "unsupported")
+run(composition, 0, b"0\n", "--invoke", "trunc", "0")
+run(composition, 3, b"", "--invoke", "trunc", str(0x7fc00000))
 run(composition + b"\x00\x01\x01", 1, b"", "--invoke", "pick", "1")
 run(composition, 2, b"", "--invoke")
 
@@ -951,13 +968,11 @@ print(f"Passed function bodies in all {len(modules)} modules from linking.wast")
 # Compare the ordered control instructions, including result types and every
 # branch label. Type errors and unknown labels still have valid encodings.
 control = rb"(?:block|loop|if|else|end|br|br_if|br_table)\b"
-# The nesting example uses floating-point arithmetic.
 for name, count, returns, traps in (
-    ("block", 128, 41, 0), ("loop", 13, 50, 0), ("if", 53, 87, 1),
+    ("block", 128, 41, 0), ("loop", 13, 66, 0), ("if", 53, 87, 1),
     ("br", 21, 63, 0), ("br_if", 30, 88, 0), ("br_table", 22, 146, 0),
 ):
-    skip = ("nesting",) if name == "loop" else ()
-    modules = script_modules(name, invoke=(returns, traps), skip=skip)
+    modules = script_modules(name, invoke=(returns, traps))
     binaries = [data for case, data in modules if case in ("module", "assert_invalid")]
     if len(binaries) != count:
         raise SystemExit(f"unexpected {name}.wast binary count {len(binaries)}")
@@ -1144,16 +1159,12 @@ for mode, section_id, target in (("--elements", 9, table_zero), ("--data", 11, m
 
 # Reuse the script checks for the other typing rules, including invalid bodies
 # that are unnecessary for the section-specific decoder output comparisons.
-# Skip the exports that require float arithmetic or numeric conversions.
-script_modules("local_get", invoke=(18, 0), skip=("read",))
-script_modules("local_set", invoke=(18, 0), skip=("write",))
-script_modules("local_tee", invoke=(53, 0), skip=("write", "result"))
+script_modules("local_get", invoke=(19, 0))
+script_modules("local_set", invoke=(19, 0))
+script_modules("local_tee", invoke=(55, 0))
 script_modules("return", invoke=(63, 0))
-script_modules("call", invoke=(59, 1), skip=("as-unary-operand",))
-script_modules("call_indirect", invoke=(76, 13), skip=(
-    "dispatch-structural-f32", "dispatch-structural-f64",
-    "fac-f32", "fac-f64", "fib-f32", "fib-f64", "as-unary-operand",
-))
+script_modules("call", invoke=(60, 1))
+script_modules("call_indirect", invoke=(103, 13))
 script_modules("globals", invoke=(45, 1))
 script_modules("memory_grow", invoke=(77, 7))
 script_modules("load", invoke=(37, 0))
@@ -1161,6 +1172,6 @@ script_modules("store", invoke=(9, 0))
 script_modules("stack", invoke=(3, 0))
 script_modules("select", invoke=(88, 6))
 script_modules("unreachable", invoke=(4, 57))
-if validation_counts != {0: 192, 1: 758}:
+if validation_counts != {0: 192, 1: 805}:
     raise SystemExit(f"unexpected validation counts {validation_counts}")
-print("Matched 946 validation cases from wg-1.0 and four execution examples")
+print("Matched 993 validation cases from wg-1.0 and four execution examples")

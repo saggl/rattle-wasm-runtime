@@ -2,8 +2,10 @@
 
 pub mod Linear
 pub from Rattle.wasm.specs.Linear use Writes, LinearMemory, address, write_bytes, read_byte, load_bytes, grow
+pub mod Conversions
+pub from Rattle.wasm.specs.Conversions use truncate, convert32, convert64, convert_float
 pub mod Floating
-pub from Rattle.wasm.specs.Floating use float_unary, float_binary, float_compare
+pub from Rattle.wasm.specs.Floating use float_unary, float_binary, float_compare, encode32, encode64, round32, round64, calc32, calc64
 pub mod Integer
 pub from Rattle.wasm.specs.Integer use constant_bits, binary_integer, unary_integer, compare, count_bits, divide, shift, arithmetic
 pub mod Operators
@@ -1371,7 +1373,10 @@ numeric_constant op bytes =
 
 abbrev pub numeric_unary_rule : ℕ → ℕ → Option ℕ
 numeric_unary_rule op x =
-    elim (unary_integer op x) [ Some v ↦ Some v | None ↦ float_unary op x ]
+    elim (unary_integer op x) [
+      | Some v ↦ Some v
+      | None ↦ cond (leb 168 op && leb op 187) (convert_float op x) (float_unary op x)
+    ]
 
 unfoldable pub numeric_unary : ℕ → ℕ → Option ℕ
 numeric_unary = numeric_unary_rule
@@ -1584,7 +1589,8 @@ advance frame args item =
 
 abbrev failed_step : ℕ → Fault
 failed_step op =
-    cond (eqb op 0 || (leb 40 op && leb op 62) || (leb 109 op && leb op 112) || (leb 127 op && leb op 130)) Trap Unsupported
+    cond (eqb op 0 || (leb 40 op && leb op 62) || (leb 109 op && leb op 112) || (leb 127 op && leb op 130)
+          || (leb 168 op && leb op 171) || (leb 174 op && leb op 177)) Trap Unsupported
 
 -- Structured transfers count only open constructs, with the function outermost.
 abbrev pub skip_items : List Instruction → ℕ → ℕ → Bool → Option ℕ

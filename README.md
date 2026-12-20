@@ -294,12 +294,11 @@ Successful validation leaves import linking and instantiation unchecked.
 ### Integer execution
 
 `--invoke` accepts modules without imports. Parameters and results use the
-four WebAssembly 1.0 numeric types. The interpreter supports integer
-operations, numeric constants, `nop`, `drop`, `select`,
+four WebAssembly 1.0 numeric types. The interpreter supports numeric
+operations and conversions, constants, `nop`, `drop`, `select`,
 `unreachable`, locals, globals, structured control flow, loads and
 stores, `memory.size` and `memory.grow`. Direct and indirect calls can use the
-same subset. The interpreter rejects floating-point arithmetic and numeric
-conversions involving floats if reached.
+same instructions.
 The validator checks every function, including code that never runs.
 
 Each command creates a [fresh instance](src/instance.rt). The interpreter
@@ -338,10 +337,17 @@ these operations at both widths.
 
 ### Linear memory
 
-The [floating-point operations](src/floating.rt) compare `f32` and `f64`
-values using Rattle's IEEE 754 model. Reinterpretation, `abs`, `neg` and
+The [floating-point operations](src/floating.rt) use Rattle's IEEE 754
+model for `f32` and `f64`. Arithmetic chooses a positive canonical NaN
+whenever the result is NaN. Both `min` and `max` propagate NaNs and
+order negative zero before positive zero. Reinterpretation, `abs`, `neg` and
 `copysign` operate directly on the bits. This preserves NaN payloads,
 including the quiet bit, and distinguishes the signs of zero.
+
+The [numeric conversions](src/conversions.rt) round integers directly to
+the target precision. Conversion to an integer truncates toward zero and
+then checks the destination range. NaNs, infinities and out-of-range values
+trap. A negative fraction greater than −1 converts to unsigned zero.
 
 Each instance starts with [fresh memory](src/memory.rt). The interpreter
 applies data segments in order and rejects an out-of-bounds segment before
@@ -376,9 +382,9 @@ exports, segments, instructions or bodies. Lookup proofs relate the borrowed
 type and function tables to the signatures and declarations in the specification.
 The translation of the written standard into AnTT still requires human review.
 
-The validator tests compare exit status and empty output against 946 binary
+The validator tests compare exit status and empty output against 993 binary
 cases from the pinned WebAssembly 1.0 suite. They cover 188 valid modules,
-754 invalid modules and four malformed binaries. The valid group includes
+801 invalid modules and four malformed binaries. The valid group includes
 40 modules with expected linking or instantiation failures.
 
 [Executable tests](tests/decoder.py) check 61 unsigned and 20 signed fields from
@@ -420,6 +426,10 @@ also run the 700 return assertions and 18 trap assertions from
 and [i64.wast](https://github.com/WebAssembly/spec/blob/wg-1.0/test/core/i64.wast).
 The `f32_cmp` and `f64_cmp` suites supply 4,800 comparisons. The
 `f32_bitwise` and `f64_bitwise` suites supply 720 exact bit-pattern checks.
+The tests also run 5,000 arithmetic assertions from `f32.wast` and
+`f64.wast`, plus 342 returns and 67 traps from `conversions.wast`.
+The runner translates the older NaN assertion syntax for WABT and checks
+the interpreter's canonical choice for both classes of arithmetic NaN.
 
 For memory instructions, the decoder tests inspect the first 23 modules from
 [align.wast](https://github.com/WebAssembly/spec/blob/wg-1.0/test/core/align.wast)
@@ -444,7 +454,7 @@ These include modules with type errors or unknown labels. The tests skip
 14 malformed text cases and check all three binary branch table count
 cases from `binary.wast` directly.
 
-The interpreter also runs 627 return assertions and one trap selected from
+The interpreter also runs 647 return assertions and one trap from
 these six suites and the `local_get`, `local_set`, `local_tee` and `return`
 suites. A separate example checks that an endless loop exhausts its budget.
 
@@ -459,7 +469,7 @@ assertions from `load.wast`, `store.wast` and `stack.wast`.
 
 The [direct](https://github.com/WebAssembly/spec/blob/wg-1.0/test/core/call.wast)
 and [indirect](https://github.com/WebAssembly/spec/blob/wg-1.0/test/core/call_indirect.wast)
-call suites supply 135 return, 14 trap and four exhaustion assertions.
+call suites supply 163 return, 14 trap and four exhaustion assertions.
 These include factorial, Fibonacci, mutual recursion and dispatch through
 structurally equivalent types.
 

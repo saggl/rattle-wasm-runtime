@@ -2,6 +2,7 @@
 
 mod code;
 mod control;
+mod conversions;
 mod decoder;
 mod descriptors;
 mod execute;

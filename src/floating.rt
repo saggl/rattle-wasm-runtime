@@ -1,5 +1,65 @@
 // SPDX-License-Identifier: Apache-2.0
 
+use std::num::MaybeNan;
+
+/// Wasm allows a canonical NaN for every arithmetic NaN result. Use that
+/// choice consistently, including when a signaling NaN becomes quiet.
+#[total]
+pub fn encode32(x: f32) -> u64
+    ensures { result ≡ specs.encode32 x }
+{
+    if x.is_nan() { return 0x7fc0_0000; }
+    x.to_bits() as u64
+}
+
+#[total]
+pub fn encode64(x: f64) -> u64
+    ensures { result ≡ specs.encode64 x }
+{
+    if x.is_nan() { return 0x7ff8_0000_0000_0000; }
+    x.to_bits()
+}
+
+macro_rules! arithmetic {
+    ($float:ident, $round:ident, $calc:ident, $encode:ident, $unary:path, $binary:path) => {
+        #[total]
+        fn $round(op: u8, x: $float) -> u64
+            ensures { result ≡ $unary op x }
+        {
+            if op == 0x8d { return $encode(x.ceil()); }
+            if op == 0x8e { return $encode(x.floor()); }
+            if op == 0x8f { return $encode(x.trunc()); }
+            if op == 0x90 { return $encode(x.round_ties_even()); }
+            let root = MaybeNan::<$float>::new(x).sqrt();
+            $encode($float::from_bits(root.to_bits()))
+        }
+
+        #[total]
+        fn $calc(op: u8, x: $float, y: $float) -> u64
+            ensures { result ≡ $binary op x y }
+        {
+            if op >= 0x92 && op <= 0x95 {
+                let a = MaybeNan::<$float>::new(x);
+                let b = MaybeNan::<$float>::new(y);
+                let value = if op == 0x92 { a + b }
+                    else if op == 0x93 { a - b }
+                    else if op == 0x94 { a * b }
+                    else { a / b };
+                return $encode($float::from_bits(value.to_bits()));
+            }
+
+            // min and max propagate NaNs. Order -0 before +0 on a tie.
+            if x.is_nan() { return $encode(x); }
+            if y.is_nan() { return $encode(y); }
+            let first = if x == y { x.is_sign_negative() } else { x < y };
+            if first == (op == 0x96) { $encode(x) } else { $encode(y) }
+        }
+    };
+}
+
+arithmetic!(f32, round32, calc32, encode32, specs::round32, specs::calc32);
+arithmetic!(f64, round64, calc64, encode64, specs::round64, specs::calc64);
+
 /// Float values travel through the stack, globals and memory as raw bits.
 /// Clearing or toggling the sign must preserve even a signaling NaN payload.
 #[total]
@@ -10,6 +70,12 @@ pub fn unary(op: u8, bits: u64) -> Option<u64>
     if op == 0x8c { return Some(bits ^ 0x8000_0000); }
     if op == 0x99 { return Some(bits & 0x7fff_ffff_ffff_ffff); }
     if op == 0x9a { return Some(bits ^ 0x8000_0000_0000_0000); }
+    if op >= 0x8d && op <= 0x91 {
+        return Some(round32(op, f32::from_bits((bits % 4294967296) as u32)));
+    }
+    if op >= 0x9b && op <= 0x9f {
+        return Some(round64(op - 14, f64::from_bits(bits)));
+    }
     // Reinterpretation preserves the complete bit pattern.
     if op >= 0xbc && op <= 0xbf { return Some(bits); }
     None
@@ -45,6 +111,14 @@ pub fn binary(op: u8, x: u64, y: u64) -> Option<u64>
     }
     if op >= 0x61 && op <= 0x66 {
         return Some(compare64(op - 6, f64::from_bits(x), f64::from_bits(y)) as u64);
+    }
+    if op >= 0x92 && op <= 0x97 {
+        let a = f32::from_bits((x % 4294967296) as u32);
+        let b = f32::from_bits((y % 4294967296) as u32);
+        return Some(calc32(op, a, b));
+    }
+    if op >= 0xa0 && op <= 0xa5 {
+        return Some(calc64(op - 14, f64::from_bits(x), f64::from_bits(y)));
     }
     if op == 0x98 {
         return Some((x & 0x7fff_ffff) | (y & 0x8000_0000));

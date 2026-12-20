@@ -5,7 +5,7 @@ use crate::control;
 use crate::descriptors::Descriptor;
 use crate::exports::Export;
 use crate::functions::Declaration;
-use crate::{floating, indirect, integer};
+use crate::{conversions, floating, indirect, integer};
 use crate::signatures::Signature;
 use crate::locals::{self, Locals};
 use crate::instance::{self, Store};
@@ -46,6 +46,7 @@ fn unary(op: u8, value: u64) -> Option<u64>
     ensures { result ≡ specs.numeric_unary op value }
 {
     if let Some(result) = integer::unary(op, value) { return Some(result); }
+    if op >= 0xa8 && op <= 0xbb { return conversions::convert(op, value); }
     floating::unary(op, value)
 }
 
@@ -248,6 +249,7 @@ fn instruction(
     let Some((dest, state)) = tick(code, control, frame, &args, item, returns) else {
         if op == 0 || (op >= 0x28 && op <= 0x3e)
             || (op >= 0x6d && op <= 0x70) || (op >= 0x7f && op <= 0x82)
+            || (op >= 0xa8 && op <= 0xab) || (op >= 0xae && op <= 0xb1)
         {
             return Transition::Failed(Fault::Trap);
         }
