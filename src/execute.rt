@@ -8,7 +8,8 @@ use crate::functions::Declaration;
 use crate::{indirect, integer};
 use crate::signatures::Signature;
 use crate::locals::{self, Locals};
-use crate::memory::{self, Memory};
+use crate::instance::{self, Store};
+use crate::memory;
 use crate::segments::Element;
 use crate::validation;
 
@@ -87,24 +88,28 @@ impl std::marker::Model for Outcome {
     ghost Unsupported = { specs.Unsupported };
 }
 
-type Frame = (Vec<u64>, Memory, Locals);
+type Frame = (Vec<u64>, Store, Locals);
 
 #[total]
 fn advance(frame: Frame, args: &[u64], item: Instruction<'_>) -> Option<Frame>
     ensures { result ≡ specs.advance frame args.now (specs.instruction item) }
 {
-    let (stack, memory, locals) = frame;
+    let (stack, store, locals) = frame;
     let (op, bytes) = item;
     if op >= 0x20 && op <= 0x22 {
         let Some((next, locals)) = locals::access(stack, locals, args, op, bytes) else { return None };
-        return Some((next, memory, locals));
+        return Some((next, store, locals));
+    }
+    if op == 0x23 || op == 0x24 {
+        let Some((next, globals)) = instance::access(stack, store.1, op, bytes) else { return None };
+        return Some((next, (store.0, globals), locals));
     }
     if op >= 0x28 && op <= 0x40 {
-        let Some((next, memory)) = memory::access(stack, memory, op, bytes) else { return None };
-        return Some((next, memory, locals));
+        let Some((next, memory)) = memory::access(stack, store.0, op, bytes) else { return None };
+        return Some((next, (memory, store.1), locals));
     }
     let Some(next) = step(stack, item) else { return None };
-    Some((next, memory, locals))
+    Some((next, store, locals))
 }
 
 #[total]
@@ -146,16 +151,16 @@ struct Functions<'a, 'b> {
 }
 
 /// An invocation owns its arguments, program counter, operand stack and local
-/// assignments. Only linear memory is shared with the caller.
+/// assignments. Linear memory and globals are shared with the caller.
 type Invocation = (u32, Vec<u64>, bool, control::Control, Vec<u64>, Locals);
-type Machine = (Invocation, Vec<Invocation>, Memory);
+type Machine = (Invocation, Vec<Invocation>, Store);
 
 #[total]
 fn enter(
     funcs: &[Declaration<'_>], mut caller: Invocation, mut callers: Vec<Invocation>,
-    memory: Memory, index: u32,
+    store: Store, index: u32,
 ) -> Result<Machine, Outcome>
-    ensures { result ≡ specs.call_enter (specs.declarations funcs.now) caller callers memory index }
+    ensures { result ≡ specs.call_enter (specs.declarations funcs.now) caller callers store index }
 {
     let Some(func) = funcs.get(index as usize) else { return Err(Outcome::Unsupported) };
     let (params, results) = func.1;
@@ -171,20 +176,20 @@ fn enter(
     if callers.len() >= 1023 { return Err(Outcome::Exhausted); }
     callers.push(caller);
     let callee = (index, args, tag != 0x40, (0, Vec::new()), Vec::new(), Vec::new());
-    Ok((callee, callers, memory))
+    Ok((callee, callers, store))
 }
 
 #[total]
 fn resume(
-    mut values: Vec<u64>, mut callers: Vec<Invocation>, memory: Memory,
+    mut values: Vec<u64>, mut callers: Vec<Invocation>, store: Store,
 ) -> Result<Machine, Outcome>
-    ensures { result ≡ specs.resume values callers memory }
+    ensures { result ≡ specs.resume values callers store }
 {
     let Some(mut caller) = callers.pop() else { return Err(finish(values)) };
     if let Some(value) = values.pop() {
         caller.4.push(value);
     }
-    Ok((caller, callers, memory))
+    Ok((caller, callers, store))
 }
 
 #[total]
@@ -197,7 +202,7 @@ fn instruction(
                         machine (specs.instruction item)
     }
 {
-    let (active, callers, memory) = machine;
+    let (active, callers, store) = machine;
     let (index, args, returns, control, mut values, locals) = active;
     let (op, bytes) = item;
     if op == 0x10 || op == 0x11 {
@@ -212,9 +217,9 @@ fn instruction(
             immediate
         };
         let caller = (index, args, returns, control, values, locals);
-        return enter(env.funcs, caller, callers, memory, target);
+        return enter(env.funcs, caller, callers, store, target);
     }
-    let frame = (values, memory, locals);
+    let frame = (values, store, locals);
     let Some((dest, state)) = tick(code, control, frame, &args, item, returns) else {
         if op == 0 || (op >= 0x28 && op <= 0x3e)
             || (op >= 0x6d && op <= 0x70) || (op >= 0x7f && op <= 0x82)
@@ -270,12 +275,12 @@ fn evaluate(
 
 #[total]
 fn run(
-    env: Functions<'_, '_>, index: u32, args: &[u64], memory: Memory,
+    env: Functions<'_, '_>, index: u32, args: &[u64], store: Store, start: Option<u32>,
 ) -> Outcome
     ensures {
         result ≡ specs.run (specs.signatures env.types.now) (specs.declarations env.funcs.now)
                     (specs.elements env.segments.now) (specs.code_values env.bodies.now)
-                    index args.now memory
+                    index args.now store start
     }
 {
     let Some(func) = env.funcs.get(index as usize) else { return Outcome::Unsupported };
@@ -289,7 +294,15 @@ fn run(
     params.extend_from_slice(args);
     let entry = (index, params, tag != 0x40, (0, Vec::new()), Vec::new(), Vec::new());
     let limit = if body.1.len() < 500000 { 500000u64 } else { body.1.len() as u64 };
-    evaluate(env, (entry, Vec::new(), memory), limit + 1)
+    let mut pending = Vec::new();
+    if let Some(first) = start {
+        // The validator has already checked the start signature is [] -> [].
+        // On normal completion resume the requested export, sharing the store.
+        pending.push(entry);
+        let init = (first, Vec::new(), false, (0, Vec::new()), Vec::new(), Vec::new());
+        return evaluate(env, (init, pending, store), limit + 1);
+    }
+    evaluate(env, (entry, pending, store), limit + 1)
 }
 
 /// No imported globals are available, so validated offsets are i32 constants.
@@ -315,7 +328,7 @@ pub fn invoke(input: &[u8], name: &str, args: &[u64]) -> Outcome
     ensures { result ≡ specs.invoke input.now name.now args.now }
 {
     let Some(m) = validation::checked(input) else { return Outcome::Unsupported };
-    if !m.imports.is_empty() || m.start.is_some() || !fits(m.table, &m.elements) {
+    if !m.imports.is_empty() || !fits(m.table, &m.elements) {
         return Outcome::Unsupported;
     }
     let Some(index) = exported(&m.exports, name) else { return Outcome::Unsupported };
@@ -325,5 +338,5 @@ pub fn invoke(input: &[u8], name: &str, args: &[u64]) -> Outcome
     let env = Functions {
         types: &m.types, funcs: &m.functions, bodies: &m.code, segments: &m.elements,
     };
-    run(env, index, args, memory)
+    run(env, index, args, (memory, instance::initialize(&m.globals)), m.start)
 }

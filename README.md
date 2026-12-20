@@ -4,8 +4,9 @@ A research project for a WebAssembly 1.0 interpreter in Rattle. The
 [module decoder](src/decoder.rt) reads all 11 standard sections, checks
 custom section names and decodes all WebAssembly 1.0 instruction families.
 The [validator](src/validation.rt) checks the types of decoded function
-bodies. The [interpreter](src/execute.rt) runs integer exports with structured
-control flow and linear memory. Do not rely on it for security isolation.
+bodies. The [interpreter](src/execute.rt) runs integer exports with calls,
+structured control flow, globals and linear memory. Do not rely on it for
+security isolation.
 
 ## Build and test
 
@@ -287,14 +288,19 @@ Successful validation leaves import linking and instantiation unchecked.
 
 ### Integer execution
 
-`--invoke` accepts modules without imports or a start function. The selected
+`--invoke` accepts modules without imports. The selected
 export must take integer parameters and return at most one integer.
 It can use integer constants and operations, `nop`, `drop`, `select`,
-`unreachable`, locals, structured control flow, integer loads and stores,
-`memory.size` and `memory.grow`. Direct and indirect calls can use the
-same subset. The interpreter rejects global accesses and floating-point
-arithmetic if execution reaches them.
+`unreachable`, locals, globals, structured control flow, integer loads and
+stores, `memory.size` and `memory.grow`. Direct and indirect calls can use the
+same subset. The interpreter rejects floating-point arithmetic if reached.
 The validator checks every function, including code that never runs.
+
+Each invocation creates a [fresh instance](src/instance.rt). The interpreter
+checks the table and data segments, initializes globals from their constant
+expressions and runs the start function once if present. A trap in the start
+function prevents the export from running. Otherwise the export sees the
+memory and globals left by the start function.
 
 The [local variable store](src/locals.rt) starts with the arguments and
 zeroes for other locals. It records assignments without expanding declared
@@ -304,12 +310,13 @@ from the function.
 
 The interpreter keeps an explicit call stack. Each function has its own
 arguments, locals, operands and control stack. All calls share linear
-memory. For [indirect calls](src/indirect.rt), the last segment covering
+memory and globals. For [indirect calls](src/indirect.rt), the last segment covering
 a table entry supplies its function. The interpreter compares parameter
 and result types, allowing equal signatures at distinct type indices.
 An absent entry or signature mismatch traps.
 
-The prototype permits 1,024 active calls. Each executed instruction and
+The prototype permits 1,024 frames, including the pending export while
+the start function runs. Each executed instruction and
 each function exit consumes one step. All calls share a budget of one
 plus the larger of 500,000 and the entry function's instruction count.
 These limits bound recursion and loops in the prototype. WebAssembly
@@ -385,9 +392,12 @@ to convert nine modules from [start.wast](https://github.com/WebAssembly/spec/bl
 and 45 from [data.wast](https://github.com/WebAssembly/spec/blob/wg-1.0/test/core/data.wast)
 to binary. In temporary copies, the tests spell four table references as
 `(table $t)` and four memory references as `(memory $m)` so WABT recognizes
-them. The tests check declarations only. This includes the valid declarations
-of a start function that traps and 26 modules whose segments fail to fit
-at instantiation.
+them. The declaration checks include a start function that traps and 26
+modules whose segments fail to fit at instantiation. The interpreter tests
+read memory after startup in both self-contained examples with a `get`
+export. They also exercise the integer getters and setters in
+[globals.wast](https://github.com/WebAssembly/spec/blob/wg-1.0/test/core/globals.wast),
+mutations across calls and a trap during startup.
 
 For numeric instructions, WABT assembles the first module from each of
 nine official test files. The tests compare the decoded operator names

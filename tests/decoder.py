@@ -845,6 +845,10 @@ linear = """(module
   (memory 1 65536)
   (data (i32.const 0) "\\01\\02\\03\\04")
   (data (i32.const 1) "\\ff")
+  (global $count (mut i32) (i32.const -1))
+  (func $bump global.get $count i32.const 1 i32.add global.set $count)
+  (start $bump)
+  (func (export "count") (result i32) call $bump global.get $count)
   (func (export "initial") (result i32) i32.const 0 i32.load)
   (func (export "overwrite") (result i32)
     i32.const 1 i32.const 4660 i32.store16 align=1 i32.const 0 i32.load)
@@ -859,7 +863,7 @@ linear = """(module
   (func (export "share") (param i32) (result i32)
     i32.const 9 local.get 0 call_indirect (type $write)
     i32.const 0 i32.load local.get 0 i32.add)
-  (func (export "propagate") i32.const 0 call $old)
+  (func $fail (export "propagate") i32.const 0 call $old)
   (func (export "last") (result i32)
     i32.const 65535 memory.grow drop
     i32.const -1 i32.const 255 i32.store8
@@ -868,6 +872,7 @@ linear = """(module
     i32.const 65535 memory.grow drop i32.const -1 i32.load8_u offset=1))
 """
 [(case, mem)] = script_modules("linear", linear)
+run(mem, 0, b"1\n", "--invoke", "count")
 for export in ("initial", "preserve"):
     run(mem, 0, b"%d\n" % 0x0403FF01, "--invoke", export)
 run(mem, 0, b"%d\n" % 0x04123401, "--invoke", "overwrite")
@@ -888,6 +893,9 @@ run(mem, 3, b"", "--invoke", "wrap")
 bad = linear.replace("(data (i32.const 1) ", "(data (i32.const 65536) ")
 [(case, mem)] = script_modules("bad_segment", bad)
 run(mem, 1, b"", "--invoke", "initial")
+bad = linear.replace("(start $bump)", "(start $fail)")
+[(case, mem)] = script_modules("trapping_start", bad)
+run(mem, 3, b"", "--invoke", "initial")
 
 
 # Function bodies decode independently of linking and instantiation. The
@@ -965,6 +973,9 @@ for (case, data), index in zip(modules, indices):
         raise SystemExit(f"unexpected start.wast assertion {case}")
     expected = None if index is None else b"(start %d)\n" % index
     check_declarations("--start", data, expected)
+    if index == 2:
+        # The first get in each self-contained module observes three increments.
+        run(data, 0, b"68\n", "--invoke", "get")
 print("Passed start declarations in all 9 modules from start.wast")
 
 check_declarations("--start", header, b"")
@@ -1138,8 +1149,13 @@ call_exports = {
 }
 script_modules("call", invoke=(28, 1), fields=call_exports)
 script_modules("call_indirect", invoke=(45, 9), fields=call_exports)
-for name in ("globals", "select", "unreachable", "memory_grow", "load", "store", "stack"):
+_, globals_module = script_modules("globals")[0]
+for field, width, value in (("a", 32, -2), ("b", 64, -5), ("x", 32, -12), ("y", 64, -15)):
+    run(globals_module, 0, b"%d\n" % (value % (1 << width)), "--invoke", f"get-{field}")
+run(globals_module, 0, b"", "--invoke", "set-x", "6")
+run(globals_module, 0, b"", "--invoke", "set-y", "7")
+for name in ("select", "unreachable", "memory_grow", "load", "store", "stack"):
     script_modules(name)
-if validation_counts != {0: 191, 1: 740}:
+if validation_counts != {0: 192, 1: 740}:
     raise SystemExit(f"unexpected validation counts {validation_counts}")
-print("Matched 928 validation cases from wg-1.0 and three execution examples")
+print("Matched 928 validation cases from wg-1.0 and four execution examples")

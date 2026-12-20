@@ -10,6 +10,7 @@ mod functions;
 mod globals;
 mod imports;
 mod indirect;
+mod instance;
 mod integer;
 mod leb128;
 mod limits;

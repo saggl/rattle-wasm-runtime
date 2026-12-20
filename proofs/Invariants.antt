@@ -7,6 +7,7 @@ from Prim.Native.Nat use suc
 from std.Bool use Bool
 from RattleGenerated.Prelude use List, None, [], length, ℕ, ◌+◌, ◌-◌, ◌≤◌, ◌≡◌
 from Rattle.wasm.crate.given use
+    instance-initialize-given,
     indirect-lookup-given,
     execute-fits-given,
     control-skip-given, control-target-given,
@@ -24,6 +25,7 @@ from Rattle.wasm.crate.given use
     imports-decode-given, imports-valid_imports-given, limits-unique-given,
     sections-scan_with-given, signatures-value_types-given, signatures-decode-given, signatures-single_results-given
 from Rattle.wasm.specs use
+    initial_globals,
     table_lookup, table_size, table_fits,
     skip, skip_items, target_entry, target_label,
     local_writes, local_read,
@@ -358,4 +360,14 @@ indirect-lookup = record {
   loop-part = λ now. table_lookup (elements now.part-iterator) now.index now.found
         ≡ table_lookup (elements now.segments.now) now.index None;
   loop-part-measure = λ now. length now.part-iterator;
+}
+
+abbrev pub instance-bits-size : RefValue (List ℕ) → ℕ
+instance-bits-size bytes = length bytes.now
+
+abbrev pub instance-initialize {𝓁} : instance-initialize-given {𝓁, _}
+instance-initialize = record {
+  loop-item = λ now. initial_globals now.values (globals now.item-iterator)
+        ≡ initial_globals [] (globals now.items.now);
+  loop-item-measure = λ now. length now.item-iterator;
 }

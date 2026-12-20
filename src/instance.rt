@@ -1,0 +1,56 @@
+// SPDX-License-Identifier: Apache-2.0
+
+use crate::globals::Global;
+use crate::integer;
+use crate::leb128::read_u32;
+use crate::memory::Memory;
+
+/// Mutable state shared across function calls in one instance.
+pub type Store = (Memory, Vec<u64>);
+
+/// Preserve floating-point bit patterns when initializing globals.
+#[total]
+pub fn bits(bytes: &[u8]) -> u64
+    ensures { result ≡ specs.fixed_bits bytes.now }
+{
+    let Some((first, rest)) = bytes.split_first() else { return 0 };
+    bits(rest).wrapping_mul(256).wrapping_add(*first as u64)
+}
+
+/// Without imports every validated initializer is a numeric constant.
+#[total]
+pub fn initialize(items: &[Global<'_>]) -> Vec<u64>
+    ensures { result ≡ specs.initial_globals [] (specs.globals items.now) }
+{
+    let mut values = Vec::new();
+    for item in items {
+        let value = if item.2 == 0x41 {
+            integer::constant(item.3) % 4294967296
+        } else if item.2 == 0x42 {
+            integer::constant(item.3)
+        } else {
+            bits(item.3)
+        };
+        values.push(value);
+    }
+    values
+}
+
+/// Whole-module validation checks index, mutability and operand type.
+#[total]
+pub fn access(
+    mut values: Vec<u64>, mut globals: Vec<u64>, op: u8, bytes: &[u8],
+) -> Option<(Vec<u64>, Vec<u64>)>
+    ensures { result ≡ specs.global_access values globals op bytes.now }
+{
+    let Some((index, _)) = read_u32(bytes) else { return None };
+    let i = index as usize;
+    if i >= globals.len() { return None; }
+    if op == 0x23 {
+        values.push(globals[i]);
+    } else {
+        let Some(value) = values.pop() else { return None };
+        globals[i] = value;
+    }
+    Some((values, globals))
+}

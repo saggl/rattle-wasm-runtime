@@ -12,7 +12,7 @@ pub from Rattle.wasm.specs.Stack use State, push, unreachable, pop, apply, selec
 from Rattle.core.specs.Numbers.Bits use little_endian
 from Rattle.core.specs.Traits.Cmp use text_eq, list_eq
 from Prim.Native.Nat use suc, zero
-from native.List use get_elem?
+from native.List use get_elem?, set
 from std.List use map, ◌++◌
 from std.Bool use Bool, false, true
 from RattleOwnership.References use RefValue
@@ -1404,7 +1404,7 @@ pub data Outcome : Type 0 where
     Trap : Outcome
     Unsupported : Outcome
 
--- Linear memory for modules with no imports or start function.
+-- Linear memory for modules without imports.
 abbrev pub empty_memory : Option Descriptor → LinearMemory
 empty_memory (Some (Memory min max)) = (min, elim max [ Some size ↦ size | None ↦ 65536 ], [])
 empty_memory _ = (0, 0, [])
@@ -1504,8 +1504,36 @@ local_access values locals args op bytes =
           ])
     ]
 
+abbrev Store : Type 0
+Store = LinearMemory × List ℕ
+
+abbrev pub fixed_bits : List ℕ → ℕ
+fixed_bits [] = 0
+fixed_bits (b ∷ rest) = ((fixed_bits rest * 256) % 2 ^ 64 + b) % 2 ^ 64
+
+abbrev pub initial_globals : List ℕ → List Definition → List ℕ
+initial_globals values [] = values
+initial_globals values (item ∷ rest) =
+    let x = cond (eqb item.2 65) (constant_bits item.3 % 2 ^ 32)
+      (cond (eqb item.2 66) (constant_bits item.3) (fixed_bits item.3)) in
+    initial_globals (values ++ [ x ]) rest
+
+abbrev pub global_access : List ℕ → List ℕ → ℕ → List ℕ → Option (List ℕ × List ℕ)
+global_access values globs op bytes =
+    let top = length values - 1 in
+    elim (read_u32 bytes) [
+      | None ↦ None
+      | Some (i, _) ↦ cond (ltb i (length globs))
+          (cond (eqb op 35)
+            (elim (get_elem? globs i) [ None ↦ None | Some x ↦ Some (values ++ [ x ], globs) ])
+            (elim (get_elem? values top) [
+              | None ↦ None
+              | Some x ↦ Some (take top values, set globs i x)
+            ])) None
+    ]
+
 abbrev pub Activation : Type 0
-Activation = List ℕ × LinearMemory × LocalState
+Activation = List ℕ × Store × LocalState
 
 abbrev pub advance : Activation → List ℕ → Instruction → Option Activation
 advance frame args item =
@@ -1514,15 +1542,20 @@ advance frame args item =
         | None ↦ None
         | Some pair ↦ Some (pair.0, frame.1, pair.1)
       ])
-      (cond (leb 40 item.0 && leb item.0 64)
-        (elim (memory_access frame.0 frame.1 item.0 item.1) [
+      (cond (eqb item.0 35 || eqb item.0 36)
+        (elim (global_access frame.0 frame.1.1 item.0 item.1) [
           | None ↦ None
-          | Some pair ↦ Some (pair.0, pair.1, frame.2)
+          | Some pair ↦ Some (pair.0, (frame.1.0, pair.1), frame.2)
         ])
-        (elim (execute_step frame.0 item) [
-          | None ↦ None
-          | Some next ↦ Some (next, frame.1, frame.2)
-        ]))
+        (cond (leb 40 item.0 && leb item.0 64)
+          (elim (memory_access frame.0 frame.1.0 item.0 item.1) [
+            | None ↦ None
+            | Some pair ↦ Some (pair.0, (pair.1, frame.1.1), frame.2)
+          ])
+          (elim (execute_step frame.0 item) [
+            | None ↦ None
+            | Some next ↦ Some (next, frame.1, frame.2)
+          ])))
 
 abbrev failed_step : ℕ → Outcome
 failed_step op =
@@ -1680,7 +1713,7 @@ abbrev Invocation : Type 0
 Invocation = ℕ × List ℕ × Bool × Control × List ℕ × LocalState
 
 abbrev Machine : Type 0
-Machine = Invocation × List Invocation × LinearMemory
+Machine = Invocation × List Invocation × Store
 
 abbrev Transition : Type 0
 Transition = Result Machine Outcome
@@ -1689,8 +1722,8 @@ abbrev integer_signature : List ℕ → ℕ → List ℕ → Bool
 integer_signature params tag args =
     (eqb tag 64 || eqb tag 127 || eqb tag 126) && accepts params args
 
-abbrev pub call_enter : List Declaration → Invocation → List Invocation → LinearMemory → ℕ → Transition
-call_enter funcs caller callers memory index =
+abbrev pub call_enter : List Declaration → Invocation → List Invocation → Store → ℕ → Transition
+call_enter funcs caller callers store index =
     elim (get_elem? funcs index) [
       | None ↦ Err Unsupported
       | Some (_, (params, results)) ↦
@@ -1702,11 +1735,11 @@ call_enter funcs caller callers memory index =
           let dest : Invocation = (index, args, cond (eqb tag 64) false true, (0, []), [], []) in
           cond (leb (length params) top && integer_signature params tag args)
               (cond (leb 1023 (length callers)) (Err Exhausted)
-                (Ok (dest, callers ++ [ saved ], memory))) (Err Unsupported)
+                (Ok (dest, callers ++ [ saved ], store))) (Err Unsupported)
     ]
 
-abbrev pub resume : List ℕ → List Invocation → LinearMemory → Transition
-resume values callers memory =
+abbrev pub resume : List ℕ → List Invocation → Store → Transition
+resume values callers store =
     let i = length callers - 1 in
     elim (get_elem? callers i) [
       | None ↦ Err (finish_values values)
@@ -1715,7 +1748,7 @@ resume values callers memory =
             | None ↦ caller.4
             | Some x ↦ caller.4 ++ [ x ]
           ] in
-          Ok ((caller.0, caller.1, caller.2, caller.3, stack, caller.5), take i callers, memory)
+          Ok ((caller.0, caller.1, caller.2, caller.3, stack, caller.5), take i callers, store)
     ]
 
 abbrev pub table_lookup : List Element → ℕ → Option ℕ → Option ℕ
@@ -1741,7 +1774,7 @@ indirect types funcs segments expected slot =
     ]
 
 abbrev pub call_instruction : Signatures → List Declaration → List Element → List Instruction → Machine → Instruction → Transition
-call_instruction types funcs segments code (active, callers, memory) item =
+call_instruction types funcs segments code (active, callers, store) item =
     cond (eqb item.0 16 || eqb item.0 17)
       (elim (read_u32 item.1) [
         | None ↦ Err Unsupported
@@ -1752,29 +1785,29 @@ call_instruction types funcs segments code (active, callers, memory) item =
                | Some slot ↦ elim (indirect types funcs segments target (slot % 2 ^ 32)) [
                    | None ↦ Err Trap
                    | Some index ↦ call_enter funcs
-                       (active.0, active.1, active.2, active.3, take top active.4, active.5) callers memory index
+                       (active.0, active.1, active.2, active.3, take top active.4, active.5) callers store index
                  ]
              ])
-            (call_enter funcs active callers memory target)
+            (call_enter funcs active callers store target)
       ])
-      (elim (tick code active.3 (active.4, memory, active.5) active.1 item active.2) [
+      (elim (tick code active.3 (active.4, store, active.5) active.1 item active.2) [
         | None ↦ Err (failed_step item.0)
         | Some (dest, state) ↦
             Ok ((active.0, active.1, active.2, dest, state.0, state.2), callers, state.1)
       ])
 
 abbrev pub cycle : Signatures → List Declaration → List Element → List Code → Machine → Transition
-cycle types funcs segments bodies (active, callers, memory) =
+cycle types funcs segments bodies (active, callers, store) =
     let pc = active.3.0 in
     let next : Control = (pc + 1, active.3.1) in
     let pending : Invocation = (active.0, active.1, active.2, next, active.4, active.5) in
     elim (get_elem? bodies active.0) [
       | None ↦ Err Unsupported
       | Some body ↦ cond (leb (length body.1) pc)
-          (resume active.4 callers memory)
+          (resume active.4 callers store)
           (elim (get_elem? body.1 pc) [
             | None ↦ Err Unsupported
-            | Some item ↦ call_instruction types funcs segments body.1 (pending, callers, memory) item
+            | Some item ↦ call_instruction types funcs segments body.1 (pending, callers, store) item
           ])
     ]
 
@@ -1786,8 +1819,8 @@ execution (suc fuel) types funcs segments bodies machine =
       | Ok next ↦ execution fuel types funcs segments bodies next
     ]
 
-abbrev pub run : Signatures → List Declaration → List Element → List Code → ℕ → List ℕ → LinearMemory → Outcome
-run types funcs segments bodies index args memory =
+abbrev pub run : Signatures → List Declaration → List Element → List Code → ℕ → List ℕ → Store → Option ℕ → Outcome
+run types funcs segments bodies index args store start =
     elim (get_elem? funcs index) [
       | None ↦ Unsupported
       | Some (_, (params, results)) ↦ elim (get_elem? bodies index) [
@@ -1797,7 +1830,11 @@ run types funcs segments bodies index args memory =
               let limit = cond (ltb (length body.1) 500000) 500000 (length body.1) in
               let entry : Invocation = (index, args, cond (eqb t 64) false true, (0, []), [], []) in
               cond (integer_signature params t args)
-                (execution (limit + 1) types funcs segments bodies (entry, [], memory)) Unsupported
+                (elim start [
+                  | None ↦ execution (limit + 1) types funcs segments bodies (entry, [], store)
+                  | Some first ↦ execution (limit + 1) types funcs segments bodies
+                      ((first, [], false, (0, []), [], []), [ entry ], store)
+                ]) Unsupported
         ]
     ]
 
@@ -1817,13 +1854,13 @@ invoke input name args =
       | None ↦ Unsupported
       | Some m ↦
           cond (eqb (length m.imports) 0
-                  && (elim m.start [ None ↦ true | Some _ ↦ false ])
                   && table_fits (table_size m.table) m.elements)
             (elim (exported m.exports name) [
               | None ↦ Unsupported
               | Some index ↦ elim (initialize (empty_memory m.memory) m.data_segments) [
                   | None ↦ Unsupported
-                  | Some memory ↦ run m.types m.functions m.elements m.code index args memory
+                  | Some memory ↦ run m.types m.functions m.elements m.code index args
+                      (memory, initial_globals [] m.globals) m.start
                 ]
             ]) Unsupported
     ]
