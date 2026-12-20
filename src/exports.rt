@@ -89,7 +89,17 @@ pub fn module_exports(input: &[u8]) -> Option<Vec<Export<'_>>>
     let Some(memory) = limits::checked_definition(Kind::Memory, parts.memories, &items)
         else { return None };
     let Some(globals) = globals::checked_globals(parts.globals, &items) else { return None };
-    let Some(bytes) = parts.exports else { return Some(Vec::new()) };
     let locals = (functions.len(), table.is_some() as usize, memory.is_some() as usize, globals.len());
-    decode(bytes, imports::counts(&items), locals)
+    checked(parts.exports, imports::counts(&items), locals)
+}
+
+#[total]
+pub fn checked(payload: Option<&[u8]>, imported: Counts, locals: Counts) -> Option<Vec<Export<'_>>>
+    ensures {
+        (elim result [ Some items ↦ Some (specs.exports items) | None ↦ None ])
+            ≡ specs.export_payload (specs.contents payload) imported locals
+    }
+{
+    let Some(bytes) = payload else { return Some(Vec::new()) };
+    decode(bytes, imported, locals)
 }

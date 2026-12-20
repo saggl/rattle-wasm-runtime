@@ -6,8 +6,9 @@ mod proofs ⦃this_target : ThisTarget⦄ where
 from Rattle.core.specs.Lemmas.Auto use auto
 from Rattle.core.specs.Lemmas.Text.Str use test_in, test_out
 from Rattle.wasm.crate.needs use
+    decoder-decode-returns-goal,
     code-decode-loop-func-preserved-goal, code-instructions-loop-remaining-preserved-goal,
-    sections-scan-loop-remaining-preserved-goal,
+    sections-scan_with-loop-remaining-preserved-goal,
     segments-decode_elements-loop-left-preserved-goal, segments-decode_data-loop-left-preserved-goal,
     functions-decode-loop-left-preserved-goal, functions-resolve-returns-else-get-goal,
     functions-signature_at-returns-else-get-goal,
@@ -50,8 +51,8 @@ nest_eq _ _ = refl
 pub ruleset default_tactic = (auto, test_in, test_out, lookup_signature, lookup_declaration, immediate_eq, nest_eq)
 
 -- Prove progress separately so the payload proof only needs the facts about this section.
-pub sections-scan-loop-remaining-preserved {𝓁} : sections-scan-loop-remaining-preserved-goal {𝓁}
-sections-scan-loop-remaining-preserved known =
+pub sections-scan_with-loop-remaining-preserved {𝓁} : sections-scan_with-loop-remaining-preserved-goal {𝓁}
+sections-scan_with-loop-remaining-preserved known =
     (grind_qf, grind_qf only (
         known.loop-remaining.invariant, known.loop-remaining-test.is, known.is_empty.ensures,
         known.section-id.ensures, known.in-Some-section.is, known.count.is, known.next_id-previous.ensures,
@@ -118,3 +119,7 @@ pub code-decode-loop-func-preserved {𝓁} : code-decode-loop-func-preserved-goa
 code-decode-loop-func-preserved known =
     let part = known.in-Some-body.field-0 in
     grind (auto, map-append code_value known.loop-func.items [ part.0 ])
+
+-- The successful path combines the contracts of all eleven sections.
+pub decoder-decode-returns {𝓁} : decoder-decode-returns-goal {𝓁}
+decoder-decode-returns known = grind auto steps 8000000

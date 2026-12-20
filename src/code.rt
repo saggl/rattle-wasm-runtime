@@ -214,7 +214,7 @@ fn body(input: &[u8], params: usize) -> Option<(Body<'_>, &[u8])>
 }
 
 #[total]
-fn decode<'a>(input: Option<&'a [u8]>, funcs: &[Declaration<'_>]) -> Option<Vec<Body<'a>>>
+pub fn decode<'a>(input: Option<&'a [u8]>, funcs: &[Declaration<'_>]) -> Option<Vec<Body<'a>>>
     ensures {
         (elim result [ Some items ↦ Some (specs.code_values items) | None ↦ None ])
             ≡ specs.code_section (specs.contents input) (specs.declarations funcs.now)

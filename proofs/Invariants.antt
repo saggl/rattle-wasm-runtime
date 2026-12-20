@@ -12,7 +12,7 @@ from Rattle.wasm.crate.given use
     exports-decode-given, imports-counts-given, exports-fresh-given,
     functions-decode-given, functions-code_matches-given, functions-signature_at-given,
     imports-decode-given, imports-valid_imports-given, limits-unique-given,
-    sections-scan-given, signatures-value_types-given, signatures-decode-given, signatures-single_results-given
+    sections-scan_with-given, signatures-value_types-given, signatures-decode-given, signatures-single_results-given
 from Rattle.wasm.specs use
     branch_table, branch_targets, locals, local_groups, expression, expression_steps, instructions,
     code_values, code_entries, code_section,
@@ -22,22 +22,22 @@ from Rattle.wasm.specs use
     exports, fresh, import_counts, export_entries, export_section,
     declarations, local_functions, function_section, function_type, bodies, code_matches, contents,
     entries, imports, import_section, valid_imports, unique,
-    sections, scan, value_types, functions, type_section, signatures, single_results
+    sections_with, scan, value_types, functions, type_section, signatures, single_results
 from RattleOwnership.References use RefValue
 
 abbrev pub leb128-decode-size : RefValue (List ℕ) → ℕ → ℕ
 leb128-decode-size _ limit = limit
 
-abbrev pub sections-scan {𝓁} : sections-scan-given {𝓁, _}
-sections-scan = record {
+abbrev pub sections-scan_with {𝓁} : sections-scan_with-given {𝓁, _}
+sections-scan_with = record {
   loop-remaining = λ now.
       (now.count + length now.remaining.now ≤ length now.input.now)
       × (scan (suc (length now.input.now - now.count))
-           now.count now.previous (contents now.types) (contents now.imports)
+           now.check_names now.count now.previous (contents now.types) (contents now.imports)
            (contents now.functions) (contents now.tables) (contents now.memories)
            (contents now.globals) (contents now.exports) (contents now.start)
            (contents now.elements) (contents now.code) (contents now.data_segments) now.remaining.now
-         ≡ sections now.input.now);
+         ≡ sections_with now.check_names now.input.now);
   loop-remaining-measure = λ now. length now.remaining;
 }
 

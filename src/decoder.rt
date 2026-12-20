@@ -1,0 +1,59 @@
+// SPDX-License-Identifier: Apache-2.0
+
+use crate::descriptors::Descriptor;
+use crate::limits::Kind;
+use crate::{code, exports, functions, globals, imports, limits, sections, segments, signatures, start};
+
+/// Standard sections in file order. All slices borrow the original module.
+#[derive(Drop)]
+pub struct Module<'a> {
+    pub types: Vec<signatures::Signature<'a>>,
+    pub imports: Vec<imports::Import<'a>>,
+    pub functions: Vec<functions::Declaration<'a>>,
+    pub table: Option<Descriptor>,
+    pub memory: Option<Descriptor>,
+    pub globals: Vec<globals::Global<'a>>,
+    pub exports: Vec<exports::Export<'a>>,
+    pub start: Option<u32>,
+    pub elements: Vec<segments::Element<'a>>,
+    pub code: Vec<code::Body<'a>>,
+    pub data_segments: Vec<segments::Data<'a>>,
+}
+
+#[total]
+pub fn decode(input: &[u8]) -> Option<Module<'_>>
+    ensures {
+        (elim result [
+          | None ↦ None
+          | Some m ↦ Some (specs.module_value (specs.signatures m.types) (specs.imports m.imports)
+                    (specs.declarations m.functions) m.table m.memory (specs.globals m.globals)
+                    (specs.exports m.exports) m.start (specs.elements m.elements)
+                    (specs.code_values m.code) (specs.data_segments m.data_segments))
+        ]) ≡ specs.decode_module input.now
+    }
+{
+    let Some(parts) = sections::scan_with(input, true) else { return None };
+    let Some(types) = signatures::checked_types(parts.types) else { return None };
+    let Some(imports) = imports::checked_imports(parts.imports, types.len()) else { return None };
+    let Some(functions) = functions::definitions(parts.functions, &types) else { return None };
+    let Some(table) = limits::checked_definition(Kind::Table, parts.tables, &imports)
+        else { return None };
+    let Some(memory) = limits::checked_definition(Kind::Memory, parts.memories, &imports)
+        else { return None };
+    let tags = globals::sources(&imports);
+    let Some(globals) = globals::with_sources(parts.globals, &tags) else { return None };
+    let counts = imports::counts(&imports);
+    let locals = (functions.len(), table.is_some() as usize, memory.is_some() as usize, globals.len());
+    let Some(exports) = exports::checked(parts.exports, counts, locals) else { return None };
+    let Some(start) = start::checked(parts.start, &types, &imports, &functions) else { return None };
+    let Some(elements) = segments::checked_elements(
+        parts.elements, &tags, table.is_some() || counts.1 != 0, counts.0, functions.len(),
+    ) else { return None };
+    let Some(code) = code::decode(parts.code, &functions) else { return None };
+    let Some(data_segments) = segments::checked_data(
+        parts.data_segments, &tags, memory.is_some() || counts.2 != 0,
+    ) else { return None };
+    Some(Module {
+        types, imports, functions, table, memory, globals, exports, start, elements, code, data_segments,
+    })
+}

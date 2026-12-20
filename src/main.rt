@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 mod code;
+mod decoder;
 mod descriptors;
 mod exports;
 mod functions;
@@ -24,6 +25,7 @@ fn main() -> u8 {
     let _program = args.next_bytes();
     let mut input = Vec::new();
     if let Some(flag) = args.next_bytes() {
+        let show_module = flag == b"--module";
         let show_types = flag == b"--types";
         let show_imports = flag == b"--imports";
         let show_functions = flag == b"--functions";
@@ -38,14 +40,17 @@ fn main() -> u8 {
         if args.next_bytes().is_some()
             || !(show_types || show_imports || show_functions || show_tables || show_memories
                 || show_globals || show_exports || show_start || show_elements || show_data
-                || show_code || flag == b"--sections")
+                || show_code || show_module || flag == b"--sections")
         {
             return 2;
         }
         if io::stdin().read_to_end(&mut input).is_err() {
             return 2;
         }
-        let output = if show_code {
+        let output = if show_module {
+            let Some(m) = decoder::decode(&input) else { return 1 };
+            print_module(&m)
+        } else if show_code {
             let Some(items) = code::module_code(&input) else { return 1 };
             print_code(&items)
         } else if show_data {
@@ -92,6 +97,27 @@ fn main() -> u8 {
         Ok(()) => 0,
         Err(_) => 2,
     }
+}
+
+#[unconfined]
+fn print_module(m: &decoder::Module<'_>) -> io::Result<()> {
+    print_types(&m.types)?;
+    print_imports(&m.imports)?;
+    print_functions(&m.functions)?;
+    if let Some(table) = m.table {
+        print_definition(table)?;
+    }
+    if let Some(memory) = m.memory {
+        print_definition(memory)?;
+    }
+    print_globals(&m.globals)?;
+    print_exports(&m.exports)?;
+    if let Some(index) = m.start {
+        writeln!(io::stdout(), "(start {})", index)?;
+    }
+    print_elements(&m.elements)?;
+    print_code(&m.code)?;
+    print_data(&m.data_segments)
 }
 
 #[unconfined]

@@ -1,11 +1,8 @@
 # rattle-wasm-runtime
 
-A research project for a WebAssembly 1.0 interpreter in Rattle. The decoder
-reads unsigned 32-bit LEB128 integers, the module header, section boundaries,
-function signatures, imports and local declarations of functions, tables,
-memories and globals. It checks exports, the start function signature,
-element and data segments, and the byte boundaries of code entries. It
-decodes local variables and all WebAssembly 1.0 instruction families.
+A research project for a WebAssembly 1.0 interpreter in Rattle. The
+[module decoder](src/decoder.rt) reads all 11 standard sections, checks
+custom section names and decodes all WebAssembly 1.0 instruction families.
 This project cannot yet validate or execute a module. Do not rely on it for
 security isolation.
 
@@ -30,7 +27,10 @@ printf '\000asm\001\000\000\000\001\005\001\140\001\177\000\003\002\001\000\012\
   | "$HOME/tmp/rattle-wasm-runtime/leb128" --functions
 # (func (type 0) (param i32))
 printf '\000asm\001\000\000\000\001\007\001\140\002\177\177\001\177\003\002\001\000\007\007\001\003add\000\000\012\011\001\007\000\040\000\040\001\152\013' \
-  | "$HOME/tmp/rattle-wasm-runtime/leb128" --code
+  | "$HOME/tmp/rattle-wasm-runtime/leb128" --module
+# (func (param i32 i32) (result i32))
+# (func (type 0) (param i32 i32) (result i32))
+# (export "add" (func 0))
 # (code (local.get 0) (local.get 1) (i32.add) (end))
 printf '\000asm\001\000\000\000\004\005\001\160\001\000\003' | "$HOME/tmp/rattle-wasm-runtime/leb128" --tables
 # (table 0 3 funcref)
@@ -64,6 +64,10 @@ Use the length from [`decode_u32`](src/leb128.rt) to advance a caller's slice.
 All module modes read all of standard input into memory and check the
 header and every section boundary before printing anything.
 
+- `--module` decodes the whole module before printing the standard sections
+  in order, using the formats below. A malformed section anywhere in the
+  file causes exit status 1 with no output. An empty module succeeds
+  with no output. Custom sections are omitted.
 - `--sections` prints the number of sections, including custom sections.
   It does not check payloads.
 - `--types` prints one signature per line in type index order. An absent
@@ -121,6 +125,18 @@ Standard sections use IDs 1–11 in strictly increasing order.
 Custom sections (ID 0) may repeat anywhere. Each size is a `u32` LEB128
 prefix. The reader returns the ID, a slice of exactly the declared length
 and the remaining bytes, or fails if the payload would exceed the input.
+
+The whole-module decoder scans the file once. It checks that every
+[custom section](https://github.com/WebAssembly/spec/blob/wg-1.0/document/core/binary/modules.rst#custom-section)
+starts with a length-prefixed UTF-8 name that fits inside that section.
+Names may be empty or repeated. Bytes after the name can have any value.
+The section-specific commands keep unrelated payloads opaque.
+
+The module holds the decoded declarations, segments and function bodies.
+The decoder shares type and import information across sections and pairs
+function declarations with bodies by position. It includes the declaration
+checks described below. Operand stack typing and branch target checks
+remain separate from decoding.
 
 The [type decoder](src/signatures.rt) consumes the entire section 1 payload.
 Each [function type](https://github.com/WebAssembly/spec/blob/wg-1.0/document/core/binary/types.rst)
@@ -266,6 +282,12 @@ in both global initializers and function bodies. The two official UTF-8 suites f
 [module](https://github.com/WebAssembly/spec/blob/wg-1.0/test/core/utf8-import-module.wast)
 and [field](https://github.com/WebAssembly/spec/blob/wg-1.0/test/core/utf8-import-field.wast)
 names supply 352 malformed modules.
+Whole-module tests cover all ten [custom section cases](https://github.com/WebAssembly/spec/blob/wg-1.0/test/core/custom.wast)
+and 176 [malformed UTF-8 custom names](https://github.com/WebAssembly/spec/blob/wg-1.0/test/core/utf8-custom-section-id.wast).
+One module contains all 11 standard sections interleaved with custom
+sections. The tests add a trailing byte to each standard payload in turn
+and check that the decoder rejects the whole file without printing.
+
 The tests use [WABT's wast2json](https://github.com/WebAssembly/wabt/releases/tag/1.0.42)
 to convert nine modules from [start.wast](https://github.com/WebAssembly/spec/blob/wg-1.0/test/core/start.wast),
 41 from [elem.wast](https://github.com/WebAssembly/spec/blob/wg-1.0/test/core/elem.wast)

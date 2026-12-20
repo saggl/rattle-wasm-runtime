@@ -13,12 +13,25 @@ pub fn module_start(input: &[u8]) -> Option<Option<u32>>
     let Some(items) = imports::checked_imports(parts.imports, types.len()) else { return None };
     let Some(locals) = functions::checked_functions(parts.functions, parts.code, &types)
         else { return None };
-    let Some(bytes) = parts.start else { return Some(None) };
+    checked(parts.start, &types, &items, &locals)
+}
+
+#[total]
+pub fn checked<'a>(
+    payload: Option<&[u8]>, types: &[signatures::Signature<'a>],
+    items: &[imports::Import<'_>], locals: &[functions::Declaration<'a>],
+) -> Option<Option<u32>>
+    ensures {
+        result ≡ specs.checked_start (specs.signatures types.now) (specs.imports items.now)
+                                     (specs.declarations locals.now) (specs.contents payload)
+    }
+{
+    let Some(bytes) = payload else { return Some(None) };
     let Some((index, rest)) = read_u32(bytes) else { return None };
     if !rest.is_empty() {
         return None;
     }
-    let Some((params, results)) = functions::signature_at(&types, &items, &locals, index)
+    let Some((params, results)) = functions::signature_at(types, items, locals, index)
         else { return None };
     if !params.is_empty() || !results.is_empty() {
         return None;

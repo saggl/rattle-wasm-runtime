@@ -105,8 +105,18 @@ pub fn checked_globals<'a>(payload: Option<&'a [u8]>, items: &[Import<'_>]) -> O
             ≡ specs.checked_globals (specs.contents payload) (specs.imports items.now)
     }
 {
+    with_sources(payload, &sources(items))
+}
+
+#[total]
+pub fn with_sources<'a>(payload: Option<&'a [u8]>, tags: &[u8]) -> Option<Vec<Global<'a>>>
+    ensures {
+        (elim result [ Some items ↦ Some (specs.globals items) | None ↦ None ])
+            ≡ specs.global_payload (specs.contents payload) tags.now
+    }
+{
     let Some(bytes) = payload else { return Some(Vec::new()) };
-    decode(bytes, &sources(items))
+    decode(bytes, tags)
 }
 
 #[total]

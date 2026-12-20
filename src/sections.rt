@@ -18,12 +18,12 @@ pub fn after_header(input: &[u8]) -> Option<&[u8]>
 /// Read one section after the last non-custom ID (initially zero).
 /// Return its ID, the exact payload slice and the remaining input.
 #[total]
-pub fn section(input: &[u8], previous: u8) -> Option<(u8, &[u8], &[u8])>
+fn section(input: &[u8], previous: u8, check_names: bool) -> Option<(u8, &[u8], &[u8])>
     ensures value {
         (elim result [
           | Some part ↦ Some (part.0, part.1.now, part.2.now)
           | None ↦ None
-        ]) ≡ specs.section previous input.now
+        ]) ≡ specs.section check_names previous input.now
     }
     ensures progress {
         elim result [ Some part ↦ length part.2.now < length input.now | None ↦ ⊤ ]
@@ -34,6 +34,9 @@ pub fn section(input: &[u8], previous: u8) -> Option<(u8, &[u8], &[u8])>
         return None;
     }
     let Some((payload, tail)) = byte_vector(rest) else { return None };
+    if check_names && *id == 0 {
+        let Some(_) = name(payload) else { return None };
+    }
     Some((*id, payload, tail))
 }
 
@@ -69,14 +72,14 @@ fn next_id(id: u8, previous: u8) -> u8
 
 /// Check every boundary before exposing any payload. The count includes custom sections.
 #[total]
-pub fn scan(input: &[u8]) -> Option<Sections<'_>>
+pub fn scan_with(input: &[u8], check_names: bool) -> Option<Sections<'_>>
     ensures {
         (elim result [
           | Some parts ↦ Some (specs.parts parts.count parts.types parts.imports parts.functions
                                          parts.tables parts.memories parts.globals parts.exports
                                          parts.start parts.elements parts.code parts.data_segments)
           | None ↦ None
-        ]) ≡ specs.sections input.now
+        ]) ≡ specs.sections_with check_names input.now
     }
 {
     let Some(mut remaining) = after_header(input) else { return None };
@@ -94,7 +97,7 @@ pub fn scan(input: &[u8]) -> Option<Sections<'_>>
     let mut code = None;
     let mut data_segments = None;
     while !remaining.is_empty() {
-        let Some((id, payload, tail)) = section(remaining, previous) else { return None };
+        let Some((id, payload, tail)) = section(remaining, previous, check_names) else { return None };
         types = select(id == 1, payload, types);
         imports = select(id == 2, payload, imports);
         functions = select(id == 3, payload, functions);
@@ -114,6 +117,21 @@ pub fn scan(input: &[u8]) -> Option<Sections<'_>>
         count, types, imports, functions, tables, memories, globals, exports, start, elements, code,
         data_segments,
     })
+}
+
+/// Section-specific views leave unrelated payloads opaque.
+#[total]
+pub fn scan(input: &[u8]) -> Option<Sections<'_>>
+    ensures {
+        (elim result [
+          | Some parts ↦ Some (specs.parts parts.count parts.types parts.imports parts.functions
+                                         parts.tables parts.memories parts.globals parts.exports
+                                         parts.start parts.elements parts.code parts.data_segments)
+          | None ↦ None
+        ]) ≡ specs.sections input.now
+    }
+{
+    scan_with(input, false)
 }
 
 #[total]

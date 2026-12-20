@@ -118,6 +118,7 @@ def check_headers(source):
         malformed = line.startswith("(assert_malformed")
         counts[malformed] += 1
         check_sections(module_bytes(line), None if malformed else 0)
+        check_declarations("--module", module_bytes(line), None if malformed else b"")
     if counts != [4, 28]:
         raise SystemExit(f"unexpected header case counts {counts}")
     print(f"Passed {sum(counts)} header cases from binary.wast")
@@ -164,8 +165,10 @@ for bad in (
     types + b"\x02",
 ):
     check_sections(header + bad, None)
+    check_declarations("--module", header + bad, None)
 run(header, 2, b"", "--unknown")
 run(header, 2, b"", "--sections", "extra")
+run(header, 2, b"", "--module", "extra")
 print("Passed section order, size, truncation and progress checks")
 
 for name, following, mode, size in (
@@ -223,20 +226,65 @@ for bad in (
 run(header, 2, b"", "--types", "extra")
 print("Passed signature order, value types, result arity and payload boundary checks")
 
-for part in ("module", "field"):
-    source = (fixtures / f"utf8-import-{part}.wast").read_text()
+for part in ("import-module", "import-field", "custom-section-id"):
+    source = (fixtures / f"utf8-{part}.wast").read_text()
     cases = source.split("(module binary")[1:]
     if len(cases) != 176:
         raise SystemExit(f"unexpected UTF-8 {part} case count {len(cases)}")
     for case in cases:
-        check_declarations("--imports", module_bytes(case), None)
-print("Passed 352 malformed UTF-8 import names from wg-1.0")
+        data = module_bytes(case)
+        if part.startswith("import-"):
+            check_declarations("--imports", data, None)
+        check_declarations("--module", data, None)
+print("Passed 528 malformed UTF-8 import and custom section names from wg-1.0")
 
 
 def small_section(section_id, body):
     # All callers use short payloads with single-byte lengths.
     assert len(body) < 128
     return bytes([section_id, len(body)]) + body
+
+
+cases = (fixtures / "custom.wast").read_text().split("(module binary")[1:]
+if len(cases) != 10:
+    raise SystemExit(f"unexpected custom.wast case count {len(cases)}")
+add_two = (
+    b"(func (param i32 i32) (result i32))\n(func (type 0) (param i32 i32) (result i32))\n"
+    b'(export "addTwo" (func 0))\n(code (local.get 0) (local.get 1) (i32.add) (end))\n'
+)
+for case, expected in zip(cases, [b"", b"", add_two] + [None] * 7):
+    check_declarations("--module", module_bytes(case), expected)
+
+# Only the bounded name is UTF-8. Missing bytes cannot come from the next section.
+for name in (b"", b"\x80", b"\x02x", b"\x01\xff", b"\x80\x80\x80\x80\x10"):
+    data = header + small_section(0, name) + types
+    check_sections(data, 2)
+    check_declarations("--module", data, None)
+check_declarations("--module", header + small_section(0, b"\x81\x00x\xff\xfe") * 2, b"")
+print("Passed custom section names, opaque contents and standard section order")
+
+# One populated section of every kind. The import occupies function index 0.
+payloads = [
+    "01 600000", "01 03656e76 0166 00 00", "01 00", "01 70 00 01", "01 00 01",
+    "01 7f00 41000b", "01 0166 00 01", "01", "01 00 41000b 01 01",
+    "01 04 00 1000 0b", "01 00 41000b 02 4869",
+]
+parts = [small_section(i, bytes.fromhex(payload)) for i, payload in enumerate(payloads, 1)]
+whole = header + custom + custom.join(parts) + custom
+whole_output = (
+    b'(func)\n(import "env" "f" (func (type 0)))\n(func (type 0))\n'
+    b'(table 1 funcref)\n(memory 1)\ni32 i32.const 00\n'
+    b'(export "f" (func 1))\n(start 1)\n(elem 0 (i32.const 00) 1)\n'
+    b'(code (call 0) (end))\n(data 0 (i32.const 00) "Hi")\n'
+)
+check_declarations("--module", whole, whole_output)
+for i in range(len(parts)):
+    # Keep section framing intact and append junk inside exactly one payload.
+    damaged = parts.copy()
+    damaged[i] = small_section(i + 1, parts[i][2:] + b"\x00")
+    check_declarations("--module", header + b"".join(damaged), None)
+check_declarations("--module", whole + b"\x00\x01\x01", None)
+print("Passed whole-module decoding and rejection without partial output for all 11 sections")
 
 
 check_declarations("--imports", header, b"")

@@ -45,7 +45,18 @@ byte_vector input =
       | Some (size, rest) ↦ cond (leb size (length rest)) (Some (take size rest, drop size rest)) None
     ]
 
--- WebAssembly Core 1.0 §5.5. The section contents are opaque at this layer.
+-- WebAssembly Core 1.0 §§5.2.4, 5.3 and 5.5. Names keep their original bytes.
+abbrev pub name : List ℕ → Option (List ℕ × List ℕ)
+name input =
+    elim (byte_vector input) [
+      | None ↦ None
+      | Some (bytes, tail) ↦ cond (is_utf8 bytes) (Some (bytes, tail)) None
+    ]
+
+-- Core 1.0 §5.5. The bytes after a custom section's name are opaque.
+abbrev custom_name : List ℕ → Bool
+custom_name body = elim (name body) [ None ↦ false | Some _ ↦ true ]
+
 abbrev pub after_header : List ℕ → Option (List ℕ)
 after_header input =
     cond (starts_with eqb input [ 0, 97, 115, 109, 1, 0, 0, 0 ]) (Some (drop 8 input)) None
@@ -53,13 +64,16 @@ after_header input =
 abbrev Section : Type 0
 Section = ℕ × List ℕ × List ℕ
 
-abbrev pub section : ℕ → List ℕ → Option Section
-section _ [] = None
-section previous (id ∷ rest) =
+abbrev pub section : Bool → ℕ → List ℕ → Option Section
+section _ _ [] = None
+section check_names previous (id ∷ rest) =
     cond (eqb id 0 || (ltb previous id && leb id 11))
       (elim (byte_vector rest) [
         | None ↦ None
-        | Some (body, tail) ↦ Some (id, body, tail)
+        | Some (body, tail) ↦
+            cond (check_names && eqb id 0)
+              (cond (custom_name body) (Some (id, body, tail)) None)
+              (Some (id, body, tail))
       ]) None
 
 abbrev pub contents : Option (RefValue (List ℕ)) → Option (List ℕ)
@@ -93,19 +107,19 @@ parts n types imports funcs tables memories globals exports start elements code 
 
 -- Each section consumes at least one byte, so the file length bounds the scan.
 abbrev pub scan :
-    ℕ → ℕ → ℕ → Option (List ℕ) → Option (List ℕ) → Option (List ℕ) → Option (List ℕ) →
+    ℕ → Bool → ℕ → ℕ → Option (List ℕ) → Option (List ℕ) → Option (List ℕ) → Option (List ℕ) →
     Option (List ℕ) → Option (List ℕ) → Option (List ℕ) → Option (List ℕ) → Option (List ℕ) →
     Option (List ℕ) → Option (List ℕ) → List ℕ → Option Sections
-scan zero _ _ _ _ _ _ _ _ _ _ _ _ _ _ = None
-scan (suc fuel) count previous types imports funcs tables memories globals exports start elements code segments bytes =
+scan zero _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ = None
+scan (suc fuel) check_names count previous types imports funcs tables memories globals exports start elements code segments bytes =
     cond (eqb (length bytes) 0)
       (Some (record { count = count; types = types; imports = imports; functions = funcs;
                       tables = tables; memories = memories; globals = globals; exports = exports;
                       start = start; elements = elements; code = code; data_segments = segments }))
-      (elim (section previous bytes) [
+      (elim (section check_names previous bytes) [
         | None ↦ None
         | Some (id, body, tail) ↦
-            scan fuel (count + 1) (cond (eqb id 0) previous id)
+            scan fuel check_names (count + 1) (cond (eqb id 0) previous id)
               (cond (eqb id 1) (Some body) types) (cond (eqb id 2) (Some body) imports)
               (cond (eqb id 3) (Some body) funcs) (cond (eqb id 4) (Some body) tables)
               (cond (eqb id 5) (Some body) memories) (cond (eqb id 6) (Some body) globals)
@@ -114,12 +128,15 @@ scan (suc fuel) count previous types imports funcs tables memories globals expor
               (cond (eqb id 11) (Some body) segments) tail
       ])
 
-abbrev pub sections : List ℕ → Option Sections
-sections input =
+abbrev pub sections_with : Bool → List ℕ → Option Sections
+sections_with check_names input =
     elim (after_header input) [
       | None ↦ None
-      | Some bytes ↦ scan (suc (length input)) 0 0 None None None None None None None None None None None bytes
+      | Some bytes ↦ scan (suc (length input)) check_names 0 0 None None None None None None None None None None None bytes
     ]
+
+abbrev pub sections : List ℕ → Option Sections
+sections = sections_with false
 
 abbrev pub count_sections : List ℕ → Option ℕ
 count_sections input = elim (sections input) [ Some found ↦ Some found.count | None ↦ None ]
@@ -195,14 +212,6 @@ checked_types (Some bytes) =
 abbrev pub module_types : List ℕ → Option Signatures
 module_types input =
     elim (sections input) [ None ↦ None | Some found ↦ checked_types found.types ]
-
--- WebAssembly Core 1.0 §§5.2.4, 5.3 and 5.5. Import names keep their original bytes.
-abbrev pub name : List ℕ → Option (List ℕ × List ℕ)
-name input =
-    elim (byte_vector input) [
-      | None ↦ None
-      | Some (bytes, tail) ↦ cond (is_utf8 bytes) (Some (bytes, tail)) None
-    ]
 
 pub data Descriptor : Type 0 where
     Func : ℕ → Descriptor
@@ -571,9 +580,12 @@ global_section input tags =
       | Some (count, rest) ↦ global_entries count [] rest tags
     ]
 
+abbrev pub global_payload : Option (List ℕ) → List ℕ → Option (List Definition)
+global_payload None _ = Some []
+global_payload (Some bytes) tags = global_section bytes tags
+
 abbrev pub checked_globals : Option (List ℕ) → List Import → Option (List Definition)
-checked_globals None _ = Some []
-checked_globals (Some bytes) items = global_section bytes (sources [] items)
+checked_globals payload items = global_payload payload (sources [] items)
 
 abbrev pub module_globals : List ℕ → Option (List Definition)
 module_globals input =
@@ -652,15 +664,16 @@ export_section input imported locals =
       | Some (count, rest) ↦ export_entries count [] rest imported locals
     ]
 
+abbrev pub export_payload : Option (List ℕ) → Counts → Counts → Option (List Export)
+export_payload None _ _ = Some []
+export_payload (Some bytes) imported locals = export_section bytes imported locals
+
 abbrev checked_exports :
     List Import → Option (List Declaration) → Option (Option Descriptor) → Option (Option Descriptor) →
     Option (List Definition) → Option (List ℕ) → Option (List Export)
 checked_exports items (Some funcs) (Some table) (Some memory) (Some globs) payload =
-    elim payload [
-      | None ↦ Some []
-      | Some bytes ↦ export_section bytes (import_counts (0, 0, 0, 0) items)
-          (length funcs, cond (present table) 1 0, cond (present memory) 1 0, length globs)
-    ]
+    export_payload payload (import_counts (0, 0, 0, 0) items)
+        (length funcs, cond (present table) 1 0, cond (present memory) 1 0, length globs)
 checked_exports _ _ _ _ _ _ = None
 
 abbrev pub module_exports : List ℕ → Option (List Export)
@@ -683,7 +696,7 @@ module_exports input =
     ]
 
 -- Section 8 and Core 1.0 §3.4. The start function must exist and have type [] → [].
-abbrev checked_start :
+abbrev pub checked_start :
     Signatures → List Import → List Declaration → Option (List ℕ) → Option (Option ℕ)
 checked_start _ _ _ None = Some None
 checked_start types items locals (Some bytes) =
@@ -786,17 +799,17 @@ element_section input tags has_table limit =
       | Some (count, rest) ↦ element_entries count [] rest tags has_table limit
     ]
 
+abbrev pub element_payload : Option (List ℕ) → List ℕ → Bool → ℕ → Option (List Element)
+element_payload None _ _ _ = Some []
+element_payload (Some bytes) tags present limit = element_section bytes tags present limit
+
 abbrev checked_elements :
     List Import → Option (List Declaration) → Option (Option Descriptor) → Option (List ℕ) →
     Option (List Element)
 checked_elements items (Some funcs) (Some table) payload =
-    elim payload [
-      | None ↦ Some []
-      | Some bytes ↦
-          let counts = import_counts (0, 0, 0, 0) items in
-          element_section bytes (sources [] items) (present table || ltb 0 counts.1)
-                          (counts.0 + length funcs)
-    ]
+    let counts = import_counts (0, 0, 0, 0) items in
+    element_payload payload (sources [] items) (present table || ltb 0 counts.1)
+                    (counts.0 + length funcs)
 checked_elements _ _ _ _ = None
 
 abbrev pub module_elements : List ℕ → Option (List Element)
@@ -855,13 +868,16 @@ data_section input tags has_memory =
       | Some (count, rest) ↦ data_entries count [] rest tags has_memory
     ]
 
+abbrev pub data_payload : Option (List ℕ) → List ℕ → Bool → Option (List DataSegment)
+data_payload None _ _ = Some []
+data_payload (Some bytes) tags present = data_section bytes tags present
+
 abbrev checked_data :
     List Import → Option (Option Descriptor) → Option (List ℕ) → Option (List DataSegment)
 checked_data _ None _ = None
-checked_data _ (Some _) None = Some []
-checked_data items (Some memory) (Some bytes) =
+checked_data items (Some memory) payload =
     let counts = import_counts (0, 0, 0, 0) items in
-    data_section bytes (sources [] items) (present memory || ltb 0 counts.2)
+    data_payload payload (sources [] items) (present memory || ltb 0 counts.2)
 
 abbrev pub module_data : List ℕ → Option (List DataSegment)
 module_data input =
@@ -1072,4 +1088,70 @@ module_code input =
                   | Some funcs ↦ code_section found.code funcs
                 ]
           ]
+    ]
+
+-- Core 1.0 §5.5.16. Custom sections have no representation in the abstract module.
+pub record Module : Type 0 where
+    pub types : Signatures
+    pub imports : List Import
+    pub functions : List Declaration
+    pub table : Option Descriptor
+    pub memory : Option Descriptor
+    pub globals : List Definition
+    pub exports : List Export
+    pub start : Option ℕ
+    pub elements : List Element
+    pub code : List Code
+    pub data_segments : List DataSegment
+
+abbrev pub module_value :
+    Signatures → List Import → List Declaration → Option Descriptor → Option Descriptor →
+    List Definition → List Export → Option ℕ → List Element → List Code → List DataSegment → Module
+module_value types items funcs table memory globs names start elems bodies segments = record {
+    types = types; imports = items; functions = funcs; table = table; memory = memory;
+    globals = globs; exports = names; start = start; elements = elems; code = bodies;
+    data_segments = segments;
+}
+
+abbrev finish_module :
+    Sections → Signatures → List Import → Option (List Declaration) →
+    Option (Option Descriptor) → Option (Option Descriptor) → Option (List Definition) → Option Module
+finish_module found types items (Some funcs) (Some table) (Some memory) (Some globs) =
+    let counts = import_counts (0, 0, 0, 0) items in
+    let locals : Counts = (length funcs, cond (present table) 1 0, cond (present memory) 1 0, length globs) in
+    let tags = sources [] items in
+    elim (export_payload found.exports counts locals) [
+      | None ↦ None
+      | Some names ↦ elim (checked_start types items funcs found.start) [
+          | None ↦ None
+          | Some start ↦ elim (element_payload found.elements tags (present table || ltb 0 counts.1)
+                                   (counts.0 + length funcs)) [
+              | None ↦ None
+              | Some elems ↦ elim (code_section found.code funcs) [
+                  | None ↦ None
+                  | Some bodies ↦ elim (data_payload found.data_segments tags (present memory || ltb 0 counts.2)) [
+                      | None ↦ None
+                      | Some segments ↦ Some (module_value types items funcs table memory globs names start
+                                                            elems bodies segments)
+                    ]
+                ]
+            ]
+        ]
+    ]
+finish_module _ _ _ _ _ _ _ = None
+
+abbrev pub decode_module : List ℕ → Option Module
+decode_module input =
+    elim (sections_with true input) [
+      | None ↦ None
+      | Some found ↦ elim (checked_types found.types) [
+          | None ↦ None
+          | Some types ↦ elim (checked_imports (length types) found.imports) [
+              | None ↦ None
+              | Some items ↦ finish_module found types items (definitions types found.functions)
+                    (checked_definition Tables found.tables items)
+                    (checked_definition Memories found.memories items)
+                    (checked_globals found.globals items)
+            ]
+        ]
     ]

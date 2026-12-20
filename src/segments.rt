@@ -103,10 +103,22 @@ pub fn module_elements(input: &[u8]) -> Option<Vec<Element<'_>>>
         else { return None };
     let Some(table) = limits::checked_definition(Kind::Table, parts.tables, &items)
         else { return None };
-    let Some(bytes) = parts.elements else { return Some(Vec::new()) };
     let counts = imports::counts(&items);
     let has_table = table.is_some() || counts.1 != 0;
-    decode_elements(bytes, &globals::sources(&items), has_table, counts.0, locals.len())
+    checked_elements(parts.elements, &globals::sources(&items), has_table, counts.0, locals.len())
+}
+
+#[total]
+pub fn checked_elements<'a>(
+    payload: Option<&'a [u8]>, tags: &[u8], has_table: bool, imported: usize, local: usize,
+) -> Option<Vec<Element<'a>>>
+    ensures {
+        (elim result [ Some items ↦ Some (specs.elements items) | None ↦ None ])
+            ≡ specs.element_payload (specs.contents payload) tags.now has_table (imported + local)
+    }
+{
+    let Some(bytes) = payload else { return Some(Vec::new()) };
+    decode_elements(bytes, tags, has_table, imported, local)
 }
 
 #[total]
@@ -160,7 +172,19 @@ pub fn module_data(input: &[u8]) -> Option<Vec<Data<'_>>>
     let Some(items) = imports::checked_imports(parts.imports, types.len()) else { return None };
     let Some(memory) = limits::checked_definition(Kind::Memory, parts.memories, &items)
         else { return None };
-    let Some(bytes) = parts.data_segments else { return Some(Vec::new()) };
     let has_memory = memory.is_some() || imports::counts(&items).2 != 0;
-    decode_data(bytes, &globals::sources(&items), has_memory)
+    checked_data(parts.data_segments, &globals::sources(&items), has_memory)
+}
+
+#[total]
+pub fn checked_data<'a>(
+    payload: Option<&'a [u8]>, tags: &[u8], has_memory: bool,
+) -> Option<Vec<Data<'a>>>
+    ensures {
+        (elim result [ Some items ↦ Some (specs.data_segments items) | None ↦ None ])
+            ≡ specs.data_payload (specs.contents payload) tags.now has_memory
+    }
+{
+    let Some(bytes) = payload else { return Some(Vec::new()) };
+    decode_data(bytes, tags, has_memory)
 }
