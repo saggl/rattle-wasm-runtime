@@ -50,16 +50,17 @@ pub fn constant(refs: &[GlobalRef], values: &[u64], op: u8, bytes: &[u8]) -> Opt
 
 #[total]
 pub fn initialize(
-    mut refs: Vec<GlobalRef>, mut values: Vec<u64>, items: &[Global<'_>],
+    mut refs: Vec<GlobalRef>, values: &[u64], items: &[Global<'_>],
 ) -> Option<(Vec<GlobalRef>, Vec<u64>)>
-    ensures { result ≡ specs.initial_globals refs values (specs.globals items.now) }
+    ensures { result ≡ specs.initial_globals refs values.now [] (specs.globals items.now) }
 {
+    let mut pending = Vec::new();
     for item in items {
-        let Some(value) = constant(&refs, &values, item.2, item.3) else { return None };
-        refs.push((values.len(), item.0, item.1));
-        values.push(value);
+        let Some(value) = constant(&refs, values, item.2, item.3) else { return None };
+        refs.push((values.len() + pending.len(), item.0, item.1));
+        pending.push(value);
     }
-    Some((refs, values))
+    Some((refs, pending))
 }
 
 /// Whole-module validation checks index, mutability and operand type.

@@ -93,11 +93,13 @@ header and every section boundary before printing anything.
   select a provider. For example, `leb128 --link counter counter.wasm
   --invoke run --get-from counter count < app.wasm` calls the application's
   `run` and reads the provider's `count` in the same session.
-- For conformance tests, `--expect-start-trap` before a provider request
-  requires the module on standard input to trap in its start function.
+- For conformance tests, put `--expect-link-failure` or `--expect-start-trap`
+  before a provider request. The first requires a valid module that fails
+  import resolution or segment placement. The second requires a trap in
+  the start function. Both apply only to the module on standard input.
   Only `--get-from` and `--invoke-from` can observe the remaining state.
-  A successful start, a missing start function or a linking failure
-  returns status 1. Traps in providers still return status 3.
+  A successful start returns status 1 in these modes. A provider's own
+  startup trap still returns status 3.
 - `--validate` decodes the entire module and checks every function body.
   It prints nothing. Run `leb128 --validate < example.wasm` and check for
   exit status 0. Status 1 means decoding or validation failed.
@@ -334,9 +336,11 @@ The validator checks every function, including code that never runs.
 Each command creates a [fresh store](src/instance.rt) shared by the supplied
 modules. Each definition gets its own storage. Imports refer to the
 provider's storage. Immutable imported globals can supply initial values
-and segment offsets. The interpreter initializes each module's globals,
-checks and applies its segments, then runs its start function once if
-present. A startup trap normally ends the command. Writes completed before
+and segment offsets. The interpreter prepares the new globals and all
+table and memory writes before changing any shared state. An import or
+segment failure leaves the original store intact. Once initialization
+succeeds, the interpreter runs the start function once if present.
+A startup trap normally ends the command. Writes completed before
 the trap persist, including functions installed in imported tables. Those
 functions keep their defining instance even when startup fails. The failed
 module's exports remain unavailable.
@@ -430,7 +434,11 @@ in the six binary fixture files, the runner also compares WABT's output
 byte for byte with the original strings, including padded encodings.
 
 The interpreter tests check **15,788 returns, 458 traps and 15 resource
-limits** across 60 scripts. The runner supplies a Wasm implementation of
+limits** across 60 scripts. The runner accounts for 71 of the 73 core
+scripts. The two remaining scripts, `token.wast` and
+`utf8-invalid-encoding.wast`, contain only text syntax cases. The binary
+interpreter also skips 252 malformed text cases in the other scripts.
+The runner supplies a Wasm implementation of
 the suite's `spectest` module with no-op print functions. It calls the
 export containing a NUL byte in `names.wast` through a Wasm alias because
 Linux cannot pass that name in an argument.
@@ -498,10 +506,13 @@ The tests compare decoded function bodies in all 30 modules from
 [linking.wast](https://github.com/WebAssembly/spec/blob/wg-1.0/test/core/linking.wast).
 These cover imported and local function indices, global reads and writes,
 and indirect calls with different type indices. The runner checks 62 returns
-and 19 traps in this script, including reads of a provider's memory and
-table after another module's startup trap. Failed link attempts run
-in separate processes, so these checks cannot detect a partial write left
-behind by a failed instantiation.
+and 19 traps in this script. It inspects provider memory and tables in
+the process that attempted instantiation. These checks cover rejected
+imports, segments that would only partially fit and writes that persist
+after a startup trap. The runner rebuilds providers between module cases
+and replays the script's `set_mut` and `grow` calls through small Wasm
+start functions. This keeps the earlier global update and the growth to
+five pages visible to subsequent modules.
 
 For structured control flow, the tests compare the decoded instructions,
 result types and branch labels with WABT's `wasm-objdump` in 267 binaries

@@ -687,6 +687,8 @@ run(header, 2, b"", "--exports", "extra")
 print("Passed export names, aliases, declaration checks and all four index spaces")
 
 
+# Every other script in the pinned archive contains at least one binary case.
+remaining_scripts = {path.stem for path in fixtures.glob("*.wast")} - {"token", "utf8-invalid-encoding"}
 validation_counts = {0: 0, 1: 0}
 instance_counts = {0: 0, 1: 0, 3: 0}
 linked_counts = {0: 0, 1: 0, 3: 0}
@@ -723,6 +725,8 @@ spectest_link = ["--link", "spectest", str(spectest)]
 
 def script_modules(name, text=None, invoke=None):
     official = text is None
+    if official:
+        remaining_scripts.remove(name)
     source = fixtures / f"{name}.wast"
     if name in ("elem", "data"):
         # Current WABT reads the 1.0 target name as a segment name.
@@ -759,10 +763,12 @@ def script_modules(name, text=None, invoke=None):
     active_links = []
     last = None
     # In these scripts each registration immediately follows its definition.
-    registrations = {
-        commands[i - 1]["filename"]: c["as"]
-        for i, c in enumerate(commands) if c["type"] == "register"
-    }
+    registrations = {}
+    for previous, entry in zip(commands, commands[1:]):
+        if entry["type"] == "register":
+            if previous["type"] != "module" or entry.get("name", previous.get("name")) != previous.get("name"):
+                raise SystemExit(f"unexpected registration in {name}.wast {entry}")
+            registrations[previous["filename"]] = entry["as"]
     calls = []
     results = bytearray()
 
@@ -772,8 +778,24 @@ def script_modules(name, text=None, invoke=None):
             calls.clear()
             results.clear()
 
+    def replay_update(action, line):
+        # A fresh process replays module initializers. Replay the two mutating
+        # functions in linking.wast as initializers too, in script order.
+        field = action["field"]
+        provider = named[action["module"]]
+        result, drop = ("(result i32)", "drop") if field == "grow" else ("", "")
+        value = action["args"][0]["value"]
+        label = f"replay-{line}"
+        path = helper_module(label, f"""(module
+          (import "{provider}" "{field}" (func $update (param i32) {result}))
+          (func $start i32.const {value} call $update {drop})
+          (start $start))""")
+        links.extend(["--link", label, str(path)])
+
     for command in commands:
-        if invoke and "action" in command:
+        if "action" in command:
+            if not invoke or active is None:
+                raise SystemExit(f"unhandled action in {name}.wast {command}")
             action = command["action"]
             expected = command.get("expected", [])
             if "\0" in action["field"]:
@@ -807,6 +829,8 @@ def script_modules(name, text=None, invoke=None):
                 exhausted += status == 4
             elif command["type"] in ("assert_return", "action"):
                 calls.extend(call)
+                if name == "linking" and action["field"] in ("grow", "set_mut"):
+                    replay_update(action, command["line"])
                 returned += command["type"] == "assert_return"
                 if expected:
                     value = expected[0]["value"]
@@ -818,13 +842,15 @@ def script_modules(name, text=None, invoke=None):
             else:
                 raise SystemExit(f"unrecognized {name}.wast action {command}")
             continue
-        if "filename" not in command:
+        if command["type"] == "register":
             continue
         path = output / command["filename"]
         case, data = command["type"], path.read_bytes()
         modules.append((case, data))
-        if path.suffix != ".wasm":
+        if path.suffix == ".wat" and case == "assert_malformed":
             continue
+        if path.suffix != ".wasm":
+            raise SystemExit(f"unexpected fixture in {name}.wast {command}")
         # A valid binary can still fail when linking imports or running the start function.
         if case in ("module", "assert_unlinkable", "assert_uninstantiable"):
             status = 0
@@ -854,11 +880,13 @@ def script_modules(name, text=None, invoke=None):
                 links.extend(["--link", label, str(path)])
             elif last:
                 named[last] = data
-        elif case == "assert_uninstantiable":
-            # The start trap leaves earlier writes to provider state visible.
+        elif name == "linking":
+            # Observe the provider in the process that attempted instantiation.
+            # Segment failure must leave it untouched. A start trap keeps writes.
             check_calls()
             active, last = data, None
-            active_links = [*providers, "--expect-start-trap"]
+            mode = "--expect-start-trap" if case == "assert_uninstantiable" else "--expect-link-failure"
+            active_links = [*providers, mode]
     check_calls()
     if invoke:
         counts = returned, trapped, exhausted
@@ -1067,6 +1095,19 @@ mutate = helper_module("mutate", """(module
   (start $start))""").read_bytes()
 run(mutate, 0, b"1\n%d\n" % 0x0403FF2A, *observe, "--invoke-from", "counter", "initial")
 run(mutate, 3, b"", *provider, "--instantiate")
+
+# Stage the first write, then fail to place a later segment. The original
+# provider's memory must still be readable and unchanged.
+placement = helper_module("placement", """(module
+  (import "counter" "mem" (memory 1))
+  (data (i32.const 0) "abcd")
+  (data (i32.const 65536) "x"))""").read_bytes()
+unchanged = [*provider, "--expect-link-failure", "--invoke-from", "counter", "initial"]
+run(placement, 0, b"%d\n" % 0x0403FF01, *unchanged)
+run(placement, 1, b"", *observe)
+run(mutate, 1, b"", *unchanged)
+run(header, 1, b"", *unchanged)
+run(b"bad", 1, b"", *unchanged)
 
 # A re-export keeps the original maximum and the current size after growth.
 grown = helper_module("grown", """(module
@@ -1362,6 +1403,8 @@ for name in (
     if [data for _, data in script_modules(name)] != [module_bytes(case) for case in cases]:
         raise SystemExit(f"binary encodings differ from {name}.wast")
 
+if remaining_scripts:
+    raise SystemExit(f"untested core scripts {sorted(remaining_scripts)}")
 if validation_counts != {0: 881, 1: 1650}:
     raise SystemExit(f"unexpected validation counts {validation_counts}")
 print("Matched 2,527 validation cases from wg-1.0 and four execution examples")

@@ -316,10 +316,10 @@ pub type Request<'a> = (&'a str, Option<Vec<u64>>, Option<&'a str>);
 /// All requests share the same store. Only successful batches return results.
 #[total]
 fn requests(
-    instances: &[Instance<'_>], main: usize, trapped: bool, mut store: Store,
+    instances: &[Instance<'_>], main: usize, failed: bool, mut store: Store,
     items: &[Request<'_>],
 ) -> Result<Vec<u64>, Fault>
-    ensures { result ≡ specs.requests instances.now main trapped store [] items.now }
+    ensures { result ≡ specs.requests instances.now main failed store [] items.now }
 {
     let mut results = Vec::new();
     for item in items {
@@ -328,7 +328,7 @@ fn requests(
             if i >= main { return Err(Fault::Unsupported); }
             i
         } else {
-            if trapped { return Err(Fault::Unsupported); }
+            if failed { return Err(Fault::Unsupported); }
             main
         };
         let Some(m) = instances.get(id) else { return Err(Fault::Unsupported) };
@@ -354,56 +354,88 @@ fn requests(
 
 type World<'a> = (Vec<Instance<'a>>, Store);
 
-/// An import keeps its original address. Only definitions allocate new storage.
-/// Each table is identified by the instance that defined it (at most one per module).
+/// Prepare every segment before committing any changes to imported state.
+/// Only the new entries are buffered, even for large existing memories.
 #[total]
 fn allocate(
-    id: usize, mut refs: Bindings, store: Store, table: Option<Descriptor>, memory: Option<Descriptor>,
+    id: usize, mut refs: Bindings, mut store: Store, table: Option<Descriptor>, memory: Option<Descriptor>,
     globals: &[crate::globals::Global<'_>], elements: &[crate::segments::Element<'_>],
     data: &[crate::segments::Data<'_>],
-) -> Option<(Bindings, Store)>
+) -> Result<(Bindings, Store), Store>
     ensures {
-        result ≡ specs.allocate id refs store table memory (specs.globals globals.now)
-                               (specs.elements elements.now) (specs.data_segments data.now)
+        result ≡ elim (specs.allocate id refs store table memory (specs.globals globals.now)
+                                     (specs.elements elements.now) (specs.data_segments data.now)) [
+          | None ↦ Err store
+          | Some state ↦ Ok state
+        ]
     }
 {
-    let (mut memories, values, entries) = store;
-    let Some((globs, values)) = instance::initialize(refs.globals, values, globals) else { return None };
-    refs.globals = globs;
     if let Some(Descriptor::Table(size, max)) = table {
         refs.table = Some((id, size, max));
     }
-    let Some(entries) = indirect::initialize(id, &refs, &values, entries, elements) else { return None };
-    if let Some(Descriptor::Memory(_, max)) = memory {
-        refs.memory = Some((memories.len(), max));
-        memories.push(memory::empty(memory));
-    }
+    let Some(mut entries) = indirect::initialize(id, &refs, &store.1, Vec::new(), elements)
+        else { return Err(store) };
+    let mut local = memory::empty(memory);
+    let pages = if let Some((slot, _)) = refs.memory {
+        if slot >= store.0.len() { return Err(store); }
+        store.0[slot].0
+    } else { local.0 };
+    let Some(mut writes) = memory::initialize((pages, 0, Vec::new()), &refs.globals, &store.1, data)
+        else { return Err(store) };
+    let Some((globs, mut values)) = instance::initialize(refs.globals, &store.1, globals)
+        else { return Err(store) };
+    refs.globals = globs;
     if let Some((slot, _)) = refs.memory {
-        if slot >= memories.len() { return None; }
-        let dest = &mut memories[slot];
-        let current = std::mem::replace(dest, memory::empty(None));
-        let Some(next) = memory::initialize(current, &refs.globals, &values, data) else { return None };
-        *dest = next;
-    } else if !data.is_empty() { return None; }
-    Some((refs, (memories, values, entries)))
+        store.0[slot].2.append(&mut writes.2);
+    } else if let Some(Descriptor::Memory(_, max)) = memory {
+        refs.memory = Some((store.0.len(), max));
+        local.2 = writes.2;
+        store.0.push(local);
+    } else if !data.is_empty() { return Err(store); }
+    store.1.append(&mut values);
+    store.2.append(&mut entries);
+    Ok((refs, store))
+}
+
+#[derive(Clone, Copy, Drop)]
+pub enum Expect {
+    Success,
+    StartTrap,
+    LinkFailure,
+}
+
+impl std::marker::Model for Expect {
+    ghost Value = { specs.Expect };
+    ghost Success = { specs.Success };
+    ghost StartTrap = { specs.StartTrap };
+    ghost LinkFailure = { specs.LinkFailure };
 }
 
 /// Keep a trapped instance available to functions already installed in shared
 /// tables. Only successfully started providers are available by name.
 #[total]
 fn instantiate<'a>(
-    world: World<'a>, name: &'a str, input: &'a [u8], expect_trap: bool,
+    world: World<'a>, name: &'a str, input: &'a [u8], expect: Expect,
 ) -> Result<World<'a>, Fault>
-    ensures { result ≡ specs.instantiate world name.now input.now expect_trap }
+    ensures { result ≡ specs.instantiate world name.now input.now expect }
 {
     let (mut instances, store) = world;
     let Some(m) = validation::checked(input) else { return Err(Fault::Unsupported) };
-    let Some(imports) = linking::resolve(&instances, &store.0, &m.types, &m.imports)
-        else { return Err(Fault::Unsupported) };
+    let Some(imports) = linking::resolve(&instances, &store.0, &m.types, &m.imports) else {
+        if let Expect::LinkFailure = expect { return Ok((instances, store)); }
+        return Err(Fault::Unsupported);
+    };
     let id = instances.len();
-    let Some((refs, mut store)) = allocate(
+    let (refs, mut store) = match allocate(
         id, imports, store, m.table, m.memory, &m.globals, &m.elements, &m.data_segments,
-    ) else { return Err(Fault::Unsupported) };
+    ) {
+        Ok(state) => state,
+        Err(original) => {
+            if let Expect::LinkFailure = expect { return Ok((instances, original)); }
+            return Err(Fault::Unsupported);
+        }
+    };
+    if let Expect::LinkFailure = expect { return Err(Fault::Unsupported); }
     let start = if let Some(i) = m.start {
         Some(linking::address(id, &refs.functions, i))
     } else { None };
@@ -413,35 +445,36 @@ fn instantiate<'a>(
     if let Some(first) = start {
         match run(&instances, first, &[], store) {
             Err((Fault::Trap, state)) => {
-                if expect_trap { return Ok((instances, state)); }
+                if let Expect::StartTrap = expect { return Ok((instances, state)); }
                 return Err(Fault::Trap);
             }
             Err((fault, _)) => return Err(fault),
             Ok((next, _)) => store = next,
         }
     }
-    if expect_trap { return Err(Fault::Unsupported); }
+    if let Expect::StartTrap = expect { return Err(Fault::Unsupported); }
     Ok((instances, store))
 }
 
 /// Providers can import only earlier names. No module name is a file path.
 #[total]
 pub fn invoke(
-    providers: &[(&str, Vec<u8>)], input: &[u8], expect_trap: bool, items: &[Request<'_>],
+    providers: &[(&str, Vec<u8>)], input: &[u8], expect: Expect, items: &[Request<'_>],
 ) -> Result<Vec<u64>, Fault>
-    ensures { result ≡ specs.invoke providers.now input.now expect_trap items.now }
+    ensures { result ≡ specs.invoke providers.now input.now expect items.now }
 {
     let mut world = (Vec::new(), (Vec::new(), Vec::new(), Vec::new()));
     for item in providers {
         if linking::provider(&world.0, item.0).is_some() { return Err(Fault::Unsupported); }
-        match instantiate(world, item.0, &item.1, false) {
+        match instantiate(world, item.0, &item.1, Expect::Success) {
             Err(fault) => return Err(fault),
             Ok(next) => world = next,
         }
     }
     let id = world.0.len();
-    match instantiate(world, "", input, expect_trap) {
+    let failed = if let Expect::Success = expect { false } else { true };
+    match instantiate(world, "", input, expect) {
         Err(fault) => Err(fault),
-        Ok((instances, store)) => requests(&instances, id, expect_trap, store, items),
+        Ok((instances, store)) => requests(&instances, id, failed, store, items),
     }
 }

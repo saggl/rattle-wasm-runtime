@@ -1694,12 +1694,13 @@ abbrev Store : Type 0
 Store = List LinearMemory × List ℕ × List Entry
 
 abbrev pub initial_globals :
-    List GlobalRef → List ℕ → List Definition → Option (List GlobalRef × List ℕ)
-initial_globals refs values [] = Some (refs, values)
-initial_globals refs values (item ∷ rest) =
+    List GlobalRef → List ℕ → List ℕ → List Definition → Option (List GlobalRef × List ℕ)
+initial_globals refs _ pending [] = Some (refs, pending)
+initial_globals refs values pending (item ∷ rest) =
     elim (const_value refs values item.2 item.3) [
       | None ↦ None
-      | Some x ↦ initial_globals (refs ++ [ (length values, item.0, item.1) ]) (values ++ [ x ]) rest
+      | Some x ↦ initial_globals (refs ++ [ (length values + length pending, item.0, item.1) ])
+                                     values (pending ++ [ x ]) rest
     ]
 
 abbrev pub global_access : List GlobalRef → List ℕ → List ℕ → ℕ → List ℕ → Option (List ℕ × List ℕ)
@@ -2089,68 +2090,83 @@ requests instances main trapped store results (item ∷ rest) =
       ]
     ]
 
-abbrev pub apply_data :
-    Option MemoryRef → List LinearMemory → List GlobalRef → List ℕ → List DataSegment → Option (List LinearMemory)
-apply_data None memories _ _ segments = cond (eqb (length segments) 0) (Some memories) None
-apply_data (Some (slot, _)) memories refs values segments =
+-- Element and data writes are prepared separately from the live store.
+-- Allocation publishes both lists together, or fails without any changes.
+abbrev allocate_memory :
+    Option MemoryRef → Option Descriptor → List LinearMemory → List GlobalRef → List ℕ →
+    List DataSegment → Option (Option MemoryRef × List LinearMemory)
+allocate_memory (Some (slot, max)) _ memories refs values segments =
     elim (at_index memories slot) [
       | None ↦ None
-      | Some current ↦ elim (initialize current refs values segments) [
+      | Some m ↦ elim (initialize (m.0, 0, []) refs values segments) [
           | None ↦ None
-          | Some next ↦ Some (set memories slot next)
+          | Some writes ↦ Some (Some (slot, max), set memories slot (m.0, m.1, m.2 ++ writes.2))
         ]
     ]
+allocate_memory None (Some (Memory min max)) memories refs values segments =
+    let local = empty_memory (Some (Memory min max)) in
+    elim (initialize (min, 0, []) refs values segments) [
+      | None ↦ None
+      | Some writes ↦ Some (Some (length memories, max), memories ++ [ (min, local.1, writes.2) ])
+    ]
+allocate_memory None _ memories _ _ segments = cond (eqb (length segments) 0) (Some (None, memories)) None
 
 abbrev pub allocate :
     ℕ → Bindings → Store → Option Descriptor → Option Descriptor → List Definition →
     List Element → List DataSegment → Option (Bindings × Store)
 allocate id refs store table memory globals elements data_segments =
-    elim (initial_globals refs.globals store.1 globals) [
+    let tab : Option TableRef = elim table [
+      | Some (Table size max) ↦ Some (id, size, max)
+      | _ ↦ refs.table
+    ] in
+    let imports = bindings refs.functions refs.globals tab refs.memory in
+    elim (init_table id imports store.1 [] elements) [
       | None ↦ None
-      | Some (globs, values) ↦
-          let tab : Option TableRef = elim table [
-            | Some (Table size max) ↦ Some (id, size, max)
-            | _ ↦ refs.table
-          ] in
-          elim (init_table id (bindings refs.functions globs tab refs.memory) values store.2 elements) [
-            | None ↦ None
-            | Some entries ↦
-                let mem : Option MemoryRef = elim memory [
-                  | Some (Memory _ max) ↦ Some (length store.0, max)
-                  | _ ↦ refs.memory
-                ] in
-                let memories : List LinearMemory = elim memory [
-                  | Some (Memory min max) ↦ store.0 ++ [ empty_memory (Some (Memory min max)) ]
-                  | _ ↦ store.0
-                ] in
-                elim (apply_data mem memories globs values data_segments) [
-                  | None ↦ None
-                  | Some next ↦ Some (bindings refs.functions globs tab mem, (next, values, entries))
-                ]
-          ]
+      | Some entries ↦ elim (allocate_memory refs.memory memory store.0 refs.globals store.1 data_segments) [
+          | None ↦ None
+          | Some (mem, memories) ↦ elim (initial_globals refs.globals store.1 [] globals) [
+              | None ↦ None
+              | Some (globs, values) ↦
+                  Some (bindings refs.functions globs tab mem,
+                        (memories, store.1 ++ values, store.2 ++ entries))
+            ]
+        ]
     ]
+
+pub data Expect : Type 0 where
+    Success : Expect
+    StartTrap : Expect
+    LinkFailure : Expect
 
 abbrev World : Type 0
 World = List Instance × Store
 
-abbrev pub instantiate : World → List ℕ → List ℕ → Bool → Result World Fault
-instantiate (instances, store) name input expect_trap =
+abbrev pub instantiate : World → List ℕ → List ℕ → Expect → Result World Fault
+instantiate (instances, store) name input expect =
+    let failure : Result World Fault = elim expect [
+      | LinkFailure ↦ Ok (instances, store)
+      | _ ↦ Err Unsupported
+    ] in
     elim (checked_module input) [
       | None ↦ Err Unsupported
       | Some m ↦ elim (resolve_imports instances store.0 m.types (bindings [] [] None None) m.imports) [
-          | None ↦ Err Unsupported
+          | None ↦ failure
           | Some imports ↦
               let id = length instances in
               elim (allocate id imports store m.table m.memory m.globals m.elements m.data_segments) [
-                | None ↦ Err Unsupported
+                | None ↦ failure
                 | Some (refs, state) ↦
+                    let expect_trap : Bool = elim expect [ StartTrap ↦ true | _ ↦ false ] in
                     let next = instances ++ [ linked name m.types m.functions m.code m.exports refs ] in
-                    elim m.start [
-                      | None ↦ cond expect_trap (Err Unsupported) (Ok (next, state))
-                      | Some i ↦ elim (run next (func_addr id refs.functions i) [] state) [
-                          | Err (Trap, updated) ↦ cond expect_trap (Ok (next, updated)) (Err Trap)
-                          | Err (fault, _) ↦ Err fault
-                          | Ok (updated, _) ↦ cond expect_trap (Err Unsupported) (Ok (next, updated))
+                    elim expect [
+                      | LinkFailure ↦ Err Unsupported
+                      | _ ↦ elim m.start [
+                          | None ↦ cond expect_trap (Err Unsupported) (Ok (next, state))
+                          | Some i ↦ elim (run next (func_addr id refs.functions i) [] state) [
+                              | Err (Trap, updated) ↦ cond expect_trap (Ok (next, updated)) (Err Trap)
+                              | Err (fault, _) ↦ Err fault
+                              | Ok (updated, _) ↦ cond expect_trap (Err Unsupported) (Ok (next, updated))
+                            ]
                         ]
                     ]
               ]
@@ -2165,19 +2181,19 @@ load_providers world [] = Ok world
 load_providers world (item ∷ rest) =
     elim (provider world.0 item.0.now world.0) [
       | Some _ ↦ Err Unsupported
-      | None ↦ elim (instantiate world item.0.now item.1 false) [
+      | None ↦ elim (instantiate world item.0.now item.1 Success) [
           | Err fault ↦ Err fault
           | Ok next ↦ load_providers next rest
         ]
     ]
 
-abbrev pub invoke : Providers → List ℕ → Bool → Requests → Result (List ℕ) Fault
-invoke providers input expect_trap items =
+abbrev pub invoke : Providers → List ℕ → Expect → Requests → Result (List ℕ) Fault
+invoke providers input expect items =
     elim (load_providers ([], ([], [], [])) providers) [
       | Err fault ↦ Err fault
       | Ok world ↦ let id = length world.0 in
-          elim (instantiate world [] input expect_trap) [
+          elim (instantiate world [] input expect) [
             | Err fault ↦ Err fault
-            | Ok (instances, store) ↦ requests instances id expect_trap store [] items
+            | Ok (instances, store) ↦ requests instances id (elim expect [ Success ↦ false | _ ↦ true ]) store [] items
           ]
     ]

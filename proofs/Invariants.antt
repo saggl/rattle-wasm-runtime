@@ -372,15 +372,15 @@ instance-bits-size bytes = length bytes.now
 
 abbrev pub instance-initialize {𝓁} : instance-initialize-given {𝓁, _}
 instance-initialize = record {
-  loop-item = λ now. initial_globals now.refs now.values (globals now.item-iterator)
-      ≡ initial_globals now.args.refs now.args.values (globals now.items.now);
+  loop-item = λ now. initial_globals now.refs now.values.now now.pending (globals now.item-iterator)
+      ≡ initial_globals now.args.refs now.values.now [] (globals now.items.now);
   loop-item-measure = λ now. length now.item-iterator;
 }
 
 abbrev pub execute-requests {𝓁} : execute-requests-given {𝓁, _}
 execute-requests = record {
-  loop-item = λ now. requests now.instances.now now.main now.trapped now.store now.results now.item-iterator
-      ≡ requests now.instances.now now.main now.trapped now.args.store [] now.items.now;
+  loop-item = λ now. requests now.instances.now now.main now.failed now.store now.results now.item-iterator
+      ≡ requests now.instances.now now.main now.failed now.args.store [] now.items.now;
   loop-item-measure = λ now. length now.item-iterator;
 }
 

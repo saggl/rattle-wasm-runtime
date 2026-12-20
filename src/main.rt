@@ -55,8 +55,11 @@ fn main() -> u8 {
             let Some(next) = args.next_bytes() else { return 2 };
             flag = next;
         }
-        let expect_trap = flag == b"--expect-start-trap";
-        if expect_trap {
+        let mut expect = execute::Expect::Success;
+        if flag == b"--expect-start-trap" || flag == b"--expect-link-failure" {
+            expect = if flag == b"--expect-start-trap" {
+                execute::Expect::StartTrap
+            } else { execute::Expect::LinkFailure };
             let Some(next) = args.next_bytes() else { return 2 };
             if next != b"--get-from" && next != b"--invoke-from" { return 2; }
             flag = next;
@@ -92,7 +95,7 @@ fn main() -> u8 {
                 items.push((name, if global { None } else { Some(values) }, target));
             }
             if io::stdin().read_to_end(&mut input).is_err() { return 2; }
-            return match execute::invoke(&providers, &input, expect_trap, &items) {
+            return match execute::invoke(&providers, &input, expect, &items) {
                 Err(execute::Fault::Unsupported) => 1,
                 Err(execute::Fault::Trap) => 3,
                 Err(execute::Fault::Exhausted) => 4,
