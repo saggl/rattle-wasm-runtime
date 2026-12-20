@@ -311,25 +311,26 @@ fn cycle(
     instruction(instances, m, &body.1, machine, item)
 }
 
-/// One shared budget bounds both nested loops and recursion. Returning from a
-/// function is a step, so an empty callee also makes progress.
+/// Charge before each transition, including completion and traps. Only the
+/// remaining steps can be used by a later start function or request.
 #[total]
 fn evaluate(
     instances: &[Instance<'_>], initial: Machine, limit: u64,
-) -> Outcome
-    ensures { result ≡ specs.execution limit instances.now initial }
+) -> (Outcome, u64)
+    ensures effect { result ≡ specs.execution limit instances.now initial }
+    ensures budget { result.1 ≤ limit - 1 }
 {
     let mut machine = initial;
     let mut fuel = limit;
     while fuel != 0 {
+        fuel -= 1;
         match cycle(instances, machine) {
             Transition::Next(next) => machine = next,
-            Transition::Finished(store, value) => return Ok((store, value)),
-            Transition::Failed(fault, store) => return Err((fault, store)),
+            Transition::Finished(store, value) => return (Ok((store, value)), fuel),
+            Transition::Failed(fault, store) => return (Err((fault, store)), fuel),
         }
-        fuel -= 1;
     }
-    Err((Fault::Exhausted, machine.2))
+    (Err((Fault::Exhausted, machine.2)), 0)
 }
 
 #[total]
@@ -349,23 +350,28 @@ fn code_size(code: &Implementation<'_>, index: usize) -> Option<usize>
 
 #[total]
 fn run(
-    instances: &[Instance<'_>], index: Address, args: &[u64], store: Store,
-) -> Outcome
-    ensures { result ≡ specs.run instances.now index args.now store }
+    instances: &[Instance<'_>], index: Address, args: &[u64], store: Store, budget: Option<u64>,
+) -> (Outcome, Option<u64>)
+    ensures { result ≡ specs.run instances.now index args.now store budget }
 {
-    let Some(m) = instances.get(index.0) else { return Err((Fault::Unsupported, store)) };
-    let Some(func) = m.funcs.get(index.1) else { return Err((Fault::Unsupported, store)) };
-    let Some(size) = code_size(&m.code, index.1) else { return Err((Fault::Unsupported, store)) };
+    let Some(m) = instances.get(index.0) else { return (Err((Fault::Unsupported, store)), budget) };
+    let Some(func) = m.funcs.get(index.1) else { return (Err((Fault::Unsupported, store)), budget) };
+    let Some(size) = code_size(&m.code, index.1) else { return (Err((Fault::Unsupported, store)), budget) };
     let (params, results) = func.1;
     let tag = validation::result_type(results);
     if !accepts(params, args) {
-        return Err((Fault::Unsupported, store));
+        return (Err((Fault::Unsupported, store)), budget);
     }
     let mut params = Vec::new();
     params.extend_from_slice(args);
     let entry = (index, params, tag != 0x40, (0, Vec::new()), Vec::new(), Vec::new());
+    let initial = (entry, Vec::new(), store);
+    if let Some(limit) = budget {
+        let (outcome, left) = evaluate(instances, initial, limit);
+        return (outcome, Some(left));
+    }
     let limit = if size < 1500000 { 1500000u64 } else { size as u64 };
-    evaluate(instances, (entry, Vec::new(), store), limit + 1)
+    (evaluate(instances, initial, limit + 1).0, None)
 }
 
 /// Export, optional arguments (absent for a global read), and optional provider.
@@ -388,9 +394,9 @@ impl std::marker::Model for Response {
 #[total]
 fn requests(
     instances: &[Instance<'_>], main: usize, failed: bool, mut store: Store,
-    items: &[Request<'_>],
+    items: &[Request<'_>], mut budget: Option<u64>,
 ) -> Result<Response, Fault>
-    ensures { result ≡ specs.requests instances.now main failed store [] items.now }
+    ensures { result ≡ specs.requests instances.now main failed store budget [] items.now }
 {
     let mut results = Vec::new();
     for item in items {
@@ -405,7 +411,10 @@ fn requests(
         let Some(m) = instances.get(id) else { return Err(Fault::Unsupported) };
         if let Some(args) = &item.1 {
             let Some(index) = linking::exported(&m.exports, item.0, 0) else { return Err(Fault::Unsupported) };
-            match run(instances, linking::address(id, &m.refs.functions, index), args, store) {
+            let addr = linking::address(id, &m.refs.functions, index);
+            let (outcome, left) = run(instances, addr, args, store, budget);
+            budget = left;
+            match outcome {
                 Err((fault, _)) => return Err(fault),
                 Ok((next, value)) => {
                     if let Some(x) = value { results.push(x); }
@@ -426,7 +435,8 @@ fn requests(
     }
 }
 
-type World<'a> = (Vec<Instance<'a>>, Store);
+/// Linked instances, shared state and the remaining optional command budget.
+type World<'a> = (Vec<Instance<'a>>, Store, Option<u64>);
 
 /// Prepare every segment before committing any changes to imported state.
 /// Only the new entries are buffered, even for large existing memories.
@@ -493,10 +503,10 @@ fn instantiate<'a>(
 ) -> Result<World<'a>, Fault>
     ensures { result ≡ specs.instantiate world name.now input.now expect }
 {
-    let (mut instances, store) = world;
+    let (mut instances, store, mut budget) = world;
     let Some(m) = validation::checked(input) else { return Err(Fault::Unsupported) };
     let Some(imports) = linking::resolve(&instances, &store.memories, &m.types, &m.imports) else {
-        if let Expect::LinkFailure = expect { return Ok((instances, store)); }
+        if let Expect::LinkFailure = expect { return Ok((instances, store, budget)); }
         return Err(Fault::Unsupported);
     };
     let id = instances.len();
@@ -505,7 +515,7 @@ fn instantiate<'a>(
     ) {
         Ok(state) => state,
         Err(original) => {
-            if let Expect::LinkFailure = expect { return Ok((instances, original)); }
+            if let Expect::LinkFailure = expect { return Ok((instances, original, budget)); }
             return Err(Fault::Unsupported);
         }
     };
@@ -517,9 +527,11 @@ fn instantiate<'a>(
         name, types: m.types, funcs: m.functions, code: Implementation::Wasm(m.code), exports: m.exports, refs,
     });
     if let Some(first) = start {
-        match run(&instances, first, &[], store) {
+        let (outcome, left) = run(&instances, first, &[], store, budget);
+        budget = left;
+        match outcome {
             Err((Fault::Trap, state)) => {
-                if let Expect::StartTrap = expect { return Ok((instances, state)); }
+                if let Expect::StartTrap = expect { return Ok((instances, state, budget)); }
                 return Err(Fault::Trap);
             }
             Err((fault, _)) => return Err(fault),
@@ -527,7 +539,7 @@ fn instantiate<'a>(
         }
     }
     if let Expect::StartTrap = expect { return Err(Fault::Unsupported); }
-    Ok((instances, store))
+    Ok((instances, store, budget))
 }
 
 #[derive(Drop)]
@@ -596,13 +608,14 @@ fn output_provider<'a>(
 #[total]
 pub fn invoke(
     providers: &[(&str, Provider)], input: &[u8], expect: Expect, items: &[Request<'_>],
+    budget: Option<u64>,
 ) -> Result<Response, Fault>
-    ensures { result ≡ specs.invoke providers.now input.now expect items.now }
+    ensures { result ≡ specs.invoke providers.now input.now expect items.now budget }
 {
     let store = Box::new(instance::Store {
         memories: Vec::new(), globals: Vec::new(), entries: Vec::new(), output: None,
     });
-    let mut world = (Vec::new(), store);
+    let mut world = (Vec::new(), store, budget);
     for item in providers {
         if linking::provider(&world.0, item.0).is_some() { return Err(Fault::Unsupported); }
         let loaded = match &item.1 {
@@ -619,6 +632,6 @@ pub fn invoke(
     let failed = if let Expect::Success = expect { false } else { true };
     match instantiate(world, "", input, expect) {
         Err(fault) => Err(fault),
-        Ok((instances, store)) => requests(&instances, id, failed, store, items),
+        Ok((instances, store, budget)) => requests(&instances, id, failed, store, items, budget),
     }
 }

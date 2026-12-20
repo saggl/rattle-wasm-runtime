@@ -301,8 +301,9 @@ execute-accepts = record {
 abbrev pub execute-evaluate {𝓁} : execute-evaluate-given {𝓁, _}
 execute-evaluate = record {
   loop-fuel = λ now.
-      execution now.fuel now.instances.now now.machine
-        ≡ execution now.args.limit now.instances.now now.machine-initial;
+      (now.fuel ≤ now.args.limit) ×
+      (execution now.fuel now.instances.now now.machine
+        ≡ execution now.args.limit now.instances.now now.machine-initial);
   loop-fuel-measure = λ now. now.fuel;
 }
 
@@ -379,15 +380,15 @@ instance-initialize = record {
 
 abbrev pub execute-requests {𝓁} : execute-requests-given {𝓁, _}
 execute-requests = record {
-  loop-item = λ now. requests now.instances.now now.main now.failed now.store now.results now.item-iterator
-      ≡ requests now.instances.now now.main now.failed now.args.store [] now.items.now;
+  loop-item = λ now. requests now.instances.now now.main now.failed now.store now.budget now.results now.item-iterator
+      ≡ requests now.instances.now now.main now.failed now.args.store now.args.budget [] now.items.now;
   loop-item-measure = λ now. length now.item-iterator;
 }
 
 abbrev pub execute-invoke {𝓁} : execute-invoke-given {𝓁, _}
 execute-invoke = record {
   loop-item = λ now. load_providers now.world now.item-iterator
-      ≡ load_providers ([], empty_store) now.providers.now;
+      ≡ load_providers ([], empty_store, now.budget) now.providers.now;
   loop-item-measure = λ now. length now.item-iterator;
 }
 

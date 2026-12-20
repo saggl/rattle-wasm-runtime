@@ -45,28 +45,36 @@ fn main() -> u8 {
     if let Some(flag) = args.next_bytes() {
         let mut flag = flag;
         let mut providers = Vec::new();
-        while flag == b"--link" || flag == b"--input" || flag == b"--output" {
+        let mut fuel = None;
+        while flag == b"--link" || flag == b"--input" || flag == b"--output" || flag == b"--fuel" {
             let Some(raw) = args.next_bytes() else { return 2 };
-            let Ok(name) = std::str::from_utf8(raw) else { return 2 };
-            let Some(raw) = args.next_bytes() else { return 2 };
-            let Ok(arg) = std::str::from_utf8(raw) else { return 2 };
-            let max_bytes = 16 * 1024 * 1024usize;
-            let provider = if flag == b"--output" {
-                let Ok(limit) = arg.parse::<usize>() else { return 2 };
-                if limit > max_bytes { return 2; }
-                execute::Provider::Sink(limit)
-            } else if flag == b"--input" {
-                let Ok(file) = std::fs::File::open(arg) else { return 2 };
-                let mut bytes = Vec::new();
-                // Read one extra byte to distinguish an exact fit from truncation.
-                if file.take(max_bytes as u64 + 1).read_to_end(&mut bytes).is_err()
-                    || bytes.len() > max_bytes { return 2; }
-                execute::Provider::Bytes(bytes)
+            let Ok(first) = std::str::from_utf8(raw) else { return 2 };
+            if flag == b"--fuel" {
+                if fuel.is_some() { return 2; }
+                let Ok(limit) = first.parse::<u64>() else { return 2 };
+                fuel = Some(limit);
             } else {
-                let Ok(bytes) = std::fs::read(arg) else { return 2 };
-                execute::Provider::Module(bytes)
-            };
-            providers.push((name, provider));
+                let name = first;
+                let Some(raw) = args.next_bytes() else { return 2 };
+                let Ok(arg) = std::str::from_utf8(raw) else { return 2 };
+                let max_bytes = 16 * 1024 * 1024usize;
+                let provider = if flag == b"--output" {
+                    let Ok(limit) = arg.parse::<usize>() else { return 2 };
+                    if limit > max_bytes { return 2; }
+                    execute::Provider::Sink(limit)
+                } else if flag == b"--input" {
+                    let Ok(file) = std::fs::File::open(arg) else { return 2 };
+                    let mut bytes = Vec::new();
+                    // Read one extra byte to distinguish an exact fit from truncation.
+                    if file.take(max_bytes as u64 + 1).read_to_end(&mut bytes).is_err()
+                        || bytes.len() > max_bytes { return 2; }
+                    execute::Provider::Bytes(bytes)
+                } else {
+                    let Ok(bytes) = std::fs::read(arg) else { return 2 };
+                    execute::Provider::Module(bytes)
+                };
+                providers.push((name, provider));
+            }
             let Some(next) = args.next_bytes() else { return 2 };
             flag = next;
         }
@@ -110,7 +118,7 @@ fn main() -> u8 {
                 items.push((name, if global { None } else { Some(values) }, target));
             }
             if io::stdin().read_to_end(&mut input).is_err() { return 2; }
-            return match execute::invoke(&providers, &input, expect, &items) {
+            return match execute::invoke(&providers, &input, expect, &items, fuel) {
                 Err(execute::Fault::Unsupported) => 1,
                 Err(execute::Fault::Trap) => 3,
                 Err(execute::Fault::Exhausted) => 4,
@@ -141,7 +149,7 @@ fn main() -> u8 {
         let show_tables = flag == b"--tables";
         let show_memories = flag == b"--memories";
         if args.next_bytes().is_some()
-            || !providers.is_empty()
+            || !providers.is_empty() || fuel.is_some()
             || !(show_types || show_imports || show_functions || show_tables || show_memories
                 || show_globals || show_exports || show_start || show_elements || show_data
                 || show_code || show_module || validate || flag == b"--sections")

@@ -19,6 +19,12 @@ def run(data, status, output, *args):
         )
 
 
+def check_fuel(data, steps, expected, *args):
+    """The last step can finish the command. One step less must discard all output."""
+    run(data, 0, expected, "--fuel", str(steps), *args)
+    run(data, 4, b"", "--fuel", str(steps - 1), *args)
+
+
 def benchmark(label, data, output, *args):
     """Time the CLI, including process startup and module validation."""
     run(data, 0, output, *args)
@@ -961,6 +967,20 @@ run(composition, 3, b"", "--invoke", "trunc", str(0x7fc00000))
 run(composition + b"\x00\x01\x01", 1, b"", "--invoke", "pick", "1")
 run(composition, 2, b"", "--invoke")
 
+# The early return executes a constant, return and completion. Skipped code is free.
+check_fuel(composition, 3, b"7\n", "--invoke", "early")
+check_fuel(composition, 6, b"7\n7\n", "--invoke", "early", "--invoke", "early")
+run(composition, 0, b"", "--fuel", "0", "--instantiate")
+run(composition, 4, b"", "--fuel", "0", "--invoke", "trap")
+run(composition, 3, b"", "--fuel", "1", "--invoke", "trap")
+run(composition, 4, b"", "--fuel", "10", "--invoke", "forever")
+run(composition, 0, b"7\n", "--fuel", "18446744073709551615", "--invoke", "early")
+for limit in ("", "-1", "abc", "18446744073709551616"):
+    run(composition, 2, b"", "--fuel", limit, "--instantiate")
+run(composition, 2, b"", "--fuel")
+run(composition, 2, b"", "--fuel", "0", "--fuel", "1", "--instantiate")
+run(composition, 2, b"", "--fuel", "1", "--validate")
+
 
 # The first group in align.wast uses every load and store at its natural alignment.
 source = (fixtures / "align.wast").read_text().split("(assert_malformed", 1)[0]
@@ -1196,6 +1216,13 @@ for value in ("256", "4294967295"):
 linked = ["--link", "writer", str(writer)]
 send = ["--invoke-from", "sink", "write", "10"]
 run(header, 0, b"\x00\n\xff", *supplied, *sink, *linked, *send, "--invoke-from", "writer", "put", "255")
+# Six steps per start, eight for copy (including both host calls), one for put.
+check_fuel(binary, 6, b"\x00", *supplied, *sink, "--instantiate")
+check_fuel(binary, 15, b"\x00\x80\xff", *supplied, *sink, *copy, "--get-from", "payload", "length")
+check_fuel(binary, 13, b"\x00\x00\n", *supplied, *sink, *linked, *send)
+run(binary, 4, b"", *supplied, *sink, *linked, "--fuel", "11", "--instantiate")
+run(binary, 2, b"", "--fuel", "12", *supplied, "--fuel", "12", *sink, "--instantiate")
+run(header, 0, b"3\n", *supplied, "--fuel", "0", "--get-from", "payload", "length")
 run(header, 1, b"", *supplied, *linked, *sink, "--instantiate")
 run(header, 1, b"", *sink, "--output", "second", "1", "--instantiate")
 run(header, 1, b"", *supplied, "--output", "payload", "1", "--instantiate")
@@ -1215,7 +1242,8 @@ bad_write = helper_module("bad_write", """(module
 run(bad_write, 3, b"", *sink, "--instantiate")
 run(bad_write, 0, b"A\n", *sink, "--expect-start-trap", *send)
 run(bad_write, 4, b"", "--output", "sink", "1", "--expect-start-trap", *send)
-print("Passed bounded output, shared budgets and failure handling")
+check_fuel(bad_write, 7, b"A\n", *sink, "--expect-start-trap", *send)
+print("Passed bounded output, shared execution fuel and failure handling")
 
 # Even a module with a trapping start is just data when passed as input.
 other = output / "trapping_start.0.wasm"
@@ -1469,6 +1497,9 @@ script_modules("local_set", invoke=(19, 0))
 script_modules("local_tee", invoke=(55, 0))
 script_modules("return", invoke=(63, 0))
 calls = script_modules("call", invoke=(60, 1, 2))
+# An explicit command budget can also exceed the default per-call limit.
+run(calls[0][1], 4, b"", "--invoke", "fib", "24")
+run(calls[0][1], 0, b"75025\n", "--fuel", "2000000", "--invoke", "fib", "24")
 script_modules("call_indirect", invoke=(103, 13, 2))
 script_modules("globals", invoke=(45, 1))
 growth = script_modules("memory_grow", invoke=(77, 7))

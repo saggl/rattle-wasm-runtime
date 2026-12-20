@@ -94,6 +94,9 @@ header and every section boundary before printing anything.
 - Use [`--output NAME LIMIT`](#bounded-output) to collect up to `LIMIT`
   bytes from the guest. This selects raw bytes as the only stdout format
   for the command, including `--instantiate`.
+- Use [`--fuel N`](#execution-fuel) once before the execution command to
+  share `N` interpreter steps across all start functions and calls.
+  You can put it before, between or after provider options.
 - `--invoke-from NAME FUNCTION [ARG ...]` and `--get-from NAME GLOBAL`
   select a provider. For example, `leb128 --link counter counter.wasm
   --invoke run --get-from counter count < app.wasm` calls the application's
@@ -158,6 +161,30 @@ Execution exits with 3 on a WebAssembly trap and 4 when it exceeds the
 call depth, instruction or output limit. A failed call stops the sequence.
 The CLI prints results only after every call succeeds.
 
+### Execution fuel
+
+`--fuel` accepts an unsigned decimal count from 0 through 2⁶⁴ − 1. It
+replaces the default per-call budgets with a single command budget.
+Provider start functions run first, followed by the main module's start
+function and the requested calls in order. Even an explicitly expected
+startup trap consumes the steps it took to reach the trap.
+
+Each executed instruction and each function completion costs one step.
+For example, the `add` function above executes two `local.get` instructions,
+one `i32.add` and a completion. Two calls need eight steps.
+
+```sh
+leb128 --fuel 8 --invoke add 20 22 --invoke add 2 3 < add.wasm
+# 42
+# 5
+```
+
+With seven steps the command exits with status 4 and prints nothing.
+With zero steps a module without a start function can still be instantiated
+and its globals read. Fuel limits interpreter steps only. Decoding,
+validation, linking, segment initialization, CLI global reads and I/O
+consume no steps. Fuel places no direct limit on elapsed time or memory.
+
 ### Read-only input
 
 The CLI reads each `--input` file once before starting any module. It accepts
@@ -216,7 +243,7 @@ cat > copy.wat <<'WAT'
 WAT
 wat2wasm copy.wat -o copy.wasm
 printf '\000\200\377' > payload.bin
-"$HOME/tmp/rattle-wasm-runtime/leb128" --input payload payload.bin --output sink 3 \
+"$HOME/tmp/rattle-wasm-runtime/leb128" --input payload payload.bin --output sink 3 --fuel 18 \
   --invoke copy 0 --invoke copy 1 --invoke copy 2 < copy.wasm > copied.bin
 cmp payload.bin copied.bin
 ```
@@ -428,14 +455,17 @@ a table entry supplies its function. The interpreter compares parameter
 and result types, allowing equal signatures at distinct type indices.
 An absent entry or signature mismatch traps.
 
-The prototype permits 1,024 active calls. The start function and each
-requested export get separate budgets. Each instruction and each function
-completion consumes one step. A host `read` or `write` completes in one step
-and uses the same call stack as a Wasm function. The initial budget is one
-plus the larger of 1,500,000 and the entry function's instruction count. This allows a
-full 64 KiB page scan in the official memory growth tests.
-These limits bound recursion and loops in the prototype. WebAssembly
-itself does not specify those numbers.
+The prototype permits 1,024 active calls. Without `--fuel`, each start
+function and requested call gets a fresh budget of one plus the larger of
+1,500,000 and the entry function's instruction count. This allows a full
+64 KiB page scan in the official memory growth tests. These limits are
+specific to the prototype.
+
+The [execution loop](src/execute.rt) charges a step before each transition.
+A host `read` or `write` completes in one step in addition to the calling
+instruction. Nested calls use the same counter. The [loop invariant](proofs/Invariants.antt)
+relates both the outcome and remaining fuel to the [AnTT model](specs/Lib.antt).
+With `--fuel`, only the remainder passes to the next start function or call.
 
 The [integer operations](src/integer.rt) use bit patterns for both signed
 and unsigned arithmetic. Division by zero, remainder by zero and signed
