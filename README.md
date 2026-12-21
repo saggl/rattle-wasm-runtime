@@ -640,6 +640,16 @@ The [entry contract](src/execute.rt) checks that the step count never
 decreases and stays within a supplied command limit. Each subsequent
 start or call receives the remaining fuel.
 
+The [fuel proof](proofs/Fuel.antt) shows that the reported count is
+the minimum explicit fuel limit for a successful command. If a command
+succeeds with `--fuel` and reports `n` steps, replaying the same inputs
+with any limit of at least `n` produces the same response, step count
+and page usage. Every smaller limit yields `Exhausted`. This includes
+linked modules, expected link failures or startup traps, host reads
+and writes, and batches of requests. The theorem concerns the shared
+limit supplied to `execute::invoke`. The default per-call budget uses
+a different rule.
+
 ### Integer operations
 
 The [integer operations](src/integer.rt) use bit patterns for both signed

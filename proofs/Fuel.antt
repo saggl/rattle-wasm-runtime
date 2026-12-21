@@ -1,0 +1,303 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod Fuel ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.wasm.crate.proofs.Requests use Request
+from Rattle.wasm.specs use
+    Store, Instance, Address, Invocation, Outcome, Transition, Next, Failed, Finished,
+    Fault, Trap, Exhausted, Unsupported, cycle, execution, run, Expect, Success, LinkFailure,
+    StartTrap, instantiate, Provider, WasmModule, Sink, Bytes, input_provider, output_provider,
+    checked_module, resolve_imports, reserve, bindings, allocate, shared, linked, Wasm,
+    load_providers, Response, requests, invoke, empty_store, request_id, at_index, exported, func_addr
+from RattleOwnership.References use RefValue
+from RattleGenerated.Prelude use
+    List, Option, Some, None, Result, Ok, Err, ℕ, refl, length, leb, cond,
+    ◌≡◌, ◌≤◌, ◌<◌, ◌+◌, ◌-◌, ◌^◌
+from std.List use [], ◌∷◌, ◌++◌
+from std.Bool use Bool, true, false
+from Prim.Native.Nat use zero, suc
+
+abbrev Machine : Type 0
+Machine = Invocation × List Invocation × Store
+
+abbrev Budget : Type 0
+Budget = Option ℕ × ℕ
+
+abbrev World : Type 0
+World = List Instance × Store × Budget
+
+abbrev Providers : Type 0
+Providers = List (RefValue (List ℕ) × Provider)
+
+abbrev Report : Type 0
+Report = Response × ℕ × ℕ
+
+-- A completed call or an expected startup trap can be followed by
+-- another call. Both must consume exactly the steps actually executed.
+abbrev done : Outcome → Type 0
+done (Ok _) = Unit {0}
+done (Err (Trap, _)) = Unit {0}
+done _ = ⊥
+
+abbrev exhausted : Outcome → Type 0
+exhausted (Err (Exhausted, _)) = Unit {0}
+exhausted _ = ⊥
+
+abbrev Steps : ℕ → ℕ → Outcome × ℕ → Outcome × ℕ → Type 0
+Steps limit other x y = done x.0 →
+    (x.1 < limit) ×
+    ((limit - x.1 ≤ other) → y ≡ (x.0, other - (limit - x.1))) ×
+    ((other < limit - x.1) → exhausted y.0)
+
+pub step : (limit other : ℕ) (instances : List Instance) (active : Machine) (move : Transition) →
+    cycle instances active ≡ move →
+    ((next : Machine) → Steps limit other (execution limit instances next) (execution other instances next)) →
+    Steps (suc limit) (suc other) (execution (suc limit) instances active)
+        (execution (suc other) instances active)
+step limit other instances active (Finished state value) cycle_ok tail = grind auto
+step limit other instances active (Failed fault state) cycle_ok tail = grind auto
+step limit other instances active (Next next) cycle_ok tail = grind only (auto, cycle_ok, tail next)
+
+pub execution_cost : (limit other : ℕ) (instances : List Instance) (active : Machine) →
+    Steps limit other (execution limit instances active) (execution other instances active)
+execution_cost zero other instances active = grind auto
+execution_cost (suc limit) zero instances active =
+    let previous = execution_cost limit 0 instances in
+    grind only (auto, previous)
+execution_cost (suc limit) (suc other) instances active =
+    step limit other instances active _ refl (execution_cost limit other instances)
+
+abbrev pub Replay : ℕ → ℕ → ℕ → Outcome × Budget → Outcome × Budget → Type 0
+Replay limit spent other a b = done a.0 →
+    (a.1.0 ≡ Some limit) × (spent < a.1.1) × (a.1.1 ≤ limit) ×
+    ((a.1.1 ≤ other) → b ≡ (a.0, (Some other, a.1.1))) ×
+    ((other < a.1.1) → exhausted b.0)
+
+pub charge : (limit spent other : ℕ) (a b : Outcome × ℕ) →
+    spent ≤ limit → limit < 2 ^ 64 → spent ≤ other →
+    Steps (limit - spent) (other - spent) a b →
+    let bill = λ (n : ℕ) (x : Outcome × ℕ).
+        let used = spent + ((n - spent) - x.1) in
+        let result : Outcome × Budget = (x.0, (Some n, cond (leb (2 ^ 64) used) (2 ^ 64 - 1) used)) in
+        result in
+    Replay limit spent other (bill limit a) (bill other b)
+charge limit spent other a b valid fits enough h completed =
+    let facts = h completed in
+    (refl, grind auto, grind auto, λ large. grind (auto, facts.1), λ small. grind (auto, facts.2))
+
+pub call : (limit spent other : ℕ) (instances : List Instance) (addr : Address) (args : List ℕ)
+    (store : Store) →
+    spent ≤ limit → limit < 2 ^ 64 → spent ≤ other →
+    Replay limit spent other (run instances addr args store (Some limit, spent))
+        (run instances addr args store (Some other, spent))
+call limit spent other instances addr args store valid fits enough =
+    let executed = λ (active : Machine).
+        charge limit spent other _ _ valid fits enough
+            (execution_cost (limit - spent) (other - spent) instances active) in
+    grind only (auto, executed)
+
+-- Intermediate phases pass both the cumulative cost and the untouched
+-- limit on to the next phase. Only the limit changes on replay.
+abbrev Loaded : ℕ → ℕ → ℕ → Result World Fault → Result World Fault → Type 0
+Loaded limit spent other a b =
+    (instances : List Instance) (store : Store) (budget : Budget) → a ≡ Ok (instances, store, budget) →
+    (budget.0 ≡ Some limit) × (spent ≤ budget.1) × (budget.1 ≤ limit) ×
+    ((budget.1 ≤ other) → b ≡ Ok (instances, store, (Some other, budget.1))) ×
+    ((other < budget.1) → b ≡ Err Exhausted)
+
+abbrev Limits : ℕ → ℕ → ℕ → Type 0
+Limits limit spent other = (spent ≤ limit) × (limit < 2 ^ 64) × (spent ≤ other)
+
+-- Only success (or the explicitly expected startup trap) continues
+-- with the new store. A short budget must still report Exhausted.
+abbrev started : List Instance → Bool → Outcome × Budget → Result World Fault
+started instances false (Ok (state, _), budget) = Ok (instances, state, budget)
+started instances true (Ok _, _) = Err Unsupported
+started instances true (Err (Trap, state), budget) = Ok (instances, state, budget)
+started instances false (Err (Trap, _), _) = Err Trap
+started _ _ (Err (fault, _), _) = Err fault
+
+pub start_step : (limit spent other : ℕ) (instances : List Instance)
+    (expect_trap : Bool) (x y : Outcome × Budget) →
+    Replay limit spent other x y →
+    Loaded limit spent other (started instances expect_trap x) (started instances expect_trap y)
+start_step limit spent other instances false (Ok (state, value), left) y h = grind (auto, h tt)
+start_step limit spent other instances true (Ok _, _) y h = grind auto
+start_step limit spent other instances true (Err (Trap, state), left) y h = grind (auto, h tt)
+start_step limit spent other instances false (Err (Trap, _), _) y h = grind auto
+start_step limit spent other instances trap (Err (Unsupported, _), _) y h = grind auto
+start_step limit spent other instances trap (Err (Exhausted, _), _) y h = grind auto
+
+pub start : (limit spent other : ℕ) (valid : Limits limit spent other) (trap : Bool)
+    (instances : List Instance) (addr : Address) (store : Store) →
+    Loaded limit spent other
+        (started instances trap (run instances addr [] store (Some limit, spent)))
+        (started instances trap (run instances addr [] store (Some other, spent)))
+start limit spent other valid trap instances addr store =
+    start_step limit spent other instances trap _ _
+        (call limit spent other instances addr [] store valid.0 valid.1 valid.2)
+
+pub cases : {A P : Type 0} (x : Option A) → (x ≡ None → P) → ((y : A) → x ≡ Some y → P) → P
+cases None absent found = absent refl
+cases (Some y) absent found = found y refl
+
+pub begin : (limit spent other : ℕ) (instances : List Instance) (name input : List ℕ)
+    (store : Store) (expect : Expect) →
+    Limits limit spent other →
+    Loaded limit spent other
+        (instantiate (instances, store, (Some limit, spent)) name input expect)
+        (instantiate (instances, store, (Some other, spent)) name input expect)
+begin limit spent other instances name input store expect valid =
+    cases (checked_module input) (λ fail. grind only (auto, fail)) (λ m checked.
+    cases (resolve_imports instances store.memories m.types (bindings [] [] None None) m.imports)
+        (λ fail. grind only (auto, checked, fail, valid)) (λ refs resolved.
+    cases (reserve m.memory store.pages_left)
+        (λ fail. grind only (auto, checked, resolved, fail)) (λ pages enough.
+    cases (allocate (length instances) refs store m.table m.memory m.globals m.elements m.data_segments)
+        (λ fail. grind only (auto, checked, resolved, enough, fail, valid)) (λ pair alloc.
+    cases m.start
+        (λ none. grind only (auto, checked, resolved, enough, alloc, none, valid)) (λ i found.
+            let state = shared pair.1.memories pages pair.1.globals pair.1.entries pair.1.output in
+            let next = instances ++ [ linked name m.types m.functions (Wasm m.code) m.exports pair.0 ] in
+            let addr = func_addr (length instances) pair.0.functions i in
+            let cost = λ (trap : Bool). start limit spent other valid trap next addr state in
+            grind only (auto, checked, resolved, enough, alloc, found, cost false, cost true))))))
+
+abbrev supply : World → RefValue (List ℕ) → Provider → Result World Fault
+supply w name (WasmModule input) = instantiate w name.now input Success
+supply w name (Bytes input) = input_provider w name.now input
+supply w name (Sink size) = output_provider w name.now size
+
+pub provided : (limit spent other : ℕ) (instances : List Instance) (store : Store)
+    (name : RefValue (List ℕ)) (item : Provider) → Limits limit spent other →
+    Loaded limit spent other (supply (instances, store, (Some limit, spent)) name item)
+        (supply (instances, store, (Some other, spent)) name item)
+provided limit spent other instances store name (WasmModule input) valid =
+    begin limit spent other instances name.now input store Success valid
+provided limit spent other instances store name (Bytes input) valid = grind auto
+provided limit spent other instances store name (Sink size) valid = grind auto
+
+pub providers : (items : Providers) (limit spent other : ℕ) (instances : List Instance) (store : Store) →
+    Limits limit spent other →
+    Loaded limit spent other (load_providers (instances, store, (Some limit, spent)) items)
+        (load_providers (instances, store, (Some other, spent)) items)
+providers [] limit spent other instances store valid = grind auto
+providers ((name, item) ∷ items) limit spent other instances store valid =
+    let head = provided limit spent other instances store name item valid in
+    let tail = λ (n : ℕ) (next : List Instance) (state : Store). providers items limit n other next state in
+    let same = λ (n : ℕ) (next : List Instance) (state : Store). providers items limit n limit next state in
+    grind only (auto, valid, head, tail, same)
+
+abbrev pub Exact : ℕ → ℕ → ℕ → Result Report Fault → Result Report Fault → Type 0
+Exact limit spent other a b =
+    (r : Report) → a ≡ Ok r →
+    (spent ≤ r.1) × (r.1 ≤ limit) × ((r.1 ≤ other) → b ≡ Ok r) × ((other < r.1) → b ≡ Err Exhausted)
+
+abbrev reply : List Instance → ℕ → Bool → ℕ → List ℕ → List Request →
+    Outcome × Budget → Result Report Fault
+reply instances main trapped pages prev items (Ok (store, None), left) =
+    requests instances main trapped store left pages prev items
+reply instances main trapped pages prev items (Ok (store, Some x), left) =
+    requests instances main trapped store left pages (prev ++ [ x ]) items
+reply _ _ _ _ _ _ (Err (fault, _), _) = Err fault
+
+abbrev Tail : List Instance → ℕ → Bool → ℕ → List Request → ℕ → ℕ → Type 0
+Tail instances main trapped pages items limit other =
+    (store : Store) (n : ℕ) (prev : List ℕ) → Limits limit n other →
+    Exact limit n other
+        (requests instances main trapped store (Some limit, n) pages prev items)
+        (requests instances main trapped store (Some other, n) pages prev items)
+
+pub resume : (instances : List Instance) (main : ℕ) (trapped : Bool) (pages : ℕ) (prev : List ℕ)
+    (items : List Request) (limit spent other : ℕ) (x y : Outcome × Budget) →
+    Limits limit spent other → Replay limit spent other x y →
+    ((budget : ℕ) → Tail instances main trapped pages items limit budget) →
+    Exact limit spent other (reply instances main trapped pages prev items x)
+        (reply instances main trapped pages prev items y)
+resume instances main trapped pages prev items limit spent other (Err _, _) y valid h tail = grind auto
+resume instances main trapped pages prev items limit spent other (Ok (state, value), budget) y valid h tail =
+    let results : List ℕ = elim value [ None ↦ prev | Some x ↦ prev ++ [ x ] ] in
+    let small = h tt in
+    let same = tail limit state budget.1 results (small.2, valid.1, small.2) in
+    let next = λ (ok : budget.1 ≤ other). tail other state budget.1 results (small.2, valid.1, ok) in
+    grind only (auto, valid, small, same, next)
+
+pub batch : (items : List Request) (instances : List Instance) (main : ℕ) (trapped : Bool)
+    (pages limit other : ℕ) (store : Store) (spent : ℕ) (prev : List ℕ) →
+    Limits limit spent other →
+    Exact limit spent other
+        (requests instances main trapped store (Some limit, spent) pages prev items)
+        (requests instances main trapped store (Some other, spent) pages prev items)
+batch [] instances main trapped pages limit other store spent prev valid = grind auto
+batch ((name, None, which) ∷ items) instances main trapped pages limit other store spent prev valid =
+    grind only (auto, λ (x : ℕ).
+        batch items instances main trapped pages limit other store spent (prev ++ [ x ]) valid)
+batch ((name, Some args, which) ∷ items) instances main trapped pages limit other store spent prev valid =
+    let cost = λ (addr : Address).
+        resume instances main trapped pages prev items limit spent other _ _ valid
+            (call limit spent other instances addr args store valid.0 valid.1 valid.2)
+            (batch items instances main trapped pages limit) in
+    cases (request_id instances main trapped which) (λ fail. grind only (auto, fail)) (λ id key.
+    cases (at_index instances id) (λ fail. grind only (auto, key, fail)) (λ m found.
+    cases (exported m.exports name.now 0) (λ fail. grind only (auto, key, found, fail)) (λ i index.
+        grind only (auto, key, found, index, cost (func_addr id m.refs.functions i)))))
+
+-- Pass the result of one phase into the next. If the second budget
+-- runs out in the first phase there is no need to evaluate the second.
+abbrev continue : Result World Fault → (World → Result Report Fault) → Result Report Fault
+continue (Err fault) _ = Err fault
+continue (Ok w) k = k w
+
+pub compose : (limit spent other : ℕ) (a b : Result World Fault) (k : World → Result Report Fault) →
+    Limits limit spent other → Loaded limit spent other a b →
+    ((instances : List Instance) (store : Store) (n test : ℕ) → Limits limit n test →
+        Exact limit n test (k (instances, store, (Some limit, n))) (k (instances, store, (Some test, n)))) →
+    Exact limit spent other (continue a k) (continue b k)
+compose limit spent other (Err _) b k valid h tail = grind auto
+compose limit spent other (Ok (instances, store, budget)) b k valid h tail =
+    let first = h instances store budget refl in
+    let same = tail instances store budget.1 limit (first.2, valid.1, first.2) in
+    let next = λ (fits : budget.1 ≤ other). tail instances store budget.1 other (first.2, valid.1, fits) in
+    grind only (auto, first, same, next)
+
+abbrev fail_expected : Expect → Bool
+fail_expected Success = false
+fail_expected _ = true
+
+abbrev main : List ℕ → Expect → List Request → ℕ → World → Result Report Fault
+main input expect items pages world =
+    continue (instantiate world [] input expect)
+        (λ result. requests result.0 (length world.0) (fail_expected expect)
+            result.1 result.2 pages [] items)
+
+pub invoke_main : (input : List ℕ) (expect : Expect) (items : List Request) (pages limit : ℕ)
+    (instances : List Instance) (store : Store) (spent other : ℕ) → Limits limit spent other →
+    Exact limit spent other (main input expect items pages (instances, store, (Some limit, spent)))
+        (main input expect items pages (instances, store, (Some other, spent)))
+invoke_main input expect items pages limit instances store spent other valid =
+    compose limit spent other _ _
+        (λ result. requests result.0 (length instances) (fail_expected expect)
+            result.1 result.2 pages [] items) valid
+        (begin limit spent other instances [] input store expect valid)
+        (λ next state n test. batch items next (length instances) (fail_expected expect)
+            pages limit test state n [])
+
+pub invoke_eq : (sources : Providers) (input : List ℕ) (expect : Expect) (items : List Request)
+    (pages limit : ℕ) → invoke sources input expect items (Some limit) pages ≡
+        continue (load_providers ([], empty_store pages, (Some limit, 0)) sources) (main input expect items pages)
+invoke_eq sources input expect items pages limit = grind auto
+
+-- Given a successful report, exactly its stated fuel cost suffices
+-- for the same response and usage. Less always yields Exhausted.
+pub exact : (sources : Providers) (input : List ℕ) (expect : Expect) (items : List Request)
+    (pages limit other : ℕ) → limit < 2 ^ 64 →
+    Exact limit 0 other (invoke sources input expect items (Some limit) pages)
+        (invoke sources input expect items (Some other) pages)
+exact sources input expect items pages limit other fits =
+    let valid : Limits limit 0 other = (grind auto, fits, grind auto) in
+    let answer = compose limit 0 other _ _ (main input expect items pages) valid
+        (providers sources limit 0 other [] (empty_store pages) valid)
+        (invoke_main input expect items pages limit) in
+    grind only (answer, invoke_eq sources input expect items pages limit, invoke_eq sources input expect items pages other)

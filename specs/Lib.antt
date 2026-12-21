@@ -2141,7 +2141,7 @@ run instances index args store budget =
 abbrev Requests : Type 0
 Requests = List (RefValue (List ℕ) × Option (List ℕ) × Option (RefValue (List ℕ)))
 
-abbrev request_id : List Instance → ℕ → Bool → Option (RefValue (List ℕ)) → Option ℕ
+abbrev pub request_id : List Instance → ℕ → Bool → Option (RefValue (List ℕ)) → Option ℕ
 request_id _ main trapped None = cond trapped None (Some main)
 request_id instances main _ (Some name) =
     elim (provider instances name.now instances) [

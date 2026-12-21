@@ -21,12 +21,14 @@ def run(data, status, output, *args, stderr=b""):
 
 
 def check_fuel(data, steps, expected, *args, pages=0):
-    """The last step can finish the command. One step less must discard all output."""
+    """Replaying with exactly the reported usage must preserve the whole report."""
     written = len(expected) if "--output" in args else 0
     usage = f"fuel={steps} memory_pages={pages} output_bytes={written}\n".encode()
-    run(data, 0, expected, "--usage", "--fuel", str(steps), *args, stderr=usage)
+    for limit in (2**64 - 1, steps):
+        run(data, 0, expected, "--usage", "--fuel", str(limit), *args, stderr=usage)
     run(data, 0, expected, "--usage", *args, stderr=usage)
-    run(data, 4, b"", "--usage", "--fuel", str(steps - 1), *args)
+    if steps:
+        run(data, 4, b"", "--usage", "--fuel", str(steps - 1), *args)
 
 
 def benchmark(label, data, output, *args):
@@ -1472,7 +1474,7 @@ check_fuel(binary, 15, b"\x00\x80\xff", *supplied, "--memory-pages", "0", *sink,
 check_fuel(binary, 13, b"\x00\x00\n", *supplied, *sink, *linked, *send)
 run(binary, 4, b"", *supplied, *sink, *linked, "--fuel", "11", "--instantiate")
 run(binary, 2, b"", "--fuel", "12", *supplied, "--fuel", "12", *sink, "--instantiate")
-run(header, 0, b"3\n", *supplied, "--fuel", "0", "--get-from", "payload", "length")
+check_fuel(header, 0, b"3\n", *supplied, "--get-from", "payload", "length")
 run(header, 1, b"", *supplied, *linked, *sink, "--instantiate")
 run(header, 1, b"", *sink, "--output", "second", "1", "--instantiate")
 run(header, 1, b"", *supplied, "--output", "payload", "1", "--instantiate")
@@ -1483,7 +1485,7 @@ for limit in ("-1", "abc", "16777217", "18446744073709551616"):
 run(header, 0, b"", "--output", "sink", "0", "--instantiate")
 run(header, 0, b"\n", "--output", "sink", "16777216", *send)
 wrong = helper_module("wrong", '(module (import "sink" "write" (func (param i32) (result i32))))')
-run(wrong.read_bytes(), 0, b"\n", *sink, "--expect-link-failure", *send)
+check_fuel(wrong.read_bytes(), 1, b"\n", *sink, "--expect-link-failure", *send)
 # An explicitly expected startup trap preserves earlier writes, including the budget used.
 bad_write = helper_module("bad_write", """(module
   (import "sink" "write" (func $write (param i32)))
