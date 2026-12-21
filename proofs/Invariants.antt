@@ -5,8 +5,9 @@ mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Prim.Native.Nat use suc
 from std.Bool use Bool
-from RattleGenerated.Prelude use List, None, [], length, ℕ, ◌+◌, ◌-◌, ◌≤◌, ◌≡◌
+from RattleGenerated.Prelude use List, None, [], length, ℕ, ⊤, ◌+◌, ◌-◌, ◌≤◌, ◌≡◌
 from Rattle.wasm.crate.given use
+    main-given,
     instance-initialize-given,
     indirect-lookup-given,
     indirect-addresses-given, indirect-initialize-given, execute-invoke-given, execute-requests-given,
@@ -24,7 +25,7 @@ from Rattle.wasm.crate.given use
     imports-decode-given, imports-valid_imports-given, limits-unique-given,
     sections-scan_with-given, signatures-value_types-given, signatures-decode-given, signatures-single_results-given
 from Rattle.wasm.specs use
-    initial_globals,
+    Sources, Inputs, initial_globals,
     table_lookup, addresses, init_table, load_providers, empty_store,
     skip, skip_items, target_entry, target_label,
     local_position,
@@ -42,6 +43,14 @@ from Rattle.wasm.specs use
     entries, imports, import_section, valid_imports, unique,
     sections_with, scan, value_types, functions, type_section, signatures, single_results
 from RattleOwnership.References use RefValue
+
+abbrev pub main {𝓁} : main-given {𝓁, _}
+main = record {
+  loop-flag = λ now. Sources now.providers;
+  loop-next = λ now. Inputs now.items;
+  loop-args = λ _. ⊤;
+  loop-result = λ _. ⊤;
+}
 
 abbrev pub leb128-decode-size : RefValue (List ℕ) → ℕ → ℕ
 leb128-decode-size _ limit = limit

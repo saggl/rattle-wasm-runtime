@@ -27,6 +27,7 @@ from Rattle.wasm.specs use
     Success, Exhausted, shared,
     checked_module, resolve_imports, reserve, allocate
 from RattleOwnership.References use RefValue
+from std.Path use ap, ◌∙◌
 from RattleGenerated.Prelude use
     List, Option, Some, None, Ok, Err, Result, ℕ, refl, length, cond, ltb, eqb,
     ◌≡◌, ◌-◌, ◌^◌, ◌&&◌, ◌||◌
@@ -150,7 +151,7 @@ pub exact : (all : List Instance) (main : ℕ) (hidden : Bool) (qs : List Reques
     requests all main hidden s budget pages prev qs ≡ batch all main hidden s budget pages prev qs
 exact all main hidden [] s budget pages prev live inputs = grind auto
 exact all main hidden ((name, None, source) ∷ qs) s budget pages prev live inputs =
-    let tail = λ (x : ℕ). exact all main hidden qs s budget pages (prev ++ [ x ]) live inputs in
+    let tail = λ (x : ℕ). exact all main hidden qs s budget pages (prev ++ [ x ]) live inputs.1 in
     let read = λ (id : ℕ) (inst : Instance) (i : ℕ). global_value all id inst s name.now i live in
     grind only (auto, tail, read, source_eq all main hidden source, elements,
         λ (m : Instance). I.export m.exports name.now 3)
@@ -251,7 +252,7 @@ start w name bytes mode live raw =
             begin, I.redirected (length w.0) pair.0.functions i, call))))))
 
 pub added : (w : World) (name : RefValue (List ℕ)) (item : Provider) → L.Live w.0 w.1 →
-    L.supplied item → supply w name item ≡ add w name item
+    L.Supplied item → supply w name item ≡ add w name item
 added w name (WasmModule bytes) live raw = start w name.now bytes Success live raw
 added w name (W.Bytes bytes) live raw = grind auto
 added w name (Sink size) live raw = grind auto
@@ -277,9 +278,9 @@ expected sources bytes mode qs budget pages =
     ]
 
 pub public : (sources : Providers) (bytes : List ℕ) (mode : Expect) (qs : List Request)
-    (budget : Option ℕ) (pages : ℕ) → L.Sources sources → Bytes bytes → Q.Inputs qs →
+    (budget : Option ℕ) (pages : ℕ) → W.Prepared sources bytes qs →
     invoke sources bytes mode qs budget pages ≡ expected sources bytes mode qs budget pages
-public sources bytes mode qs budget pages raw valid inputs =
+public sources bytes mode qs budget pages (raw, valid, inputs) =
     let initial : World = ([], empty_store pages, (budget, 0)) in
     let supply = linked initial sources (L.empty pages) raw in
     H.loaded_world (load_providers initial sources) (λ fault fail. grind only (auto, supply, fail))
@@ -292,3 +293,12 @@ public sources bytes mode qs budget pages raw valid inputs =
                     let result = exact loaded.0 (length w.0) (Q.hidden_main mode) qs
                         loaded.1 loaded.2 pages [] ready inputs in
                     grind only (auto, supply, launched, imports, ok, result)))
+
+-- Combine the command postcondition with the caller's proof of Prepared.
+pub command_result : (sources : Providers) (bytes : List ℕ) (mode : Expect) (qs : List Request)
+    (budget : Option ℕ) (pages : ℕ) (result : Result (W.Response × ℕ × ℕ × ℕ) ℕ) →
+    W.Prepared sources bytes qs →
+    result ≡ W.command (invoke sources bytes mode qs budget pages) →
+    result ≡ W.command (expected sources bytes mode qs budget pages)
+command_result sources bytes mode qs budget pages result ready post =
+    post ∙ ap W.command (public sources bytes mode qs budget pages ready)

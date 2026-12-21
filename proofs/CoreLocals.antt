@@ -4,6 +4,7 @@ from RattleGenerated.Prelude use ThisTarget
 mod CoreLocals ⦃this_target : ThisTarget⦄ where
 
 from Rattle.core.specs.Lemmas.Auto use auto
+pub from Rattle.wasm.specs use Words as Args
 from Rattle.wasm.specs use LocalState, local_position, local_read, local_write,
     Local, group_type, local_type, value_type, value_types, accepts
 from RattleGenerated.Prelude use
@@ -63,9 +64,6 @@ pub group_valid : (groups : List Local) (i t : ℕ) →
     Groups groups → group_type groups i ≡ Some t → value_type t ≡ true
 group_valid [] i t ok h = grind auto
 group_valid (g ∷ rest) i t ok h = grind (auto, group_valid rest (i - g.0) t ok.1)
-
-abbrev pub Args : List ℕ → Type 0
-Args args = (i : ℕ) → get_or args i 0 < 2 ^ 64
 
 pub parameters : (params args : List ℕ) → value_types params ≡ true → Args args →
     accepts params args ≡ true → (length params ≡ length args) ×

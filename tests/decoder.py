@@ -1581,9 +1581,11 @@ copy = ["--invoke", "copy", "1", "--invoke", "put", "255"]
 binary = writer.read_bytes()
 run(binary, 0, b"\x00", *supplied, *sink, "--instantiate")
 run(binary, 0, b"\x00\x80\xff", *sink, *supplied, *copy, "--get-from", "payload", "length")
-run(binary, 4, b"", *supplied, "--output", "sink", "2", *copy)
+# No output or usage may escape if a later request fails after the start wrote a byte.
+run(binary, 1, b"", "--usage", *supplied, *sink, *copy, "--invoke", "missing")
+run(binary, 4, b"", "--usage", *supplied, "--output", "sink", "2", *copy)
 run(binary, 4, b"", *supplied, "--output", "sink", "0", "--instantiate")
-run(binary, 3, b"", *supplied, *sink, "--invoke", "copy", "3")
+run(binary, 3, b"", "--usage", *supplied, *sink, "--invoke", "copy", "3")
 run(binary, 1, b"", *supplied, *sink, "--invoke", "missing")
 # Both imports need a matching name, even when a provider has the right type.
 run(binary, 1, b"", *supplied, "--instantiate")

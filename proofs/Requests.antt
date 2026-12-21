@@ -11,7 +11,7 @@ use Rattle.wasm.crate.proofs.Linked as L
 use Rattle.wasm.crate.proofs.Capabilities as H
 from Rattle.wasm.crate.proofs.Capabilities use loaded_world
 from Rattle.wasm.crate.proofs.CoreMemory use Bytes
-from Rattle.wasm.crate.proofs.CoreLocals use Word, Args
+from Rattle.wasm.crate.proofs.CoreLocals use Word
 from Rattle.wasm.crate.proofs.Module use
     instance, empty, startup_supported, no_imports
 from Rattle.wasm.specs use
@@ -19,6 +19,7 @@ from Rattle.wasm.specs use
     result_type, exported, accepts, func_addr, run, Outcome,
     requests, invoke, Module, Bindings, allocate, reserve, resolve_imports, checked_module, empty_store, instantiate,
     Success, Fault, Trap, Exhausted, Unsupported, Numbers, Written
+pub from Rattle.wasm.specs use Inputs
 from RattleGenerated.Prelude use
     List, Option, Some, None, Result, Ok, Err, ℕ, refl, length, eqb, leb, cond, ◌≡◌, ◌-◌, ◌≤◌
 from std.List use [], ◌∷◌, ◌++◌, append_assoc, append-nil
@@ -30,11 +31,6 @@ Reply = Result Report Fault
 
 -- Only assume the representation of the host's u64 arguments. Names,
 -- arity, argument widths and provider references can all be wrong.
-abbrev pub Inputs : List Request → Type 0
-Inputs [] = Unit {0}
-Inputs ((_, Some args, _) ∷ qs) = Args args × Inputs qs
-Inputs ((_, None, _) ∷ qs) = Inputs qs
-
 abbrev Types : Type 0
 Types = Option (List ℕ)
 
@@ -145,7 +141,7 @@ batch all main hidden ((name, None, source) ∷ qs) pages h state budget prev re
             (inst : Instance) (here : at_index all id ≡ Some inst)
             (i : ℕ) (found : exported inst.exports name.now 3 ≡ Some i).
         let read = L.global_export all state id inst name.now i ready here found in
-        let tail = batch all main hidden qs pages h state budget (prev ++ [ read.0 ]) ready in
+        let tail = batch all main hidden qs pages h.1 state budget (prev ++ [ read.0 ]) ready in
         let result = prepend prev (linked_outputs all main hidden qs) (L.tag inst i) read.0 _ read.1.1 tail in
         let ok : Results prev (extend [ L.tag inst i ] (linked_outputs all main hidden qs))
                 (requests all main hidden state budget pages prev ((name, None, source) ∷ qs)) =

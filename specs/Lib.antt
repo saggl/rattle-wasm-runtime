@@ -16,14 +16,14 @@ pub from Rattle.wasm.specs.Stack use State, push, unreachable, pop, apply, selec
 from Rattle.core.specs.Numbers.Bits use little_endian
 from Rattle.core.specs.Traits.Cmp use text_eq, list_eq
 from Prim.Native.Nat use suc, zero
-from native.List use get_elem?, set
+from native.List use get_elem?, set, get_or
 from std.List use map, ◌++◌
 from std.Bool use Bool, false, true
 from RattleOwnership.References use RefValue
 from Rattle.core.specs.Sequences.Search use starts_with
 from Rattle.core.specs.Text.Str use is_utf8
 from RattleGenerated.Prelude use
-    List, None, Option, Some, Result, Ok, Err, [], cond, drop, eqb, leb, length, ltb, take, ℕ,
+    List, None, Option, Some, Result, Ok, Err, [], cond, drop, eqb, leb, length, ltb, take, ℕ, ⊤,
     ◌&&◌, ◌||◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌<◌, ◌^◌, ◌∷◌, ◌≤◌
 
 abbrev extend : ℕ → Option (ℕ × ℕ) → Option (ℕ × ℕ)
@@ -2335,6 +2335,43 @@ load_providers world (item ∷ rest) =
           | Ok next ↦ load_providers next rest
         ]
     ]
+
+-- Rattle's byte and word vectors are represented by lists of naturals.
+abbrev pub Octets : List ℕ → Type 0
+Octets xs = (i : ℕ) → get_or xs i 0 < 256
+
+abbrev pub Supplied : Provider → Type 0
+Supplied (WasmModule xs) = Octets xs
+Supplied (Bytes xs) = Octets xs
+Supplied (Sink _) = ⊤
+
+abbrev pub All : {A : Type 0} → (A → Type 0) → List A → Type 0
+All good [] = Unit {0}
+All good (x ∷ xs) = good x × All good xs
+
+abbrev pub Sources : Providers → Type 0
+Sources sources = All (λ item. Supplied item.1) sources
+
+abbrev pub Words : List ℕ → Type 0
+Words xs = (i : ℕ) → get_or xs i 0 < 2 ^ 64
+
+abbrev pub Arguments : Option (List ℕ) → Type 0
+Arguments None = Unit {0}
+Arguments (Some args) = Words args
+
+abbrev pub Inputs : Requests → Type 0
+Inputs items = All (λ item. Arguments item.1) items
+
+abbrev pub Prepared : Providers → List ℕ → Requests → Type 0
+Prepared providers input items = Sources providers × Octets input × Inputs items
+
+-- Only successful invocations release results and usage counters.
+abbrev pub command : Result Report Fault → Result (Response × ℕ × ℕ × ℕ) ℕ
+command (Err Unsupported) = Err 1
+command (Err Trap) = Err 3
+command (Err Exhausted) = Err 4
+command (Ok (Numbers values, steps, pages)) = Ok (Numbers values, steps, pages, 0)
+command (Ok (Written bytes, steps, pages)) = Ok (Written bytes, steps, pages, length bytes)
 
 abbrev pub invoke : Providers → List ℕ → Expect → Requests → Option ℕ → ℕ → Result Report Fault
 invoke providers input expect items budget pages =

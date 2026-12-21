@@ -27,6 +27,7 @@ from Rattle.wasm.specs use
     Store, Bindings, bindings, allocate, at_index, Wasm, linked, Instance, run, accepts,
     checked_start, import_counts, sources, function_type, instantiate, Success, reserve, func_addr, exported, export_entries,
     export_entry, export_payload, Counts, resolve_imports, Import, Outcome, Trap, Exhausted, Unsupported
+pub from Rattle.wasm.specs use All
 from RattleGenerated.Prelude use
     List, Option, Some, None, Ok, Err, ℕ, refl, length, eqb, ltb, cond, drop, ◌≡◌, ◌<◌, ◌≤◌, ◌+◌, ◌^◌, ◌/◌
 from std.List use [], ◌∷◌, ◌++◌
@@ -35,10 +36,6 @@ from native.List use elements, get_or, get_elem?-eq-get_or
 from Prim.Native.Nat use zero, suc
 
 -- All three sections use left-to-right accumulators.
-abbrev pub All : {A : Type 0} → (A → Type 0) → List A → Type 0
-All good [] = Unit {0}
-All good (x ∷ xs) = good x × All good xs
-
 pub add : {A : Type 0} (good : A → Type 0) (xs : List A) (x : A) →
     All good xs → good x → All good (xs ++ [ x ])
 add good [] x prior h = (h, tt)

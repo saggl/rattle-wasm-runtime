@@ -25,6 +25,7 @@ from Rattle.wasm.specs use
     instantiate, empty_store, run, accepts, reserve, exported, read_global, Provider, WasmModule, Sink,
     Providers, load_providers
 from RattleOwnership.References use RefValue
+pub from Rattle.wasm.specs use Supplied, Sources
 from RattleGenerated.Prelude use
     List, Option, Some, None, Ok, Err, Result, ⊤, ℕ, refl, length, eqb, ltb, ◌-◌, ◌≡◌, ◌<◌, ◌≤◌, ◌+◌
 from std.Bool use Bool, false, true
@@ -524,16 +525,8 @@ output w next name limit live ok =
         (λ id m h code none. grind only (auto, ok, none)) (grind only (auto, ok)) in
     grind only (auto, ok, members, store)
 
-abbrev pub supplied : Provider → Type 0
-supplied (WasmModule input) = Bytes input
-supplied (W.Bytes input) = Bytes input
-supplied (Sink _) = ⊤
-
-abbrev pub Sources : Providers → Type 0
-Sources sources = D.All (λ item. supplied item.1) sources
-
 pub provided : (w next : World) (name : RefValue (List ℕ)) (item : Provider) →
-    supplied item → Live w.0 w.1 → supply w name item ≡ Ok next → Live next.0 next.1
+    Supplied item → Live w.0 w.1 → supply w name item ≡ Ok next → Live next.0 next.1
 provided w next name (WasmModule bytes) raw live ok = (load w next Success name.now bytes live raw ok).0
 provided w next name (W.Bytes bytes) raw live ok = input w next name.now bytes live raw ok
 provided w next name (Sink limit) raw live ok = output w next name.now limit live ok

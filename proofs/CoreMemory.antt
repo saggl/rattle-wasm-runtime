@@ -7,6 +7,7 @@ from Rattle.wasm.crate.proofs.Operands use stack_top, stack_rest
 from Prim.Native.Nat use suc, zero
 from Rattle.core.specs.Lemmas.Auto use auto
 from Rattle.core.specs.Numbers.Bits use little_endian
+pub from Rattle.wasm.specs use Octets as Bytes
 from Rattle.wasm.specs use
     Pages, LinearMemory, address, pad, put, write_bytes, read_byte, load_bytes,
     MemoryRef, at_index, apply_memory, memarg, access_width,
@@ -57,9 +58,6 @@ read_written pages start (byte ∷ rest) i h =
 
 -- Core 1.0 memory instances have a flat sequence of bytes. Outside the
 -- sequence the zero default also constrains pages exposed by future growth.
-abbrev pub Bytes : List ℕ → Type 0
-Bytes xs = (i : ℕ) → get_or xs i 0 < 256
-
 abbrev pub Matches : LinearMemory → List ℕ → Type 0
 Matches m flat =
     (length flat ≡ m.0 * 65536) × (m.0 ≤ 65536) ×

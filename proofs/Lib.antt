@@ -40,6 +40,10 @@ pub mod Reports
 pub mod Fuel
 pub mod Capabilities
 from Rattle.wasm.crate.proofs.CoreMemory use splice
+from Rattle.wasm.crate.proofs.Module use add
+from Rattle.wasm.specs use Sources, Supplied, Inputs, Arguments as RequestArgs
+from std.Logic use inl, inr
+from std.Path use subst, sym
 from Rattle.wasm.crate.proofs.Operands use unary_eq, binary_eq, execute_eq
 
 from Rattle.core.specs.Lemmas.Auto use auto
@@ -47,6 +51,7 @@ from Rattle.core.specs.Lemmas.Traits.Clone use either_equal, equal_clones
 from Rattle.core.specs.Traits.Clone use AreClones, Equal, all_equal, or_itself
 from Rattle.core.specs.Lemmas.Text.Str use test_in, test_out
 from Rattle.wasm.crate.needs use
+    main-command-result-requires-goal, main-loop-flag-preserved-2-goal, main-loop-next-preserved-goal,
     memory-prepare-loop-segment-preserved-goal,
     memory-put-returns-goal, memory-write-loop-rest-preserved-goal,
     memory-read-returns-goal, memory-read-returns-else-get-goal, memory-read-returns-else-get-2-goal,
@@ -81,6 +86,48 @@ from native.List use
     length-append, map-drop, set, take-suc, take-set_of_le, drop-set_of_lt, set-set,
     set-eq-take-append-cons-drop, take-take, take-append-drop
 from std.List use [], append_assoc, map-append, ◌∷◌, ◌++◌
+
+-- Each slice or vector carries a range fact for each actual element.
+-- Our list model also uses a zero default beyond the last element.
+bounded : (limit : ℕ) (xs : List ℕ) →
+    ((i x : ℕ) → get_elem? xs i ≡ Some x → x < 2 ^ limit) →
+    (i : ℕ) → get_or xs i 0 < 2 ^ limit
+bounded limit [] h i = grind auto
+bounded limit (x ∷ xs) h zero = h 0 x refl
+bounded limit (x ∷ xs) h (suc i) = bounded limit xs (λ j. h (suc j)) i
+
+pub main-command-result-requires {𝓁} : main-command-result-requires-goal {𝓁}
+main-command-result-requires known =
+    (subst Sources (grind only (auto, known.deref.ensures)) known.loop-flag.invariant,
+     bounded 8 _ known.deref-then-eq.range-items,
+     subst Inputs (grind only (auto, known.deref-then-eq-2.ensures)) known.loop-next.invariant)
+
+pub main-loop-next-preserved {𝓁} : main-loop-next-preserved-goal {𝓁}
+main-loop-next-preserved known =
+    let values = known.if-global-in-Some.value in
+    let valid : RequestArgs values = elim known.if-global-in-Some.branch [
+      | inl global ↦ subst RequestArgs (sym global.value-is) tt
+      | inr call ↦ subst RequestArgs (sym call.value-is)
+          (bounded 64 _ (known.ranges-if-global-in-Some.value-variants.Some _ call.value-is).1) ] in
+    subst Inputs (sym known.push-in-Some-2.ensures.value)
+        (add (λ item. RequestArgs item.1) known.loop-next.items _ known.loop-next.invariant valid)
+
+pub main-loop-flag-preserved-2 {𝓁} : main-loop-flag-preserved-2-goal {𝓁}
+main-loop-flag-preserved-2 known =
+    let prior = known.loop-flag.invariant in
+    elim known.after-if-eq-then-eq.branch [
+    | inl way ↦ subst Sources (sym way.providers-is) prior
+    | inr way ↦
+        let p = way.if-eq-else-eq-7 in
+        let valid : Supplied p.provider = elim p.branch [
+        | inl out ↦ subst Supplied (sym out.provider-is) tt
+        | inr file ↦ subst Supplied (sym file.provider-is)
+            (elim file.if-eq-else-eq-8.branch [
+            | inl host ↦ subst Supplied (sym host.provider-is) (bounded 8 _ host.ranges-bytes.bytes-facts.1)
+            | inr wasm ↦ subst Supplied (sym wasm.provider-is) (bounded 8 _ wasm.ranges-bytes.bytes-facts.1) ]) ] in
+        subst Sources (sym way.providers-is)
+            (subst Sources (sym way.push.ensures.value)
+                (add (λ item. Supplied item.1) known.loop-flag.providers _ prior valid)) ]
 
 -- A missing provider prevents linking even after an arbitrary prefix of
 -- successful bindings. This applies to every kind of import.

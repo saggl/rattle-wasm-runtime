@@ -37,6 +37,37 @@ fn request(flag: &[u8]) -> bool {
     flag == b"--invoke" || flag == b"--get" || flag == b"--invoke-from" || flag == b"--get-from"
 }
 
+const MAX_HOST_BYTES: usize = 16 * 1024 * 1024;
+
+#[total]
+fn command(
+    providers: &[(&str, execute::Provider)], input: &[u8], expect: execute::Expect,
+    items: &[execute::Request<'_>], fuel: Option<u64>, pages: u64,
+) -> Result<(execute::Response, u64, u64, usize), u8>
+    requires { specs.Prepared providers.now input.now items.now }
+    ensures { result ≡ specs.command (specs.invoke providers.now input.now expect items.now fuel pages) }
+{
+    match execute::invoke(providers, input, expect, items, fuel, pages) {
+        Err(execute::Fault::Unsupported) => Err(1),
+        Err(execute::Fault::Trap) => Err(3),
+        Err(execute::Fault::Exhausted) => Err(4),
+        Ok((response, steps, used)) => {
+            let written = if let execute::Response::Bytes(bytes) = &response { bytes.len() } else { 0 };
+            Ok((response, steps, used, written))
+        }
+    }
+}
+
+#[unconfined]
+fn read_input(arg: &str) -> Option<Vec<u8>> {
+    let Ok(file) = std::fs::File::open(arg) else { return None };
+    let mut bytes = Vec::new();
+    // Read one extra byte to distinguish an exact fit from truncation.
+    if file.take(MAX_HOST_BYTES as u64 + 1).read_to_end(&mut bytes).is_err()
+        || bytes.len() > MAX_HOST_BYTES { return None; }
+    Some(bytes)
+}
+
 #[unconfined]
 fn main() -> u8 {
     let mut args = env::args();
@@ -71,14 +102,10 @@ fn main() -> u8 {
                 let max_bytes = 16 * 1024 * 1024usize;
                 let provider = if flag == b"--output" {
                     let Ok(limit) = arg.parse::<usize>() else { return 2 };
-                    if limit > max_bytes { return 2; }
+                    if limit > MAX_HOST_BYTES { return 2; }
                     execute::Provider::Sink(limit)
                 } else if flag == b"--input" {
-                    let Ok(file) = std::fs::File::open(arg) else { return 2 };
-                    let mut bytes = Vec::new();
-                    // Read one extra byte to distinguish an exact fit from truncation.
-                    if file.take(max_bytes as u64 + 1).read_to_end(&mut bytes).is_err()
-                        || bytes.len() > max_bytes { return 2; }
+                    let Some(bytes) = read_input(arg) else { return 2 };
                     execute::Provider::Bytes(bytes)
                 } else {
                     let Ok(bytes) = std::fs::read(arg) else { return 2 };
@@ -129,26 +156,22 @@ fn main() -> u8 {
                 items.push((name, if global { None } else { Some(values) }, target));
             }
             if io::stdin().read_to_end(&mut input).is_err() { return 2; }
-            let result = execute::invoke(&providers, &input, expect, &items, fuel, pages.unwrap_or(u64::MAX));
-            let (response, steps, used) = match result {
-                Err(execute::Fault::Unsupported) => return 1,
-                Err(execute::Fault::Trap) => return 3,
-                Err(execute::Fault::Exhausted) => return 4,
+            let result = command(&providers, &input, expect, &items, fuel, pages.unwrap_or(u64::MAX));
+            let (response, steps, used, written) = match result {
+                Err(status) => return status,
                 Ok(report) => report,
             };
             let mut out = io::stdout();
-            let written = match response {
+            match response {
                 execute::Response::Bytes(bytes) => {
                     if out.write_all(&bytes).is_err() { return 2; }
-                    bytes.len()
                 }
                 execute::Response::Values(results) => {
                     for result in &results {
                         if writeln!(out, "{}", *result).is_err() { return 2; }
                     }
-                    0
                 }
-            };
+            }
             if out.flush().is_err() { return 2; }
             if usage && writeln!(io::stderr(), "fuel={} memory_pages={} output_bytes={}",
                                  steps, used, written).is_err() { return 2; }

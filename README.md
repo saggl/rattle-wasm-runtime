@@ -62,7 +62,9 @@ printf '\000asm\001\000\000\000\005\003\001\000\001\013\011\001\000\101\000\013\
 The first run downloads about 930 MB. [The check script](check) pins the
 toolchain, test tools and fixtures by SHA-256, runs the proof checker and tests
 without network access, and installs the executable in the build directory
-only after both pass. Later runs reuse the downloads.
+only after both pass. It prints the SHA-256 of the tested executable so
+you can compare a local build with the same commit in CI. Later runs
+reuse only the downloads.
 
 The check also times recursive Fibonacci, a 64 KiB memory scan, loading a
 1 MiB data segment and three loops of 4,000 stores each. The loops read
@@ -766,6 +768,20 @@ output providers and word-valued arguments. It covers provider and
 main start functions, expected link failures and startup traps,
 invalid requests, global reads and calls across linked instances.
 There is no restriction on the instructions in a validated body.
+
+The [CLI](src/main.rt) proves the input bounds required by that theorem
+at the call to `command`. The [loop invariants](proofs/Invariants.antt)
+track module and input providers and every request in the batch.
+[`Reports.command_result`](proofs/Reports.antt) connects the total function's
+contract to the reference result. Success returns values or buffered
+bytes, fuel used, pages allocated and the output byte count. Failure
+returns only a status code, 1 for rejection, 3 for a trap or 4 for
+exhaustion. A failed batch releases no partial report.
+
+The proof starts with the parsed requests and the bytes supplied by
+the host. Argument parsing, file contents, formatting, writes and the
+process exit itself remain outside this functional guarantee. The CLI
+also uses status 2 for argument and I/O errors.
 
 Before execution, [`Imports.exact`](proofs/Imports.antt) compares the
 loader with rules that resolve each import to a typed external value,

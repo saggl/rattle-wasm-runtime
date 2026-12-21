@@ -60,4 +60,5 @@ bwrap --die-with-parent --unshare-all --new-session --clearenv \
         rattle-run --name wasm --proved --threads 2 --build-only -o /out/leb128 /project
         python3 /tests/decoder.py /out/leb128 /fixtures /wast2json /wasm-objdump
     '
+(cd "$work/out" && sha256sum leb128)
 mv -T "$work/out/leb128" "$build/leb128"
