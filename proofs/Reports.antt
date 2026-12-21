@@ -13,6 +13,7 @@ use Rattle.wasm.crate.proofs.Validation as V
 use Rattle.wasm.crate.proofs.Initialization as Init
 use Rattle.wasm.crate.proofs.Module as D
 use Rattle.wasm.crate.proofs.MemoryEffects as Memory
+use Rattle.wasm.crate.proofs.PageBudget as Pages
 from Rattle.wasm.crate.proofs.Fuel use cases, supply
 use Rattle.wasm.crate.proofs.Requests as Q
 use Rattle.wasm.crate.proofs.Capabilities as H
@@ -23,7 +24,7 @@ from Rattle.wasm.specs use
     Store, Instance, Outcome, Address, Request,
     Fault, Report, Fuel, Numbers, Written, Unsupported, at_index, request_id,
     exported, func_addr, accepts, run, requests, World, Providers, Expect,
-    invoke, empty_store, instantiate, load_providers, read_global, Provider, WasmModule, Sink,
+    invoke, empty_store, instantiate, load_providers, Provider, WasmModule, Sink,
     Success, Exhausted, shared,
     checked_module, resolve_imports, reserve, allocate
 from RattleOwnership.References use RefValue
@@ -33,7 +34,7 @@ from RattleGenerated.Prelude use
     ◌≡◌, ◌-◌, ◌^◌, ◌&&◌, ◌||◌
 from std.List use [], ◌∷◌, ◌++◌
 from std.Bool use Bool, true, false
-from native.List use get_or, get_elem?, get_elem?-eq-get_or, elements
+from native.List use get_elem?, get_elem?-eq-get_or, elements
 
 -- Public actions resolve names and imports once. A global action
 -- remembers its physical slot, so a later read observes earlier writes.
@@ -81,94 +82,86 @@ action all main hidden q =
       | Some (id, m) ↦ elim q.1 [
             None ↦ elim (I.field m.exports q.0.now 3) [
                 None ↦ Invalid
-              | Some i ↦ Get (get_or m.refs.globals i (0, 0, false)).0
+              | Some i ↦ elim (get_elem? m.refs.globals i) [
+                    None ↦ Invalid
+                  | Some ref ↦ Get ref.0
+                ]
             ]
           | Some args ↦ elim (I.field m.exports q.0.now 0) [
                 None ↦ Invalid
-              | Some i ↦ let addr = I.address id m.refs.functions i in
-                  cond (arguments (L.signature all addr).0 args) (Call addr args) Invalid
+              | Some i ↦ Call (I.address id m.refs.functions i) args
             ]
         ]
     ]
 
 abbrev execute : List Instance → Store → Fuel → Action → Outcome × Fuel
 execute _ s budget Invalid = (Err (Unsupported, s), budget)
-execute _ s budget (Get slot) = (Ok (s, Some (get_or s.globals slot 0)), budget)
-execute all s budget (Call addr args) =
-    elim (at_index all addr.0) [
+execute _ s budget (Get slot) =
+    elim (get_elem? s.globals slot) [
         None ↦ (Err (Unsupported, s), budget)
-      | Some m ↦ M.expected all m addr args (L.signature all addr).1 s budget
+      | Some x ↦ (Ok (s, Some x), budget)
+    ]
+execute all s budget (Call addr args) =
+    let rejected : Outcome × Fuel = (Err (Unsupported, s), budget) in
+    elim (get_elem? all addr.0) [
+        None ↦ rejected
+      | Some m ↦ elim (get_elem? m.funcs addr.1) [
+            None ↦ rejected
+          | Some (_, (ps, rs)) ↦ cond (arguments ps args)
+                (M.expected all m addr args rs s budget) rejected
+        ]
     ]
 
-abbrev pub batch : List Instance → ℕ → Bool → Store → Fuel → ℕ → List ℕ → List Request → Result Report Fault
-batch all main hidden s budget pages prev [] =
+-- Count the pages in the final store independently of the quota counter.
+abbrev pub batch : List Instance → ℕ → Bool → Store → Fuel → List ℕ → List Request → Result Report Fault
+batch all main hidden s budget prev [] =
     let result : W.Response = elim s.output [ None ↦ Numbers prev | Some out ↦ Written out.1 ] in
-    Ok (result, budget.1, pages - s.pages_left)
-batch all main hidden s budget pages prev (q ∷ qs) =
+    Ok (result, budget.1, Pages.used s.memories)
+batch all main hidden s budget prev (q ∷ qs) =
     let out = execute all s budget (action all main hidden q) in
     elim out.0 [
         Err (fault, _) ↦ Err fault
       | Ok (next, answer) ↦
             let values : List ℕ = elim answer [ None ↦ prev | Some x ↦ prev ++ [ x ] ] in
-            batch all main hidden next out.1 pages values qs
+            batch all main hidden next out.1 values qs
     ]
 
-pub global_value : (all : List Instance) (id : ℕ) (inst : Instance) (s : Store)
-    (name : List ℕ) (i : ℕ) → L.Live all s → at_index all id ≡ Some inst →
-    exported inst.exports name 3 ≡ Some i →
-    read_global inst.refs.globals s.globals i ≡ Some (get_or s.globals (get_or inst.refs.globals i (0, 0, false)).0 0)
-global_value all id inst s name i live here found =
-    let h = L.global_export all s id inst name i live here found in
-    grind only (auto, h.1.0, get_elem?-eq-get_or inst.refs.globals (0, 0, false) {n = i},
-        get_elem?-eq-get_or s.globals 0 {n = (get_or inst.refs.globals i (0, 0, false)).0})
-
 pub resolved_call : (all : List Instance) (addr : Address) (args : List ℕ) (s : Store) (budget : Fuel) →
-    L.Live all s → W.matches_function all addr (L.signature all addr) ≡ true →
-    Args args → accepts (L.signature all addr).0 args ≡ true →
+    L.Live all s → W.matches_function all addr (L.signature all addr) ≡ true → Args args →
     let out = run all addr args s budget in
     (execute all s budget (Call addr args) ≡ out) ×
         ((after : Store) (v : Option ℕ) → out.0 ≡ Ok (after, v) → L.Live all after)
 unfolding C.Post
-resolved_call all addr args s budget live matched words ok =
-    let sig = L.signature all addr in
-    let d = declaration all addr sig.0 sig.1 matched in
-    let result = M.linked all d.0 addr sig.0 sig.1 args d.1 s budget live d.2.0 d.2.1 words ok in
-    let safe = L.invocation all addr sig.0 sig.1 args s budget live matched words ok in
-    (grind only (auto, result, d.2.0), λ after v hit. grind only (auto, hit, safe))
-
-pub checked_args : (all : List Instance) (s : Store) (addr : Address) (args : List ℕ) →
-    L.Live all s → W.matches_function all addr (L.signature all addr) ≡ true →
-    accepts (L.signature all addr).0 args ≡ arguments (L.signature all addr).0 args
-checked_args all s addr args live matched =
+resolved_call all addr args s budget live matched words =
     let sig = L.signature all addr in
     let d = declaration all addr sig.0 sig.1 matched in
     let p = L.machine all s live.0 in
     let entry = C.entry p addr d.0 d.1 sig.0 sig.1 d.2.0 d.2.1 (p.owner addr.0 d.0 d.2.0) in
-    accepted sig.0 args entry.params
+    let check = accepted sig.0 args entry.params in
+    let result = M.linked all d.0 addr sig.0 sig.1 args d.1 s budget live d.2.0 d.2.1 words in
+    let safe = L.invocation all addr sig.0 sig.1 args s budget live matched words in
+    let bad = Q.rejected all addr args s budget in
+    (grind only (auto, result, d.2, check, bad),
+     λ after v hit. grind only (auto, hit, safe, bad))
 
 pub exact : (all : List Instance) (main : ℕ) (hidden : Bool) (qs : List Request)
-    (s : Store) (budget : Fuel) (pages : ℕ) (prev : List ℕ) → L.Live all s → Q.Inputs qs →
-    requests all main hidden s budget pages prev qs ≡ batch all main hidden s budget pages prev qs
-exact all main hidden [] s budget pages prev live inputs = grind auto
-exact all main hidden ((name, None, source) ∷ qs) s budget pages prev live inputs =
-    let tail = λ (x : ℕ). exact all main hidden qs s budget pages (prev ++ [ x ]) live inputs.1 in
-    let read = λ (id : ℕ) (inst : Instance) (i : ℕ). global_value all id inst s name.now i live in
-    grind only (auto, tail, read, source_eq all main hidden source, elements,
+    (s : Store) (budget : Fuel) (pages : ℕ) (prev : List ℕ) → L.Live all s → Q.Inputs qs → Pages.total s ≡ pages →
+    requests all main hidden s budget pages prev qs ≡ batch all main hidden s budget prev qs
+exact all main hidden [] s budget pages prev live inputs quota = grind auto
+exact all main hidden ((name, None, source) ∷ qs) s budget pages prev live inputs quota =
+    let tail = λ (x : ℕ). exact all main hidden qs s budget pages (prev ++ [ x ]) live inputs.1 quota in
+    grind only (auto, tail, source_eq all main hidden source, elements,
         λ (m : Instance). I.export m.exports name.now 3)
-exact all main hidden ((name, Some args, source) ∷ qs) s budget pages prev live inputs =
+exact all main hidden ((name, Some args, source) ∷ qs) s budget pages prev live inputs quota =
     let tail = λ (state : Store) (left : Fuel) (xs : List ℕ) (ready : L.Live all state).
         exact all main hidden qs state left pages xs ready inputs.1 in
-    let call = λ (id : ℕ) (m : Instance) (i : ℕ) (pick : request_id all main hidden source ≡ Some id)
-            (here : at_index all id ≡ Some m) (found : exported m.exports name.now 0 ≡ Some i)
-            (ok : accepts (L.signature all (func_addr id m.refs.functions i)).0 args ≡ true).
-        let matched = L.function_export all s id m name.now i live here found in
-        resolved_call all (func_addr id m.refs.functions i) args s budget live matched inputs.0 ok in
-    let allowed = λ (id : ℕ) (m : Instance) (i : ℕ) (here : at_index all id ≡ Some m)
+    let call = λ (id : ℕ) (m : Instance) (i : ℕ) (here : at_index all id ≡ Some m)
             (found : exported m.exports name.now 0 ≡ Some i).
-        checked_args all s (func_addr id m.refs.functions i) args live
-            (L.function_export all s id m name.now i live here found) in
-    grind only (auto, tail, call, allowed, source_eq all main hidden source, elements,
-        λ (m : Instance). I.export m.exports name.now 0, I.redirected, λ (addr : Address). Q.rejected all addr args s budget)
+        let matched = L.function_export all s id m name.now i live here found in
+        resolved_call all (func_addr id m.refs.functions i) args s budget live matched inputs.0 in
+    grind only (auto, tail, call, quota, λ (addr : Address). Pages.call all addr args s budget,
+        source_eq all main hidden source, elements,
+        λ (m : Instance). I.export m.exports name.now 0, I.redirected)
 
 -- Start with a decoded, validated module. Resolve externals and initialize
 -- a new store before running any start function, including imported ones.
@@ -247,7 +240,7 @@ start w name bytes mode live raw =
         let same : L.signature next addr ≡ ([], []) = grind only (auto, d.2,
             get_elem?-eq-get_or d.0.funcs (0, ([], [])) {n = addr.1}, elements) in
         let call = (resolved_call next addr [] state w.2 ready.0
-            (grind only (auto, same, matched)) (λ i. grind auto) (grind only (auto, same))).0 in
+            (grind only (auto, same, matched)) (λ i. grind auto)).0 in
         grind only (auto, decoded, checked, same_imports, imports, page_cost, reserved, initialized, allocated,
             begin, I.redirected (length w.0) pair.0.functions i, call))))))
 
@@ -273,7 +266,7 @@ expected sources bytes mode qs budget pages =
         Err fault ↦ Err fault
       | Ok w ↦ elim (launch w [] bytes mode) [
             Err fault ↦ Err fault
-          | Ok next ↦ batch next.0 (length w.0) (Q.hidden_main mode) next.1 next.2 pages [] qs
+          | Ok next ↦ batch next.0 (length w.0) (Q.hidden_main mode) next.1 next.2 [] qs
         ]
     ]
 
@@ -290,8 +283,10 @@ public sources bytes mode qs budget pages (raw, valid, inputs) =
             H.loaded_world (instantiate w [] bytes mode) (λ fault fail. grind only (auto, supply, launched, fail, imports))
                 (λ loaded ok.
                     let ready = (L.load w loaded mode [] bytes live valid ok).0 in
+                    let before = Pages.providers sources initial w imports in
+                    let after = Pages.ready w [] bytes mode loaded ok in
                     let result = exact loaded.0 (length w.0) (Q.hidden_main mode) qs
-                        loaded.1 loaded.2 pages [] ready inputs in
+                        loaded.1 loaded.2 pages [] ready inputs (grind only (auto, before, after)) in
                     grind only (auto, supply, launched, imports, ok, result)))
 
 -- Combine the command postcondition with the caller's proof of Prepared.

@@ -44,7 +44,7 @@ abbrev pub after : Outcome → Store
 after (Ok (state, _)) = state
 after (Err (_, state)) = state
 
-abbrev state : Transition → Store
+abbrev pub state : Transition → Store
 state (Next next) = next.2
 state (Failed _ store) = store
 state (Finished store _) = store
@@ -121,27 +121,38 @@ preserves c instances active stack store h =
     grind only (auto, h, same, λ (next : Store) (x : ℕ). append c store next x h,
         λ (next : Store). resumed [] stack next)
 
-pub proceed : (c : Channel) (instances : List Instance) (fuel : ℕ) (machine : Machine)
-    (move : Transition) → cycle instances machine ≡ move → Holds c (state move).output →
-    ((next : Machine) → Holds c next.2.output → Holds c (after (execution fuel instances next).0).output) →
-    Holds c (after (execution (suc fuel) instances machine).0).output
-proceed c instances fuel machine (Next next) step h tail = grind only (auto, step, tail next h)
-proceed c instances fuel machine (Finished store r) step h tail = grind only (auto, step, h)
-proceed c instances fuel machine (Failed fault store) step h tail = grind only (auto, step, h)
+-- Lift a store invariant through arbitrary finite execution, including
+-- traps and exhaustion. Output and page accounting use the same induction.
+proceed : (P : Store → Type 0) (instances : List Instance) (fuel : ℕ) (machine : Machine)
+    (move : Transition) → cycle instances machine ≡ move → P (state move) →
+    ((next : Machine) → P next.2 → P (after (execution fuel instances next).0)) →
+    P (after (execution (suc fuel) instances machine).0)
+proceed P instances fuel machine (Next next) step h tail = grind only (auto, step, tail next h)
+proceed P instances fuel machine (Finished store r) step h tail = grind only (auto, step, h)
+proceed P instances fuel machine (Failed fault store) step h tail = grind only (auto, step, h)
 
-pub execute : (c : Channel) (instances : List Instance) (fuel : ℕ) (machine : Machine) →
-    Holds c machine.2.output → Holds c (after (execution fuel instances machine).0).output
-execute c instances zero machine h = h
-execute c instances (suc fuel) machine h =
-    proceed c instances fuel machine _ refl (preserves c instances machine.0 machine.1 machine.2 h)
-        (execute c instances fuel)
+pub execute : (P : Store → Type 0) (instances : List Instance) →
+    ((a : Invocation) (stack : List Invocation) (s : Store) →
+        P s → P (state (cycle instances (a, stack, s)))) →
+    (fuel : ℕ) (machine : Machine) → P machine.2 → P (after (execution fuel instances machine).0)
+execute P instances step zero machine h = h
+execute P instances step (suc fuel) machine h =
+    proceed P instances fuel machine _ refl (step machine.0 machine.1 machine.2 h)
+        (execute P instances step fuel)
+
+pub run_preserves : (P : Store → Type 0) (instances : List Instance) →
+    ((a : Invocation) (stack : List Invocation) (s : Store) →
+        P s → P (state (cycle instances (a, stack, s)))) →
+    (addr : Address) (args : List ℕ) (store : Store) (budget : Fuel) →
+    P store → P (after (run instances addr args store budget).0)
+run_preserves P instances step addr args store budget h =
+    let body = λ (fuel : ℕ) (a : Invocation). execute P instances step fuel (a, [], store) h in
+    grind only (auto, h, body)
 
 pub call : (c : Channel) (instances : List Instance) (addr : Address) (args : List ℕ)
     (store : Store) (budget : Fuel) → Holds c store.output →
     Holds c (after (run instances addr args store budget).0).output
-call c instances addr args store budget h =
-    let step = λ (fuel : ℕ) (a : Invocation). execute c instances fuel (a, [], store) h in
-    grind only (auto, h, step)
+call c instances = run_preserves (λ s. Holds c s.output) instances (preserves c instances)
 
 pub ready : (c : Channel) (world : World) (name input : List ℕ) (expect : Expect)
     (next : World) → Holds c world.1.output →

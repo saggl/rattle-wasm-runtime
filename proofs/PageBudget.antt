@@ -1,0 +1,139 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod PageBudget ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.wasm.crate.proofs.Capabilities use after, state, enter, resumed, run_preserves
+from RattleOwnership.References use RefValue
+from Rattle.wasm.crate.proofs.Fuel use cases, supply
+from Rattle.wasm.crate.proofs.Module use empty
+from Rattle.wasm.crate.proofs.Placement use pages
+from Rattle.wasm.specs use
+    Store, LinearMemory, MemoryRef, Memory, Instance, Address, Instruction, Machine, Invocation,
+    Bindings, Activation, Control, World, Fuel,
+    Provider, Providers, Bytes, Sink, WasmModule, Expect, Success,
+    at_index, apply_memory, tick, call_instruction, cycle, run,
+    unique, checked_definition, decode_module, Memories, sections_with, checked_module, Import, Signatures,
+    resolve_imports, bind_import, allocate_memory, GlobalRef, DataSegment, Descriptor,
+    Module, instantiate, load_providers
+from RattleGenerated.Prelude use
+    List, Option, Some, None, Ok, ℕ, refl, ◌≡◌, ◌+◌
+from std.List use [], ◌∷◌, ◌++◌
+from std.Bool use Bool, true
+from native.List use set
+from Prim.Native.Nat use zero, suc
+
+-- Sum the sizes of actual memory instances, regardless of how many
+-- modules import each slot. A sparse zero page counts as one Wasm page.
+abbrev pub used : List LinearMemory → ℕ
+used [] = 0
+used (m ∷ rest) = m.0 + used rest
+
+abbrev pub total : Store → ℕ
+total s = used s.memories + s.pages_left
+
+appended : (ms : List LinearMemory) (m : LinearMemory) → used (ms ++ [ m ]) ≡ used ms + m.0
+appended [] m = grind auto
+appended (x ∷ xs) m = grind (auto, appended xs m)
+
+replaced : (ms : List LinearMemory) (i : ℕ) (old new : LinearMemory) →
+    at_index ms i ≡ Some old → used (set ms i new) + old.0 ≡ used ms + new.0
+replaced [] i old new here = grind auto
+replaced (m ∷ ms) zero old new here = grind auto
+replaced (m ∷ ms) (suc i) old new here = grind (auto, replaced ms i old new)
+
+access : (ref : Option MemoryRef) (values : List ℕ) (ms : List LinearMemory)
+    (left op : ℕ) (bytes : List ℕ) (out : List ℕ × List LinearMemory × ℕ) →
+    apply_memory ref values ms left op bytes ≡ Some out → used out.1 + out.2 ≡ used ms + left
+access None values ms left op bytes out ok = grind auto
+access (Some t) values ms left op bytes out ok =
+    cases (at_index ms t.0) (λ fail. grind only (auto, fail, ok)) (λ m found.
+        grind only (auto, ok, found, λ (new : LinearMemory). replaced ms t.0 m new found))
+
+tick_total : (refs : Bindings) (code : List Instruction) (pc : Control) (frame : Activation)
+    (args : List ℕ) (item : Instruction) (carry : Bool) (next : Control) (dest : Activation) →
+    tick refs code pc frame args item carry ≡ Some (next, dest) → total dest.1 ≡ total frame.1
+unfolding tick
+tick_total refs code pc frame args item carry next dest ok =
+    grind only (auto, ok, access refs.memory frame.0 frame.1.memories frame.1.pages_left item.0 item.1)
+
+wasm : (all : List Instance) (m : Instance) (code : List Instruction)
+    (machine : Machine) (item : Instruction) →
+    total (state (call_instruction all m code machine item)) ≡ total machine.2
+wasm all m code (active, stack, s) item =
+    grind (auto, λ (caller : Invocation) (addr : Address). enter all caller stack s addr,
+        tick_total m.refs code active.3 (active.4, s, active.5) active.1 item active.2)
+
+pub conserved : (all : List Instance) (active : Invocation) (stack : List Invocation) (s : Store) →
+    total (state (cycle all (active, stack, s))) ≡ total s
+conserved all active stack s =
+    let a : Invocation = (active.0, active.1, active.2, (active.3.0 + 1, active.3.1), active.4, active.5) in
+    grind (auto, λ (m : Instance) (code : List Instruction) (item : Instruction).
+        wasm all m code (a, stack, s) item, λ (xs : List ℕ) (next : Store). resumed xs stack next)
+
+pub call : (all : List Instance) (addr : Address) (args : List ℕ) (s : Store) (budget : Fuel) →
+    total (after (run all addr args s budget).0) ≡ total s
+call all addr args s budget =
+    run_preserves (λ next. total next ≡ total s) all
+        (λ a stack store h. grind only (auto, h, conserved all a stack store)) addr args s budget refl
+
+-- A defined memory precludes an import. A successful link therefore
+-- charges the initial size of a new slot and never charges an alias.
+exclusive : (items : List Import) (all : List Instance) (ms : List LinearMemory)
+    (types : Signatures) (refs final : Bindings) →
+    unique Memories true items ≡ true → resolve_imports all ms types refs items ≡ Some final →
+    final.memory ≡ refs.memory
+exclusive [] all ms types refs final single ok = grind auto
+exclusive (item ∷ items) all ms types refs final single ok =
+    cases (bind_import all ms types refs item) (λ fail. grind only (auto, fail, ok)) (λ next found.
+        grind (auto, exclusive items all ms types next final))
+
+fresh : (bytes : List ℕ) (m : Module) (all : List Instance) (ms : List LinearMemory)
+    (refs : Bindings) → checked_module bytes ≡ Some m →
+    resolve_imports all ms m.types empty m.imports ≡ Some refs →
+    (size : ℕ) (cap : Option ℕ) → m.memory ≡ Some (Memory size cap) → refs.memory ≡ None
+fresh bytes m all ms refs checked imports size cap local =
+    let decoded : decode_module bytes ≡ Some m = grind auto in
+    cases (sections_with true bytes) (λ fail. grind only (auto, decoded, fail)) (λ parts scan.
+        let declared : checked_definition Memories parts.memories m.imports ≡ Some m.memory =
+            grind only (auto, decoded, scan) in
+        exclusive m.imports all ms m.types empty refs (grind only (auto, declared, local)) imports)
+
+memory : (ms : List LinearMemory) (ref : Option MemoryRef) (decl : Option Descriptor)
+    (refs : List GlobalRef) (values : List ℕ) (ds : List DataSegment)
+    (pair : Option MemoryRef × List LinearMemory) →
+    ((size : ℕ) (cap : Option ℕ) → decl ≡ Some (Memory size cap) → ref ≡ None) →
+    allocate_memory ref decl ms refs values ds ≡ Some pair →
+    used pair.1 ≡ used ms + pages decl
+memory ms None decl refs values ds pair only_local ok = grind (auto, appended ms)
+memory ms (Some t) decl refs values ds pair only_local ok =
+    cases (at_index ms t.0) (λ fail. grind only (auto, ok, fail)) (λ m found.
+        grind only (auto, only_local, ok, found, λ (new : LinearMemory). replaced ms t.0 m new found))
+
+pub ready : (world : World) (name bytes : List ℕ) (mode : Expect) (next : World) →
+    instantiate world name bytes mode ≡ Ok next → total next.1 ≡ total world.1
+ready world name bytes mode next ok =
+    let s = world.1 in
+    cases (checked_module bytes) (λ fail. grind only (auto, ok, fail)) (λ m checked.
+    cases (resolve_imports world.0 s.memories m.types empty m.imports)
+        (λ fail. grind only (auto, ok, checked, fail)) (λ refs imports.
+        let local = fresh bytes m world.0 s.memories refs checked imports in
+        let reserved = memory s.memories refs.memory m.memory refs.globals s.globals m.data_segments in
+        let step = λ (all : List Instance) (addr : Address) (store : Store).
+            call all addr [] store world.2 in
+        grind only (auto, ok, checked, imports, step,
+            λ (pair : Option MemoryRef × List LinearMemory). reserved pair local)))
+
+provider : (w : World) (name : RefValue (List ℕ)) (item : Provider) (next : World) →
+    supply w name item ≡ Ok next → total next.1 ≡ total w.1
+provider w name (WasmModule bytes) next ok = ready w name.now bytes Success next ok
+provider w name (Bytes input) next ok = grind auto
+provider w name (Sink limit) next ok = grind auto
+
+pub providers : (items : Providers) (w next : World) →
+    load_providers w items ≡ Ok next → total next.1 ≡ total w.1
+providers [] w next ok = grind auto
+providers ((name, item) ∷ xs) w next ok =
+    let step = λ (later : World). provider w name item later in
+    grind only (auto, step, ok, λ (later : World). providers xs later next)

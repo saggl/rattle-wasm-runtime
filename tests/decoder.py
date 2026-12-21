@@ -1488,6 +1488,10 @@ through_alias = [*spectest_link, "--link", "grown", str(grown), "--invoke", "siz
 run(consumer, 0, b"2\n", *through_alias)
 run(consumer, 0, b"2\n", "--usage", "--memory-pages", "2", *through_alias,
     stderr=b"fuel=6 memory_pages=2 output_bytes=0\n")
+# Two distinct allocations and three aliases. Only the original slots
+# contribute to the total, including the page grown by the start function.
+run(consumer, 0, b"2\n", "--usage", "--memory-pages", "4", *provider, *through_alias,
+    stderr=b"fuel=11 memory_pages=3 output_bytes=0\n")
 run(consumer, 1, b"", "--memory-pages", "1", *through_alias)
 run(consumer, 1, b"", "--link", "grown", str(grown), *spectest_link, "--instantiate")
 

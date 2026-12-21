@@ -769,6 +769,11 @@ main start functions, expected link failures and startup traps,
 invalid requests, global reads and calls across linked instances.
 There is no restriction on the instructions in a validated body.
 
+The reference evaluator resolves function signatures and global slots
+by indexing the linked instances. A missing slot or a mismatched argument
+list rejects the request. The proof covers these checks for the main
+instance, named providers and re-exported functions.
+
 The [CLI](src/main.rt) proves the input bounds required by that theorem
 at the call to `command`. The [loop invariants](proofs/Invariants.antt)
 track module and input providers and every request in the batch.
@@ -985,6 +990,14 @@ grow. A zero budget still allows memories with zero initial pages.
 If the initial size will not fit, execution ends with status 4 before
 segment placement. Failed linking or placement consumes no pages. An
 expected start trap retains the pages allocated up to the trap.
+
+[`PageBudget`](proofs/PageBudget.antt) proves that the sum of all memory
+sizes plus the remaining allowance stays constant through linking,
+initialization, growth and execution. This includes failed growth and
+traps. The runtime computes usage by subtracting the remaining allowance.
+[`Reports.exact`](proofs/Reports.antt) proves that this equals the sum
+of logical pages in the final store. Importing the same memory multiple
+times never increases that sum.
 
 Each [memory](src/memory.rt) uses a directory of 64 KiB pages.
 Instantiation and growth reserve logical pages. The first write to a
