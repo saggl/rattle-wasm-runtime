@@ -20,10 +20,10 @@ def run(data, status, output, *args, stderr=b""):
         )
 
 
-def check_fuel(data, steps, expected, *args):
+def check_fuel(data, steps, expected, *args, pages=0):
     """The last step can finish the command. One step less must discard all output."""
     written = len(expected) if "--output" in args else 0
-    usage = f"fuel={steps} memory_pages=0 output_bytes={written}\n".encode()
+    usage = f"fuel={steps} memory_pages={pages} output_bytes={written}\n".encode()
     run(data, 0, expected, "--usage", "--fuel", str(steps), *args, stderr=usage)
     run(data, 0, expected, "--usage", *args, stderr=usage)
     run(data, 4, b"", "--usage", "--fuel", str(steps - 1), *args)
@@ -982,9 +982,11 @@ program = """(module
   (func (export "block") (result i32) block (result i32) i32.const 1 end)
   (func (export "forever") (loop br 0))
   (func (export "early") (result i32) i32.const 7 return unreachable)
-  (func (export "choose") (param i32) (result i32)
+  (func $choose (export "choose") (param i32) (result i32)
     i32.const 99 i32.const 7 local.get 0 br_if 0
     i32.const 1 i32.add br 0 unreachable)
+  (func (export "resume") (param i32) (result i32)
+    i32.const 10 local.get 0 call $choose i32.add local.get 0 i32.add)
   (func (export "table-exit") (param i32) (result i32)
     i64.const -1 i32.const 7 local.get 0 br_table 0 0 0 unreachable)
   (func $route (param $again i32) (param $slot i32) (result i32)
@@ -1033,6 +1035,9 @@ check_fuel(composition, 3, b"7\n", "--invoke", "early")
 # A taken branch drops the extra operand and still charges the implicit end.
 check_fuel(composition, 5, b"7\n", "--invoke", "choose", "1")
 check_fuel(composition, 8, b"8\n", "--invoke", "choose", "0")
+# The caller resumes with 10 below the result and its parameter intact.
+check_fuel(composition, 12, b"19\n", "--invoke", "resume", "2")
+check_fuel(composition, 15, b"18\n", "--invoke", "resume", "0")
 for selector in ("1", "4294967295"):
     check_fuel(composition, 5, b"7\n", "--invoke", "table-exit", selector)
 check_fuel(composition, 6, b"7\n7\n", "--invoke", "early", "--invoke", "early")
@@ -1164,9 +1169,11 @@ run(mem, 0, b"%d\n0\n" % 0x0403FF01, "--invoke", "skip-store", "1", "--invoke", 
 run(mem, 0, b"%d\n" % 0x04123401, "--invoke", "overwrite")
 run(mem, 0, b"", "--invoke", "store")
 run(mem, 3, b"", "--invoke", "cross")
-run(mem, 0, b"9\n", "--invoke", "share", "0")
+check_fuel(mem, 19, b"9\n", "--invoke", "share", "0", pages=1)
 for slot in ("1", "2", "4294967295"):
     run(mem, 3, b"", "--invoke", "share", slot)
+run(mem, 4, b"", "--fuel", "7", "--invoke", "propagate")
+run(mem, 3, b"", "--fuel", "8", "--invoke", "propagate")
 run(mem, 3, b"", "--invoke", "propagate")
 run(mem, 0, b"1\n", "--invoke", "grow", "0")
 run(mem, 0, b"1\n", "--invoke", "grow", "65535")

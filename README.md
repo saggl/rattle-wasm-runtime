@@ -545,6 +545,20 @@ address. These steps assume decoded immediates, the required stack shape
 and matching delimiters where applicable. Proving that validation
 establishes those conditions throughout execution remains open.
 
+The [leaf call proof](proofs/LeafCalls.antt) connects call entry, execution
+and return for a callee that makes no further calls. Given a resolved
+direct or indirect call with the required arguments, `call` applies
+the [function body proof](#functions-with-a-single-path-and-early-exits)
+below. After charging for the call, the callee runs with the remaining
+fuel. If it returns, the caller resumes at its next instruction with its
+own locals, labels and earlier operands, plus any result. Memory changes
+and remaining fuel pass back to the caller. A trap or fuel exhaustion
+stops execution without resuming the caller.
+
+The proof allows an arbitrary stack of suspended callers. It assumes
+the call site and argument types are correct. Verifying a whole caller
+that contains calls, including recursion, remains open.
+
 The prototype permits 1,024 active calls. Without `--fuel`, each start
 function and requested call gets a fresh budget of one plus the larger of
 1,500,000 and the entry function's instruction count. This allows a full
@@ -647,8 +661,8 @@ the 64-bit arguments pass the entry check. Bodies that use memory also
 require a resolved memory matching the flat byte sequence described below.
 With the default budget or enough remaining fuel, `run` either traps or
 returns the declared number of results (zero or one) with the expected
-bit width. This theorem excludes global accesses, calls, blocks, loops
-and `if` constructs.
+bit width. This body theorem excludes global accesses, calls, blocks,
+loops and `if` constructs.
 
 ### Linear memory
 

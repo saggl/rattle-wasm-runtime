@@ -39,7 +39,7 @@ abbrev carry : Option ℕ → Bool
 carry None = false
 carry (Some _) = true
 
-abbrev push : List ℕ → Option ℕ → List ℕ
+abbrev pub push : List ℕ → Option ℕ → List ℕ
 push xs None = xs
 push xs (Some v) = xs ++ [ v ]
 
@@ -251,7 +251,7 @@ pub fetch : (instances : List Instance) (m : Instance)
     let pc = active.3.0 in
     let pending : Invocation = (active.0, active.1, active.2, (pc + 1, active.3.1), active.4, active.5) in
     let state = cycle instances (active, callers, store) in
-    (pc ≡ length code → state ≡ resume active.4 callers store) ×
+    (length code ≤ pc → state ≡ resume active.4 callers store) ×
     ((item : Instruction) → pc < length code → get_elem? code pc ≡ Some item →
       state ≡ call_instruction instances m code (pending, callers, store) item)
 fetch instances m bodies locals code active callers store resolved wasm body =

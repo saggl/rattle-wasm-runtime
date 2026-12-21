@@ -1,0 +1,206 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod LeafCalls ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.wasm.crate.proofs.CoreControl use enter_call, resume_call, push, fetch, direct_call, indirect_call
+from Rattle.wasm.crate.proofs.CoreLocals use Args, Groups, parameters
+from Rattle.wasm.crate.proofs.CoreMemory use Bytes
+from Rattle.wasm.crate.proofs.MemoryEffects use Ready
+from Rattle.wasm.crate.proofs.Preservation use current, linear, Correct, body_result
+from Rattle.wasm.specs use
+    Instruction, Local, Wasm, cycle, execution, Address, Instance, Store, Invocation,
+    Transition, Outcome, Next, Failed, Finished, Unsupported, Exhausted, Trap,
+    call_instruction, call_enter, resume, at_index, accepts, result_type,
+    Context, expression, valid_body, value_types, read_u32, func_addr, indirect
+from RattleGenerated.Prelude use
+    List, Some, None, Ok, Err, ℕ, refl, length, cond, eqb, ltb,
+    ◌≡◌, ◌<◌, ◌≤◌, ◌+◌, ◌-◌, ◌||◌, ◌^◌
+from std.Bool use Bool, true, false
+from std.List use [], ◌∷◌, ◌++◌
+from native.List use get_elem?, get_elem?-eq-get_or
+from Prim.Native.Nat use zero, suc
+
+-- A function that makes no calls cannot inspect the suspended frames
+-- before it returns. This includes instructions reached after a branch.
+abbrev pub leaf : List Instruction → Bool
+leaf [] = true
+leaf (item ∷ code) = cond (eqb item.0 16 || eqb item.0 17) false (leaf code)
+
+pub linear_leaf : (code : List Instruction) → linear code ≡ true → leaf code ≡ true
+linear_leaf [] h = refl
+linear_leaf (item ∷ code) h = grind (auto, linear_leaf code)
+
+pub fetched : (code : List Instruction) (pc : ℕ) (item : Instruction) →
+    leaf code ≡ true → get_elem? code pc ≡ Some item → (eqb item.0 16 || eqb item.0 17) ≡ false
+fetched [] pc item plain read = grind auto
+fetched (x ∷ code) zero item plain read = grind auto
+fetched (x ∷ code) (suc pc) item plain read = grind (auto, fetched code pc item)
+
+-- Relate a single step with an empty caller stack to the same step
+-- with suspended callers. A successful step stays in this function.
+unfoldable pub Same : Address → List Invocation → Transition → Transition → Type 0
+Same addr frames (Next (pending, callers, state)) nested =
+    (pending.0 ≡ addr) × (callers ≡ []) × (nested ≡ Next (pending, frames, state))
+Same _ _ (Failed fault state) nested = nested ≡ Failed fault state
+Same _ _ (Finished _ _) _ = ⊥
+
+pub step : (instances : List Instance) (m : Instance) (code : List Instruction) (item : Instruction)
+    (active : Invocation) (frames : List Invocation) (store : Store) →
+    (eqb item.0 16 || eqb item.0 17) ≡ false →
+    Same active.0 frames (call_instruction instances m code (active, [], store) item)
+        (call_instruction instances m code (active, frames, store) item)
+unfolding Same
+step instances m code item active frames store plain = grind auto
+
+abbrev pub continued : List Instance → Invocation → List Invocation → Outcome × ℕ → Outcome × ℕ
+continued instances saved callers (Ok (state, result), left) =
+    let active : Invocation = (saved.0, saved.1, saved.2, saved.3, push saved.4 result, saved.5) in
+    execution left instances (active, callers, state)
+continued _ _ _ (Err error, left) = (Err error, left)
+
+-- A raw malformed stack can be rejected by top-level completion but
+-- lack that check on resume. The validated callee rules this case out.
+abbrev Supported : Outcome × ℕ → Type 0
+Supported (Ok _, _) = Unit {0}
+Supported (Err (Unsupported, _), _) = ⊥
+Supported (Err (Trap, _), _) = Unit {0}
+Supported (Err (Exhausted, _), _) = Unit {0}
+
+pub finish : (instances : List Instance) (active saved : Invocation) (callers : List Invocation)
+    (store : Store) (fuel : ℕ) →
+    cycle instances (active, [], store) ≡ resume active.4 [] store →
+    cycle instances (active, callers ++ [ saved ], store) ≡ resume active.4 (callers ++ [ saved ]) store →
+    Supported (execution (suc fuel) instances (active, [], store)) →
+    execution (suc fuel) instances (active, callers ++ [ saved ], store) ≡
+      continued instances saved callers (execution (suc fuel) instances (active, [], store))
+finish instances active saved callers store fuel alone nested valid =
+    let result = get_elem? active.4 (length active.4 - 1) in
+    let shape : active.4 ≡ push [] result = grind auto in
+    grind (auto, resume_call saved callers store result)
+
+pub advance : (instances : List Instance) (active saved : Invocation) (callers : List Invocation)
+    (store : Store) (fuel : ℕ) (out : Transition) →
+    cycle instances (active, [], store) ≡ out →
+    Same active.0 (callers ++ [ saved ]) out (cycle instances (active, callers ++ [ saved ], store)) →
+    ((next : Invocation) (state : Store) → next.0 ≡ active.0 →
+      Supported (execution fuel instances (next, [], state)) →
+      execution fuel instances (next, callers ++ [ saved ], state) ≡
+        continued instances saved callers (execution fuel instances (next, [], state))) →
+    Supported (execution (suc fuel) instances (active, [], store)) →
+    execution (suc fuel) instances (active, callers ++ [ saved ], store) ≡
+      continued instances saved callers (execution (suc fuel) instances (active, [], store))
+unfolding Same
+advance instances active saved callers store fuel (Finished state value) read same tail valid = elim same [ ]
+advance instances active saved callers store fuel (Failed fault state) read same tail valid = grind auto
+advance instances active saved callers store fuel (Next (pending, frames, state)) read same tail valid =
+    grind (auto, tail pending state same.0)
+
+pub nested : (instances : List Instance) (m : Instance) (bodies : List (List Local × List Instruction))
+    (groups : List Local) (code : List Instruction) (active saved : Invocation)
+    (callers : List Invocation) (store : Store) (fuel : ℕ) →
+    at_index instances active.0.0 ≡ Some m → m.code ≡ Wasm bodies →
+    at_index bodies active.0.1 ≡ Some (groups, code) → leaf code ≡ true →
+    Supported (execution fuel instances (active, [], store)) →
+    execution fuel instances (active, callers ++ [ saved ], store) ≡
+      continued instances saved callers (execution fuel instances (active, [], store))
+nested instances m bodies groups code active saved callers store zero found wasm body plain valid = refl
+nested instances m bodies groups code active saved callers store (suc fuel) found wasm body plain valid =
+    let pc = active.3.0 in
+    let alone = fetch instances m bodies groups code active [] store found wasm body in
+    let frames = callers ++ [ saved ] in
+    let more = fetch instances m bodies groups code active frames store found wasm body in
+    let pending : Invocation =
+        (active.0, active.1, active.2, (pc + 1, active.3.1), active.4, active.5) in
+    let done = λ (end : length code ≤ pc).
+        finish instances active saved callers store fuel (alone.0 end) (more.0 end) valid in
+    let read = λ (item : Instruction) (in_body : pc < length code) (ok : get_elem? code pc ≡ Some item).
+        let paired = step instances m code item pending frames store (fetched code pc item plain ok) in
+        advance instances active saved callers store fuel _ (alone.1 item in_body ok)
+          (grind only (paired, more.1 item in_body ok))
+          (λ next state addr. nested instances m bodies groups code next saved callers state fuel
+               (grind only (found, addr)) wasm (grind only (body, addr)) plain) valid in
+    grind (auto, done, read, get_elem?-eq-get_or code (1, []) {n = pc})
+
+pub supported : (m : Instance) (ret : ℕ) (store : Store) (code : List Instruction) (fuel : ℕ)
+    (out : Outcome × ℕ) → Correct m.refs.memory ret store code fuel out → Supported out
+unfolding Correct
+supported m ret store code fuel (Ok _, _) h = tt
+supported m ret store code fuel (Err (Unsupported, _), _) h = h
+supported m ret store code fuel (Err (Trap, _), _) h = tt
+supported m ret store code fuel (Err (Exhausted, _), _) h = tt
+
+-- Fetching a direct call advances the return position. Indirect
+-- dispatch also consumes the selector before splitting off arguments.
+abbrev pub pending : Invocation → List ℕ → Invocation
+pending active xs =
+    (active.0, active.1, active.2, (active.3.0 + 1, active.3.1), xs, active.5)
+
+pub direct : (instances : List Instance) (m : Instance) (bodies : List (List Local × List Instruction))
+    (groups : List Local) (code : List Instruction) (active : Invocation) (callers : List Invocation)
+    (store : Store) (bytes rest : List ℕ) (index : ℕ) →
+    at_index instances active.0.0 ≡ Some m → m.code ≡ Wasm bodies →
+    at_index bodies active.0.1 ≡ Some (groups, code) → active.3.0 < length code →
+    get_elem? code active.3.0 ≡ Some (16, bytes) → read_u32 bytes ≡ Some (index, rest) →
+    cycle instances (active, callers, store) ≡
+      call_enter instances (pending active active.4) callers store (func_addr active.0.0 m.refs.functions index)
+direct instances m bodies groups code active callers store bytes rest index found wasm body pc item parsed =
+    let read = (fetch instances m bodies groups code active callers store found wasm body).1 (16, bytes) pc item in
+    grind only (read, direct_call instances m code (pending active active.4) callers store bytes rest index parsed)
+
+pub through_table : (instances : List Instance) (m : Instance) (bodies : List (List Local × List Instruction))
+    (groups : List Local) (code : List Instruction) (active : Invocation) (callers : List Invocation)
+    (store : Store) (xs bytes rest : List ℕ) (index slot : ℕ) →
+    at_index instances active.0.0 ≡ Some m → m.code ≡ Wasm bodies →
+    at_index bodies active.0.1 ≡ Some (groups, code) → active.3.0 < length code →
+    get_elem? code active.3.0 ≡ Some (17, bytes) → read_u32 bytes ≡ Some (index, rest) →
+    slot < 2 ^ 32 → active.4 ≡ xs ++ [ slot ] →
+    cycle instances (active, callers, store) ≡
+      (elim (indirect instances m store.entries index slot) [
+          None ↦ Failed Trap store
+        | Some addr ↦ call_enter instances (pending active xs) callers store addr
+      ])
+through_table instances m bodies groups code active callers store xs bytes rest index slot
+    found wasm body pc item parsed fits operands =
+    let read = (fetch instances m bodies groups code active callers store found wasm body).1 (17, bytes) pc item in
+    let dispatch = indirect_call instances m code (pending active active.4) callers store xs bytes rest
+                     index slot parsed fits operands in
+    grind only (read, dispatch)
+
+-- One step pays for the call itself. Once the call has resolved, a
+-- direct and a successful indirect call have the same continuation.
+pub call : (ctx : Context) (params results : List ℕ) (groups : List Local)
+    (bytes : List ℕ) (limit : ℕ) (code : List Instruction) (instances : List Instance) (m : Instance)
+    (bodies : List (List Local × List Instruction)) (addr : Address) (type_id : ℕ)
+    (active caller : Invocation) (callers : List Invocation) (base args : List ℕ)
+    (store : Store) (fuel : ℕ) →
+    at_index instances addr.0 ≡ Some m → m.code ≡ Wasm bodies →
+    at_index m.funcs addr.1 ≡ Some (type_id, (params, results)) →
+    at_index bodies addr.1 ≡ Some (groups, code) →
+    value_types params ≡ true → Groups groups → Args args → accepts params args ≡ true →
+    value_types results ≡ true → length results ≤ 1 →
+    Bytes bytes → expression bytes limit ≡ Some code → linear code ≡ true →
+    Ready m.refs.memory store code → valid_body ctx (params, results) groups code ≡ true →
+    caller.4 ≡ base ++ args →
+    cycle instances (active, callers, store) ≡ call_enter instances caller callers store addr →
+    let ret = result_type results in
+    let standalone = execution fuel instances (current addr args ret 0 [] [], [], store) in
+    let saved : Invocation = (caller.0, caller.1, caller.2, caller.3, base, caller.5) in
+    Correct m.refs.memory ret store code fuel standalone ×
+    (execution (suc fuel) instances (active, callers, store) ≡
+      cond (ltb (length callers) 1023) (continued instances saved callers standalone)
+          (Err (Exhausted, store), fuel))
+call ctx params results groups bytes limit code instances m bodies addr type_id active caller callers
+    base args store fuel found wasm declared body types locals words accepted outputs arity small decoded
+    plain ready checked operands resolved =
+    let ret = result_type results in
+    let saved : Invocation = (caller.0, caller.1, caller.2, caller.3, base, caller.5) in
+    let entry = current addr args ret 0 [] [] in
+    let safe = body_result ctx params results groups bytes limit code instances m bodies addr args store fuel
+        found wasm body types locals words accepted small decoded plain (grind auto) ready checked in
+    let invoke = enter_call instances m addr type_id params results base args caller callers store
+        found declared (parameters params args types words accepted).0 accepted operands in
+    let resumed = nested instances m bodies groups code entry saved callers store fuel
+        found wasm body (linear_leaf code plain) (supported m ret store code fuel _ safe) in
+    (safe, grind only (auto, resolved, invoke, resumed))

@@ -589,7 +589,7 @@ charged ref ret store state item code fuel (Err (Exhausted, final), left) first 
     (combine ref store state final _ _ first h.0, h.1, grind auto)
 charged ref ret store state item code fuel (Err (Unsupported, _), left) first h = h
 
-abbrev current : Address → List ℕ → ℕ → ℕ → List ℕ → LocalState → Invocation
+abbrev pub current : Address → List ℕ → ℕ → ℕ → List ℕ → LocalState → Invocation
 current addr args ret pc xs locals = (addr, args, cond (eqb ret 64) false true, (pc, []), xs, locals)
 
 pub dispatch : (instances : List Instance) (m : Instance) (code : List Instruction)
@@ -895,7 +895,7 @@ sequence ctx params groups ret instances m bodies addr args store s xs locals be
         let dest = current addr args ret (length all) (returned ret values) locals in
         let moved = jumped ctx params groups ret instances m all addr args (length before)
                       store s next xs locals item active h valid taken ok in
-        let done = (fetch instances m bodies groups all dest [] store resolved wasm body).0 refl in
+        let done = (fetch instances m bodies groups all dest [] store resolved wasm body).0 (grind auto) in
         finish_jump m.refs.memory ret instances store item code fuel
           (current addr args ret (length before) xs locals) dest values
           (grind auto) (grind only (read, moved.0)) done moved.1 in
