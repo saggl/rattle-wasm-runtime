@@ -128,9 +128,10 @@ Initial tags d =
     (d.2 ≡ 35 → (i : ℕ) (rest : List ℕ) → read_u32 d.3 ≡ Some (i, rest) →
         (0 < d.0) × (get_elem? tags i ≡ Some d.0)) ×
     (eqb d.2 35 ≡ false → (65 ≤ d.2) × (d.2 ≤ 68) × (d.0 ≡ (numeric_effect d.2).2) ×
-        (d.2 ≡ 67 → (length d.3 ≡ 4) × Bytes d.3))
+        (d.2 ≡ 67 → (length d.3 ≡ 4) × Bytes d.3)) ×
+    (d.2 ≡ 35 → 0 < length tags)
 
-abbrev Initials : List ℕ → List Definition → Type 0
+abbrev pub Initials : List ℕ → List Definition → Type 0
 Initials tags [] = Unit {0}
 Initials tags (d ∷ rest) = Initial tags d × Initials tags rest
 
@@ -171,7 +172,8 @@ entry (t ∷ flag ∷ op ∷ bytes) tags d tail raw ok =
     let good = λ (i : ℕ). raw (i + 3) in
     ((λ get i rest read. grind (auto, keep_unsigned bytes (2 ^ 32)),
       λ num. (grind auto, grind auto, grind auto,
-              λ f32. (grind auto, λ i. grind (auto, elements, good i)))),
+              λ f32. (grind auto, λ i. grind (auto, elements, good i))),
+      λ get. grind auto),
      λ i. grind (auto, λ (n : ℕ). after_end bytes tail i n (λ j. raw (suc (suc (suc j))))))
 
 pub entries : (n : ℕ) (tags : List ℕ) (items : List Definition) (bytes : List ℕ)

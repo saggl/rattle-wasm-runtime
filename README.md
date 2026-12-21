@@ -507,15 +507,22 @@ module has no imports.
   that fit the signature, execution returns the declared result shape
   and width, traps or exhausts a resource. In all three cases the store
   remains usable by subsequent calls.
+* [`Placement.allocation`](proofs/Placement.antt) proves that a validated
+  module without imports allocates exactly when every element and data
+  segment fits. The proof adds each unsigned offset and length without
+  wraparound and compares the sum with the initial table or memory size.
+  An empty segment can start exactly at the end. A failed placement
+  leaves the original store, page allowance and fuel intact when the
+  host expects a link failure.
 * [`Requests.standalone`](proofs/Requests.antt) covers the public
-  `execute::invoke` contract for a validated module without imports,
-  given successful allocation and segment placement independently of
-  the page budget. It covers every fuel and page budget, including
-  exhaustion or a trap during startup. Each request must name an
-  exported global or function on that module and supply arguments of
-  the required widths. Success yields one number per global read or
-  non-void call with the declared widths in request order. A trap or
-  resource limit returns an error without a partial vector of replies.
+  `execute::invoke` contract for a validated module without imports.
+  Each request must name an exported global or function on that module
+  and supply arguments of the required widths. An insufficient initial
+  page budget yields `Exhausted` before placement. Otherwise an
+  out-of-range segment yields `Unsupported`. When the segments fit,
+  execution can succeed, trap or exhaust a resource. Success yields one
+  number per global read or non-void call with the declared widths in
+  request order. Failures return no partial vector of replies.
 
 These are theorems about the AnTT model used in the Rattle contracts.
 They do not prove that the decoder accepts exactly the standard's valid

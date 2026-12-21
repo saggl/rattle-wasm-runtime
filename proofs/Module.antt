@@ -18,20 +18,21 @@ from Rattle.wasm.specs use
     Signatures, value_type, value_types, function, functions, checked_types, single_results, read_u32, lookup,
     local_functions, definitions, Local, local_groups, locals, byte_vector, code_entry, code_entries,
     code_section, Context, valid_bodies, Sections, sections_with, section, scan, data_entry, data_entries, data_payload,
+    unsigned, Element, element_entry, element_entries, element_payload, Tables, Table,
     DataSegment, segment_header, constant, checked_globals, checked_definition, Memories, Descriptor, Memory,
     checked_module, decode_module, context, step, Instruction, State, validate_steps,
     Store, Bindings, bindings, allocate, at_index, Wasm, linked, Instance, run, accepts,
     checked_start, function_type, instantiate, Success, reserve, func_addr, exported, export_entries,
     export_entry, export_payload, Counts, resolve_imports, Import, Outcome, Trap, Exhausted, Unsupported
 from RattleGenerated.Prelude use
-    List, Option, Some, None, Ok, Err, ℕ, refl, length, eqb, cond, drop, ◌≡◌, ◌<◌, ◌≤◌, ◌+◌
+    List, Option, Some, None, Ok, Err, ℕ, refl, length, eqb, cond, drop, ◌≡◌, ◌<◌, ◌≤◌, ◌+◌, ◌^◌, ◌/◌
 from std.List use [], ◌∷◌, ◌++◌
 from std.Bool use Bool, true, false
 from native.List use elements, get_or, get_elem?-eq-get_or
 from Prim.Native.Nat use zero, suc
 
 -- All three sections use left-to-right accumulators.
-abbrev All : {A : Type 0} → (A → Type 0) → List A → Type 0
+abbrev pub All : {A : Type 0} → (A → Type 0) → List A → Type 0
 All good [] = Unit {0}
 All good (x ∷ xs) = good x × All good xs
 
@@ -201,45 +202,85 @@ offset [] tags op args tail raw ok i = grind auto
 offset (x ∷ xs) tags op args tail raw ok i =
     grind (auto, λ (n : ℕ). after_end xs tail i n (λ j. raw (suc j)))
 
-pub segment : (input tags : List ℕ) (has : Bool) (d : DataSegment) (tail : List ℕ) →
-    Bytes input → data_entry input tags has ≡ Some (d, tail) → Bytes d.3 × Bytes tail
-segment input tags has d tail raw ok =
-    resolved (segment_header input tags has) (λ fail. grind auto) (λ hdr step.
+-- After checking a module without imports, every offset is an i32
+-- literal. An empty segment still requires its target to exist.
+abbrev pub Target : Bool → Element → Type 0
+Target has d = (has ≡ true) × (d.0 ≡ 0) × (d.1 ≡ 65)
+
+pub literal : (bytes : List ℕ) (op : ℕ) (args tail : List ℕ) →
+    constant 127 bytes [] ≡ Some (op, args, tail) → op ≡ 65
+literal [] op args tail h = grind auto
+literal (_ ∷ _) op args tail h = grind auto
+
+pub table_entries : (n : ℕ) (acc : List Element) (bytes : List ℕ) (has : Bool)
+    (limit : ℕ) (ds : List Element) → All (Target has) acc →
+    element_entries n acc bytes [] has limit ≡ Some ds → All (Target has) ds
+table_entries zero acc bytes has limit ds prev ok = grind auto
+table_entries (suc n) acc bytes has limit ds prev ok =
+    resolved (element_entry bytes [] has limit) (λ fail. grind auto) (λ pair step.
+        let valid : Target has pair.0 = grind (auto, literal) in
+        table_entries n (acc ++ [ pair.0 ]) pair.1 has limit ds
+            (add (Target has) acc pair.0 prev valid) (grind auto))
+
+pub table_ok : (input : Option (List ℕ)) (has : Bool) (limit : ℕ) (ds : List Element) →
+    element_payload input [] has limit ≡ Some ds → All (Target has) ds
+table_ok None has limit ds ok = grind auto
+table_ok (Some bytes) has limit ds ok =
+    resolved (read_u32 bytes) (λ fail. grind auto) (λ h step.
+        table_entries h.0 [] h.1 has limit ds tt (grind auto))
+
+-- The byte vector count is a u32. Its bound is needed even for
+-- a memory with the full 65536 pages.
+pub bounded : (bytes : List ℕ) (limit value n : ℕ) → Bytes bytes →
+    unsigned limit bytes ≡ Some (value, n) → value < limit
+bounded [] limit value n raw ok = grind auto
+bounded (x ∷ xs) limit value n raw ok =
+    let tail = bounded xs (limit / 128) in
+    grind (auto, raw 0, λ (v k : ℕ). tail v k (λ i. raw (suc i)))
+
+abbrev pub Data : Bool → DataSegment → Type 0
+Data has d = Target has d × (length d.3 < 2 ^ 32) × Bytes d.3
+
+pub segment : (input : List ℕ) (has : Bool) (d : DataSegment) (tail : List ℕ) →
+    Bytes input → data_entry input [] has ≡ Some (d, tail) → Data has d × Bytes tail
+segment input has d tail raw ok =
+    resolved (segment_header input [] has) (λ fail. grind auto) (λ hdr step.
         resolved (read_u32 input) (λ fail. grind auto) (λ h read.
-            let more = offset h.1 tags hdr.1 hdr.2 hdr.3
+            let more = offset h.1 [] hdr.1 hdr.2 hdr.3
                 (λ i. grind (auto, elements, raw)) (grind auto) in
-            vector hdr.3 d.3 tail more (grind auto)))
+            let body = vector hdr.3 d.3 tail more (grind auto) in
+            let size = λ (v k : ℕ). bounded hdr.3 (2 ^ 32) v k more in
+            ((grind (auto, literal), grind (auto, size), body.0), body.1)))
 
-pub append_segment : (ds : List DataSegment) (d : DataSegment) →
-    Payloads ds → Bytes d.3 → Payloads (ds ++ [ d ])
-append_segment [] d h raw = (raw, tt)
-append_segment (x ∷ xs) d h raw = (h.0, append_segment xs d h.1 raw)
-
-pub segments : (n : ℕ) (acc : List DataSegment) (bytes tags : List ℕ) (has : Bool)
-    (ds : List DataSegment) → Payloads acc → Bytes bytes →
-    data_entries n acc bytes tags has ≡ Some ds → Payloads ds
-segments zero acc bytes tags has ds prev raw ok = grind auto
-segments (suc n) acc bytes tags has ds prev raw ok =
-    resolved (data_entry bytes tags has) (λ fail. grind auto) (λ pair step.
-        let h = segment bytes tags has pair.0 pair.1 raw step in
-        segments n (acc ++ [ pair.0 ]) pair.1 tags has ds (append_segment acc pair.0 prev h.0)
+pub segments : (n : ℕ) (acc : List DataSegment) (bytes : List ℕ) (has : Bool)
+    (ds : List DataSegment) → All (Data has) acc → Bytes bytes →
+    data_entries n acc bytes [] has ≡ Some ds → All (Data has) ds
+segments zero acc bytes has ds prev raw ok = grind auto
+segments (suc n) acc bytes has ds prev raw ok =
+    resolved (data_entry bytes [] has) (λ fail. grind auto) (λ pair step.
+        let h = segment bytes has pair.0 pair.1 raw step in
+        segments n (acc ++ [ pair.0 ]) pair.1 has ds (add (Data has) acc pair.0 prev h.0)
             h.1 (grind auto))
 
-pub data_ok : (input : Option (List ℕ)) (tags : List ℕ) (has : Bool) (ds : List DataSegment) →
-    Raw input → data_payload input tags has ≡ Some ds → Payloads ds
-data_ok None tags has ds raw ok = grind auto
-data_ok (Some bytes) tags has ds raw ok =
+pub data_ok : (input : Option (List ℕ)) (has : Bool) (ds : List DataSegment) →
+    Raw input → data_payload input [] has ≡ Some ds → All (Data has) ds
+data_ok None has ds raw ok = grind auto
+data_ok (Some bytes) has ds raw ok =
     resolved (read_u32 bytes) (λ fail. grind auto) (λ h step.
-        segments h.0 [] h.1 tags has ds tt (λ i. grind (auto, elements, raw bytes refl)) (grind auto))
+        segments h.0 [] h.1 has ds tt (λ i. grind (auto, elements, raw bytes refl)) (grind auto))
 
-abbrev present : Option Descriptor → Bool
+pub payloads : (has : Bool) (ds : List DataSegment) → All (Data has) ds → Payloads ds
+payloads has [] h = tt
+payloads has (d ∷ ds) h = (h.0.2, payloads has ds h.1)
+
+abbrev pub present : Option Descriptor → Bool
 present None = false
 present (Some _) = true
 
 abbrev pub ctx : W.Module → Context
 ctx m = context m.types m.imports m.functions m.globals (present m.table) (present m.memory)
 
-abbrev Limits : Option Descriptor → Type 0
+abbrev pub Limits : Option Descriptor → Type 0
 Limits None = Unit {0}
 Limits (Some (Memory pages _)) = pages ≤ 65536
 Limits (Some _) = ⊥
@@ -248,6 +289,16 @@ pub limits : (input : Option (List ℕ)) (mem : Option Descriptor) →
     checked_definition Memories input [] ≡ Some mem → Limits mem
 limits None mem h = grind auto
 limits (Some bytes) mem h = grind auto
+
+abbrev pub TableType : Option Descriptor → Type 0
+TableType None = Unit {0}
+TableType (Some (Table _ _)) = Unit {0}
+TableType (Some _) = ⊥
+
+pub table_type : (input : Option (List ℕ)) (table : Option Descriptor) →
+    checked_definition Tables input [] ≡ Some table → TableType table
+table_type None table h = grind auto
+table_type (Some bytes) table h = grind auto
 
 pub start_type : (input : Option (List ℕ)) (m : W.Module) →
     checked_start m.types m.imports m.functions input ≡ Some m.start →
@@ -292,7 +343,9 @@ pub record Evidence (m : W.Module) : Type 0 where
         function_type m.types m.imports m.functions i ≡ Some ([], [])
     pub bounds : All (Bound (length m.functions) (length m.globals)) m.exports
     pub limits : Limits m.memory
-    pub small : Payloads m.data_segments
+    pub table : TableType m.table
+    pub elems : All (Target (present m.table)) m.elements
+    pub segments : All (Data (present m.memory)) m.data_segments
     pub checked : Checked m.functions m.code
     pub valid : valid_bodies (ctx m) m.functions m.code ≡ true
 
@@ -316,7 +369,10 @@ decode bytes m raw ok closed =
                 cond (present m.memory) 1 0, length m.globals) m.exports
                 (grind only (auto, parsed_module, scan_ok, closed));
             limits = limits found.memories m.memory (grind only (auto, parsed_module, scan_ok, closed));
-            small = data_ok found.data_segments [] (present m.memory) m.data_segments parts.2
+            table = table_type found.tables m.table (grind only (auto, parsed_module, scan_ok, closed));
+            elems = table_ok found.elements (present m.table) (length m.functions) m.elements
+                (grind only (auto, parsed_module, scan_ok, closed));
+            segments = data_ok found.data_segments (present m.memory) m.data_segments parts.2
                 (grind only (auto, parsed_module, scan_ok, closed));
             checked = pair (ctx m) m.functions m.code ds bs valid; valid = valid;
         })
@@ -377,7 +433,8 @@ allocated name m store refs state left h closed local ok =
     let g = L.linked (λ _. (0, false)) (ctx m) [] store empty refs state m.table m.memory m.elements
         m.data_segments h.globals (λ id provider j slot exists live. grind auto)
         h.raw h.initialized (grind only (auto, closed)) ok in
-    (λ i b found. (λ uses. region m store refs state left m.memory h.limits h.small
+    (λ i b found. (λ uses. region m store refs state left m.memory h.limits
+        (payloads (present m.memory) m.data_segments h.segments)
         (required (ctx m) m.functions m.code i b h.valid found uses) ok,
      λ uses. g), g)
 

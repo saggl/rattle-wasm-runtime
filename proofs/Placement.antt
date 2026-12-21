@@ -1,0 +1,159 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod Placement ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.wasm.crate.proofs.CoreMemory use Bytes
+from Rattle.wasm.crate.proofs.GlobalLinking use Initials, decoded
+from Rattle.wasm.crate.proofs.Module use
+    All, Data, Target, Limits, TableType, decode, empty, present
+from Rattle.wasm.specs use
+    Module, Descriptor, Table, Memory, Global, Func, Element, DataSegment, Definition,
+    Entry, Placements, MemoryRef, empty_store, GlobalRef, Bindings, bindings, Store, checked_module, constant_bits,
+    init_table, prepare, initial_globals, allocate, instantiate, reserve, Success, LinkFailure, Unsupported, Exhausted, Instance
+from RattleGenerated.Prelude use
+    List, Option, Some, None, ℕ, Ok, Err, refl, length, leb, ◌<◌, ◌≤◌, ◌≡◌, ◌+◌, ◌*◌, ◌%◌, ◌^◌, ◌&&◌
+from std.List use [], ◌∷◌, ◌++◌
+from std.Bool use Bool, true, false
+
+-- Core 1.0 instantiation checks each segment against the initial size.
+-- Decode an i32 offset as unsigned, then add lengths in the naturals.
+-- In particular, 0xffffffff + 1 must not wrap to zero.
+abbrev offset : Element → ℕ
+offset d = constant_bits d.2 % 2 ^ 32
+
+abbrev fits : ℕ → List Element → Bool
+fits size [] = true
+fits size (d ∷ ds) = leb (offset d + length d.3) size && fits size ds
+
+abbrev table_size : Option Descriptor → ℕ
+table_size (Some (Table size _)) = size
+table_size _ = 0
+
+abbrev pub pages : Option Descriptor → ℕ
+pages (Some (Memory n _)) = n
+pages _ = 0
+
+abbrev pub within : Module → Bool
+within m = fits (table_size m.table) m.elements && fits (pages m.memory * 65536) m.data_segments
+
+abbrev pub succeeds : {A : Type 0} → Option A → Bool
+succeeds None = false
+succeeds (Some _) = true
+
+-- A closed module cannot initialize a global from another global.
+pub globals : (refs : List GlobalRef) (values pending : List ℕ) (defs : List Definition) →
+    Initials [] defs → succeeds (initial_globals refs values pending defs) ≡ true
+globals refs values pending [] h = refl
+globals refs values pending (d ∷ ds) h =
+    let next = λ (rs : List GlobalRef) (xs : List ℕ). globals rs values xs ds h.1 in
+    grind only (auto, h.0.2, next)
+
+pub elements : (id size : ℕ) (limit : Option ℕ) (values : List ℕ) (acc : List Entry)
+    (ds : List Element) → All (Target true) ds →
+    let refs = bindings [] [] (Some (id, size, limit)) None in
+    succeeds (init_table id refs values acc ds) ≡ fits size ds
+elements id size limit values acc [] h = refl
+elements id size limit values acc (d ∷ ds) h =
+    grind only (auto, h.0, λ (entries : List Entry). elements id size limit values entries ds h.1)
+
+pub bytes : (n : ℕ) (values : List ℕ) (acc : Placements) (ds : List DataSegment) →
+    All (Data true) ds → succeeds (prepare n [] values acc ds) ≡ fits (n * 65536) ds
+bytes n values acc [] h = refl
+bytes n values acc (d ∷ ds) h =
+    grind only (auto, h.0, λ (items : Placements). bytes n values items ds h.1)
+
+abbrev local : ℕ → Option Descriptor → Bindings
+local id (Some (Table n limit)) = bindings [] [] (Some (id, n, limit)) None
+local _ _ = empty
+
+pub table : (id : ℕ) (t : Option Descriptor) (values : List ℕ) (ds : List Element) →
+    TableType t → All (Target (present t)) ds →
+    succeeds (init_table id (local id t) values [] ds) ≡ fits (table_size t) ds
+table id None values [] kind h = refl
+table id None values (_ ∷ _) kind h = grind auto
+table id (Some (Table n limit)) values ds kind h = elements id n limit values [] ds h
+table id (Some (Memory _ _)) values ds kind h = elim kind [ ]
+table id (Some (Func _)) values ds kind h = elim kind [ ]
+table id (Some (Global _ _)) values ds kind h = elim kind [ ]
+
+pub placement : (id : ℕ) (store : Store) (t mem : Option Descriptor)
+    (defs : List Definition) (elems : List Element) (ds : List DataSegment) →
+    TableType t → Limits mem → Initials [] defs →
+    All (Target (present t)) elems → All (Data (present mem)) ds →
+    succeeds (allocate id empty store t mem defs elems ds) ≡
+        (fits (table_size t) elems && fits (pages mem * 65536) ds)
+placement id store t None defs elems [] kind limits valid ts ms =
+    grind only (auto, table id t store.globals elems kind ts, globals [] store.globals [] defs valid)
+placement id store t None defs elems (_ ∷ _) kind limits valid ts ms = grind auto
+placement id store t (Some (Memory n limit)) defs elems ds kind limits valid ts ms =
+    grind only (auto, table id t store.globals elems kind ts, globals [] store.globals [] defs valid,
+        bytes n store.globals [] ds ms)
+placement id store t (Some (Table _ _)) defs elems ds kind limits valid ts ms = elim limits [ ]
+placement id store t (Some (Func _)) defs elems ds kind limits valid ts ms = elim limits [ ]
+placement id store t (Some (Global _ _)) defs elems ds kind limits valid ts ms = elim limits [ ]
+
+pub allocation : (input : List ℕ) (m : Module) (id : ℕ) (store : Store) →
+    Bytes input → checked_module input ≡ Some m → m.imports ≡ [] →
+    succeeds (allocate id empty store m.table m.memory m.globals m.elements m.data_segments) ≡ within m
+allocation input m id store raw checked closed =
+    let h = decode input m raw checked closed in
+    let valid = decoded h.globals [] m.globals h.raw (grind only (auto, h.initialized, closed)) in
+    placement id store m.table m.memory m.globals m.elements m.data_segments
+        h.table h.limits valid h.elems h.segments
+
+-- The instance's bindings can be read off the declarations, independently
+-- of start execution, initial values or the host's page allowance.
+abbrev slots : List GlobalRef → ℕ → List Definition → List GlobalRef
+slots acc n [] = acc
+slots acc n (d ∷ ds) = slots (acc ++ [ (n, d.0, d.1) ]) (n + 1) ds
+
+pub layout : (acc : List GlobalRef) (pending : List ℕ) (ds : List Definition)
+    (refs : List GlobalRef) (values : List ℕ) →
+    initial_globals acc [] pending ds ≡ Some (refs, values) →
+    refs ≡ slots acc (length pending) ds
+layout acc pending [] refs values ok = grind auto
+layout acc pending (d ∷ ds) refs values ok =
+    grind (auto, λ (xs : List ℕ) (rs : List GlobalRef). layout rs xs ds refs values)
+
+abbrev memory : Option Descriptor → Option MemoryRef
+memory (Some (Memory _ limit)) = Some (0, limit)
+memory _ = None
+
+abbrev pub layout_of : Module → Bindings
+layout_of m = bindings [] (slots [] 0 m.globals) (local 0 m.table).table (memory m.memory)
+
+pub bound : (m : Module) (allowance : ℕ) (refs : Bindings) (state : Store) →
+    allocate 0 empty (empty_store allowance) m.table m.memory m.globals m.elements m.data_segments
+        ≡ Some (refs, state) → refs ≡ layout_of m
+bound m allowance refs state ok =
+    grind (auto, λ (values : List ℕ). layout [] [] m.globals refs.globals values)
+
+-- A failed placement under LinkFailure returns the original world,
+-- including the original page allowance, before any start instruction.
+abbrev Fuel : Type 0
+Fuel = Option ℕ × ℕ
+
+pub failed : (input name : List ℕ) (m : Module) (instances : List Instance) (store : Store)
+    (fuel : Fuel) →
+    Bytes input → checked_module input ≡ Some m → m.imports ≡ [] → within m ≡ false →
+    pages m.memory ≤ store.pages_left →
+    let world : List Instance × Store × Fuel = (instances, store, fuel) in
+    (instantiate world name input Success ≡ Err Unsupported) ×
+    (instantiate world name input LinkFailure ≡ Ok world)
+failed input name m instances store fuel raw checked closed bad enough =
+    let rejected : allocate (length instances) empty store m.table m.memory m.globals
+            m.elements m.data_segments ≡ None =
+        grind only (auto, bad, allocation input m (length instances) store raw checked closed) in
+    grind only (auto, checked, closed, enough, rejected)
+
+pub short : (input name : List ℕ) (m : Module) (instances : List Instance) (store : Store)
+    (fuel : Fuel) →
+    checked_module input ≡ Some m → m.imports ≡ [] → store.pages_left < pages m.memory →
+    let world : List Instance × Store × Fuel = (instances, store, fuel) in
+    (instantiate world name input Success ≡ Err Exhausted) ×
+    (instantiate world name input LinkFailure ≡ Err Exhausted)
+short input name m instances store fuel checked closed few =
+    let denied : reserve m.memory store.pages_left ≡ None = grind only (auto, few) in
+    grind only (auto, checked, closed, denied)

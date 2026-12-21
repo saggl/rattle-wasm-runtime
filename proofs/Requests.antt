@@ -4,6 +4,8 @@ from RattleGenerated.Prelude use ThisTarget
 mod Requests ⦃this_target : ThisTarget⦄ where
 
 from Rattle.core.specs.Lemmas.Auto use auto
+use Rattle.wasm.crate.proofs.Placement as P
+from Rattle.wasm.crate.proofs.GlobalLinking use resolved
 use Rattle.wasm.crate.proofs.Calls as C
 use Rattle.wasm.crate.proofs.MemoryEffects as M
 from Rattle.wasm.crate.proofs.CoreMemory use Bytes
@@ -14,7 +16,7 @@ from Rattle.wasm.specs use
     Module, Bindings, allocate, reserve, checked_module, empty_store, instantiate, Success, Fault, Trap, Exhausted, Unsupported, Response, Numbers, Written
 from RattleOwnership.References use RefValue
 from RattleGenerated.Prelude use
-    List, Option, Some, None, Result, Ok, Err, ℕ, refl, length, ◌≡◌, ◌-◌
+    List, Option, Some, None, Result, Ok, Err, ℕ, refl, length, leb, cond, ◌≡◌, ◌-◌, ◌≤◌
 from std.List use [], ◌∷◌, ◌++◌, append_assoc, append-nil
 from std.Bool use true, false
 from native.List use get_or, get_elem?-eq-get_or
@@ -166,17 +168,15 @@ on_load (Err Trap) bad trap limit done = trap refl
 on_load (Err Exhausted) bad trap limit done = limit refl
 on_load (Ok (instances, next, remaining)) bad trap limit done = done instances next remaining refl
 
--- No assumption about fuel, page budget or a successful start. For
--- this theorem the independent allocation check establishes segment
--- placement. The public entry point still performs the whole load.
-pub standalone : (bytes : List ℕ) (m : Module) (refs : Bindings) (state : Store)
+-- Link a successful allocation to startup and subsequent calls.
+pub allocated : (bytes : List ℕ) (m : Module) (refs : Bindings) (state : Store)
     (budget : Option ℕ) (pages : ℕ) (items : List Request)
     (h : Batch (instance [] m refs) items) →
     Bytes bytes → checked_module bytes ≡ Some m → m.imports ≡ [] →
     allocate 0 empty (empty_store pages) m.table m.memory m.globals m.elements m.data_segments
         ≡ Some (refs, state) →
     Answers [] (outputs (instance [] m refs) items h) (invoke [] bytes Success items budget pages)
-standalone bytes m refs state budget pages items h raw checked closed ok =
+allocated bytes m refs state budget pages items h raw checked closed ok =
     let store = empty_store pages in
     let inst = instance [] m refs in
     let loaded = instantiate ([], store, (budget, 0)) [] bytes Success in
@@ -196,3 +196,34 @@ standalone bytes m refs state budget pages items h raw checked closed ok =
     let limit : loaded ≡ Err Exhausted → Answers [] ts output = λ fault. grind only (auto, fault) in
     on_load loaded unsupported trapped limit (λ instances next remaining done.
         answer next remaining (grind only (done, same instances next remaining done)))
+
+-- Both the request types and the range checks now use the decoded
+-- declarations. No successful allocation or startup is assumed.
+abbrev pub expected : Module → ℕ → List ℕ → Report → Type 0
+expected m pages ts out =
+    cond (leb (P.pages m.memory) pages)
+        (cond (P.within m) (Answers [] ts out) (out ≡ Err Unsupported))
+        (out ≡ Err Exhausted)
+
+pub standalone : (bytes : List ℕ) (m : Module) (budget : Option ℕ) (pages : ℕ) (items : List Request)
+    (h : Batch (instance [] m (P.layout_of m)) items) →
+    Bytes bytes → checked_module bytes ≡ Some m → m.imports ≡ [] →
+    expected m pages (outputs (instance [] m (P.layout_of m)) items h)
+        (invoke [] bytes Success items budget pages)
+standalone bytes m budget pages items h raw checked closed =
+    let store = empty_store pages in
+    let inst = instance [] m (P.layout_of m) in
+    let out = invoke [] bytes Success items budget pages in
+    let ts = outputs inst items h in
+    let alloc = allocate 0 empty store m.table m.memory m.globals m.elements m.data_segments in
+    let ok = λ (fits : P.within m ≡ true).
+        let answer : Answers [] ts out =
+            resolved alloc (λ fail. grind only (auto, fits, fail, P.allocation bytes m 0 store raw checked closed))
+                (λ pair result.
+                    let layout = P.bound m pages pair.0 pair.1 result in
+                    allocated bytes m (P.layout_of m) pair.1 budget pages items h raw checked closed
+                        (grind only (auto, result, layout))) in
+        answer in
+    let rejected = λ (bad : P.within m ≡ false) (enough : P.pages m.memory ≤ pages).
+        (P.failed bytes [] m [] store (budget, 0) raw checked closed bad enough).0 in
+    grind only (auto, ok, rejected, P.short bytes [] m [] store (budget, 0) checked closed)

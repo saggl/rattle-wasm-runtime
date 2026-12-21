@@ -1272,6 +1272,26 @@ run(mem, 1, b"", "--instantiate")
 for pages, status, result in (("1", 4, b""), ("2", 0, b"1\n")):
     run(mem, status, result, *provider, "--usage", "--memory-pages", pages, "--expect-link-failure",
         *grow_counter, stderr=b"" if status else b"fuel=8 memory_pages=2 output_bytes=0\n")
+
+# A full memory ends at 2**32, while the largest table ends one slot
+# earlier. An empty element segment may start exactly at that endpoint.
+for name, offset, data in (("full", -2, "A"), ("past_table", -1, "A"), ("past_memory", -2, "AB")):
+    edge = helper_module(name, f"""(module
+      (type $read (func (result i32)))
+      (memory 65536)
+      (table 4294967295 funcref)
+      (data (i32.const -1) "{data}")
+      (elem (i32.const {offset}) $last)
+      (elem (i32.const -1) func)
+      (func $last (type $read) i32.const -1 i32.load8_u)
+      (func (export "read") (type $read) i32.const -2 call_indirect (type $read)))""").read_bytes()
+    run(edge, 0, b"", "--validate")
+    run(edge, 4, b"", "--memory-pages", "65535", "--instantiate")
+    if name == "full":
+        run(edge, 0, b"65\n", "--memory-pages", "65536", "--invoke", "read")
+    else:
+        run(edge, 1, b"", "--memory-pages", "65536", "--instantiate")
+
 bad = linear.replace("(start $bump)", "(start $fail)")
 [(case, mem)] = script_modules("trapping_start", bad)
 run(mem, 3, b"", "--invoke", "initial")
