@@ -5,7 +5,6 @@ mod Binary ⦃this_target : ThisTarget⦄ where
 
 from Rattle.core.specs.Lemmas.Auto use auto
 from Rattle.core.specs.Text.Str use is_utf8
-use Rattle.wasm.crate.proofs.Module as D
 use Rattle.wasm.crate.proofs.Imports as I
 use Rattle.wasm.specs as W
 use Rattle.wasm.crate.proofs.Reduction as R
@@ -185,6 +184,13 @@ vector bs =
       | Some (n, rest) ↦ cond (ltb (length rest) n) None (Some (take n rest, drop n rest))
     ]
 
+abbrev pub Raw : Option (List ℕ) → Type 0
+Raw payload = (bytes : List ℕ) → payload ≡ Some bytes → Bytes bytes
+
+pub slices : (bytes body tail : List ℕ) → Bytes bytes → W.byte_vector bytes ≡ Some (body, tail) →
+    Bytes body × Bytes tail
+slices bytes body tail raw ok = (λ i. grind (auto, elements, raw), λ i. grind (auto, elements, raw))
+
 pub framed : (bs : List ℕ) → Bytes bs → W.byte_vector bs ≡ vector bs
 framed bs raw = grind (auto, prefix bs raw)
 
@@ -263,7 +269,7 @@ pub next : (names : Bool) (prev id : ℕ) (bs : List ℕ) → Bytes bs →
 next names prev id bs raw =
     let same = framed bs raw in
     cases (W.byte_vector bs) (λ fail. grind only (auto, same, fail)) (λ pair hit.
-        let name = framed pair.0 (D.vector bs pair.0 pair.1 raw hit).0 in
+        let name = framed pair.0 (slices bs pair.0 pair.1 raw hit).0 in
         grind only (auto, hit, same, name))
 
 pub cons : (s : W.Sections) (item : Part) (tail : Option (List Part)) →
@@ -276,7 +282,7 @@ pub framed_tail : (bs body tail : List ℕ) → Bytes bs → vector bs ≡ Some 
     Bytes tail × (length tail ≤ length bs)
 framed_tail bs body tail raw parsed =
     let hit : W.byte_vector bs ≡ Some (body, tail) = grind only (framed bs raw, parsed) in
-    ((D.vector bs body tail raw hit).1, grind only (auto, hit))
+    ((slices bs body tail raw hit).1, grind only (auto, hit))
 
 pub sections : (fuel : ℕ) (names : Bool) (prev : ℕ) (s : W.Sections) (bs : List ℕ) →
     Bytes bs → length bs ≤ fuel →
@@ -316,7 +322,7 @@ exact names bs raw =
 
 -- Core 1.0 §5.3. All four value types have one-byte encodings.
 -- Check the result arity in the vector rule for a valid module.
-abbrev tags : List ℕ → Bool
+abbrev pub tags : List ℕ → Bool
 tags [] = true
 tags (x ∷ xs) = (eqb x 127 || eqb x 126 || eqb x 125 || eqb x 124) && tags xs
 
@@ -344,12 +350,12 @@ one (b ∷ bs) raw =
     let small : Bytes bs = λ i. raw (suc i) in
     let first = framed bs small in
     cases (W.byte_vector bs) (λ fail. grind only (auto, first, fail)) (λ p hit.
-        let rest = (D.vector bs p.0 p.1 small hit).1 in
+        let rest = (slices bs p.0 p.1 small hit).1 in
         let second = framed p.1 rest in
         cases (W.byte_vector p.1) (λ fail. grind only (auto, first, hit, second, fail)) (λ r ok.
             (grind only (auto, first, hit, second, ok, types p.0, types r.0),
              λ ps rs tail found i. grind only (auto, first, hit, second, ok, found,
-                (D.vector p.1 r.0 r.1 rest ok).1 i))))
+                (slices p.1 r.0 r.1 rest ok).1 i))))
 
 abbrev declarations : ℕ → List ℕ → Option W.Signatures
 declarations zero [] = Some []
@@ -393,7 +399,7 @@ type_section None = Some []
 type_section (Some bytes) =
     elim (read bytes) [ None ↦ None | Some (n, tail) ↦ declarations n tail ]
 
-pub typed : (xs : Option (List ℕ)) → D.Raw xs → W.checked_types xs ≡ type_section xs
+pub typed : (xs : Option (List ℕ)) → Raw xs → W.checked_types xs ≡ type_section xs
 typed None raw = refl
 typed (Some bytes) raw =
     let size = prefix bytes (raw bytes refl) in
@@ -401,27 +407,43 @@ typed (Some bytes) raw =
         let rest : Bytes p.1 = λ i. grind only (auto, elements, raw bytes refl, hit) in
         grind only (auto, size, hit, signatures p.0 [] p.1 rest))
 
--- Parse the module envelope and type declarations before passing the
--- remaining payloads to their existing section decoders.
-abbrev pub decode : List ℕ → Option W.Module
-decode bytes =
-    elim (container true bytes) [
-        None ↦ None
-      | Some s ↦ elim (type_section s.types) [
-            None ↦ None
-          | Some ts ↦ elim (W.checked_imports (length ts) s.imports) [
-                None ↦ None
-              | Some items ↦ W.finish_module s ts items (W.definitions ts s.functions)
-                    (W.checked_definition W.Tables s.tables items)
-                    (W.checked_definition W.Memories s.memories items)
-                    (W.checked_globals s.globals items)
-            ]
-        ]
-    ]
+-- Every section retrieved by id consists of bytes from the original
+-- input. A single proof supplies the invariant for all payload parsers.
+pub bounded : (fuel : ℕ) (lo : ℕ) (bs : List ℕ) (parts : List Part) →
+    Bytes bs → parse fuel true lo bs ≡ Some parts →
+    (id : ℕ) (prior : Option (List ℕ)) → Raw prior → Raw (find parts id prior)
+bounded fuel lo [] parts raw ok id prior good = λ xs found i. grind (auto, good xs)
+bounded zero lo (x ∷ bs) parts raw ok id prior good = grind auto
+bounded (suc fuel) lo (x ∷ bs) parts raw ok id prior good =
+    let small : Bytes bs = λ i. raw (suc i) in
+    cases (vector bs) (λ fail. grind auto) (λ pair hit.
+        let input = slices bs pair.0 pair.1 small (grind only (framed bs small, hit)) in
+        let next = following lo x in
+        cases (parse fuel true next pair.1) (λ fail. grind only (auto, fail, hit, ok)) (λ tail more.
+            let new = cond (eqb x id) (Some pair.0) prior in
+            let bytes : Raw new = λ xs eq i. grind only (auto, good xs, eq, input.0 i) in
+            let rest = bounded fuel next pair.1 tail input.1 more id new bytes in
+            λ xs eq. rest xs (grind only (auto, eq, hit, more, ok))))
 
-pub decoded : (bytes : List ℕ) → Bytes bytes → W.decode_module bytes ≡ decode bytes
-decoded bytes raw =
-    let parsed = exact true bytes raw in
-    cases (W.sections_with true bytes) (λ fail. grind only (auto, parsed, fail)) (λ s hit.
-        let types = typed s.types (D.raw_sections bytes s raw hit).3 in
-        grind only (auto, parsed, types, hit))
+abbrev pub Payloads : W.Sections → Type 0
+Payloads s = Raw s.types × Raw s.imports × Raw s.functions × Raw s.tables × Raw s.memories ×
+    Raw s.globals × Raw s.exports × Raw s.start × Raw s.elements × Raw s.code × Raw s.data_segments
+
+pub payloads : (bytes : List ℕ) (s : W.Sections) →
+    Bytes bytes → container true bytes ≡ Some s → Payloads s
+payloads bytes s raw parsed =
+    let body : Bytes (drop 8 bytes) = λ i. grind (auto, elements, raw (i + 8)) in
+    cases (parse (length bytes) true 1 (drop 8 bytes)) (λ fail. grind only (auto, parsed, fail)) (λ parts ok.
+        let bound = λ (i : ℕ). bounded (length bytes) 1 (drop 8 bytes) parts body ok i None (λ xs eq. grind auto) in
+        let same : s ≡ collect empty parts = grind only (auto, parsed, ok) in
+        (λ xs eq. bound 1 xs (grind only (auto, same, eq)),
+         λ xs eq. bound 2 xs (grind only (auto, same, eq)),
+         λ xs eq. bound 3 xs (grind only (auto, same, eq)),
+         λ xs eq. bound 4 xs (grind only (auto, same, eq)),
+         λ xs eq. bound 5 xs (grind only (auto, same, eq)),
+         λ xs eq. bound 6 xs (grind only (auto, same, eq)),
+         λ xs eq. bound 7 xs (grind only (auto, same, eq)),
+         λ xs eq. bound 8 xs (grind only (auto, same, eq)),
+         λ xs eq. bound 9 xs (grind only (auto, same, eq)),
+         λ xs eq. bound 10 xs (grind only (auto, same, eq)),
+         λ xs eq. bound 11 xs (grind only (auto, same, eq))))

@@ -15,10 +15,12 @@ from Rattle.wasm.crate.proofs.Preservation use empty_list
 from Rattle.wasm.crate.proofs.CoreMemory use Bytes, Payloads
 from Rattle.wasm.crate.proofs.CoreLocals use Groups, Args
 use Rattle.wasm.specs as W
+use Rattle.wasm.crate.proofs.Binary as B
+from Rattle.wasm.crate.proofs.Binary use Raw
 from Rattle.wasm.specs use
     Declaration, Code, Fuel, Signatures, value_type, value_types, function, functions, checked_types, single_results, read_u32, lookup,
     local_functions, definitions, Local, local_groups, locals, byte_vector, code_entry, code_entries,
-    code_section, Context, valid_bodies, Sections, sections_with, section, scan, data_entry, data_entries, data_payload,
+    code_section, Context, valid_bodies, sections_with, data_entry, data_entries, data_payload,
     unsigned, Element, element_entry, element_entries, element_payload, Tables, Table,
     DataSegment, segment_header, constant, checked_globals, checked_definition, Memories, Descriptor, Memory,
     checked_module, decode_module, context, step, Instruction, State, validate_steps,
@@ -116,15 +118,11 @@ groups (suc n) acc total bytes gs count tail raw good ok =
 abbrev Body : Code → Type 0
 Body b = Source b.0 b.1
 
-pub vector : (bytes body tail : List ℕ) → Bytes bytes → byte_vector bytes ≡ Some (body, tail) →
-    Bytes body × Bytes tail
-vector bytes body tail raw ok = (λ i. grind (auto, elements, raw), λ i. grind (auto, elements, raw))
-
 pub body : (bytes : List ℕ) (n : ℕ) (b : Code) (tail : List ℕ) → Bytes bytes →
     code_entry bytes n ≡ Some (b, tail) → Body b × Bytes tail
 body bytes n b tail raw ok =
     resolved (byte_vector bytes) (λ fail. grind auto) (λ pair step.
-        let block = vector bytes pair.0 pair.1 raw step in
+        let block = B.slices bytes pair.0 pair.1 raw step in
         resolved (locals pair.0) (λ fail. grind auto) (λ parts parsed.
             resolved (read_u32 pair.0) (λ fail. grind auto) (λ count read.
                 let h = groups count.0 [] 0 count.1 parts.0 parts.1 parts.2
@@ -142,9 +140,6 @@ bodies (d ∷ ds) acc bytes bs prev raw ok =
         let h = body bytes (length d.1.0) pair.0 pair.1 raw step in
         bodies ds (acc ++ [ pair.0 ]) pair.1 bs (add Body acc pair.0 prev h.0) h.1 (grind auto))
 
-abbrev pub Raw : Option (List ℕ) → Type 0
-Raw payload = (bytes : List ℕ) → payload ≡ Some bytes → Bytes bytes
-
 pub parsed : (input : Option (List ℕ)) (ds : List Declaration) (bs : List Code) →
     Raw input → code_section input ds ≡ Some bs → All Body bs
 parsed None ds bs raw ok = grind auto
@@ -159,45 +154,6 @@ pair ctx [] (_ ∷ _) types raw ok = grind auto
 pair ctx (_ ∷ _) [] types raw ok = grind auto
 pair ctx (d ∷ ds) (b ∷ bs) types raw ok =
     (types.0.0.0, types.0.0.1, types.0.1, raw.0, pair ctx ds bs types.1 raw.1 (grind auto))
-
-pub payload : (prev : ℕ) (bytes : List ℕ) (id : ℕ) (part tail : List ℕ) →
-    Bytes bytes → section true prev bytes ≡ Some (id, part, tail) → Bytes part × Bytes tail
-payload prev [] id part tail raw ok = grind auto
-payload prev (x ∷ xs) id part tail raw ok =
-    vector xs part tail (λ i. raw (suc i)) (grind auto)
-
--- The type, global, code and data sections contain slices of the input.
-pub scan_bytes : (fuel count prev : ℕ) (types imports funcs tables memories globals exports start
-    elems code segments : Option (List ℕ)) (bytes : List ℕ) (found : Sections) →
-    Raw globals → Raw code → Raw segments → Raw types → Bytes bytes →
-    scan fuel true count prev types imports funcs tables memories globals exports start elems code
-        segments bytes ≡ Some found → Raw found.globals × Raw found.code × Raw found.data_segments × Raw found.types
-scan_bytes zero count prev types imports funcs tables memories globals exports start elems code segments
-    bytes found g c d t raw ok = grind auto
-scan_bytes (suc fuel) count prev types imports funcs tables memories globals exports start elems code segments
-    bytes found g c d t raw ok =
-    let next = λ (id : ℕ) (part tail : List ℕ) (more : 0 < length bytes)
-            (step : section true prev bytes ≡ Some (id, part, tail)).
-        let h = payload prev bytes id part tail raw step in
-        let update = λ (i : ℕ) (old : Option (List ℕ)). cond (eqb id i) (Some part) old in
-        scan_bytes fuel (count + 1) (cond (eqb id 0) prev id)
-            (update 1 types) (update 2 imports) (update 3 funcs) (update 4 tables) (update 5 memories)
-            (update 6 globals) (update 7 exports) (update 8 start) (update 9 elems) (update 10 code)
-            (update 11 segments) tail found
-            (λ xs eq i. grind only (auto, eq, h.0 i, g xs))
-            (λ xs eq i. grind only (auto, eq, h.0 i, c xs))
-            (λ xs eq i. grind only (auto, eq, h.0 i, d xs))
-            (λ xs eq i. grind only (auto, eq, h.0 i, t xs)) h.1
-            (grind only (auto, step, more, ok)) in
-    grind only (auto, next, ok, c, g, d, t)
-
-pub raw_sections : (bytes : List ℕ) (found : Sections) →
-    Bytes bytes → sections_with true bytes ≡ Some found → Raw found.globals × Raw found.code × Raw found.data_segments × Raw found.types
-raw_sections bytes found raw ok =
-    scan_bytes (suc (length bytes)) 0 0 None None None None None None None None None None None
-        (drop 8 bytes) found (λ xs eq. grind auto) (λ xs eq. grind auto)
-        (λ xs eq. grind auto) (λ xs eq. grind auto)
-        (λ i. grind (auto, elements, raw (i + 8))) (grind auto)
 
 pub offset : (input tags : List ℕ) (op : ℕ) (args tail : List ℕ) →
     Bytes input → constant 127 input tags ≡ Some (op, args, tail) → Bytes tail
@@ -258,7 +214,7 @@ segment input tags has d tail raw ok =
         resolved (read_u32 input) (λ fail. grind auto) (λ h read.
             let more = offset h.1 tags hdr.1 hdr.2 hdr.3
                 (λ i. grind (auto, elements, raw)) (grind auto) in
-            let body = vector hdr.3 d.3 tail more (grind auto) in
+            let body = B.slices hdr.3 d.3 tail more (grind auto) in
             let size = λ (v k : ℕ). bounded hdr.3 (2 ^ 32) v k more in
             ((λ empty. grind (auto, literal), grind (auto, size), body.0), body.1)))
 
@@ -376,15 +332,15 @@ validated bytes m raw ok =
     let valid : valid_bodies (ctx m) m.functions m.code ≡ true =
         grind only (auto, parsed_module, ok) in
     resolved (sections_with true bytes) (λ fail. grind auto) (λ found scan_ok.
-        let parts = raw_sections bytes found raw scan_ok in
+        let parts = B.payloads bytes found raw (grind only (B.exact true bytes raw, scan_ok)) in
         let types = types_ok found.types m.types (grind only (auto, parsed_module, scan_ok)) in
         let ds = declared m.types found.functions m.functions types.0 types.1
             (grind only (auto, parsed_module, scan_ok)) in
-        let bs = parsed found.code m.functions m.code parts.1 (grind only (auto, parsed_module, scan_ok)) in
-        let contents = data_ok found.data_segments (sources [] m.imports) (ctx m).memory m.data_segments parts.2
+        let bs = parsed found.code m.functions m.code parts.9 (grind only (auto, parsed_module, scan_ok)) in
+        let contents = data_ok found.data_segments (sources [] m.imports) (ctx m).memory m.data_segments parts.10
             (grind only (auto, parsed_module, scan_ok)) in
         record {
-            globals = found.globals; raw = parts.0;
+            globals = found.globals; raw = parts.5;
             initialized = grind only (auto, parsed_module, scan_ok);
             start = start_type found.start m (grind only (auto, parsed_module, scan_ok));
             bounds = export_bounds found.exports (import_counts (0, 0, 0, 0) m.imports)

@@ -1,0 +1,325 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod Declarations ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Text.Str use is_utf8
+use Rattle.wasm.specs as W
+use Rattle.wasm.crate.proofs.Binary as B
+from Rattle.wasm.crate.proofs.CoreMemory use Bytes
+from Rattle.wasm.crate.proofs.Fuel use cases
+from Rattle.wasm.specs use Descriptor, Func, Memory, Table, Global, Import, Declaration, Kind, Tables, Memories
+from RattleGenerated.Prelude use
+    List, Option, Some, None, ℕ, refl, length, drop, cond, eqb, leb, ltb,
+    ◌≡◌, ◌<◌, ◌≤◌, ◌+◌, ◌-◌, ◌&&◌, ◌||◌
+from std.List use [], ◌∷◌, ◌++◌, append_assoc, append-nil
+from native.List use get_elem?, elements
+from std.Bool use Bool, false, true, not
+from Prim.Native.Nat use zero, suc
+
+abbrev pub Bytestring : Type 0
+Bytestring = List ℕ
+
+abbrev pub Parser : Type 0 → Type 0
+Parser A = Bytestring → Option (A × Bytestring)
+
+-- In the reference grammar a missing section is an empty vector.
+-- Each present vector consumes both its declared count and all its bytes.
+abbrev pub items : {A : Type 0} → Parser A → ℕ → Bytestring → Option (List A)
+items _ zero [] = Some []
+items _ zero (_ ∷ _) = None
+items parse (suc n) bs =
+    elim (parse bs) [
+        None ↦ None
+      | Some (x, tail) ↦ elim (items parse n tail) [ None ↦ None | Some xs ↦ Some (x ∷ xs) ]
+    ]
+
+abbrev pub vector : {A : Type 0} → Parser A → Option Bytestring → Option (List A)
+vector _ None = Some []
+vector parse (Some bs) =
+    elim (B.read bs) [ None ↦ None | Some (count, rest) ↦ items parse count rest ]
+
+abbrev pub name : Parser Bytestring
+name bs = elim (B.vector bs) [
+      None ↦ None
+    | Some (text, rest) ↦ cond (is_utf8 text) (Some (text, rest)) None
+    ]
+
+pub text : (bs : Bytestring) → Bytes bs →
+    (W.name bs ≡ name bs) × ((p : Bytestring × Bytestring) → name bs ≡ Some p → Bytes p.1)
+text bs raw =
+    let same = B.framed bs raw in
+    (grind only (auto, same), λ p hit. (B.framed_tail bs p.0 p.1 raw (grind auto)).0)
+
+pub number : (bs : Bytestring) (p : ℕ × Bytestring) → Bytes bs →
+    W.read_u32 bs ≡ Some p → Bytes p.1
+number bs p raw hit i = grind (auto, elements, raw)
+
+-- Minimum and optional maximum use the same encoding for tables and
+-- memories. The 65536-page address-space limit only applies to memory.
+abbrev bounds : Bool → Parser Descriptor
+bounds _ [] = None
+bounds table (flag ∷ bs) =
+    elim (B.read bs) [
+        None ↦ None
+      | Some (min, rest) ↦
+            let build = λ (max : Option ℕ). cond table (Table min max) (Memory min max) in
+            cond (eqb flag 0) (Some (build None, rest))
+                (elim (B.read rest) [
+                    None ↦ None
+                  | Some (max, tail) ↦ cond (eqb flag 1) (Some (build (Some max), tail)) None
+                ])
+    ]
+
+abbrev pub descriptor : Parser Descriptor
+descriptor [] = None
+descriptor (tag ∷ bs) =
+    cond (eqb tag 0)
+        (elim (B.read bs) [ None ↦ None | Some (i, rest) ↦ Some (Func i, rest) ])
+    (cond (eqb tag 1)
+        (elim bs [ [] ↦ None | elem ∷ rest ↦ cond (eqb elem 112) (bounds true rest) None ])
+    (cond (eqb tag 2) (bounds false bs)
+    (cond (eqb tag 3)
+        (elim bs [
+            [] ↦ None
+          | t ∷ rest ↦ elim rest [
+                [] ↦ None
+              | flag ∷ tail ↦ cond (B.tags [ t ] && (eqb flag 0 || eqb flag 1))
+                    (Some (Global t (eqb flag 1), tail)) None
+            ]
+        ]) None)))
+
+abbrev valid : ℕ → Descriptor → Bool
+valid n (Func i) = ltb i n
+valid _ (Global _ _) = true
+valid _ (Table _ None) = true
+valid _ (Table min (Some max)) = not (ltb max min)
+valid _ (Memory min cap) =
+    let max : ℕ = elim cap [ None ↦ 65536 | Some x ↦ x ] in
+    leb min max && leb max 65536
+
+pub allowed : (n : ℕ) (desc : Descriptor) → W.valid_descriptor n desc ≡ valid n desc
+allowed n desc = grind auto
+
+abbrev pub external : ℕ → Parser Import
+external count bs =
+    elim (name bs) [
+        None ↦ None
+      | Some (source, more) ↦ elim (name more) [
+            None ↦ None
+          | Some (key, rest) ↦ elim (descriptor rest) [
+                None ↦ None
+              | Some (desc, tail) ↦ cond (valid count desc) (Some ((source, key, desc), tail)) None
+            ]
+        ]
+    ]
+
+abbrev pub function : W.Signatures → Parser Declaration
+function types bytes =
+    elim (B.read bytes) [
+        None ↦ None
+      | Some (index, rest) ↦ elim (get_elem? types index) [
+            None ↦ None
+          | Some sig ↦ Some ((index, sig), rest)
+        ]
+    ]
+
+abbrev binary : Bool → Parser Descriptor
+binary table bs =
+    elim (W.limits bs) [
+        None ↦ None
+      | Some (min, cap, tail) ↦ Some (cond table (Table min cap) (Memory min cap), tail)
+    ]
+
+pub limits : (table : Bool) (bs : Bytestring) → Bytes bs →
+    (binary table bs ≡ bounds table bs) ×
+    ((d : Descriptor) (tail : Bytestring) → binary table bs ≡ Some (d, tail) → Bytes tail)
+limits table [] raw = (refl, λ d tail hit. grind auto)
+limits table (flag ∷ bs) raw =
+    let small : Bytes bs = λ i. raw (suc i) in
+    let size = B.prefix bs small in
+    cases (W.read_u32 bs) (λ fail. grind only (auto, size, fail)) (λ a parsed.
+        let rest = number bs a small parsed in
+        let cap = B.prefix a.1 rest in
+        (grind only (auto, size, parsed, cap),
+         λ d tail hit.
+            cases (W.read_u32 a.1) (λ miss i. grind only (auto, parsed, hit, miss, rest i)) (λ b ok i.
+                grind only (auto, parsed, hit, ok, rest i, number a.1 b rest ok i))))
+
+pub desc : (bs : Bytestring) → Bytes bs →
+    (W.descriptor bs ≡ descriptor bs) ×
+    ((d : Descriptor) (tail : Bytestring) → descriptor bs ≡ Some (d, tail) → Bytes tail)
+desc [] raw = (refl, λ d tail hit. grind auto)
+desc (tag ∷ bs) raw =
+    let small : Bytes bs = λ i. raw (suc i) in
+    let num = B.prefix bs small in
+    let mem = limits false bs small in
+    let table = limits true (drop 1 bs) (λ i. grind (auto, elements, small (suc i))) in
+    let tail : (d : Descriptor) (rest : Bytestring) → descriptor (tag ∷ bs) ≡ Some (d, rest) → Bytes rest =
+        λ d rest hit i.
+            grind only (auto, num, mem.0, table.0, hit, small (suc (suc i)),
+                mem.1 d rest, table.1 d rest, λ (n : ℕ). number bs (n, rest) small) in
+    (grind only (auto, num, mem.0, table.0), tail)
+
+abbrev permitted : ℕ → Option (List Import) → Option (List Import)
+permitted _ None = None
+permitted n (Some items) = cond (W.valid_imports n items) (Some items) None
+
+pub single : (count : ℕ) (bs : Bytestring) → Bytes bs →
+    (external count bs ≡ elim (W.entry bs) [
+        None ↦ None
+      | Some (item, tail) ↦ cond (W.valid_descriptor count item.2) (Some (item, tail)) None
+    ]) × ((p : Import × Bytestring) → W.entry bs ≡ Some p → Bytes p.1)
+single count bs raw =
+    let first = text bs raw in
+    cases (name bs) (λ miss. grind only (auto, first.0, miss)) (λ a found.
+        let second = text a.1 (first.1 a found) in
+        cases (name a.1) (λ miss. grind only (auto, first.0, found, second.0, miss)) (λ b hit.
+            let d = desc b.1 (second.1 b hit) in
+            (grind only (auto, first.0, found, second.0, hit, d.0, allowed count),
+             λ p ok. d.1 p.0.2 p.1 (grind only (auto, ok, first.0, found, second.0, hit, d.0)))))
+
+pub appended : (n : ℕ) (xs ys : List Import) →
+    W.valid_imports n (xs ++ ys) ≡ (W.valid_imports n xs && W.valid_imports n ys)
+appended n [] ys = refl
+appended n (x ∷ xs) ys = grind (auto, appended n xs ys)
+
+pub entries : (n count : ℕ) (acc : List Import) (bs : Bytestring) → Bytes bs →
+    permitted count (W.entries n acc bs) ≡
+        elim (items (external count) n bs) [
+            None ↦ None
+          | Some xs ↦ cond (W.valid_imports count acc) (Some (acc ++ xs)) None
+        ]
+entries zero count acc [] raw = grind (auto, append-nil acc)
+entries zero count acc (b ∷ bs) raw = grind auto
+entries (suc n) count acc bs raw =
+    let head = single count bs raw in
+    cases (W.entry bs) (λ miss. grind only (auto, head.0, miss)) (λ p hit.
+        let rest = entries n count (acc ++ [ p.0 ]) p.1 (head.1 p hit) in
+        grind only (auto, head.0, hit, rest, appended count acc [ p.0 ], append_assoc acc [ p.0 ]))
+
+pub imports : (count : ℕ) (input : Option Bytestring) → B.Raw input →
+    W.checked_imports count input ≡ vector (external count) input
+imports count None raw = refl
+imports count (Some bs) raw =
+    let size = B.prefix bs (raw bs refl) in
+    cases (W.read_u32 bs) (λ miss. grind only (auto, size, miss)) (λ p hit.
+        let rest = entries p.0 count [] p.1 (number bs p (raw bs refl) hit) in
+        grind only (auto, size, hit, rest))
+
+pub locals : (types : W.Signatures) (n : ℕ) (acc : List Declaration) (bytes : Bytestring) → Bytes bytes →
+    W.local_functions types n acc bytes ≡
+        elim (items (function types) n bytes) [ None ↦ None | Some xs ↦ Some (acc ++ xs) ]
+locals types zero acc [] raw = grind (auto, append-nil acc)
+locals types zero acc (b ∷ bs) raw = grind auto
+locals types (suc n) acc bytes raw =
+    let size = B.prefix bytes raw in
+    cases (W.read_u32 bytes) (λ miss. grind only (auto, size, miss)) (λ p hit.
+        let small = number bytes p raw hit in
+        let more = λ (d : Declaration). locals types n (acc ++ [ d ]) p.1 small in
+        grind only (auto, size, hit, more, append_assoc acc))
+
+pub functions : (types : W.Signatures) (input : Option Bytestring) → B.Raw input →
+    W.definitions types input ≡ vector (function types) input
+functions types None raw = refl
+functions types (Some bs) raw =
+    let size = B.prefix bs (raw bs refl) in
+    cases (W.read_u32 bs) (λ miss. grind only (auto, size, miss)) (λ p hit.
+        let rest = locals types p.0 [] p.1 (number bs p (raw bs refl) hit) in
+        grind only (auto, size, hit, rest))
+
+-- The table and memory index spaces are each limited to one entry
+-- across imports and definitions in Core 1.0.
+abbrev resource : Kind → Parser Descriptor
+resource Tables bytes = descriptor (1 ∷ bytes)
+resource Memories bytes = descriptor (2 ∷ bytes)
+
+abbrev count : Kind → List Import → ℕ
+count _ [] = 0
+count k (x ∷ xs) = cond (W.matches k x.2) 1 0 + count k xs
+
+abbrev pub definition : Kind → Option Bytestring → List Import → Option (Option Descriptor)
+definition k input xs =
+    elim (vector (resource k) input) [
+        None ↦ None
+      | Some ds ↦ cond (ltb 1 (count k xs + length ds)) None
+            (elim ds [
+                [] ↦ Some None
+              | d ∷ _ ↦ cond (valid 0 d) (Some (Some d)) None
+            ])
+    ]
+
+pub unique : (k : Kind) (seen : Bool) (xs : List Import) →
+    W.unique k seen xs ≡ leb (cond seen 1 0 + count k xs) 1
+unique k seen [] = grind auto
+unique k seen (x ∷ xs) = grind (auto, unique k seen xs, unique k true xs)
+
+pub total : {A : Type 0} (parse : Parser A) (n : ℕ) (bs : Bytestring) (xs : List A) →
+    items parse n bs ≡ Some xs → length xs ≡ n
+total parse zero [] xs ok = grind auto
+total parse zero (b ∷ bs) xs ok = grind auto
+total parse (suc n) bs xs ok =
+    cases (parse bs) (λ miss. grind auto) (λ p hit.
+        cases (items parse n p.1) (λ miss. grind auto) (λ rest more.
+            grind only (auto, hit, ok, more, total parse n p.1 rest more)))
+
+pub resources : (k : Kind) (input : Option Bytestring) (xs : List Import) → B.Raw input →
+    W.checked_definition k input xs ≡ definition k input xs
+resources k None xs raw = grind (auto, unique k false xs)
+resources k (Some bs) xs raw =
+    let size = B.prefix bs (raw bs refl) in
+    cases (W.read_u32 bs) (λ miss. grind only (auto, size, miss)) (λ p hit.
+        let small = number bs p (raw bs refl) hit in
+        let goal = W.checked_definition k (Some bs) xs ≡ definition k (Some bs) xs in
+        let many : 1 < p.0 → goal = λ large.
+            grind only (auto, size, hit, large, total (resource k) p.0 p.1) in
+        let one : p.0 ≡ 1 → goal = λ unit.
+            let table = (desc (1 ∷ p.1) (λ i. grind (auto, elements, small))).0 in
+            let mem = (desc (2 ∷ p.1) (λ i. grind (auto, elements, small))).0 in
+            grind only (auto, size, hit, unit, table, mem, unique k true xs, allowed 0) in
+        grind only (auto, size, hit, many, one, unique k false xs))
+
+-- This proof relates the accumulator used by section loops to the
+-- declaration order in a vector. It applies to each of the remaining
+-- sections whose entries are independent.
+abbrev pub Loop : Type 0 → Type 0
+Loop A = ℕ → List A → Bytestring → Option (List A)
+
+abbrev pub Reads : {A : Type 0} → Parser A → Parser A → Type 0
+Reads {A} runtime parse = (bs : Bytestring) → Bytes bs →
+    (runtime bs ≡ parse bs) × ((p : A × Bytestring) → runtime bs ≡ Some p → Bytes p.1)
+
+abbrev pub Iterates : {A : Type 0} → Parser A → Loop A → Type 0
+Iterates {A} runtime loop =
+    ((acc : List A) (bs : Bytestring) → loop zero acc bs ≡ cond (eqb (length bs) 0) (Some acc) None) ×
+    ((n : ℕ) (acc : List A) (bs : Bytestring) → loop (suc n) acc bs ≡
+        elim (runtime bs) [ None ↦ None | Some (x, tail) ↦ loop n (acc ++ [ x ]) tail ])
+
+pub many : {A : Type 0} (runtime parse : Parser A) (loop : Loop A) →
+    Reads runtime parse → Iterates runtime loop →
+    (n : ℕ) (acc : List A) (bytes : Bytestring) → Bytes bytes →
+    loop n acc bytes ≡ elim (items parse n bytes) [ None ↦ None | Some xs ↦ Some (acc ++ xs) ]
+many runtime parse loop read it zero acc [] raw = grind (auto, it.0 acc [], append-nil acc)
+many runtime parse loop read it zero acc (x ∷ xs) raw = grind (auto, it.0 acc (x ∷ xs))
+many runtime parse loop read it (suc n) acc bytes raw =
+    let first = read bytes raw in
+    let step = it.1 n acc bytes in
+    cases (runtime bytes) (λ miss. grind only (auto, step, first.0, miss)) (λ p hit.
+        let rest = many runtime parse loop read it n (acc ++ [ p.0 ]) p.1 (first.1 p hit) in
+        grind only (auto, step, first.0, hit, rest, append_assoc acc [ p.0 ]))
+
+abbrev pub counted : {A : Type 0} → Loop A → Option Bytestring → Option (List A)
+counted _ None = Some []
+counted loop (Some bs) =
+    elim (W.read_u32 bs) [ None ↦ None | Some (n, tail) ↦ loop n [] tail ]
+
+pub section : {A : Type 0} (runtime parse : Parser A) (loop : Loop A) →
+    Reads runtime parse → Iterates runtime loop →
+    (input : Option Bytestring) → B.Raw input → counted loop input ≡ vector parse input
+section runtime parse loop reads it None raw = refl
+section runtime parse loop reads it (Some bs) raw =
+    let size = B.prefix bs (raw bs refl) in
+    cases (W.read_u32 bs) (λ miss. grind only (auto, size, miss)) (λ p hit.
+        let rest = many runtime parse loop reads it p.0 [] p.1 (number bs p (raw bs refl) hit) in
+        grind only (auto, size, hit, rest))

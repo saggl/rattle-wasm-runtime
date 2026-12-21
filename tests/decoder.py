@@ -305,18 +305,28 @@ whole_output = (
 check_declarations("--module", whole, whole_output)
 run(whole, 0, b"", "--validate")
 run(whole, 2, b"", "--validate", "extra")
-# Non-minimal u32 encodings can end at the very last byte of a payload.
-# Padding the size, count, parameter and result vectors changes no indices.
-padded = b"\x80" * 4 + b"\x00"
-padded_type = b"\x01\x90" + padded[1:] + b"\x81" + padded[1:] + b"\x60" + padded * 2
-padded_whole = header + custom + padded_type + custom + custom.join(parts[1:]) + custom
+# Every payload starts with either a one-entry vector or start index 1.
+# Use the full five bytes for this field and its enclosing size. The
+# type section additionally ends in two padded zero-length vectors.
+padded_zero = b"\x80\x80\x80\x80\x00"
+padded_parts = []
+for number, part in enumerate(parts, 1):
+    assert part[2] == 1
+    rest = b"\x60" + padded_zero * 2 if number == 1 else part[3:]
+    body = b"\x81" + padded_zero[1:] + rest
+    padded_parts.append(bytes([number, 128 + len(body)]) + padded_zero[1:] + body)
+padded_whole = header + custom + custom.join(padded_parts) + custom
 check_declarations("--module", padded_whole, whole_output)
 run(padded_whole, 0, b"", "--validate")
 for i in range(len(parts)):
-    # Keep section framing intact and append junk inside exactly one payload.
-    damaged = parts.copy()
-    damaged[i] = small_section(i + 1, parts[i][2:] + b"\x00")
-    check_declarations("--module", header + b"".join(damaged), None)
+    # Keep the outer framing intact. Neither a trailing byte nor a short
+    # final entry may be repaired by borrowing from the next section.
+    for payload in (parts[i][2:] + b"\x00", parts[i][2:-1]):
+        damaged = parts.copy()
+        damaged[i] = small_section(i + 1, payload)
+        malformed = header + b"".join(damaged)
+        check_declarations("--module", malformed, None)
+        run(malformed, 1, b"", "--validate")
 check_declarations("--module", whole + b"\x00\x01\x01", None)
 run(whole + b"\x00\x01\x01", 1, b"", "--validate")
 print("Passed whole-module decoding and rejection without partial output for all 11 sections")

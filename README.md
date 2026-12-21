@@ -372,6 +372,22 @@ modes of custom name checking. `Binary.typed` also compares the type
 section with rules for parameter and result vectors. The reference
 decoder checks the one-result limit while reading each signature.
 
+[`Sections.decoded`](proofs/Sections.antt) proves that the module decoder
+and the reference grammar return the same module or both reject the
+input for every byte string. It composes the section framing and type
+proofs with the [declaration rules](proofs/Declarations.antt) for imports,
+functions, tables and memories. The remaining rules cover globals,
+export names and indices, start functions, element segments, function
+bodies and data segments. [`Instructions.exact`](proofs/Instructions.antt)
+checks the code section against a recursive parse that tracks nested
+blocks and the availability of `else` in each frame.
+
+The grammar follows the prototype's split between decoding and
+validation. For example, the decoder already checks type indices and
+the single-result restriction. The comparison proves agreement at
+that boundary. It does not establish that the split itself matches the
+W3C distinction between malformed and invalid modules.
+
 The whole-module decoder scans the file once. It checks that every
 [custom section](https://github.com/WebAssembly/spec/blob/wg-1.0/document/core/binary/modules.rst#custom-section)
 starts with a length-prefixed UTF-8 name that fits inside that section.
@@ -793,11 +809,10 @@ default allowance suffices for those bodies. If fuel runs out, only
 the writes from completed steps are visible. The trace exists only
 in the proof.
 
-The comparison shares UTF-8 checking, section decoders after the type
-section, immediate reading during validation, host provider setup,
-public argument checks and the project's mathematical integer and
-floating-point rules, including its choice of
-NaN results. It uses the same store representation, byte writer and
+The comparison shares UTF-8 checking, start function type lookup,
+immediate reading during validation, host provider setup, public
+argument checks and the project's mathematical integer and floating-point
+rules, including its choice of NaN results. It uses the same store representation, byte writer and
 prototype resource limits. Agreement with this handwritten evaluator
 leaves the connection to the W3C specification and the native executable
 to be proved.
@@ -1125,8 +1140,9 @@ structurally equivalent types.
 
 Additional cases cover truncation, trailing bytes, all 256 final byte
 values for maximum-length `u32`, `s32` and `s64` fields, section
-ordering, payload lengths, value
-tags, signature order and result arity. The AnTT model starts with the
+ordering, payload lengths, value tags, signature order and result arity.
+A module with all 11 sections exercises padded lengths, trailing bytes
+and truncations in each payload. The AnTT model starts with the
 supplied input bytes and output budget. It covers linking, reads, writes,
 traps, budget exhaustion, the bytes returned on success and the reported
 fuel and page counts. CLI file handling, the 16 MiB caps, stream I/O and

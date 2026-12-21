@@ -1,0 +1,262 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod Instructions ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+use Rattle.wasm.specs as W
+use Rattle.wasm.crate.proofs.Binary as B
+use Rattle.wasm.crate.proofs.Reduction as R
+from Rattle.wasm.crate.proofs.Declarations use Bytestring, Parser, Reads, number
+from Rattle.wasm.crate.proofs.CoreMemory use Bytes
+from Rattle.wasm.crate.proofs.Fuel use cases
+from Rattle.wasm.specs use Local, Instruction, Declaration, Code
+from RattleGenerated.Prelude use
+    List, Option, Some, None, ℕ, refl, length, take, drop, cond, eqb, leb, ltb,
+    ◌≡◌, ◌<◌, ◌≤◌, ◌+◌, ◌-◌, ◌^◌, ◌&&◌, ◌||◌
+from std.List use [], ◌∷◌, ◌++◌, append_assoc, append-nil, reverse, reverse-append
+from native.List use get_or, get_elem?, elements, length-reverse, take-suc, take-length, get_elem?-eq-get_or
+from std.Bool use Bool, false, true, not
+from Prim.Native.Nat use zero, suc
+
+-- A sequence of unsigned immediates. Memory instructions carry two.
+-- A branch table carries a vector and one mandatory default label.
+abbrev fields : ℕ → Bytestring → Option ℕ
+fields zero _ = Some 0
+fields (suc n) bs =
+    elim (B.width false 32 bs) [
+        None ↦ None
+      | Some k ↦ elim (fields n (drop k bs)) [ None ↦ None | Some m ↦ Some (k + m) ]
+    ]
+
+abbrev table : Bytestring → Option ℕ
+table bs =
+    elim (B.width false 32 bs) [
+        None ↦ None
+      | Some n ↦ elim (fields (suc (R.index bs)) (drop n bs)) [
+            None ↦ None
+          | Some m ↦ Some (n + m)
+        ]
+    ]
+
+abbrev index : ℕ → Bytestring → ℕ → Option ℕ
+index op bs limit =
+    elim (B.width false 32 bs) [
+        None ↦ None
+      | Some n ↦ cond (eqb op 17)
+            (elim (get_elem? bs n) [ Some zero ↦ Some (n + 1) | _ ↦ None ])
+            (cond (leb 32 op && leb op 34 && not (ltb (R.index bs) limit)) None (Some n))
+    ]
+
+abbrev pub immediate : ℕ → Bytestring → ℕ → Option ℕ
+immediate op bs limit =
+    cond (eqb op 14) (table bs)
+    (cond (eqb op 12 || eqb op 13 || eqb op 16 || eqb op 17 || (leb 32 op && leb op 36)) (index op bs limit)
+    (cond (leb 40 op && leb op 62) (fields 2 bs)
+    (cond (eqb op 63 || eqb op 64) (elim bs [ zero ∷ _ ↦ Some 1 | _ ↦ None ])
+    (cond (eqb op 65) (B.width true 32 bs)
+    (cond (eqb op 66) (B.width true 64 bs)
+    (cond (eqb op 67) (Some 4)
+    (cond (eqb op 68) (Some 8)
+    (cond (leb 2 op && leb op 4) (elim bs [
+        [] ↦ None
+      | t ∷ _ ↦ cond (eqb t 64 || B.tags [ t ]) (Some 1) None
+    ])
+    (cond (ltb op 2 || eqb op 5 || eqb op 11 || eqb op 15 || eqb op 26 || eqb op 27 ||
+        (leb 69 op && ltb op 192)) (Some 0) None)))))))))
+
+pub targets : (n size : ℕ) (bs : Bytestring) →
+    W.branch_targets n size bs ≡
+        elim (fields (suc n) bs) [ None ↦ None | Some m ↦ Some (size + m) ]
+targets zero size bs = grind (auto, B.u32 bs)
+targets (suc n) size bs =
+    cases (W.u32_prefix bs) (λ miss. grind (auto, B.u32 bs)) (λ p hit.
+        grind only (auto, B.u32 bs, hit, targets n (size + p.1) (drop p.1 bs)))
+
+pub table_size : (bs : Bytestring) → Bytes bs → W.branch_table bs ≡ table bs
+table_size bs raw =
+    cases (W.u32_prefix bs) (λ miss. grind (auto, B.u32 bs)) (λ p hit.
+        grind only (auto, B.u32 bs, hit, R.digits bs (2 ^ 32) p.0 p.1 raw hit,
+            targets p.0 p.1 (drop p.1 bs)))
+
+pub tail_at : (bs : Bytestring) (n : ℕ) →
+    drop n bs ≡ elim (get_elem? bs n) [ None ↦ [] | Some x ↦ x ∷ drop (n + 1) bs ]
+tail_at [] n = grind auto
+tail_at (x ∷ xs) zero = refl
+tail_at (x ∷ xs) (suc n) = grind (auto, tail_at xs n)
+
+pub at : (bs : Bytestring) (n : ℕ) →
+    W.reserved_zero bs n ≡ elim (get_elem? bs n) [ Some zero ↦ Some (n + 1) | _ ↦ None ]
+at bs n = grind (auto, tail_at bs n)
+
+pub size : (op : ℕ) (bs : Bytestring) (limit : ℕ) → Bytes bs →
+    W.immediate op bs limit ≡ immediate op bs limit
+unfolding W.immediate
+size op bs limit raw =
+    let goal = W.immediate op bs limit ≡ immediate op bs limit in
+    let indexed : W.has_index op ≡ true → goal = λ yes.
+        cases (W.u32_prefix bs) (λ miss. grind only (auto, B.u32 bs, miss, yes)) (λ p hit.
+            grind only (auto, yes, hit, R.digits bs (2 ^ 32) p.0 p.1 raw hit, B.u32 bs, at bs p.1)) in
+    let mem : 40 ≤ op → op ≤ 62 → goal = λ lo hi.
+        cases (W.u32_prefix bs) (λ miss. grind only (auto, lo, hi, miss, B.u32 bs)) (λ p hit.
+            grind only (auto, hit, lo, hi, B.u32 bs, B.u32 (drop p.1 bs))) in
+    grind only (auto, indexed, mem, B.i32 bs, B.i64 bs, table_size bs raw)
+
+-- A true marker permits exactly one else. The function's own end
+-- consumes the last byte, while nested ends remain in the instruction list.
+abbrev nest : ℕ → List Bool → Option (List Bool)
+nest op flags =
+    cond (leb 2 op && ltb op 5) (Some (eqb op 4 ∷ flags))
+    (cond (eqb op 5) (elim flags [ true ∷ rest ↦ Some (false ∷ rest) | _ ↦ None ])
+    (cond (eqb op 11) (Some (drop 1 flags)) (Some flags)))
+
+abbrev pub parse : ℕ → List Bool → List ℕ → ℕ → Option (List Instruction)
+parse zero _ _ _ = None
+parse (suc _) _ [] _ = None
+parse (suc fuel) flags (op ∷ bs) limit =
+    cond (eqb op 11 && eqb (length flags) 0)
+        (cond (eqb (length bs) 0) (Some []) None)
+        (elim (nest op flags) [
+            None ↦ None
+          | Some next ↦ elim (immediate op bs limit) [
+                None ↦ None
+              | Some n ↦ cond (ltb (length bs) n) None
+                    (elim (parse fuel next (drop n bs) limit) [
+                        None ↦ None
+                      | Some code ↦ Some ((op, take n bs) ∷ code)
+                    ])
+            ]
+        ])
+
+pub nested : (op : ℕ) (flags : List Bool) →
+    nest op (reverse flags) ≡ elim (W.nest op flags) [ None ↦ None | Some next ↦ Some (reverse next) ]
+unfolding W.nest
+nested op flags =
+    let i = length flags - 1 in
+    let top = get_elem?-eq-get_or flags false {n = i} in
+    let more : 0 < length flags →
+        nest op (reverse flags) ≡ elim (W.nest op flags) [ None ↦ None | Some next ↦ Some (reverse next) ] =
+        λ h.
+            let prefix = take i flags in
+            let last = get_or flags i false in
+            let same : flags ≡ prefix ++ [ last ] = grind (auto, take-suc flags i false, take-length flags) in
+            grind only (auto, top, h, same, reverse-append prefix [ last ], reverse-append prefix [ false ],
+                reverse-append flags [ eqb op 4 ]) in
+    grind only (auto, more)
+
+pub sequence : (fuel : ℕ) (acc : List Instruction) (flags : List Bool) (bs : List ℕ)
+    (limit : ℕ) → Bytes bs →
+    W.expression_steps fuel acc flags bs limit ≡
+        elim (parse fuel (reverse flags) bs limit) [ None ↦ None | Some code ↦ Some (acc ++ code) ]
+sequence zero acc flags bs limit raw = refl
+sequence (suc fuel) acc flags [] limit raw = refl
+sequence (suc fuel) acc flags (op ∷ bs) limit raw =
+    let small : Bytes bs = λ i. raw (suc i) in
+    let kind = nested op flags in
+    let arg = size op bs limit small in
+    let count = length-reverse flags in
+    cases (W.immediate op bs limit) (λ fail. grind only (auto, arg, fail, count, append-nil acc)) (λ n got.
+    cases (W.nest op flags) (λ miss. grind only (auto, kind, miss, arg, got, count, append-nil acc)) (λ next hit.
+        let tail : Bytes (drop n bs) = λ i. grind (auto, elements, small (n + i)) in
+        let item : Instruction = (op, take n bs) in
+        let rest = sequence fuel (acc ++ [ item ]) next (drop n bs) limit tail in
+        grind only (auto, count, got, hit, kind, arg, rest, append_assoc acc [ item ], append-nil acc)))
+
+abbrev groups : ℕ → ℕ → Bytestring → Option (List Local × ℕ × Bytestring)
+groups zero total bs = Some ([], total, bs)
+groups (suc n) total bs =
+    elim (B.read bs) [
+        Some (count, t ∷ rest) ↦
+            cond (B.tags [ t ] && ltb (total + count) (2 ^ 32))
+                (elim (groups n (total + count) rest) [
+                    None ↦ None
+                  | Some (xs, size, tail) ↦ Some ((count, t) ∷ xs, size, tail)
+                ]) None
+      | _ ↦ None
+    ]
+
+pub locals : (n : ℕ) (acc : List Local) (total : ℕ) (bytes : Bytestring) → Bytes bytes →
+    (W.local_groups n acc total bytes ≡ elim (groups n total bytes) [
+        None ↦ None | Some (xs, size, tail) ↦ Some (acc ++ xs, size, tail)
+    ]) × ((p : List Local × ℕ × Bytestring) → groups n total bytes ≡ Some p → Bytes p.2)
+locals zero acc total bytes raw = (grind (auto, append-nil acc), λ p hit i. grind (auto, raw i))
+locals (suc n) acc total bytes raw =
+    let size = B.prefix bytes raw in
+    cases (W.read_u32 bytes) (λ miss. grind only (auto, miss, size)) (λ p hit.
+        let rest = number bytes p raw hit in
+        let tail : Bytes (drop 1 p.1) = λ i. grind (auto, elements, rest (suc i)) in
+        let group : Local = (p.0, get_or p.1 0 0) in
+        let next = locals n (acc ++ [ group ]) (total + p.0) (drop 1 p.1) tail in
+        cases (groups n (total + p.0) (drop 1 p.1)) (λ fail. grind only (auto, hit, size, next.0, fail)) (λ q found.
+            (grind only (auto, hit, size, next.0, found, append_assoc acc [ group ]),
+             λ r parsed i. grind only (auto, parsed, hit, size, found, next.1 q found i))))
+
+abbrev body : ℕ → Parser Code
+body params bs =
+    elim (B.vector bs) [
+        None ↦ None
+      | Some (bytes, tail) ↦ elim (B.read bytes) [
+            None ↦ None
+          | Some (n, rest) ↦ elim (groups n 0 rest) [
+                None ↦ None
+              | Some (xs, count, input) ↦ elim (parse (suc (length input)) [] input (params + count)) [
+                    None ↦ None
+                  | Some code ↦ Some ((xs, code), tail)
+                ]
+            ]
+        ]
+    ]
+
+pub single : (params : ℕ) → Reads (λ bs. W.code_entry bs params) (body params)
+single params bs raw =
+    let framed = B.framed bs raw in
+    cases (W.byte_vector bs) (λ miss. grind only (auto, framed, miss)) (λ pair vector.
+        let input = B.slices bs pair.0 pair.1 raw vector in
+        let size = B.prefix pair.0 input.0 in
+        let tail : (p : Code × Bytestring) → W.code_entry bs params ≡ Some p → Bytes p.1 =
+            λ p parsed i. grind only (auto, vector, parsed, input.1 i) in
+        cases (W.read_u32 pair.0) (λ fail. (grind only (auto, fail, size, framed, vector), tail)) (λ p hit.
+            let local = locals p.0 [] 0 p.1 (number pair.0 p input.0 hit) in
+            cases (groups p.0 0 p.1) (λ fail. (grind only (auto, fail, local.0, size, hit, framed, vector), tail)) (λ q found.
+                let code = sequence (suc (length q.2)) [] [] q.2 (params + q.1) (local.1 q found) in
+                (grind only (auto, framed, vector, size, hit, local.0, found, code), tail))))
+
+abbrev bodies : List Declaration → Bytestring → Option (List Code)
+bodies [] [] = Some []
+bodies [] (_ ∷ _) = None
+bodies (f ∷ rest) bs =
+    elim (body (length f.1.0) bs) [
+        None ↦ None
+      | Some (item, tail) ↦ elim (bodies rest tail) [
+            None ↦ None
+          | Some code ↦ Some (item ∷ code)
+        ]
+    ]
+
+pub functions : (ds : List Declaration) (acc : List Code) (bs : Bytestring) → Bytes bs →
+    W.code_entries ds acc bs ≡ elim (bodies ds bs) [ None ↦ None | Some xs ↦ Some (acc ++ xs) ]
+functions [] acc [] raw = grind (auto, append-nil acc)
+functions [] acc (x ∷ xs) raw = grind auto
+functions (f ∷ ds) acc bs raw =
+    let read = single (length f.1.0) bs raw in
+    cases (W.code_entry bs (length f.1.0)) (λ miss. grind only (auto, read.0, miss)) (λ p hit.
+        let rest = functions ds (acc ++ [ p.0 ]) p.1 (read.1 p hit) in
+        grind only (auto, read.0, hit, rest, append_assoc acc [ p.0 ]))
+
+abbrev pub code : Option Bytestring → List Declaration → Option (List Code)
+code None ds = bodies ds []
+code (Some bytes) ds =
+    elim (B.read bytes) [
+        None ↦ None
+      | Some (n, rest) ↦ cond (eqb n (length ds)) (bodies ds rest) None
+    ]
+
+pub exact : (input : Option Bytestring) (ds : List Declaration) → B.Raw input →
+    W.code_section input ds ≡ code input ds
+exact None [] raw = refl
+exact None (d ∷ ds) raw = grind auto
+exact (Some bs) ds raw =
+    let size = B.prefix bs (raw bs refl) in
+    cases (W.read_u32 bs) (λ miss. grind only (auto, size, miss)) (λ p hit.
+        let rest = functions ds [] p.1 (number bs p (raw bs refl) hit) in
+        grind only (auto, size, hit, rest))

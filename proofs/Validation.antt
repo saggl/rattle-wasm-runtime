@@ -7,7 +7,7 @@ from Rattle.core.specs.Lemmas.Auto use auto
 use Rattle.wasm.specs as W
 use Rattle.wasm.crate.proofs.Continuations as K
 use Rattle.wasm.crate.proofs.CoreMemory as Memory
-use Rattle.wasm.crate.proofs.Binary as B
+use Rattle.wasm.crate.proofs.Sections as Decl
 use Rattle.wasm.crate.proofs.Module as D
 use Rattle.wasm.crate.proofs.Reduction as R
 from Rattle.wasm.crate.proofs.Fuel use cases
@@ -473,13 +473,13 @@ exact ctx ((id, (ps, rs)) ∷ ds) ((groups, code) ∷ rest) =
 
 abbrev pub checked_module : List ℕ → Option W.Module
 checked_module bytes =
-    elim (B.decode bytes) [
+    elim (Decl.decode bytes) [
         None ↦ None
       | Some m ↦ cond (bodies (D.ctx m) m.functions m.code) (Some m) None
     ]
 
 pub accepted : (bytes : List ℕ) → Bytes bytes → W.checked_module bytes ≡ checked_module bytes
 accepted bytes raw =
-    let parsed = B.decoded bytes raw in
-    cases (B.decode bytes) (λ fail. grind only (auto, parsed, fail)) (λ m hit.
+    let parsed = Decl.decoded bytes raw in
+    cases (Decl.decode bytes) (λ fail. grind only (auto, parsed, fail)) (λ m hit.
         grind only (auto, parsed, hit, exact (D.ctx m) m.functions m.code))
