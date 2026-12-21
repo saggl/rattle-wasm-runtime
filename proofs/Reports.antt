@@ -1,0 +1,238 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod Reports ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+use Rattle.wasm.crate.proofs.Calls as C
+use Rattle.wasm.specs as W
+use Rattle.wasm.crate.proofs.Linked as L
+use Rattle.wasm.crate.proofs.Evaluation as E
+use Rattle.wasm.crate.proofs.Requests as Q
+use Rattle.wasm.crate.proofs.Capabilities as H
+from Rattle.wasm.crate.proofs.FunctionLinking use declaration
+from Rattle.wasm.crate.proofs.CoreMemory use Bytes
+from Rattle.wasm.crate.proofs.CoreLocals use Args
+from Rattle.wasm.specs use
+    Store, Instance, Wasm, Input, Output, Code, Outcome, Address, Request,
+    Fault, Report, Fuel, Numbers, Written, Unsupported, Exhausted, Trap, at_index, request_id,
+    exported, func_addr, result_type, accepts, run, shared, requests, World, Providers, Expect,
+    invoke, empty_store, instantiate, load_providers, read_global, cycle, execution, Failed, Finished
+from Rattle.wasm.crate.proofs.Preservation use current
+from RattleGenerated.Prelude use
+    List, Option, Some, None, Ok, Err, Result, ℕ, refl, length, cond, eqb, ltb, leb, ⊤,
+    ◌≡◌, ◌<◌, ◌≤◌, ◌+◌, ◌-◌, ◌^◌
+from std.Logic use inl, inr
+from std.List use [], ◌∷◌, ◌++◌
+from std.Bool use Bool, true, false
+from native.List use get_or, get_elem?-eq-get_or
+
+-- Public actions resolve names and imports once. A global action
+-- remembers its physical slot, so a later read observes earlier writes.
+pub data Action : Type 0 where
+    Invalid : Action
+    Get : ℕ → Action
+    Call : Address → List ℕ → Action
+
+abbrev pub action : List Instance → ℕ → Bool → Request → Action
+action all main hidden q =
+    elim (Q.selected all main hidden q) [
+        None ↦ Invalid
+      | Some (id, m) ↦ elim q.1 [
+            None ↦ elim (exported m.exports q.0.now 3) [
+                None ↦ Invalid
+              | Some i ↦ Get (get_or m.refs.globals i (0, 0, false)).0
+            ]
+          | Some args ↦ elim (exported m.exports q.0.now 0) [
+                None ↦ Invalid
+              | Some i ↦ let addr = func_addr id m.refs.functions i in
+                  cond (accepts (L.signature all addr).0 args) (Call addr args) Invalid
+            ]
+        ]
+    ]
+
+abbrev step : Outcome → E.Trace
+step out = (out, [ H.after out ])
+
+abbrev read : Store → List ℕ → ℕ → Outcome
+read s bytes i =
+    cond (ltb i (length bytes)) (Ok (s, Some (get_or bytes i 0))) (Err (Trap, s))
+
+abbrev write : Store → ℕ → Outcome
+write s x =
+    elim s.output [
+        None ↦ Err (Unsupported, s)
+      | Some (limit, bytes) ↦
+            cond (ltb 255 x) (Err (Trap, s))
+                (cond (ltb (length bytes) limit)
+                    (Ok (shared s.memories s.pages_left s.globals s.entries (Some (limit, bytes ++ [ x ])), None))
+                    (Err (Exhausted, s)))
+    ]
+
+abbrev target : Instance → ℕ → ℕ → Store → Fuel → List ℕ → Outcome × Fuel
+target m i ret s budget args =
+    elim m.code [
+        Input bytes ↦ E.metered s budget 0 (step (read s bytes (get_or args 0 0)))
+      | Output ↦ E.metered s budget 0 (step (write s (get_or args 0 0)))
+      | Wasm bodies ↦ elim (at_index bodies i) [
+            None ↦ (Err (Unsupported, s), budget)
+          | Some body ↦ E.expected m.refs s ret budget body.1 args
+        ]
+    ]
+
+abbrev execute : List Instance → Store → Fuel → Action → Outcome × Fuel
+execute _ s budget Invalid = (Err (Unsupported, s), budget)
+execute _ s budget (Get slot) = (Ok (s, Some (get_or s.globals slot 0)), budget)
+execute all s budget (Call addr args) =
+    elim (at_index all addr.0) [
+        None ↦ (Err (Unsupported, s), budget)
+      | Some m ↦ target m addr.1 (result_type (L.signature all addr).1) s budget args
+    ]
+
+abbrev covers : List Instance → Action → Type 0
+covers _ Invalid = ⊤
+covers _ (Get _) = ⊤
+covers all (Call addr _) =
+    (m : Instance) (bodies : List Code) (body : Code) →
+    at_index all addr.0 ≡ Some m → m.code ≡ Wasm bodies → at_index bodies addr.1 ≡ Some body →
+    E.supported body.1 ≡ true
+
+abbrev pub Covered : List Instance → ℕ → Bool → List Request → Type 0
+Covered _ _ _ [] = ⊤
+Covered all main hidden (q ∷ qs) =
+    covers all (action all main hidden q) × Covered all main hidden qs
+
+pub single : (all : List Instance) (m : Instance) (addr : Address) (ps rs args : List ℕ)
+    (id : ℕ) (s : Store) (budget : Fuel) (out : Outcome) →
+    at_index all addr.0 ≡ Some m → at_index m.funcs addr.1 ≡ Some (id, (ps, rs)) →
+    accepts ps args ≡ true →
+    (W.code_size m.code addr.1 ≡ Some 0) →
+    let active = current addr args (result_type rs) 0 [] [] in
+    cycle all (active, [], s) ≡ elim out [ Ok (after, r) ↦ Finished after r | Err (fault, after) ↦ Failed fault after ] →
+    run all addr args s budget ≡ E.metered s budget 0 (step out)
+single all m addr ps rs args id s budget out here found ok size done =
+    let active = current addr args (result_type rs) 0 [] [] in
+    let paid : (fuel : ℕ) → execution fuel all (active, [], s) ≡
+            E.meter s fuel (step out) =
+        λ fuel. grind only (auto, done) in
+    grind only (auto, here, found, ok, size, paid)
+
+pub host : (all : List Instance) (m : Instance) (addr : Address) (ps rs args : List ℕ)
+    (id : ℕ) (s : Store) (budget : Fuel) →
+    at_index all addr.0 ≡ Some m → at_index m.funcs addr.1 ≡ Some (id, (ps, rs)) →
+    accepts ps args ≡ true → C.Host m → L.Live all s →
+    run all addr args s budget ≡ target m addr.1 (result_type rs) s budget args
+host all m addr ps rs args id s budget here found ok (C.Reader bytes code raw funcs) live =
+    let arg = C.argument args (grind auto) in
+    let x = get_or args 0 0 in
+    let result = single all m addr ps rs args id s budget (read s bytes x) here found ok
+        (grind auto) (grind only (auto, here, found, code, funcs, arg, get_elem?-eq-get_or bytes 0 {n = x})) in
+    grind only (auto, result, code)
+host all m addr ps rs args id s budget here found ok (C.Writer code funcs) live =
+    let arg = C.argument args (grind auto) in
+    let result = single all m addr ps rs args id s budget (write s (get_or args 0 0)) here found ok
+        (grind auto) (grind only (auto, here, found, code, funcs, arg, live.1.enabled addr.0 m here code)) in
+    grind only (auto, result, code)
+
+pub function : (all : List Instance) (m : Instance) (addr : Address) (ps rs args : List ℕ)
+    (id : ℕ) (s : Store) (budget : Fuel) →
+    L.Live all s → at_index all addr.0 ≡ Some m → at_index m.funcs addr.1 ≡ Some (id, (ps, rs)) →
+    Args args → accepts ps args ≡ true → covers all (Call addr args) →
+    run all addr args s budget ≡ target m addr.1 (result_type rs) s budget args
+function all m addr ps rs args id s budget live here found words ok easy =
+    elim (live.0 addr.0 m here) [
+        inl guest ↦
+            let o = L.owner all s addr.0 m here guest in
+            let t = C.target o.ctx m.funcs o.bodies addr.1 id ps rs o.checked o.valid found in
+            let result = E.linked all addr m id ps rs args o.bodies t.body s budget live here o.wasm found
+                t.found (easy m o.bodies t.body here o.wasm t.found) words ok in
+            grind only (auto, o.wasm, t.found, result)
+      | inr builtin ↦ host all m addr ps rs args id s budget here found ok builtin.host live
+    ]
+
+abbrev pub batch : List Instance → ℕ → Bool → Store → Fuel → ℕ → List ℕ → List Request → Result Report Fault
+batch all main hidden s budget pages prev [] =
+    let result : W.Response = elim s.output [ None ↦ Numbers prev | Some out ↦ Written out.1 ] in
+    Ok (result, budget.1, pages - s.pages_left)
+batch all main hidden s budget pages prev (q ∷ qs) =
+    let out = execute all s budget (action all main hidden q) in
+    elim out.0 [
+        Err (fault, _) ↦ Err fault
+      | Ok (next, answer) ↦
+            let values : List ℕ = elim answer [ None ↦ prev | Some x ↦ prev ++ [ x ] ] in
+            batch all main hidden next out.1 pages values qs
+    ]
+
+pub global_value : (all : List Instance) (id : ℕ) (inst : Instance) (s : Store)
+    (name : List ℕ) (i : ℕ) → L.Live all s → at_index all id ≡ Some inst →
+    exported inst.exports name 3 ≡ Some i →
+    read_global inst.refs.globals s.globals i ≡ Some (get_or s.globals (get_or inst.refs.globals i (0, 0, false)).0 0)
+global_value all id inst s name i live here found =
+    let h = L.global_export all s id inst name i live here found in
+    grind only (auto, h.1.0, get_elem?-eq-get_or inst.refs.globals (0, 0, false) {n = i},
+        get_elem?-eq-get_or s.globals 0 {n = (get_or inst.refs.globals i (0, 0, false)).0})
+
+pub resolved_call : (all : List Instance) (addr : Address) (args : List ℕ) (s : Store) (budget : Fuel) →
+    L.Live all s → W.matches_function all addr (L.signature all addr) ≡ true →
+    Args args → accepts (L.signature all addr).0 args ≡ true → covers all (Call addr args) →
+    let out = run all addr args s budget in
+    (execute all s budget (Call addr args) ≡ out) ×
+        ((after : Store) (v : Option ℕ) → out.0 ≡ Ok (after, v) → L.Live all after)
+unfolding C.Post
+resolved_call all addr args s budget live matched words ok easy =
+    let sig = L.signature all addr in
+    let d = declaration all addr sig.0 sig.1 matched in
+    let result = function all d.0 addr sig.0 sig.1 args d.1 s budget live d.2.0 d.2.1 words ok easy in
+    let safe = L.invocation all addr sig.0 sig.1 args s budget live matched words ok in
+    (grind only (auto, result, d.2.0), λ after v hit. grind only (auto, hit, safe))
+
+pub exact : (all : List Instance) (main : ℕ) (hidden : Bool) (qs : List Request)
+    (s : Store) (budget : Fuel) (pages : ℕ) (prev : List ℕ) → L.Live all s → Q.Inputs qs →
+    Covered all main hidden qs →
+    requests all main hidden s budget pages prev qs ≡ batch all main hidden s budget pages prev qs
+exact all main hidden [] s budget pages prev live inputs easy = grind auto
+exact all main hidden ((name, None, source) ∷ qs) s budget pages prev live inputs easy =
+    let tail = λ (x : ℕ). exact all main hidden qs s budget pages (prev ++ [ x ]) live inputs easy.1 in
+    let read = λ (id : ℕ) (inst : Instance) (i : ℕ). global_value all id inst s name.now i live in
+    grind only (auto, tail, read)
+exact all main hidden ((name, Some args, source) ∷ qs) s budget pages prev live inputs easy =
+    let tail = λ (state : Store) (left : Fuel) (xs : List ℕ) (ready : L.Live all state).
+        exact all main hidden qs state left pages xs ready inputs.1 easy.1 in
+    let call = λ (id : ℕ) (m : Instance) (i : ℕ) (pick : request_id all main hidden source ≡ Some id)
+            (here : at_index all id ≡ Some m) (found : exported m.exports name.now 0 ≡ Some i)
+            (ok : accepts (L.signature all (func_addr id m.refs.functions i)).0 args ≡ true).
+        let matched = L.function_export all s id m name.now i live here found in
+        resolved_call all (func_addr id m.refs.functions i) args s budget live matched inputs.0 ok
+            (grind only (auto, pick, here, found, ok, easy.0)) in
+    grind only (auto, tail, call, λ (addr : Address). Q.rejected all addr args s budget)
+
+-- Loading is shared with the type and linking theorems. Once it
+-- succeeds, compare the entire report or the first error in the batch.
+abbrev pub Compare : Providers → List ℕ → Expect → List Request → Option ℕ → ℕ →
+    Result Report Fault → Type 0
+Compare sources bytes mode qs budget pages out =
+    elim (load_providers ([], empty_store pages, (budget, 0)) sources) [
+        Err fault ↦ out ≡ Err fault
+      | Ok w ↦ elim (instantiate w [] bytes mode) [
+            Err fault ↦ out ≡ Err fault
+          | Ok loaded ↦
+                let hidden = Q.hidden_main mode in
+                Covered loaded.0 (length w.0) hidden qs →
+                out ≡ batch loaded.0 (length w.0) hidden loaded.1 loaded.2 pages [] qs
+        ]
+    ]
+
+pub public : (sources : Providers) (bytes : List ℕ) (mode : Expect) (qs : List Request)
+    (budget : Option ℕ) (pages : ℕ) → L.Sources sources → Bytes bytes → Q.Inputs qs →
+    Compare sources bytes mode qs budget pages (invoke sources bytes mode qs budget pages)
+public sources bytes mode qs budget pages raw valid inputs =
+    let initial : World = ([], empty_store pages, (budget, 0)) in
+    H.loaded_world (load_providers initial sources) (λ fault fail. grind only (auto, fail))
+        (λ w imports.
+            let live = L.providers sources initial w raw (L.empty pages) imports in
+            H.loaded_world (instantiate w [] bytes mode) (λ fault fail. grind only (auto, fail, imports))
+                (λ loaded ok.
+                    let ready = (L.load w loaded mode [] bytes live valid ok).0 in
+                    let result = exact loaded.0 (length w.0) (Q.hidden_main mode) qs
+                        loaded.1 loaded.2 pages [] ready inputs in
+                    grind only (auto, imports, ok, result)))

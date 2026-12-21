@@ -1438,6 +1438,11 @@ shared_globals = helper_module("shared_globals", """(module
   (import "payload" "length" (global $length i32))
   (import "counter" "current" (global $read (mut i32)))
   (global (export "copy") i32 (global.get $length))
+  (func (export "extend") (result i32)
+    i32.const 1 memory.grow global.set $write
+    global.get $read global.get $read i32.const 1 i32.ne br_if 0 drop
+    i32.const 0 global.get $length i32.store offset=65536
+    i32.const 1 i32.load8_u offset=65535)
   (func (export "update") (result i32)
     (block $done (result i32)
       (loop
@@ -1447,6 +1452,14 @@ shared_globals = helper_module("shared_globals", """(module
 check_fuel(shared_globals, 13, b"42\n42\n3\n3\n", *provider, *supplied, "--invoke", "update",
            "--get-from", "counter", "current", "--get-from", "payload", "length",
            "--get", "copy", pages=1)
+
+# A successful growth changes both aliases. A second attempt at the
+# page limit leaves the bytes in the provider and returns through br_if.
+extend = (*provider, *supplied, "--memory-pages", "2", "--invoke", "extend",
+          "--get-from", "counter", "current", "--invoke", "extend",
+          "--get-from", "counter", "current", "--invoke-from", "counter", "load", "65536",
+          "--invoke-from", "payload", "read", "2")
+check_fuel(shared_globals, 33, b"3\n1\n4294967295\n4294967295\n3\n255\n", *extend, pages=2)
 
 relay = helper_module("relay", """(module
   (import "payload" "length" (global i32))

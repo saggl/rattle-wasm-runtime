@@ -1,0 +1,204 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod ArrayMemory ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Numbers.Bits use little_endian
+use Rattle.wasm.crate.proofs.CoreMemory as B
+use Rattle.wasm.crate.proofs.MemoryEffects as M
+use Rattle.wasm.crate.proofs.Preservation as P
+from Rattle.wasm.crate.proofs.Reduction use snoc, skipped, digits, skip, index
+from Rattle.wasm.crate.proofs.GlobalLinking use resolved
+from Rattle.wasm.specs use
+    MemoryRef, LinearMemory, Bindings, Store, Instruction, Context, Local, State, step, access,
+    read_byte, write_bytes, apply_memory, at_index, memarg, apply
+from RattleGenerated.Prelude use
+    List, Option, Some, None, ℕ, refl, drop, length, cond, eqb, ltb, leb,
+    ◌≡◌, ◌<◌, ◌≤◌, ◌+◌, ◌-◌, ◌^◌, ◌%◌, ◌*◌, ◌&&◌
+from std.List use [], ◌∷◌, ◌++◌, reverse
+from std.Bool use true, false
+from native.List use get_or, set, ext_get_or, get_elem?-eq-get_or, elements, replicate
+from Prim.Native.Nat use zero, suc, ◌/◌
+
+-- Expose the paged representation as a flat Core memory. This function
+-- occurs only in proofs. The runtime never materializes a 4 GiB list.
+abbrev slice : LinearMemory → ℕ → ℕ → List ℕ
+slice _ _ zero = []
+slice m pos (suc n) = read_byte m.2 pos ∷ slice m (pos + 1) n
+
+abbrev pub flat : LinearMemory → List ℕ
+flat m = slice m 0 (m.0 * 65536)
+
+pub length_slice : (m : LinearMemory) (start n : ℕ) → length (slice m start n) ≡ n
+length_slice m start zero = refl
+length_slice m start (suc n) = grind (auto, length_slice m (start + 1) n)
+
+pub byte : (m : LinearMemory) (start n i : ℕ) → i < n →
+    get_or (slice m start n) i 0 ≡ read_byte m.2 (start + i)
+byte m start zero i h = grind auto
+byte m start (suc n) zero h = grind auto
+byte m start (suc n) (suc i) h = grind (auto, byte m (start + 1) n i)
+
+pub view : (m : LinearMemory) (xs : List ℕ) → B.Matches m xs → flat m ≡ xs
+view m xs valid =
+    ext_get_or 0 (flat m) xs (grind only (auto, valid.0, length_slice m 0 (m.0 * 65536)))
+        (λ i h. grind only (auto, valid.2 i, h, byte m 0 (m.0 * 65536) i, length_slice m 0 (m.0 * 65536)))
+
+abbrev replace : Store → ℕ → LinearMemory → ℕ → Store
+replace s slot m left = M.update s (set s.memories slot m) left
+
+-- Core 1.0 §4.3.4. An effective address is an unbounded sum. The
+-- alignment hint has no effect after validation.
+abbrev load : Store → LinearMemory → ℕ → ℕ → List ℕ → Option (Store × List ℕ)
+load s m op addr tail =
+    let w = B.width op in
+    let x = B.extend w (B.result_bits op) (B.signed_load op) (B.word w (flat m) addr) in
+    cond (leb (addr + w) (length (flat m))) (Some (s, x ∷ tail)) None
+
+abbrev save : Store → ℕ → LinearMemory → ℕ → ℕ → ℕ → List ℕ → Option (Store × List ℕ)
+save s slot m op addr x tail =
+    let w = B.width op in
+    let next : LinearMemory = (m.0, m.1, write_bytes m.2 addr (little_endian w x)) in
+    cond (leb (addr + w) (length (flat m))) (Some (replace s slot next s.pages_left, tail)) None
+
+abbrev grow : Store → ℕ → LinearMemory → ℕ → List ℕ → Store × List ℕ
+grow s slot m n tail =
+    let old = length (flat m) / 65536 in
+    let size = old + n in
+    cond (leb size 65536 && leb size m.1 && leb n s.pages_left)
+        (replace s slot (size, m.1, m.2) (s.pages_left - n), old ∷ tail)
+        (s, (2 ^ 32 - 1) ∷ tail)
+
+abbrev pub reduce : Option MemoryRef → Store → ℕ → List ℕ → List ℕ → Option (Store × List ℕ)
+reduce ref s op bytes stack =
+    let slot : ℕ = elim ref [ None ↦ 0 | Some t ↦ t.0 ] in
+    let m = get_or s.memories slot (0, 0, []) in
+    cond (eqb op 63) (Some (s, (length (flat m) / 65536) ∷ stack))
+        (elim stack [
+            [] ↦ None
+          | x ∷ xs ↦ cond (eqb op 64) (Some (grow s slot m x xs))
+                (let offset = index (skip bytes) in
+                 cond (leb op 53) (load s m op (x + offset) xs)
+                    (elim xs [ [] ↦ None | base ∷ rest ↦ save s slot m op (base + offset) x rest ]))
+        ])
+
+-- Repacking a change into the runtime's pages has precisely the
+-- effect of replacing a slice or appending zero bytes.
+pub stored : (m : LinearMemory) (xs : List ℕ) (start width x : ℕ) →
+    B.Matches m xs → start + width ≤ length xs →
+    let bytes = little_endian width x in
+    flat (m.0, m.1, write_bytes m.2 start bytes) ≡ B.splice xs start bytes
+stored m xs start width x valid fits =
+    view (m.0, m.1, write_bytes m.2 start (little_endian width x)) _ (B.replace_matches m xs start (little_endian width x) valid
+        (grind (auto, B.low_length width x)) (B.low_bytes width x))
+
+pub grown : (m : LinearMemory) (xs : List ℕ) (n : ℕ) →
+    B.Matches m xs → m.0 + n ≤ 65536 →
+    flat (m.0 + n, m.1, m.2) ≡ xs ++ replicate (n * 65536) 0
+grown m xs n valid fits =
+    let extended = B.memory_grow (0, None) [] [ m ] n n m xs refl valid (grind auto) in
+    let result = view (length xs / 65536 + n, m.1, m.2) _ (extended.1 (grind auto)) in
+    grind only (auto, result, valid.0)
+
+abbrev pub lift : Store → Option (List ℕ × List LinearMemory × ℕ) → Option (Store × List ℕ)
+lift _ None = None
+lift s (Some (xs, ms, left)) = Some (M.update s ms left, reverse xs)
+
+unfoldable pub Exact : Option MemoryRef → Store → List ℕ → ℕ → List ℕ → Type 0
+Exact ref s xs op bytes =
+    lift s (apply_memory ref xs s.memories s.pages_left op bytes) ≡ reduce ref s op bytes (reverse xs)
+
+pub found : (ref : Option MemoryRef) (s : Store) (r : M.Region ref s) →
+    get_or s.memories r.target.0 (0, 0, []) ≡ r.memory
+found ref s r = grind (auto, r.found, get_elem?-eq-get_or s.memories (0, 0, []) {n = r.target.0})
+
+pub size : (ref : Option MemoryRef) (s : Store) (r : M.Region ref s) (xs bytes : List ℕ) →
+    Exact ref s xs 63 bytes
+unfolding Exact
+size ref s r xs bytes =
+    let same = view r.memory r.flat r.valid in
+    grind only (auto, same, r.bound, r.found, r.valid.0, found ref s r, snoc xs r.memory.0)
+
+pub growth : (ref : Option MemoryRef) (s : Store) (r : M.Region ref s) (xs bytes : List ℕ) (n : ℕ) →
+    n < 2 ^ 32 → Exact ref s (xs ++ [ n ]) 64 bytes
+unfolding Exact
+growth ref s r xs bytes n small =
+    let same = view r.memory r.flat r.valid in
+    let ok = B.memory_grow r.target xs s.memories s.pages_left n r.memory r.flat r.found r.valid small in
+    let parsed : apply_memory ref (xs ++ [ n ]) s.memories s.pages_left 64 bytes ≡
+        apply_memory (Some r.target) (xs ++ [ n ]) s.memories s.pages_left 64 [ 0 ] =
+        grind only (auto, r.bound) in
+    grind only (auto, same, r.bound, parsed, ok.0, found ref s r, snoc xs n,
+        snoc xs (length r.flat / 65536), snoc xs (2 ^ 32 - 1))
+
+pub offset : (bytes : List ℕ) (arg : ℕ × ℕ × ℕ) → B.Bytes bytes →
+    memarg bytes ≡ Some arg → index (skip bytes) ≡ arg.1
+offset bytes arg raw parsed =
+    let rest = λ (n : ℕ) (i : ℕ).
+        let bound : get_or (drop n bytes) i 0 < 256 = grind (auto, elements, raw (n + i)) in bound in
+    let second = λ (n k : ℕ). digits (drop n bytes) (2 ^ 32) arg.1 k (rest n) in
+    grind only (auto, parsed, skipped bytes (2 ^ 32), second)
+
+pub loaded : (ref : Option MemoryRef) (s : Store) (r : M.Region ref s) (xs bytes : List ℕ)
+    (op base : ℕ) (arg : ℕ × ℕ × ℕ) → 40 ≤ op → op ≤ 53 → base < 2 ^ 32 →
+    B.Bytes bytes → memarg bytes ≡ Some arg → Exact ref s (xs ++ [ base ]) op bytes
+unfolding Exact
+loaded ref s r xs bytes op base arg lo hi small raw decoded =
+    let same = view r.memory r.flat r.valid in
+    let ok = B.load_step r.target xs s.memories s.pages_left op base bytes arg r.memory r.flat
+        r.found r.valid lo hi small decoded in
+    let x = B.extend (B.width op) (B.result_bits op) (B.signed_load op)
+        (B.word (B.width op) r.flat (base + arg.1)) in
+    grind only (auto, same, r.bound, ok, found ref s r, snoc xs base, snoc xs x, offset bytes arg raw decoded, lo, hi)
+
+pub saved : (ref : Option MemoryRef) (s : Store) (r : M.Region ref s) (xs bytes : List ℕ)
+    (op base x : ℕ) (arg : ℕ × ℕ × ℕ) → 54 ≤ op → op ≤ 62 → base < 2 ^ 32 →
+    B.Bytes bytes → memarg bytes ≡ Some arg → Exact ref s ((xs ++ [ base ]) ++ [ x ]) op bytes
+unfolding Exact
+saved ref s r xs bytes op base x arg lo hi small raw decoded =
+    let same = view r.memory r.flat r.valid in
+    let ok = B.store_step r.target xs s.memories s.pages_left op base x bytes arg r.memory r.flat
+        r.found r.valid lo hi small decoded in
+    grind only (auto, same, r.bound, ok.0, found ref s r, snoc xs base, snoc (xs ++ [ base ]) x,
+        offset bytes arg raw decoded, lo, hi)
+
+pub transfer : (ref : Option MemoryRef) (store : Store) (r : M.Region ref store)
+    (s next : State) (xs : List ℕ) (op : ℕ) (bytes : List ℕ)
+    (arg e : ℕ × ℕ × ℕ) → 40 ≤ op → op ≤ 62 →
+    B.Bytes bytes → memarg bytes ≡ Some arg → access op arg.0 ≡ Some e → P.Typed s xs →
+    apply s e.0 e.1 e.2 ≡ Some next → Exact ref store xs op bytes
+transfer ref store r s next xs op bytes arg e lo hi raw parsed signature h checked =
+    let types = P.access_types op arg.0 e lo hi signature in
+    let read = λ (upper : op ≤ 53).
+        let base = P.consumed s xs 127 h (grind auto) (λ fail. grind auto) in
+        let actual : Exact ref store xs op bytes =
+            grind only (base.1, loaded ref store r (P.rest xs) bytes op (P.last xs) arg lo upper
+                (grind auto) raw parsed) in actual in
+    let write = λ (lower : 54 ≤ op).
+        let value = P.consumed s xs (M.store_type op) h (grind auto) (λ fail. grind auto) in
+        let base = P.consumed (P.under s) (P.rest xs) 127 value.4 (grind auto) (λ fail. grind auto) in
+        let actual : Exact ref store xs op bytes =
+            grind only (value.1, base.1, saved ref store r (P.rest (P.rest xs)) bytes op
+                (P.last (P.rest xs)) (P.last xs) arg lower hi (grind auto) raw parsed) in actual in
+    grind only (auto, read, write)
+
+pub exact : (ctx : Context) (params : List ℕ) (groups : List Local) (ret : ℕ)
+    (ref : Option MemoryRef) (store : Store) (r : M.Region ref store)
+    (s next : State) (xs : List ℕ) (op : ℕ) (bytes : List ℕ) →
+    M.memory_op op ≡ true → P.Immediate (op, bytes) → P.Typed s xs →
+    step ctx params groups ret s (op, bytes) ≡ Some next → Exact ref store xs op bytes
+unfolding step
+exact ctx params groups ret ref store r s next xs op bytes kind decoded h accepted =
+    let more = λ (ok : apply s 127 64 127 ≡ Some next).
+        let n = P.consumed s xs 127 h (grind auto) (λ fail. grind auto) in
+        let actual : Exact ref store xs 64 bytes =
+            grind only (n.1, growth ref store r (P.rest xs) bytes (P.last xs) (grind auto)) in actual in
+    M.decide (leb op 62)
+        (λ range.
+            resolved (memarg bytes) (decoded.2 (grind auto) (grind auto)) (λ arg parsed.
+            let fast = λ (e : ℕ × ℕ × ℕ) (sig : access op arg.0 ≡ Some e)
+                    (check : apply s e.0 e.1 e.2 ≡ Some next).
+                transfer ref store r s next xs op bytes arg e (grind auto) (grind auto) decoded.5 parsed sig h check in
+            grind only (auto, kind, range, accepted, parsed, fast)))
+        (λ special. grind only (auto, kind, special, accepted, size ref store r xs bytes, more))

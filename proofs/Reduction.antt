@@ -11,11 +11,12 @@ from Rattle.core.specs.Numbers.Int use signed, unsigned
 from RattleIeee.Float use binary32, binary64
 from RattleIeee.Bits use top, of_bits, to_bits
 from RattleGenerated.Prelude use
-    List, Option, Some, None, ℕ, refl, length, cond, eqb, leb, ltb,
+    List, Option, Some, None, ℕ, refl, drop, length, cond, eqb, leb, ltb,
     ◌≡◌, ◌<◌, ◌≤◌, ◌+◌, ◌-◌, ◌^◌, ◌%◌, ◌*◌, ◌&&◌, ◌||◌
 from std.Bool use Bool, false, true
 from std.List use [], ◌∷◌, ◌++◌, reverse, reverse-append
-from Prim.Native.Nat use suc
+from Prim.Native.Nat use suc, ◌/◌
+use Rattle.wasm.specs as W
 from Rattle.wasm.specs use constant_bits, fixed_bits, numeric_constant
 from native.Nat use pow-suc, pow-le-pow_right
 
@@ -64,6 +65,14 @@ two op x y =
          cond (eqb k 6) (Some (x % top f + cond (leb (top f) y) (top f) 0))
             (Some (to_bits f (F.calculate f k (of_bits f x) (of_bits f y)))))))
 
+abbrev pub index : List ℕ → ℕ
+index [] = 0
+index (b ∷ bs) = cond (ltb b 128) b (b % 128 + 128 * index bs)
+
+abbrev pub skip : List ℕ → List ℕ
+skip [] = []
+skip (b ∷ bs) = cond (ltb b 128) bs (skip bs)
+
 -- The signed LEB128 value is the sum of its base-128 digits minus
 -- the place above the final digit when its sign bit is set. Use
 -- unbounded naturals for both terms, then take the target bit pattern.
@@ -106,6 +115,20 @@ reduce (op, bytes) stack =
     (cond (leb 65 op && leb op 68) (Some (literal op bytes ∷ stack)) (pop op stack))
 
 -- The following bridge is the first place that uses interpreter definitions.
+
+pub digits : (bs : List ℕ) (limit x size : ℕ) → Bytes bs →
+    W.unsigned limit bs ≡ Some (x, size) → index bs ≡ x
+digits [] limit x size raw ok = grind auto
+digits (b ∷ bs) limit x size raw ok =
+    let tail = λ (n k : ℕ). digits bs (limit / 128) n k (λ i. raw (suc i)) in
+    grind (auto, tail, raw 0)
+
+pub skipped : (bs : List ℕ) (limit x size : ℕ) →
+    W.unsigned limit bs ≡ Some (x, size) → skip bs ≡ drop size bs
+skipped [] limit x size ok = grind auto
+skipped (b ∷ bs) limit x size ok =
+    let tail = λ (n k : ℕ). skipped bs (limit / 128) n k in
+    grind (auto, tail)
 
 pub signed_value : (bytes : List ℕ) → Bytes bytes →
     let v = signed_digits bytes in

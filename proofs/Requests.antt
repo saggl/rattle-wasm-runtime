@@ -44,7 +44,7 @@ extend ts (Some rest) = Some (ts ++ rest)
 
 -- Determine request types from the export declarations, independently
 -- of execution. A missing export or signature mismatch yields None.
-abbrev selected : List Instance → ℕ → Bool → Request → Option (ℕ × Instance)
+abbrev pub selected : List Instance → ℕ → Bool → Request → Option (ℕ × Instance)
 selected all main hidden q =
     elim (request_id all main hidden q.2) [
         None ↦ None
@@ -163,7 +163,7 @@ batch all main hidden ((name, Some args, source) ∷ qs) pages h state budget pr
             step (batch all main hidden qs pages h.1) in
     grind only (auto, matching, λ (addr : Address). rejected all addr args state budget)
 
-abbrev hidden_main : Expect → Bool
+abbrev pub hidden_main : Expect → Bool
 hidden_main Success = false
 hidden_main _ = true
 

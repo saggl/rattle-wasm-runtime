@@ -130,7 +130,20 @@ empty allowance =
         (λ t h. grind auto) (λ id m i g loc h. grind auto)
         (λ id m bytes loc code. grind auto) (λ i m loc code. grind auto) refl)
 
-abbrev owner : (all : List Instance) (initial : Store) (id : ℕ) (m : Instance) → at_index all id ≡ Some m →
+pub binding : (all : List Instance) (initial : Store) (id : ℕ) (m : Instance) →
+    at_index all id ≡ Some m → (member : Guest all (length initial.memories) id m) →
+    (layout : L.Layout) → {values : List ℕ} → L.Providers layout values all →
+    G.Binding (D.ctx member.source) m.refs values
+binding all initial id m here member layout providers =
+    let typed = providers id m in
+    record {
+        resolve = member.resolve;
+        agree = λ i j x y a b same. grind only (auto, same, typed i x here a, typed j y here b);
+        typed = λ j g known.
+            let slot = typed j g here known in (slot.1, slot.2);
+    }
+
+abbrev pub owner : (all : List Instance) (initial : Store) (id : ℕ) (m : Instance) → at_index all id ≡ Some m →
     Guest all (length initial.memories) id m → C.Owner all (Storage all initial)
 owner all initial id m here member = record {
     index = id; m = m; here = here; ctx = D.ctx member.source; bodies = member.source.code;
@@ -139,19 +152,13 @@ owner all initial id m here member = record {
     valid = grind only (member.funcs, member.evidence.valid);
     ready = λ s live i b found.
         let h = member.evidence in
-        let typed = live.providers id m in
         (λ used.
             let mem = member.memory (D.required (D.ctx member.source) member.source.functions
                 member.source.code i b h.valid found used) in
             let r = live.regions mem.0 (grind only (auto, live.memories, mem.1.1)) in
             record { target = mem.0; memory = r.memory; flat = r.flat;
                 bound = mem.1.0; found = grind only (auto, r.found, r.bound); valid = r.valid; },
-         λ used. record {
-            resolve = member.resolve;
-            agree = λ i j x y a b same. grind only (auto, same, typed i x here a, typed j y here b);
-            typed = λ j g known.
-                let slot = typed j g here known in (slot.1, slot.2);
-         });
+         λ used. binding all initial id m here member live.layout live.providers);
 }
 
 pub transfer : (a b : Store) → a.memories ≡ b.memories → M.Regions a → M.Regions b
@@ -202,7 +209,7 @@ written all initial s next x live ok = record {
     globals = grind only (auto, ok, live.globals);
 }
 
-abbrev pub machine : (all : List Instance) (initial : Store) → Members all (length initial.memories) → C.World
+abbrev machine : (all : List Instance) (initial : Store) → Members all (length initial.memories) → C.World
 machine all initial members = record {
     all = all; inv = Storage all initial; keep = keep all initial;
     owner = λ id m here. ⊎_elim
