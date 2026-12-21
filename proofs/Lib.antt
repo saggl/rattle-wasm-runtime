@@ -5,6 +5,7 @@ mod proofs ⦃this_target : ThisTarget⦄ where
 pub mod Operands
 pub mod CoreMemory
 pub mod CoreInteger
+pub mod CoreFloat
 from Rattle.wasm.crate.proofs.CoreMemory use splice
 from Rattle.wasm.crate.proofs.Operands use unary_eq, binary_eq, execute_eq
 

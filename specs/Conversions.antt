@@ -25,12 +25,14 @@ checked_unsigned bits n =
     cond (le (of_int binary64 (pos 0)) n && lt n (of_int binary64 (pos (2 ^ bits))))
       (Some (float_as_unsigned bits n)) None
 
-abbrev pub truncate : ℕ → Float → Option ℕ
-truncate op value =
-    let n = to_whole toward_zero binary64 value in
+abbrev pub check_range : ℕ → Float → Option ℕ
+check_range op n =
     cond (eqb op 168 || eqb op 170) (checked_signed 32 n)
     (cond (eqb op 169 || eqb op 171) (checked_unsigned 32 n)
     (cond (eqb op 174 || eqb op 176) (checked_signed 64 n) (checked_unsigned 64 n)))
+
+abbrev pub truncate : ℕ → Float → Option ℕ
+truncate op value = check_range op (to_whole toward_zero binary64 value)
 
 abbrev narrow : ℕ → Float
 narrow bits = canonicalize (to_f32 (bits % 2 ^ 32))

@@ -1,0 +1,465 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod CoreFloat ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.wasm.crate.proofs.Operands use
+    unary_step, binary_step, fallible_step, unary_eq, binary_eq, push_result
+from Rattle.wasm.specs.Conversions use check_range
+from Rattle.wasm.specs use
+    numeric_unary, numeric_binary, execute_step, numeric_effect,
+    float_unary, float_binary, float_compare, convert_float, truncate, round32, round64, calc32, calc64
+from RattleGenerated.Prelude use
+    List, Option, None, Some, refl, ℕ, eqb, leb, ltb, ◌*◌, ◌^◌, ◌≡◌, ◌-◌, ◌+◌,
+    ◌%◌, ◌/◌, ◌<◌, ◌≤◌, ◌&&◌, ◌||◌
+from RattleIeee.Float use
+    Float, Format, binary32, binary64, canonicalize, canonical_nan, fin, inf, nan,
+    is_nan, is_sign_negative, up, down
+from RattleIeee.Bits use of_bits, to_bits, top
+from RattleIeee.Arithmetic use
+    add, sub, mul, div, sqrt, Rounding, to_whole, toward_positive, toward_negative, toward_zero, ties_even, closest
+from RattleIeee.Compare use eq, lt
+from RattleIeee.Convert use of_int, rounded
+from RattleIntegers.Integer use ℤ, pos, negsuc
+from Rattle.core.specs.Numbers.Int use signed
+from Prim.Native.Nat use zero, suc, bit_and, bit_or, bit_xor
+from native.Bits use bit_and-two-pow-sub-one, bit_and-two-pow, bit_xor-add-bit_and,
+    test_bit_def, bit_or_comm, mul-two-pow-bit_or
+from std.Bool use Bool, cond, true, false, not
+from std.List use [], ◌∷◌, ◌++◌
+from std.Path use ap, ◌∙◌
+
+from RattleSep.Proofs.Ieee.Bits use of_bits-fits, to_bits-lt, of_bits-to_bits
+from RattleSep.Proofs.Ieee.Nan use Canonical, is_nan-of_int, is_nan-round, to_whole_canonical, sqrt_canonical,
+    add_canonical, sub_canonical, mul_canonical, div_canonical
+from RattleSep.Proofs.Ieee.Class use fits, fits→Proper
+from RattleSep.Proofs.Ieee.Fits use fits_widens, down_pos, nan-fits, inf-fits, to_whole-fits, sqrt-fits,
+    rounded-fits, of_int-fits, add-fits, sub-fits, mul-fits, div-fits
+from RattleSep.Proofs.Ieee.Exact use HasValue, round_whole
+from RattleSep.Proofs.Floats use rounded_same
+from RattleTriples.Tests use T
+from native.Nat use div-le_self, mul-div_cancel, mul-lt-mul_of_pos_right, mul-le-mul_right
+
+-- Each group uses a zero-based offset k in Core binary opcode order.
+-- The validator encodes f32/f64 as 125/124 and a missing operand as 64.
+abbrev select : Format → ℕ → ℕ → ℕ
+select binary32 a _ = a
+select binary64 _ b = b
+
+abbrev code : Format → ℕ
+code f = select f 125 124
+
+pub unary_dispatch : (op x : ℕ) →
+    ((leb 139 op && leb op 145) || (leb 153 op && leb op 159) || (leb 188 op && leb op 191)) ≡ true →
+    numeric_unary op x ≡ float_unary op x
+unary_dispatch op x h = grind (auto, unary_eq)
+
+abbrev BinaryOp : ℕ → Type 0
+BinaryOp op =
+    ((leb 91 op && leb op 102) || (leb 146 op && leb op 152) || (leb 160 op && leb op 166)) ≡ true
+
+pub binary_dispatch : (op x y : ℕ) →
+    BinaryOp op →
+    (numeric_unary op y ≡ None) × (numeric_binary op x y ≡ float_binary op x y)
+binary_dispatch op x y h = (grind (auto, unary_eq), grind (auto, binary_eq))
+
+pub float_pair : (stack : List ℕ) (op x y value : ℕ) →
+    BinaryOp op →
+    float_binary op x y ≡ Some value →
+    execute_step ((stack ++ [ x ]) ++ [ y ]) (op, []) ≡ Some (stack ++ [ value ])
+float_pair stack op x y value h result =
+    let route = binary_dispatch op x y h in
+    binary_step stack op x y (grind auto) route.0 ∙ ap (push_result stack) (route.1 ∙ result)
+
+pub conversion_dispatch : (stack : List ℕ) (op x : ℕ) →
+    ((leb 168 op && leb op 171) || (leb 174 op && leb op 187)) ≡ true →
+    execute_step (stack ++ [ x ]) (op, []) ≡ push_result stack (convert_float op x)
+conversion_dispatch stack op x h =
+    fallible_step stack op x (grind auto) (λ y. grind (auto, binary_eq))
+    ∙ ap (push_result stack) (grind (auto, unary_eq))
+
+-- Sign operations preserve the entire magnitude, including signaling NaN payloads.
+pub sign_bit : (k x : ℕ) → (eqb k 31 || eqb k 63) ≡ true → x < 2 * 2 ^ k →
+    bit_and x (2 ^ k) ≡ cond (leb (2 ^ k) x) (2 ^ k) 0
+sign_bit k x h p = grind (auto, bit_and-two-pow k x, test_bit_def x k)
+
+pub toggle : (k x : ℕ) → (eqb k 31 || eqb k 63) ≡ true → x < 2 * 2 ^ k →
+    bit_xor x (2 ^ k) ≡ x % 2 ^ k + cond (ltb x (2 ^ k)) (2 ^ k) 0
+toggle k x h p = grind (auto, sign_bit k x h p, bit_xor-add-bit_and x (2 ^ k))
+
+pub copy : (k x y : ℕ) → (eqb k 31 || eqb k 63) ≡ true → y < 2 * 2 ^ k →
+    bit_or (bit_and x (2 ^ k - 1)) (bit_and y (2 ^ k)) ≡
+      x % 2 ^ k + cond (leb (2 ^ k) y) (2 ^ k) 0
+copy k x y h p =
+    grind (auto, sign_bit k y h p, bit_and-two-pow-sub-one k x, bit_or_comm,
+           mul-two-pow-bit_or k 1 (x % 2 ^ k), mul-two-pow-bit_or k 0 (x % 2 ^ k))
+
+pub sign_step : (stack : List ℕ) (f : Format) (k x : ℕ) → k < 2 → x < 2 * top f →
+    let op = select f 139 153 + k in
+    let value = x % top f + cond (eqb k 1 && ltb x (top f)) (top f) 0 in
+    (numeric_effect op ≡ (code f, 64, code f)) ×
+    (execute_step (stack ++ [ x ]) (op, []) ≡ Some (stack ++ [ value ]))
+sign_step stack f k x j p =
+    let op = select f 139 153 + k in
+    (grind auto, unary_step stack op x _ (grind auto)
+      (unary_dispatch op x (grind auto) ∙
+       (grind (auto, bit_and-two-pow-sub-one 31 x, bit_and-two-pow-sub-one 63 x,
+               toggle 31 x, toggle 63 x))))
+
+pub copy_step : (stack : List ℕ) (f : Format) (x y : ℕ) → x < 2 * top f → y < 2 * top f →
+    let op = select f 152 166 in
+    let value = x % top f + cond (leb (top f) y) (top f) 0 in
+    (numeric_effect op ≡ (code f, code f, code f)) ×
+    (execute_step ((stack ++ [ x ]) ++ [ y ]) (op, []) ≡ Some (stack ++ [ value ]))
+copy_step stack f x y p q =
+    let op = select f 152 166 in
+    (grind auto, float_pair stack op x y _ (grind auto) (grind (auto, copy 31 x y, copy 63 x y)))
+
+pub reinterpret_step : (stack : List ℕ) (op x : ℕ) → 188 ≤ op → op ≤ 191 →
+    let source = cond (eqb op 188) 125 (cond (eqb op 189) 124 (cond (eqb op 190) 127 126)) in
+    let target = cond (eqb op 188) 127 (cond (eqb op 189) 126 (cond (eqb op 190) 125 124)) in
+    (numeric_effect op ≡ (source, 64, target)) ×
+    (execute_step (stack ++ [ x ]) (op, []) ≡ Some (stack ++ [ x ]))
+reinterpret_step stack op x low high =
+    (grind auto, unary_step stack op x _ (grind auto) (unary_dispatch op x (grind auto) ∙ (grind auto)))
+
+-- Equality treats the two zeroes alike. Only ne holds for an unordered pair.
+abbrev relation : ℕ → Float → Float → Bool
+relation k a b =
+    cond (eqb k 0) (eq a b)
+    (cond (eqb k 1) (not (eq a b))
+    (cond (eqb k 2) (lt a b)
+    (cond (eqb k 3) (lt b a)
+    (cond (eqb k 4) (lt a b || eq a b) (lt b a || eq b a)))))
+
+pub comparison : (k : ℕ) (a b : Float) → k < 6 →
+    float_compare (91 + k) a b ≡ relation k a b
+comparison k a b h = grind auto
+
+pub unordered : (k : ℕ) (a b : Float) → (is_nan a || is_nan b) ≡ true →
+    relation k a b ≡ eqb k 1
+unordered k a b h = grind auto
+
+pub equal_zeros : (k : ℕ) (s t : Bool) →
+    relation k (fin s 0 (pos 0)) (fin t 0 (pos 0)) ≡ (eqb k 0 || leb 4 k)
+equal_zeros k s t = grind auto
+
+pub compare_route : (f : Format) (k x y : ℕ) → k < 6 → x < 2 * top f → y < 2 * top f →
+    float_binary (select f 91 97 + k) x y ≡
+      Some (cond (float_compare (91 + k) (of_bits f x) (of_bits f y)) 1 0)
+compare_route binary32 k x y j p q = grind auto
+compare_route binary64 k x y j p q = grind auto
+
+pub compare_step : (stack : List ℕ) (f : Format) (k x y : ℕ) →
+    k < 6 → x < 2 * top f → y < 2 * top f →
+    let op = select f 91 97 + k in
+    let value = cond (relation k (of_bits f x) (of_bits f y)) 1 0 in
+    (numeric_effect op ≡ (code f, code f, 127)) ×
+    (execute_step ((stack ++ [ x ]) ++ [ y ]) (op, []) ≡ Some (stack ++ [ value ]))
+compare_step stack f k x y j p q =
+    let op = select f 91 97 + k in
+    (grind auto, float_pair stack op x y _ (grind auto)
+      (compare_route f k x y j p q ∙
+       ap (λ b. Some (cond b 1 0)) (comparison k (of_bits f x) (of_bits f y) j)))
+
+-- Nearest uses the parity of the lower integer only at the midpoint.
+pub nearest_even : (a b : ℕ) →
+    let q = a / b in
+    let r = a % b * 2 in
+    closest a b ≡ cond (ltb b r || (eqb b r && eqb (q % 2) 1)) (q + 1) q
+nearest_even a b = grind auto
+
+-- ceil, floor, trunc, nearest and sqrt share one opcode range.
+abbrev whole : Format → ℕ → Float → Float
+whole f k a =
+    cond (eqb k 0) (to_whole toward_positive f a)
+    (cond (eqb k 1) (to_whole toward_negative f a)
+    (cond (eqb k 2) (to_whole toward_zero f a)
+    (cond (eqb k 3) (to_whole ties_even f a) (sqrt f a))))
+
+pub round_zero : (f : Format) (k : ℕ) (s : Bool) →
+    whole f k (fin s 0 (pos 0)) ≡ fin s 0 (pos 0)
+round_zero f k s = grind auto
+
+pub round_nan : (f : Format) (k : ℕ) (a : Float) →
+    is_nan a ≡ true → whole f k a ≡ canonical_nan
+round_nan f k a h = grind auto
+
+pub rounded_value : (f : Format) (k : ℕ) (a : Float) → k < 5 →
+    (elim f [ binary32 ↦ round32 (141 + k) a | binary64 ↦ round64 (141 + k) a ]) ≡
+      to_bits f (whole f k a)
+rounded_value f k a h = grind auto
+
+pub round_step : (stack : List ℕ) (f : Format) (k x : ℕ) → k < 5 → x < 2 * top f →
+    let op = select f 141 155 + k in
+    let value = to_bits f (whole f k (of_bits f x)) in
+    (numeric_effect op ≡ (code f, 64, code f)) ×
+    (execute_step (stack ++ [ x ]) (op, []) ≡ Some (stack ++ [ value ]))
+round_step stack f k x j p =
+    let op = select f 141 155 + k in
+    (grind auto, unary_step stack op x _ (grind auto)
+      (unary_dispatch op x (grind auto) ∙ (grind (auto, rounded_value f k (of_bits f x) j))))
+
+-- A NaN in either position forces a canonical NaN. On a tie the
+-- negative operand wins min and the positive operand wins max.
+abbrev extreme : Bool → Float → Float → Float
+extreme minimum a b =
+    cond (is_nan a || is_nan b) canonical_nan
+      (cond (eq a b)
+        (cond minimum (cond (is_sign_negative a) a b) (cond (is_sign_negative a) b a))
+        (cond (lt a b) (cond minimum a b) (cond minimum b a)))
+
+abbrev calculate : Format → ℕ → Float → Float → Float
+calculate f k a b =
+    cond (eqb k 0) (add f a b)
+    (cond (eqb k 1) (sub f a b)
+    (cond (eqb k 2) (mul f a b)
+    (cond (eqb k 3) (div f a b) (extreme (eqb k 4) a b))))
+
+pub signed_zeros : (a b : Bool) →
+    let x = fin a 0 (pos 0) in
+    let y = fin b 0 (pos 0) in
+    (extreme true x y ≡ fin (a || b) 0 (pos 0)) ×
+    (extreme false x y ≡ fin (a && b) 0 (pos 0))
+signed_zeros a b = grind auto
+
+pub arithmetic_nan : (f : Format) (k : ℕ) (a b : Float) →
+    (is_nan a || is_nan b) ≡ true → calculate f k a b ≡ canonical_nan
+arithmetic_nan f k a b h = grind auto
+
+pub calculated : (f : Format) (k : ℕ) (a b : Float) → k < 6 →
+    (elim f [ binary32 ↦ calc32 (146 + k) a b | binary64 ↦ calc64 (146 + k) a b ]) ≡
+      to_bits f (calculate f k a b)
+calculated f k a b h = grind auto
+
+pub arithmetic_route : (f : Format) (k x y : ℕ) → k < 6 → x < 2 * top f → y < 2 * top f →
+    let a = of_bits f x in
+    let b = of_bits f y in
+    float_binary (select f 146 160 + k) x y ≡
+      Some (elim f [ binary32 ↦ calc32 (146 + k) a b | binary64 ↦ calc64 (146 + k) a b ])
+arithmetic_route binary32 k x y j p q = grind auto
+arithmetic_route binary64 k x y j p q = grind auto
+
+pub arithmetic_step : (stack : List ℕ) (f : Format) (k x y : ℕ) →
+    k < 6 → x < 2 * top f → y < 2 * top f →
+    let op = select f 146 160 + k in
+    let value = to_bits f (calculate f k (of_bits f x) (of_bits f y)) in
+    (numeric_effect op ≡ (code f, code f, code f)) ×
+    (execute_step ((stack ++ [ x ]) ++ [ y ]) (op, []) ≡ Some (stack ++ [ value ]))
+arithmetic_step stack f k x y j p q =
+    let op = select f 146 160 + k in
+    (grind auto, float_pair stack op x y _ (grind auto)
+      (arithmetic_route f k x y j p q ∙
+       ap Some (calculated f k (of_bits f x) (of_bits f y) j)))
+
+-- Every finite f32 is already representable in binary64, even a subnormal.
+pub widen : (x : Float) → T (fits binary32 x) →
+    rounded binary64 (canonicalize x) ≡ canonicalize x
+widen (nan _ _ _) h = refl
+widen (inf _) h = refl
+widen (fin s m e) h = rounded_same binary64 (fin s m e) (fits_widens _ h)
+
+-- For a nonnegative exponent the input is already integral. A fractional
+-- input loses low bits, so its whole part still fits in the significand.
+pub exact_trunc : (s : Bool) (m : ℕ) (e : ℤ) → T (fits binary64 (fin s m e)) →
+    let n = m * up e / down e in
+    HasValue (to_whole toward_zero binary64 (fin s m e)) s n 1
+exact_trunc s m (pos k) h =
+    grind (auto, rounded_same binary64 (fin s m (pos k)) h)
+exact_trunc s zero (negsuc k) h = grind (auto, round_whole binary64 s 0 (grind auto))
+exact_trunc s (suc m) (negsuc k) h =
+    let e = negsuc k in
+    let small = (fits→Proper binary64 s m e h).1 in
+    let n = suc m * up e / down e in
+    let exact = round_whole binary64 s n (grind (auto, div-le_self)) in
+    grind auto
+
+-- Check the mathematical magnitude against the destination's range.
+-- For an unsigned target a negative fraction may truncate to zero.
+abbrev checked : ℕ → Bool → Bool → ℕ → Option ℕ
+checked width sign negative n =
+    let bound = 2 ^ (width - 1) in
+    cond sign
+      (cond negative
+        (cond (leb n bound) (Some ((2 ^ width - n) % 2 ^ width)) None)
+        (cond (ltb n bound) (Some n) None))
+      (cond (ltb n (2 ^ width) && (not negative || eqb n 0)) (Some n) None)
+
+-- In both opcode groups the even opcodes are signed and the odd ones unsigned.
+abbrev target : ℕ → ℕ
+target op = cond (leb op 171) 32 64
+
+abbrev TruncOp : ℕ → Type 0
+TruncOp op = ((leb 168 op && leb op 171) || (leb 174 op && leb op 177)) ≡ true
+
+abbrev integer : ℕ → Bool → Float → Option ℕ
+integer bits sign (nan _ _ _) = None
+integer bits sign (inf _) = None
+integer bits sign (fin s m e) = checked bits sign s (m * up e / down e)
+
+-- Compare the exact numerator with a scaled limit. The denominator
+-- is positive, so cancelling it preserves both strict and inclusive bounds.
+pub scale : (n b d : ℕ) → 0 < d →
+    (ltb (n * d) (b * d) ≡ ltb n b) × (leb (n * d) (b * d) ≡ leb n b)
+scale n b d p =
+    grind (auto, mul-lt-mul_of_pos_right {m = n} {n = b} {k = d},
+           mul-lt-mul_of_pos_right {m = b} {n = n} {k = d},
+           mul-le-mul_right {m = n} {n = b} d, mul-le-mul_right {m = b} {n = n} d)
+
+pub checked_value : (op : ℕ) (s : Bool) (n : ℕ) (v : Float) →
+    TruncOp op → HasValue v s n 1 →
+    check_range op v ≡ checked (target op) (eqb (op % 2) 0) s n
+checked_value op s n (nan _ _ _) h empty = absurd empty
+checked_value op s n (inf _) h empty = absurd empty
+checked_value op s n (fin t m e) h value =
+    let equal : m * up e ≡ n * down e = omega only value.1 in
+    let part : m * up e / down e ≡ n = ap (λ a. a / down e) equal ∙ mul-div_cancel n (down_pos e) in
+    let limit = λ (b : ℕ). scale n b (down e) (down_pos e) in
+    grind (auto, limit 0, limit (2 ^ 31), limit (2 ^ 32), limit (2 ^ 63), limit (2 ^ 64))
+
+pub truncated : (op : ℕ) (v : Float) → TruncOp op → T (fits binary64 v) →
+    truncate op (canonicalize v) ≡ integer (target op) (eqb (op % 2) 0) v
+truncated op (nan _ _ _) h p = grind auto
+truncated op (inf _) h p = grind auto
+truncated op (fin s m e) h p =
+    checked_value op s _ (to_whole toward_zero binary64 (fin s m e)) h (exact_trunc s m e p)
+
+abbrev source : ℕ → Format
+source op = cond (eqb op 168 || eqb op 169 || eqb op 174 || eqb op 175) binary32 binary64
+
+pub trunc32 : (op x : ℕ) → TruncOp op → source op ≡ binary32 → x < 2 ^ 32 →
+    convert_float op x ≡ truncate op (rounded binary64 (canonicalize (of_bits binary32 x)))
+trunc32 op x h j p = grind auto
+
+pub trunc64 : (op x : ℕ) → TruncOp op → source op ≡ binary64 →
+    convert_float op x ≡ truncate op (canonicalize (of_bits binary64 x))
+trunc64 op x h j = grind auto
+
+pub trunc_value : (op x : ℕ) → TruncOp op → x < 2 * top (source op) →
+    convert_float op x ≡ truncate op (canonicalize (of_bits (source op) x))
+trunc_value op x h p =
+    grind (auto, trunc32 op x h, trunc64 op x h,
+           widen (of_bits binary32 x) (of_bits-fits binary32 x))
+
+pub trunc_step : (stack : List ℕ) (op x : ℕ) → TruncOp op → x < 2 * top (source op) →
+    let value = integer (target op) (eqb (op % 2) 0) (of_bits (source op) x) in
+    (numeric_effect op ≡ (code (source op), 64, cond (eqb (target op) 32) 127 126)) ×
+    (execute_step (stack ++ [ x ]) (op, []) ≡ push_result stack value)
+trunc_step stack op x h p =
+    let a = of_bits (source op) x in
+    let fit : T (fits binary64 a) = broader (source op) x in
+    (grind auto, conversion_dispatch stack op x (grind auto) ∙
+      ap (push_result stack) (trunc_value op x h p ∙ truncated op a h fit))
+  where
+    broader : (f : Format) (n : ℕ) → T (fits binary64 (of_bits f n))
+    broader binary32 n = fits_widens _ (of_bits-fits binary32 n)
+    broader binary64 n = of_bits-fits binary64 n
+
+-- Convert integers directly to the target precision. Going via f64 could
+-- round twice. Promotion is exact and demotion rounds to binary32 once.
+abbrev input : Format → ℕ → ℕ
+input f k = cond (ltb k 2) 127 (cond (ltb k 4) 126 (select f 124 125))
+
+abbrev converted : Format → ℕ → ℕ → Float
+converted f k x =
+    cond (ltb k 4)
+      (of_int f (cond (eqb (k % 2) 0) (signed (cond (ltb k 2) 32 64) x) (pos x)))
+      (elim f [
+        binary32 ↦ rounded binary32 (of_bits binary64 x)
+      | binary64 ↦ canonicalize (of_bits binary32 x)
+      ])
+
+pub demotion : (x : Float) → rounded binary32 (canonicalize x) ≡ rounded binary32 x
+demotion (nan _ _ _) = refl
+demotion (inf _) = refl
+demotion (fin _ _ _) = refl
+
+pub convert_int : (f : Format) (k x : ℕ) → k < 4 → x < 2 ^ cond (ltb k 2) 32 64 →
+    convert_float (select f 178 183 + k) x ≡ Some (to_bits f (converted f k x))
+convert_int binary32 k x j p = grind auto
+convert_int binary64 k x j p = grind auto
+
+pub narrow_float : (x : ℕ) →
+    convert_float 182 x ≡ Some (to_bits binary32 (converted binary32 4 x))
+narrow_float x = ap Some (ap (to_bits binary32) (demotion (of_bits binary64 x)))
+
+pub widen_float : (x : ℕ) → x < 2 ^ 32 →
+    convert_float 187 x ≡ Some (to_bits binary64 (converted binary64 4 x))
+widen_float x p = grind (auto, widen (of_bits binary32 x) (of_bits-fits binary32 x))
+
+abbrev InputFits : Format → ℕ → ℕ → Type 0
+InputFits f k x = x < 2 ^ cond (eqb (input f k) 127 || eqb (input f k) 125) 32 64
+
+pub convert_value : (f : Format) (k x : ℕ) → k < 5 →
+    InputFits f k x →
+    convert_float (select f 178 183 + k) x ≡ Some (to_bits f (converted f k x))
+convert_value binary32 k x j p = grind (auto, convert_int binary32 k x, narrow_float x)
+convert_value binary64 k x j p = grind (auto, convert_int binary64 k x, widen_float x)
+
+pub convert_step : (stack : List ℕ) (f : Format) (k x : ℕ) → k < 5 →
+    InputFits f k x →
+    let op = select f 178 183 + k in
+    (numeric_effect op ≡ (input f k, 64, code f)) ×
+    (execute_step (stack ++ [ x ]) (op, []) ≡ Some (stack ++ [ to_bits f (converted f k x) ]))
+convert_step stack f k x j p =
+    let op = select f 178 183 + k in
+    (grind auto, conversion_dispatch stack op x (grind auto) ∙
+      ap (push_result stack) (convert_value f k x j p))
+
+-- Check that encoding the result retains the IEEE value, with the
+-- positive canonical pattern for every arithmetic NaN.
+-- The two encodings are 0x7fc00000 and 0x7ff8000000000000.
+abbrev Result : Format → Float → Type 0
+Result f v = (to_bits f v < 2 * top f) × (of_bits f (to_bits f v) ≡ v) ×
+    (is_nan v ≡ true → to_bits f v ≡ select f 2143289344 9221120237041090560)
+
+pub encoded : (f : Format) (v : Float) → T (fits f v) → Canonical v → Result f v
+encoded f v p h =
+    (to_bits-lt f v p, of_bits-to_bits f v p, λ is.
+      ap (to_bits f) (h (rw is tt)) ∙ (grind auto))
+
+pub whole_result : (r : Rounding) (f : Format) (a : Float) → Result f (to_whole r f a)
+whole_result r f a = encoded f _ (to_whole-fits r f a) (to_whole_canonical r f a)
+
+pub round_result : (f : Format) (k : ℕ) (a : Float) → Result f (whole f k a)
+round_result f k a =
+    grind (auto, whole_result toward_positive f a, whole_result toward_negative f a,
+           whole_result toward_zero f a, whole_result ties_even f a,
+           encoded f (sqrt f a) (sqrt-fits f a) (sqrt_canonical f a))
+
+pub extreme_result : (f : Format) (minimum : Bool) (a b : Float) →
+    T (fits f a) → T (fits f b) → Result f (extreme minimum a b)
+extreme_result f minimum a b p q =
+    encoded f (extreme minimum a b) (grind (auto, nan-fits f)) (λ h. grind auto)
+
+pub arithmetic_result : (f : Format) (k : ℕ) (a b : Float) →
+    T (fits f a) → T (fits f b) → Result f (calculate f k a b)
+arithmetic_result f k a b p q =
+    grind (auto, encoded f (add f a b) (add-fits f a b) (add_canonical f a b),
+           encoded f (sub f a b) (sub-fits f a b) (sub_canonical f a b),
+           encoded f (mul f a b) (mul-fits f a b) (mul_canonical f a b),
+           encoded f (div f a b) (div-fits f a b) (div_canonical f a b),
+           extreme_result f (eqb k 4) a b p q)
+
+pub int_result : (f : Format) (z : ℤ) → Result f (of_int f z)
+int_result f z = encoded f (of_int f z) (of_int-fits f z) (λ h. absurd (rw (is_nan-of_int f z) at h))
+
+pub float_result : (f : Format) (a : Float) → Result f (rounded f a)
+float_result f (nan _ _ _) = encoded f canonical_nan (nan-fits f) (λ _. refl)
+float_result f (inf s) = encoded f (inf s) (inf-fits f s) (λ h. absurd h)
+float_result f (fin s m e) =
+    encoded f _ (rounded-fits f (fin s m e)) (λ h. absurd (rw (is_nan-round f s (m * up e) (down e)) at h))
+
+pub convert_result : (f : Format) (k x : ℕ) → Result f (converted f k x)
+convert_result f k x =
+    let a = of_bits binary32 x in
+    let exact = rounded_same binary64 a (fits_widens a (of_bits-fits binary32 x)) in
+    let z = cond (eqb (k % 2) 0) (signed (cond (ltb k 2) 32 64) x) (pos x) in
+    grind (auto, int_result f z, float_result binary32 (of_bits binary64 x), float_result binary64 a)
+
+pub integer_bound : (op z : ℕ) (a : Float) → TruncOp op →
+    integer (target op) (eqb (op % 2) 0) a ≡ Some z → z < 2 ^ target op
+integer_bound op z (nan _ _ _) h p = grind auto
+integer_bound op z (inf _) h p = grind auto
+integer_bound op z (fin _ _ _) h p = grind auto

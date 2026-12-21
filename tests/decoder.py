@@ -941,6 +941,12 @@ for name in ("i32", "i64", "f32", "f64", "f32_bitwise", "f64_bitwise", "f32_cmp"
             run(data, 1, b"", "--invoke", "abs", "4294967296")
     else:
         case, data = script_modules(name, invoke=(342, 67))[0]
+        # Both ends of the open interval (-2147483649, -2147483648)
+        # have an adjacent f64 that truncates to the minimum signed i32.
+        trunc = ["--invoke", "i32.trunc_f64_s"]
+        run(data, 0, b"2147483648\n2147483648\n",
+            *trunc, str(0xc1e0000000000001), *trunc, str(0xc1e00000001fffff))
+        run(data, 3, b"", *trunc, str(0xc1e0000000200000))
     operators = re.findall(r"\(([if]\d+\.\w+) \(local\.get \$x\)( \(local\.get \$y\))?\)", source)
     if case != "module" or len(operators) != source.count("(func "):
         raise SystemExit(f"unexpected numeric functions in {name}.wast")
@@ -968,7 +974,9 @@ program = """(module
   (func (export "block") (result i32) block (result i32) i32.const 1 end)
   (func (export "forever") (loop br 0))
   (func (export "early") (result i32) i32.const 7 return unreachable)
-  (func (export "trunc") (param f32) (result i32) local.get 0 i32.trunc_f32_s))
+  ;; A failed conversion must still trap with another operand on the stack.
+  (func (export "trunc") (param f32) (result i32)
+    i32.const 0 local.get 0 i32.trunc_f32_s i32.add))
 """
 [(case, composition)] = script_modules("composition", program)
 run(composition, 0, b"4294967294\n", "--invoke", "pick", "1")

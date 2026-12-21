@@ -578,6 +578,23 @@ the target precision. Conversion to an integer truncates toward zero and
 then checks the destination range. NaNs, infinities and out-of-range values
 trap. A negative fraction greater than −1 converts to unsigned zero.
 
+The [floating-point proofs](proofs/CoreFloat.antt) cover the other 62
+numeric operators without immediates. Together with the integer proofs,
+they check the validator's types and one interpreter step for all 123.
+They assume a decoded instruction and operands that fit their declared
+widths. The [Core 1.0 rules](https://github.com/WebAssembly/spec/blob/977f97014c962f7bd1291fcc6d28b41a924882bf/document/core/exec/numerics.rst#L616-L1364)
+are handwritten in AnTT and rely on Rattle's IEEE 754 model. The proofs
+check ties to even, comparisons with NaNs, signed zeroes in `min` and
+`max`, and the bits preserved by sign operations and reinterpretation.
+For arithmetic results, encoding and decoding recovers the same IEEE value,
+including the chosen canonical NaN.
+
+For [float-to-integer conversions](https://github.com/WebAssembly/spec/blob/977f97014c962f7bd1291fcc6d28b41a924882bf/document/core/exec/numerics.rst#L1415-L1465),
+the proofs compare the runtime's range check with the exact truncated
+integer. For example, `i32.trunc_f64_s(-2147483648.5)` returns the minimum
+signed `i32`. The [pinned reference interpreter](https://github.com/WebAssembly/spec/blob/977f97014c962f7bd1291fcc6d28b41a924882bf/interpreter/exec/i32_convert.ml#L25-L33)
+checks the untruncated input and traps for this case.
+
 ### Linear memory
 
 `--memory-pages` accepts an unsigned decimal count from 0 through 2⁶⁴ − 1.

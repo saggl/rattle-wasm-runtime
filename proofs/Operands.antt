@@ -50,3 +50,11 @@ pub binary_step : (stack : List ℕ) (op x y : ℕ) → 68 < op →
 binary_step stack op x y opcode h =
     grind (auto, execute_eq, stack_top stack x, stack_rest stack x,
            stack_top (stack ++ [ x ]) y, stack_rest (stack ++ [ x ]) y)
+
+-- After a failed unary operation the dispatcher tries a binary operation.
+-- A trapping conversion has no binary interpretation, even on a deeper stack.
+pub fallible_step : (stack : List ℕ) (op x : ℕ) → 68 < op →
+    ((y : ℕ) → numeric_binary op y x ≡ None) →
+    execute_step (stack ++ [ x ]) (op, []) ≡ push_result stack (numeric_unary op x)
+fallible_step stack op x opcode no_binary =
+    grind (auto, execute_eq, stack_top stack x, stack_rest stack x, no_binary)
