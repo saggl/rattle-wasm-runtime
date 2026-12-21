@@ -27,6 +27,7 @@ pub mod ArrayMemory
 pub mod Evaluation
 pub mod Continuations
 pub mod Imports
+pub mod Binary
 pub mod Initialization
 pub mod Machine
 pub mod Placement

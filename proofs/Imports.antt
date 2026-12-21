@@ -28,7 +28,7 @@ Signature = List ℕ × List ℕ
 
 -- Names compare byte for byte. Function types compare parameter and
 -- result sequences, regardless of type indices in either module.
-abbrev equal : List ℕ → List ℕ → Bool
+abbrev pub equal : List ℕ → List ℕ → Bool
 equal [] [] = true
 equal [] (_ ∷ _) = false
 equal (_ ∷ _) [] = false

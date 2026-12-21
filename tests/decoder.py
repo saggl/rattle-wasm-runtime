@@ -305,6 +305,13 @@ whole_output = (
 check_declarations("--module", whole, whole_output)
 run(whole, 0, b"", "--validate")
 run(whole, 2, b"", "--validate", "extra")
+# Non-minimal u32 encodings can end at the very last byte of a payload.
+# Padding the size, count, parameter and result vectors changes no indices.
+padded = b"\x80" * 4 + b"\x00"
+padded_type = b"\x01\x90" + padded[1:] + b"\x81" + padded[1:] + b"\x60" + padded * 2
+padded_whole = header + custom + padded_type + custom + custom.join(parts[1:]) + custom
+check_declarations("--module", padded_whole, whole_output)
+run(padded_whole, 0, b"", "--validate")
 for i in range(len(parts)):
     # Keep section framing intact and append junk inside exactly one payload.
     damaged = parts.copy()
@@ -637,7 +644,7 @@ if signed_counts != [8, 4, 8]:
 print(f"Passed {sum(signed_counts)} signed constants from binary-leb128.wast in globals and code")
 
 for tag, opcode, size, bound in ((127, 65, 5, 8), (126, 66, 10, 1)):
-    for last in (0, bound - 1, bound, 127 - bound, 128 - bound, 127, 128):
+    for last in range(256):
         encoded = b"\x80" * (size - 1) + bytes([last])
         instruction = bytes([opcode]) + encoded
         initializer = bytes([1, tag, 0]) + instruction + b"\x0b"

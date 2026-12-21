@@ -1,0 +1,437 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod Binary ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Text.Str use is_utf8
+use Rattle.wasm.crate.proofs.Module as D
+use Rattle.wasm.crate.proofs.Imports as I
+use Rattle.wasm.specs as W
+use Rattle.wasm.crate.proofs.Reduction as R
+from Rattle.wasm.crate.proofs.CoreMemory use Bytes
+from Rattle.wasm.crate.proofs.Fuel use cases
+from RattleGenerated.Prelude use
+    List, Option, Some, None, ℕ, refl, length, take, drop, cond, eqb, leb, ltb,
+    ◌≡◌, ◌<◌, ◌≤◌, ◌+◌, ◌-◌, ◌^◌, ◌/◌, ◌*◌, ◌&&◌, ◌||◌
+from std.Bool use Bool, false, true, not
+from std.List use [], ◌∷◌, ◌++◌, append_assoc, append-nil
+from native.List use take-append-drop, take_left, drop_left, elements
+from Prim.Native.Nat use zero, suc
+from native.Nat use pow-le-pow_right, pow-add
+
+-- Core 1.0 §5.2.2, integer productions. These predicates describe an
+-- entire field. In particular a terminal must be its last byte, and a
+-- continuation consumes seven of the available bits.
+abbrev terminal : Bool → ℕ → ℕ → Bool
+terminal false bits b = ltb b 128 && ltb b (2 ^ bits)
+terminal true bits b =
+    let bound = 2 ^ (bits - 1) in
+    (ltb b 64 && ltb b bound) || (leb 64 b && ltb b 128 && leb (128 - bound) b)
+
+abbrev pub field : Bool → ℕ → List ℕ → Bool
+field _ _ [] = false
+field signed bits (b ∷ rest) =
+    cond (ltb b 128) (eqb (length rest) 0 && terminal signed bits b)
+        (ltb 7 bits && field signed (bits - 7) rest)
+
+-- Parsing in the grammar counts bytes up to the first terminal. The
+-- value is computed separately, so bytes after the field cannot affect it.
+abbrev pub width : Bool → ℕ → List ℕ → Option ℕ
+width _ _ [] = None
+width signed bits (b ∷ rest) =
+    cond (ltb b 128) (cond (terminal signed bits b) (Some 1) None)
+        (cond (ltb 7 bits)
+            (elim (width signed (bits - 7) rest) [ None ↦ None | Some n ↦ Some (n + 1) ]) None)
+
+pub sound : (signed : Bool) (bits : ℕ) (bs : List ℕ) (n : ℕ) → width signed bits bs ≡ Some n →
+    (0 < n) × (n ≤ length bs) × (field signed bits (take n bs) ≡ true)
+sound signed bits [] n ok = grind auto
+sound signed bits (b ∷ bs) n ok =
+    cases (width signed (bits - 7) bs) (λ miss. grind auto) (λ k hit.
+        grind (auto, sound signed (bits - 7) bs k hit))
+
+pub complete : (signed : Bool) (bits : ℕ) (bs tail : List ℕ) → field signed bits bs ≡ true →
+    width signed bits (bs ++ tail) ≡ Some (length bs)
+complete signed bits [] tail ok = grind auto
+complete signed bits (b ∷ bs) tail ok = grind (auto, complete signed (bits - 7) bs tail)
+
+pub unique : (signed : Bool) (bits : ℕ) (xs ys left right : List ℕ) →
+    field signed bits xs ≡ true → field signed bits ys ≡ true → xs ++ left ≡ ys ++ right →
+    (xs ≡ ys) × (left ≡ right)
+unique signed bits xs ys left right x y same =
+    grind only (auto, same, complete signed bits xs left x, complete signed bits ys right y,
+        take_left xs left, take_left ys right, drop_left xs left, drop_left ys right)
+
+-- One proof for every chain of widths ending in a partial digit.
+-- The witnesses below instantiate exactly the widths used by Wasm 1.0.
+abbrev Signed : ℕ → ℕ → ℕ → Type 0
+Signed bits count bound =
+    (bs : List ℕ) → W.signed_width count bound bs ≡ width true bits bs
+
+pub final : (bits bound : ℕ) → 0 < bits → bits ≤ 7 → bound ≡ 2 ^ (bits - 1) → bound ≤ 64 →
+    Signed bits 1 bound
+final bits bound more last power small [] = refl
+final bits bound more last power small (b ∷ bs) = grind auto
+
+pub earlier : (bits count bound : ℕ) → 7 < bits → 64 ≤ 2 ^ (bits - 1) → 0 < count →
+    Signed (bits - 7) count bound → Signed bits (count + 1) bound
+earlier bits count bound big enough more tail [] = refl
+earlier bits count bound big enough more tail (b ∷ bs) = grind (auto, tail bs)
+
+pub signed : (count bits bound : ℕ) → 0 < bits → bits ≤ 7 → bound ≡ 2 ^ (bits - 1) → bound ≤ 64 →
+    Signed (count * 7 + bits) (suc count) bound
+signed zero bits bound more last power small bs = grind only (auto, final bits bound more last power small bs)
+signed (suc count) bits bound more last power small bs =
+    let n = suc count * 7 + bits in
+    let enough = pow-le-pow_right {n = 2} (grind auto) {i = 6} {j = n - 1} (grind auto) in
+    let tail = signed count bits bound more last power small in
+    let step : Signed (n - 7) (suc count) bound = λ bs. grind only (auto, tail bs) in
+    let inc = earlier n (suc count) bound (grind auto) (grind auto) (grind auto) step in
+    grind only (auto, inc bs)
+
+pub i32 : Signed 32 5 8
+i32 = signed 4 4 8 (grind auto) (grind auto) (grind auto) (grind auto)
+
+pub i64 : Signed 64 10 1
+i64 = signed 9 1 1 (grind auto) (grind auto) (grind auto) (grind auto)
+
+abbrev Unsigned : ℕ → Type 0
+Unsigned bits = (bs : List ℕ) →
+    (elim (W.unsigned (2 ^ bits) bs) as (λ _. Option ℕ) [ None ↦ None | Some p ↦ Some p.1 ])
+        ≡ width false bits bs
+
+pub low : Unsigned 4
+low [] = refl
+low (b ∷ bs) = grind auto
+
+pub high : (bits : ℕ) → 7 < bits → 128 < 2 ^ bits → (2 ^ bits) / 128 ≡ 2 ^ (bits - 7) →
+    Unsigned (bits - 7) → Unsigned bits
+high bits large more shift tail [] = refl
+high bits large more shift tail (b ∷ bs) = grind (auto, tail bs)
+
+pub u32 : Unsigned 32
+u32 =
+    high 32 (grind auto) (grind auto) (grind auto)
+    (high 25 (grind auto) (grind auto) (grind auto)
+    (high 18 (grind auto) (grind auto) (grind auto)
+    (high 11 (grind auto) (grind auto) (grind auto) low)))
+
+-- Both acceptance and rejection, including non-canonical padding.
+abbrev pub read : List ℕ → Option (ℕ × List ℕ)
+read bs =
+    elim (width false 32 bs) [
+        None ↦ None
+      | Some n ↦ Some (R.index (take n bs), drop n bs)
+    ]
+
+pub value : (signed : Bool) (bits : ℕ) (bs tail : List ℕ) → field signed bits bs ≡ true →
+    (R.index (bs ++ tail) ≡ R.index bs) × (R.signed_digits (bs ++ tail) ≡ R.signed_digits bs)
+value signed bits [] tail ok = grind auto
+value signed bits (b ∷ bs) tail ok = grind (auto, value signed (bits - 7) bs tail)
+
+pub prefix : (bs : List ℕ) → Bytes bs → W.read_u32 bs ≡ read bs
+prefix bs raw =
+    cases (W.u32_prefix bs) (λ miss. grind only (auto, miss, u32 bs)) (λ pair parsed.
+        let hit : width false 32 bs ≡ Some pair.1 = grind only (auto, parsed, u32 bs) in
+        let first = sound false 32 bs pair.1 hit in
+        let digits = R.digits bs (2 ^ 32) pair.0 pair.1 raw parsed in
+        let exact = value false 32 (take pair.1 bs) (drop pair.1 bs) first.2 in
+        grind only (auto, hit, parsed, digits, exact.0, take-append-drop pair.1 bs))
+
+pub encoded : (bs tail : List ℕ) → Bytes (bs ++ tail) → field false 32 bs ≡ true →
+    W.read_u32 (bs ++ tail) ≡ Some (R.index bs, tail)
+encoded bs tail raw good = grind only (auto, prefix (bs ++ tail) raw,
+    complete false 32 bs tail good, take_left bs tail, drop_left bs tail)
+
+-- Bounds on the mathematical values before modular arithmetic.
+-- A signed value is represented by the difference of the two sums.
+pub range : (signed : Bool) (bits : ℕ) (bs : List ℕ) → 0 < bits → Bytes bs →
+    field signed bits bs ≡ true →
+    let d = R.signed_digits bs in
+    (signed ≡ false → R.index bs < 2 ^ bits) ×
+    (signed ≡ true → d.0 < d.1 + 2 ^ (bits - 1)) ×
+    (signed ≡ true → d.1 ≤ d.0 + 2 ^ (bits - 1))
+range signed bits [] pos raw valid = grind auto
+range signed bits (b ∷ bs) pos raw valid =
+    let goal =
+        let d = R.signed_digits (b ∷ bs) in
+        (signed ≡ false → R.index (b ∷ bs) < 2 ^ bits) ×
+        (signed ≡ true → d.0 < d.1 + 2 ^ (bits - 1)) ×
+        (signed ≡ true → d.1 ≤ d.0 + 2 ^ (bits - 1)) in
+    let more : 128 ≤ b → goal = λ cont.
+        let rest = range signed (bits - 7) bs (grind auto) (λ i. raw (suc i)) (grind auto) in
+        let u : 2 ^ bits ≡ 128 * 2 ^ (bits - 7) = grind (auto, pow-add 2 7 (bits - 7)) in
+        let s : 2 ^ (bits - 1) ≡ 128 * 2 ^ (bits - 7 - 1) = grind (auto, pow-add 2 7 (bits - 7 - 1)) in
+        grind only (auto, raw 0, cont, rest, u, s) in
+    grind only (auto, more, valid, pos, raw 0)
+
+pub integer : (op : ℕ) (bs tail : List ℕ) → (eqb op 65 || eqb op 66) ≡ true → Bytes bs →
+    field true (cond (eqb op 65) 32 64) bs ≡ true →
+    (W.numeric op (bs ++ tail) ≡ Some (cond (eqb op 65) 127 126, length bs)) ×
+    (W.numeric_constant op bs ≡ R.literal op bs)
+integer op bs tail kind raw good =
+    let bits = cond (eqb op 65) 32 64 in
+    let size = complete true bits bs tail good in
+    let literal = R.constant op bs (grind auto) raw (λ both. grind auto) in
+    grind only (auto, size, kind, i32 (bs ++ tail), i64 (bs ++ tail), literal)
+
+-- Split a byte vector into a grammar-checked prefix, its exact payload
+-- and the untouched suffix.
+abbrev pub vector : List ℕ → Option (List ℕ × List ℕ)
+vector bs =
+    elim (read bs) [
+        None ↦ None
+      | Some (n, rest) ↦ cond (ltb (length rest) n) None (Some (take n rest, drop n rest))
+    ]
+
+pub framed : (bs : List ℕ) → Bytes bs → W.byte_vector bs ≡ vector bs
+framed bs raw = grind (auto, prefix bs raw)
+
+pub payload : (size body rest : List ℕ) → field false 32 size ≡ true →
+    R.index size ≡ length body → Bytes (size ++ (body ++ rest)) →
+    W.byte_vector (size ++ (body ++ rest)) ≡ Some (body, rest)
+payload size body rest field_ok count raw =
+    grind only (auto, encoded size (body ++ rest) raw field_ok, count, take_left body rest, drop_left body rest)
+
+-- Core 1.0 §5.5. Record a sequence of framed sections. The lower
+-- bound for the next standard section starts at 1. A custom section
+-- can occur anywhere and leaves the lower bound unchanged.
+abbrev Part : Type 0
+Part = ℕ × List ℕ
+
+abbrev allowed : Bool → ℕ → ℕ → List ℕ → Bool
+allowed names lo id body =
+    cond (eqb id 0)
+        (not names || elim (vector body) [ None ↦ false | Some (name, _) ↦ is_utf8 name ])
+        (leb lo id && ltb id 12)
+
+abbrev following : ℕ → ℕ → ℕ
+following lo id = cond (eqb id 0) lo (id + 1)
+
+abbrev pub parse : ℕ → Bool → ℕ → List ℕ → Option (List Part)
+parse _ _ _ [] = Some []
+parse zero _ _ (_ ∷ _) = None
+parse (suc fuel) names lo (id ∷ bs) =
+    elim (vector bs) [
+        None ↦ None
+      | Some (body, tail) ↦ cond (allowed names lo id body)
+            (elim (parse fuel names (following lo id) tail) [
+                None ↦ None
+              | Some parts ↦ Some ((id, body) ∷ parts)
+            ]) None
+    ]
+
+-- Each standard payload is looked up by its own id. This lookup gives
+-- precedence to the last occurrence, independent of the runtime scan.
+abbrev find : List Part → ℕ → Option (List ℕ) → Option (List ℕ)
+find [] _ prior = prior
+find ((tag, body) ∷ parts) id prior =
+    find parts id (cond (eqb tag id) (Some body) prior)
+
+abbrev collect : W.Sections → List Part → W.Sections
+collect s parts = record {
+    count = s.count + length parts;
+    types = find parts 1 s.types;
+    imports = find parts 2 s.imports;
+    functions = find parts 3 s.functions;
+    tables = find parts 4 s.tables;
+    memories = find parts 5 s.memories;
+    globals = find parts 6 s.globals;
+    exports = find parts 7 s.exports;
+    start = find parts 8 s.start;
+    elements = find parts 9 s.elements;
+    code = find parts 10 s.code;
+    data_segments = find parts 11 s.data_segments;
+}
+
+abbrev index : W.Sections → Option (List Part) → Option W.Sections
+index _ None = None
+index s (Some parts) = Some (collect s parts)
+
+abbrev scan : ℕ → Bool → ℕ → W.Sections → List ℕ → Option W.Sections
+scan fuel names prev s bytes =
+    W.scan fuel names s.count prev s.types s.imports s.functions s.tables s.memories s.globals
+        s.exports s.start s.elements s.code s.data_segments bytes
+
+pub next : (names : Bool) (prev id : ℕ) (bs : List ℕ) → Bytes bs →
+    W.section names prev (id ∷ bs) ≡
+        elim (vector bs) [
+            None ↦ None
+          | Some (body, tail) ↦ cond (allowed names (prev + 1) id body) (Some (id, body, tail)) None
+        ]
+next names prev id bs raw =
+    let same = framed bs raw in
+    cases (W.byte_vector bs) (λ fail. grind only (auto, same, fail)) (λ pair hit.
+        let name = framed pair.0 (D.vector bs pair.0 pair.1 raw hit).0 in
+        grind only (auto, hit, same, name))
+
+pub cons : (s : W.Sections) (item : Part) (tail : Option (List Part)) →
+    index (collect s [ item ]) tail ≡
+        index s (elim tail [ None ↦ None | Some parts ↦ Some (item ∷ parts) ])
+cons s item None = refl
+cons s item (Some parts) = grind auto
+
+pub framed_tail : (bs body tail : List ℕ) → Bytes bs → vector bs ≡ Some (body, tail) →
+    Bytes tail × (length tail ≤ length bs)
+framed_tail bs body tail raw parsed =
+    let hit : W.byte_vector bs ≡ Some (body, tail) = grind only (framed bs raw, parsed) in
+    ((D.vector bs body tail raw hit).1, grind only (auto, hit))
+
+pub sections : (fuel : ℕ) (names : Bool) (prev : ℕ) (s : W.Sections) (bs : List ℕ) →
+    Bytes bs → length bs ≤ fuel →
+    scan (suc fuel) names prev s bs ≡ index s (parse fuel names (prev + 1) bs)
+sections zero names prev s [] raw bound = grind auto
+sections zero names prev s (id ∷ bs) raw bound = grind auto
+sections (suc fuel) names prev s [] raw bound = grind auto
+sections (suc fuel) names prev s (id ∷ bs) raw bound =
+    let small : Bytes bs = λ i. raw (suc i) in
+    let read = next names prev id bs small in
+    cases (vector bs) (λ miss. grind only (auto, read, miss)) (λ pair hit.
+        let tail = framed_tail bs pair.0 pair.1 small hit in
+        let part : Part = (id, pair.0) in
+        let more = parse fuel names (following (prev + 1) id) pair.1 in
+        let continue = sections fuel names (cond (eqb id 0) prev id) (collect s [ part ]) pair.1
+            tail.0 (grind only (auto, bound, tail.1)) in
+        grind only (auto, hit, read, continue, cons s part more))
+
+abbrev empty : W.Sections
+empty = W.parts 0 None None None None None None None None None None None
+
+abbrev pub container : Bool → List ℕ → Option W.Sections
+container names bytes =
+    cond (I.equal (take 8 bytes) [ 0, 97, 115, 109, 1, 0, 0, 0 ])
+        (index empty (parse (length bytes) names 1 (drop 8 bytes))) None
+
+pub header : (xs : List ℕ) → W.after_header xs ≡
+    cond (I.equal (take 8 xs) [ 0, 97, 115, 109, 1, 0, 0, 0 ]) (Some (drop 8 xs)) None
+header xs = grind (auto, I.equality (take 8 xs) [ 0, 97, 115, 109, 1, 0, 0, 0 ])
+
+pub exact : (names : Bool) (bs : List ℕ) → Bytes bs →
+    W.sections_with names bs ≡ container names bs
+exact names bs raw =
+    let body : Bytes (drop 8 bs) = λ i. grind (auto, elements, raw (i + 8)) in
+    let result = sections (length bs) names 0 empty (drop 8 bs) body (grind auto) in
+    grind only (auto, header bs, result)
+
+-- Core 1.0 §5.3. All four value types have one-byte encodings.
+-- Check the result arity in the vector rule for a valid module.
+abbrev tags : List ℕ → Bool
+tags [] = true
+tags (x ∷ xs) = (eqb x 127 || eqb x 126 || eqb x 125 || eqb x 124) && tags xs
+
+pub types : (xs : List ℕ) → W.value_types xs ≡ tags xs
+types [] = refl
+types (x ∷ xs) = grind (auto, types xs)
+
+abbrev signature : List ℕ → Option (List ℕ × List ℕ × List ℕ)
+signature [] = None
+signature (b ∷ bs) =
+    elim (vector bs) [
+        None ↦ None
+      | Some (params, rest) ↦ elim (vector rest) [
+            None ↦ None
+          | Some (results, tail) ↦ cond (eqb b 96 && tags params && tags results)
+                (Some (params, results, tail)) None
+        ]
+    ]
+
+pub one : (xs : List ℕ) → Bytes xs →
+    (W.function xs ≡ signature xs) ×
+    ((ps rs tail : List ℕ) → signature xs ≡ Some (ps, rs, tail) → Bytes tail)
+one [] raw = (refl, λ ps rs tail ok. grind auto)
+one (b ∷ bs) raw =
+    let small : Bytes bs = λ i. raw (suc i) in
+    let first = framed bs small in
+    cases (W.byte_vector bs) (λ fail. grind only (auto, first, fail)) (λ p hit.
+        let rest = (D.vector bs p.0 p.1 small hit).1 in
+        let second = framed p.1 rest in
+        cases (W.byte_vector p.1) (λ fail. grind only (auto, first, hit, second, fail)) (λ r ok.
+            (grind only (auto, first, hit, second, ok, types p.0, types r.0),
+             λ ps rs tail found i. grind only (auto, first, hit, second, ok, found,
+                (D.vector p.1 r.0 r.1 rest ok).1 i))))
+
+abbrev declarations : ℕ → List ℕ → Option W.Signatures
+declarations zero [] = Some []
+declarations zero (_ ∷ _) = None
+declarations (suc n) xs =
+    elim (signature xs) [
+        None ↦ None
+      | Some (ps, rs, tail) ↦ cond (ltb 1 (length rs)) None
+            (elim (declarations n tail) [
+                None ↦ None
+              | Some rest ↦ Some ((ps, rs) ∷ rest)
+            ])
+    ]
+
+abbrev checked : Option W.Signatures → Option W.Signatures
+checked None = None
+checked (Some xs) = cond (W.single_results xs) (Some xs) None
+
+pub append : (xs ys : W.Signatures) →
+    W.single_results (xs ++ ys) ≡ (W.single_results xs && W.single_results ys)
+append [] ys = refl
+append (x ∷ xs) ys = grind (auto, append xs ys)
+
+pub signatures : (n : ℕ) (acc : W.Signatures) (bs : List ℕ) → Bytes bs →
+    checked (W.functions n acc bs) ≡
+        elim (declarations n bs) [
+            None ↦ None
+          | Some items ↦ cond (W.single_results acc) (Some (acc ++ items)) None
+        ]
+signatures zero acc [] raw = grind (auto, append-nil acc)
+signatures zero acc (x ∷ xs) raw = grind auto
+signatures (suc n) acc bs raw =
+    let item = one bs raw in
+    cases (signature bs) (λ fail. grind only (auto, fail, item.0)) (λ f hit.
+        let decl : List ℕ × List ℕ = (f.0, f.1) in
+        let tail = signatures n (acc ++ [ decl ]) f.2 (item.1 f.0 f.1 f.2 hit) in
+        grind only (auto, item.0, hit, tail, append acc [ decl ], append_assoc acc [ decl ]))
+
+abbrev pub type_section : Option (List ℕ) → Option W.Signatures
+type_section None = Some []
+type_section (Some bytes) =
+    elim (read bytes) [ None ↦ None | Some (n, tail) ↦ declarations n tail ]
+
+pub typed : (xs : Option (List ℕ)) → D.Raw xs → W.checked_types xs ≡ type_section xs
+typed None raw = refl
+typed (Some bytes) raw =
+    let size = prefix bytes (raw bytes refl) in
+    cases (W.read_u32 bytes) (λ miss. grind only (auto, size, miss)) (λ p hit.
+        let rest : Bytes p.1 = λ i. grind only (auto, elements, raw bytes refl, hit) in
+        grind only (auto, size, hit, signatures p.0 [] p.1 rest))
+
+-- Parse the module envelope and type declarations before passing the
+-- remaining payloads to their existing section decoders.
+abbrev pub decode : List ℕ → Option W.Module
+decode bytes =
+    elim (container true bytes) [
+        None ↦ None
+      | Some s ↦ elim (type_section s.types) [
+            None ↦ None
+          | Some ts ↦ elim (W.checked_imports (length ts) s.imports) [
+                None ↦ None
+              | Some items ↦ W.finish_module s ts items (W.definitions ts s.functions)
+                    (W.checked_definition W.Tables s.tables items)
+                    (W.checked_definition W.Memories s.memories items)
+                    (W.checked_globals s.globals items)
+            ]
+        ]
+    ]
+
+pub decoded : (bytes : List ℕ) → Bytes bytes → W.decode_module bytes ≡ decode bytes
+decoded bytes raw =
+    let parsed = exact true bytes raw in
+    cases (W.sections_with true bytes) (λ fail. grind only (auto, parsed, fail)) (λ s hit.
+        let types = typed s.types (D.raw_sections bytes s raw hit).3 in
+        grind only (auto, parsed, types, hit))
+
+abbrev pub checked_module : List ℕ → Option W.Module
+checked_module bytes =
+    elim (decode bytes) [
+        None ↦ None
+      | Some m ↦ cond (W.valid_bodies (D.ctx m) m.functions m.code) (Some m) None
+    ]
+
+pub accepted : (bytes : List ℕ) → Bytes bytes → W.checked_module bytes ≡ checked_module bytes
+accepted bytes raw = grind only (auto, decoded bytes raw)

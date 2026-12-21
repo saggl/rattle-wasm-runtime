@@ -142,7 +142,7 @@ bodies (d ∷ ds) acc bytes bs prev raw ok =
         let h = body bytes (length d.1.0) pair.0 pair.1 raw step in
         bodies ds (acc ++ [ pair.0 ]) pair.1 bs (add Body acc pair.0 prev h.0) h.1 (grind auto))
 
-abbrev Raw : Option (List ℕ) → Type 0
+abbrev pub Raw : Option (List ℕ) → Type 0
 Raw payload = (bytes : List ℕ) → payload ≡ Some bytes → Bytes bytes
 
 pub parsed : (input : Option (List ℕ)) (ds : List Declaration) (bs : List Code) →
@@ -166,16 +166,16 @@ payload prev [] id part tail raw ok = grind auto
 payload prev (x ∷ xs) id part tail raw ok =
     vector xs part tail (λ i. raw (suc i)) (grind auto)
 
--- Locate the bytes used by expression decoding and global initialization.
+-- The type, global, code and data sections contain slices of the input.
 pub scan_bytes : (fuel count prev : ℕ) (types imports funcs tables memories globals exports start
     elems code segments : Option (List ℕ)) (bytes : List ℕ) (found : Sections) →
-    Raw globals → Raw code → Raw segments → Bytes bytes →
+    Raw globals → Raw code → Raw segments → Raw types → Bytes bytes →
     scan fuel true count prev types imports funcs tables memories globals exports start elems code
-        segments bytes ≡ Some found → Raw found.globals × Raw found.code × Raw found.data_segments
+        segments bytes ≡ Some found → Raw found.globals × Raw found.code × Raw found.data_segments × Raw found.types
 scan_bytes zero count prev types imports funcs tables memories globals exports start elems code segments
-    bytes found g c d raw ok = grind auto
+    bytes found g c d t raw ok = grind auto
 scan_bytes (suc fuel) count prev types imports funcs tables memories globals exports start elems code segments
-    bytes found g c d raw ok =
+    bytes found g c d t raw ok =
     let next = λ (id : ℕ) (part tail : List ℕ) (more : 0 < length bytes)
             (step : section true prev bytes ≡ Some (id, part, tail)).
         let h = payload prev bytes id part tail raw step in
@@ -186,15 +186,17 @@ scan_bytes (suc fuel) count prev types imports funcs tables memories globals exp
             (update 11 segments) tail found
             (λ xs eq i. grind only (auto, eq, h.0 i, g xs))
             (λ xs eq i. grind only (auto, eq, h.0 i, c xs))
-            (λ xs eq i. grind only (auto, eq, h.0 i, d xs)) h.1
+            (λ xs eq i. grind only (auto, eq, h.0 i, d xs))
+            (λ xs eq i. grind only (auto, eq, h.0 i, t xs)) h.1
             (grind only (auto, step, more, ok)) in
-    grind only (auto, next, ok, c, g, d)
+    grind only (auto, next, ok, c, g, d, t)
 
 pub raw_sections : (bytes : List ℕ) (found : Sections) →
-    Bytes bytes → sections_with true bytes ≡ Some found → Raw found.globals × Raw found.code × Raw found.data_segments
+    Bytes bytes → sections_with true bytes ≡ Some found → Raw found.globals × Raw found.code × Raw found.data_segments × Raw found.types
 raw_sections bytes found raw ok =
     scan_bytes (suc (length bytes)) 0 0 None None None None None None None None None None None
-        (drop 8 bytes) found (λ xs eq. grind auto) (λ xs eq. grind auto) (λ xs eq. grind auto)
+        (drop 8 bytes) found (λ xs eq. grind auto) (λ xs eq. grind auto)
+        (λ xs eq. grind auto) (λ xs eq. grind auto)
         (λ i. grind (auto, elements, raw (i + 8))) (grind auto)
 
 pub offset : (input tags : List ℕ) (op : ℕ) (args tail : List ℕ) →

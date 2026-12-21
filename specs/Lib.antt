@@ -1127,7 +1127,7 @@ module_value types items funcs table memory globs names start elems bodies segme
     data_segments = segments;
 }
 
-abbrev finish_module :
+abbrev pub finish_module :
     Sections → Signatures → List Import → Option (List Declaration) →
     Option (Option Descriptor) → Option (Option Descriptor) → Option (List Definition) → Option Module
 finish_module found types items (Some funcs) (Some table) (Some memory) (Some globs) =

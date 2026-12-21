@@ -9,6 +9,7 @@ use Rattle.wasm.specs as W
 use Rattle.wasm.crate.proofs.Linked as L
 use Rattle.wasm.crate.proofs.Machine as M
 use Rattle.wasm.crate.proofs.Imports as I
+use Rattle.wasm.crate.proofs.Binary as B
 use Rattle.wasm.crate.proofs.Initialization as Init
 use Rattle.wasm.crate.proofs.Module as D
 use Rattle.wasm.crate.proofs.MemoryEffects as Memory
@@ -144,7 +145,7 @@ exact all main hidden ((name, Some args, source) ∷ qs) s budget pages prev liv
 abbrev launch : World → List ℕ → List ℕ → Expect → Result World Fault
 launch (all, s, budget) name bytes mode =
     let w : World = (all, s, budget) in
-    elim (checked_module bytes) [
+    elim (B.checked_module bytes) [
         None ↦ Err Unsupported
       | Some m ↦ elim (I.imports all s.memories m.types D.empty m.imports) [
             None ↦ L.failed w mode
@@ -184,18 +185,19 @@ providers w ((name, item) ∷ rest) =
 pub start : (w : World) (name bytes : List ℕ) (mode : Expect) → L.Live w.0 w.1 → Bytes bytes →
     instantiate w name bytes mode ≡ launch w name bytes mode
 start w name bytes mode live raw =
-    cases (checked_module bytes) (λ fail. grind only (auto, fail)) (λ m checked.
+    let decoded = B.accepted bytes raw in
+    cases (checked_module bytes) (λ fail. grind only (auto, decoded, fail)) (λ m checked.
     let same_imports = I.exact w.0 w.1.memories m.types D.empty m.imports in
     cases (resolve_imports w.0 w.1.memories m.types D.empty m.imports)
-        (λ fail. grind only (auto, checked, same_imports, fail)) (λ refs imports.
+        (λ fail. grind only (auto, decoded, checked, same_imports, fail)) (λ refs imports.
     let page_cost = Init.charged m.memory w.1.pages_left in
     let initialized = Init.exact (length w.0) refs w.1 m in
     cases (reserve m.memory w.1.pages_left)
-        (λ fail. grind only (auto, checked, same_imports, imports, page_cost, fail)) (λ left reserved.
+        (λ fail. grind only (auto, decoded, checked, same_imports, imports, page_cost, fail)) (λ left reserved.
     cases (allocate (length w.0) refs w.1 m.table m.memory m.globals m.elements m.data_segments)
-        (λ fail. grind only (auto, checked, same_imports, imports, page_cost, reserved, initialized, fail)) (λ pair allocated.
+        (λ fail. grind only (auto, decoded, checked, same_imports, imports, page_cost, reserved, initialized, fail)) (λ pair allocated.
     cases m.start (λ none.
-        grind only (auto, checked, same_imports, imports, page_cost, reserved, initialized, allocated, none)) (λ i begin.
+        grind only (auto, decoded, checked, same_imports, imports, page_cost, reserved, initialized, allocated, none)) (λ i begin.
         let next = w.0 ++ [ D.instance name m pair.0 ] in
         let state = Memory.update pair.1 pair.1.memories left in
         let addr = func_addr (length w.0) pair.0.functions i in
@@ -207,7 +209,7 @@ start w name bytes mode live raw =
             get_elem?-eq-get_or d.0.funcs (0, ([], [])) {n = addr.1}, elements) in
         let call = (resolved_call next addr [] state w.2 ready.0
             (grind only (auto, same, matched)) (λ i. grind auto) (grind only (auto, same))).0 in
-        grind only (auto, checked, same_imports, imports, page_cost, reserved, initialized, allocated,
+        grind only (auto, decoded, checked, same_imports, imports, page_cost, reserved, initialized, allocated,
             begin, I.redirected (length w.0) pair.0.functions i, call))))))
 
 pub added : (w : World) (name : RefValue (List ℕ)) (item : Provider) → L.Live w.0 w.1 →

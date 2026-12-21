@@ -7,10 +7,11 @@ The [validator](src/validation.rt) checks the types of decoded function
 bodies. The [interpreter](src/execute.rt) runs standalone and linked modules
 with calls, structured control flow, globals, tables and linear memory.
 
-The [single-module proof](#from-module-bytes-to-exported-functions)
-connects successful instantiation to repeated function calls. It checks
-type preservation across all Core 1.0 opcodes, including recursion.
-Do not rely on it for security isolation.
+[The public invocation proof](#exact-results-for-startup-and-request-batches)
+compares the Rattle contract with a separate evaluator across all Core
+1.0 instruction families. The proof covers linked calls, startup, traps,
+resource limits and the results of request batches. Some rules are still
+shared. This research prototype is unsuitable for security isolation.
 
 ## Build and test
 
@@ -350,12 +351,26 @@ using an exclusive limit of 2ⁿ for `uN`. A continuation divides the limit by
 128. For `u32` the fifth byte must therefore be below 16. Both `02` and
 `82 00` encode 2, consuming one and two bytes respectively.
 
+[The integer proofs](proofs/Binary.antt) describe a complete LEB128
+field by its remaining bit width. `Binary.sound` and `Binary.complete`
+prove that parsing recognizes exactly these fields. `Binary.unique`
+shows that two valid prefixes of the same input end at the same byte.
+`Binary.range` bounds the unsigned value or the signed difference
+before modular arithmetic. The comparison covers all three integer
+encodings in Core 1.0, including legal padding and rejected unused bits.
+
 The [section reader](src/sections.rt) checks the magic bytes and version
 against the [module grammar](https://github.com/WebAssembly/spec/blob/wg-1.0/document/core/binary/modules.rst).
 Standard sections use IDs 1–11 in strictly increasing order.
 Custom sections (ID 0) may repeat anywhere. Each size is a `u32` LEB128
 prefix. The reader returns the ID, a slice of exactly the declared length
 and the remaining bytes, or fails if the payload would exceed the input.
+
+[`Binary.exact`](proofs/Binary.antt) compares the scan with parsing a
+list of sections and looking up the payload for each id. It covers both
+modes of custom name checking. `Binary.typed` also compares the type
+section with rules for parameter and result vectors. The reference
+decoder checks the one-result limit while reading each signature.
 
 The whole-module decoder scans the file once. It checks that every
 [custom section](https://github.com/WebAssembly/spec/blob/wg-1.0/document/core/binary/modules.rst#custom-section)
@@ -770,8 +785,9 @@ default allowance suffices for those bodies. If fuel runs out, only
 the writes from completed steps are visible. The trace exists only
 in the proof.
 
-The comparison shares decoding, validation, constant-expression
-decoding, host provider setup, public argument checks and the project's
+The comparison shares UTF-8 checking, section decoders after the type
+section, function body validation, host provider setup, public argument
+checks and the project's
 mathematical integer and floating-point rules, including its choice of
 NaN results. It uses the same store representation, byte writer and
 prototype resource limits. Agreement with this handwritten evaluator
@@ -1099,8 +1115,9 @@ call suites supply 163 return, 14 trap and four exhaustion assertions.
 These include factorial, Fibonacci, mutual recursion and dispatch through
 structurally equivalent types.
 
-Additional cases cover truncation, trailing bytes, every possible fifth
-byte following four `ff` bytes, section ordering, payload lengths, value
+Additional cases cover truncation, trailing bytes, all 256 final byte
+values for maximum-length `u32`, `s32` and `s64` fields, section
+ordering, payload lengths, value
 tags, signature order and result arity. The AnTT model starts with the
 supplied input bytes and output budget. It covers linking, reads, writes,
 traps, budget exhaustion, the bytes returned on success and the reported
