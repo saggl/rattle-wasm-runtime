@@ -374,11 +374,17 @@ straight [] = true
 straight ((op, _) ∷ code) =
     (memory_op op || local_op op || simple op || (leb 65 op && leb op 68)) && straight code
 
+-- Every successfully decoded opcode belongs to the Core 1.0 ranges.
+abbrev pub opcode : ℕ → Bool
+opcode op = leb op 5 || (leb 11 op && leb op 17) || eqb op 26 || eqb op 27 ||
+    (leb 32 op && leb op 36) || (leb 40 op && leb op 191)
+
 abbrev pub Immediate : Instruction → Type 0
 Immediate (op, bytes) =
     ((eqb op 0 || simple op) ≡ true → bytes ≡ []) × (op ≡ 67 → (length bytes ≡ 4) × Bytes bytes) ×
     (40 ≤ op → op ≤ 62 → memarg bytes ≡ None → ⊥) ×
-    (2 ≤ op → op ≤ 4 → (eqb (get_or bytes 0 0) 64 || value_type (get_or bytes 0 0)) ≡ true)
+    (2 ≤ op → op ≤ 4 → (eqb (get_or bytes 0 0) 64 || value_type (get_or bytes 0 0)) ≡ true) ×
+    (opcode op ≡ true)
 
 abbrev pub Decoded : List Instruction → Type 0
 Decoded [] = Unit {0}
@@ -395,7 +401,7 @@ pub decoded_immediate : (op : ℕ) (xs : List ℕ) (limit size : ℕ) →
 unfolding immediate
 decoded_immediate op xs limit size bytes width fits =
     (λ easy. grind auto, λ f32. (grind auto, λ i. grind (auto, elements, bytes i)),
-     λ lo hi missing. grind (auto, M.keep_memarg xs), λ lo hi. grind (auto, elements))
+     λ lo hi missing. grind (auto, M.keep_memarg xs), λ lo hi. grind (auto, elements), grind auto)
 
 pub decoded_expression : (fuel : ℕ) (items : List Instruction) (frames : List Bool)
     (bytes : List ℕ) (limit : ℕ) (code : List Instruction) →

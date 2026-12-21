@@ -541,9 +541,27 @@ A block exit or return can carry one result.
 For calls, the proofs check argument order, the saved return position,
 the caller's remaining operands and locals, and how a result reaches the
 caller. Indirect calls check parameter and result types at the resolved
-address. These call rules assume a resolved function and the required
-argument stack. Proving that validation and linking establish those
-conditions at every call site remains open.
+address.
+
+The [recursive call proof](proofs/Calls.antt) covers all Core 1.0 opcodes
+in a single Wasm instance with no imports. It assumes decoded function
+bodies, well-formed signatures and locals, successful body validation,
+and consistent memory and global bindings for the bodies that use them.
+The [argument proof](proofs/Arguments.antt) shows that the validator's
+reverse pops select exactly the arguments the interpreter passes in
+declaration order. For an indirect call, a failed table lookup or
+signature check traps before entering the callee.
+
+`Calls.invocation` starts with a resolved entry function and accepted
+arguments. At each call the proof saves the caller's validation state
+and shows how a typed return resumes it, including across recursion.
+For every fuel budget, execution returns a value of the declared width
+or no value as declared, traps, or exhausts a resource. It preserves
+the store guarantees below and rules out `Unsupported`.
+`Calls.execution_result` also shows that exhausting the call stack with
+fuel left requires at least 1,024 charged steps from the root.
+This proves type preservation. Full equivalence to the written standard
+and the same guarantee across modules and host calls remain open.
 
 The [leaf call proof](proofs/LeafCalls.antt) connects call entry, execution
 and return for a callee that makes no further calls. Given a resolved
@@ -555,9 +573,9 @@ own locals, labels and earlier operands, plus any result. The caller
 inherits the updated store and remaining fuel. A trap or fuel exhaustion
 stops execution without resuming the caller.
 
-The proof allows an arbitrary stack of suspended callers. It assumes
-the call site and argument types are correct. Verifying a whole caller
-that contains calls, including recursion, remains open.
+This leaf result allows an arbitrary stack of suspended callers and
+multiple instances. It assumes the call site and argument types are
+correct.
 
 The prototype permits 1,024 active calls. Without `--fuel`, each start
 function and requested call gets a fresh budget of one plus the larger of

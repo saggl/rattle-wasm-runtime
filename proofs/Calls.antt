@@ -1,0 +1,453 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod Calls ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.wasm.crate.proofs.CoreMemory use Bytes
+from Rattle.wasm.crate.proofs.CoreLocals use Word, Locals, Args, Groups, initial
+from Rattle.wasm.crate.proofs.Delimiters use Function, check, validates, kept
+from Rattle.wasm.crate.proofs.Frames use Live, facts, retained
+from Rattle.wasm.crate.proofs.Preservation use
+    Typed, Returns, empty_list, decoded_expression, last, rest, under, consumed, current, empty
+from Rattle.wasm.crate.proofs.Structured use Running, NextStep, allowed, advance, selected, suffix, results
+from Rattle.wasm.crate.proofs.MemoryEffects use writes
+from Rattle.wasm.crate.proofs.Globals use Ready, Effect, preserved, compose, idle
+from Rattle.wasm.crate.proofs.Arguments use split, accepted, fits, returned
+from Rattle.wasm.crate.proofs.GlobalLinking use resolved
+use Rattle.wasm.crate.proofs.CoreControl as C
+use Rattle.wasm.crate.proofs.LeafCalls as L
+from Rattle.wasm.specs use
+    Context, Local, Instruction, State, step, expression, valid_body, valid_bodies, value_types, result_type,
+    run, arguments, accepts, Address, Instance, Wasm, Store, Invocation, Transition, push,
+    Next, Finished, Failed, call_instruction, at_index, cycle, execution, Outcome, call_enter, func_addr,
+    Trap, Exhausted, Unsupported, resume, function_type, read_u32, indirect, matches_function, lookup
+from RattleGenerated.Prelude use
+    List, Option, Some, None, Ok, Err, ℕ, refl, length, drop, eqb,
+    ◌≡◌, ◌<◌, ◌≤◌, ◌+◌, ◌-◌, ◌||◌
+from std.Bool use Bool, false, true, not
+from std.List use [], ◌∷◌, ◌++◌
+from native.List use get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or
+from Prim.Native.Nat use zero, suc
+
+abbrev pub Declaration : Type 0
+Declaration = ℕ × (List ℕ × List ℕ)
+
+abbrev pub Code : Type 0
+Code = List Local × List Instruction
+
+pub record Source (groups : List Local) (code : List Instruction) : Type 0 where
+    pub bytes : List ℕ
+    pub limit : ℕ
+    pub raw : Bytes bytes
+    pub parsed : expression bytes limit ≡ Some code
+    pub locals : Groups groups
+
+abbrev pub Checked : List Declaration → List Code → Type 0
+Checked [] [] = Unit {0}
+Checked [] (_ ∷ _) = ⊥
+Checked (_ ∷ _) [] = ⊥
+Checked (d ∷ ds) (b ∷ bs) =
+    (value_types d.1.0 ≡ true) × (value_types d.1.1 ≡ true) × (length d.1.1 ≤ 1) ×
+    Source b.0 b.1 × Checked ds bs
+
+-- A closed instance has no imported function addresses. Table dispatch
+-- still needs the interpreter's bounds, presence and signature checks.
+pub record Program : Type 0 where
+    pub m : Instance
+    pub ctx : Context
+    pub bodies : List Code
+    pub wasm : m.code ≡ Wasm bodies
+    pub imports : ctx.imports ≡ []
+    pub local : m.refs.functions ≡ []
+    pub types : ctx.types ≡ m.types
+    pub funcs : ctx.functions ≡ m.funcs
+    pub checked : Checked m.funcs bodies
+    pub valid : valid_bodies ctx m.funcs bodies ≡ true
+
+pub record Target (ctx : Context) (bodies : List Code) (i : ℕ) (params results : List ℕ) : Type 0 where
+    pub body : Code
+    pub found : at_index bodies i ≡ Some body
+    pub params_ok : value_types params ≡ true
+    pub types : value_types results ≡ true
+    pub arity : length results ≤ 1
+    pub source : Source body.0 body.1
+    pub valid : valid_body ctx (params, results) body.0 body.1 ≡ true
+
+pub target : (ctx : Context) (ds : List Declaration) (bs : List Code) (i id : ℕ)
+    (params results : List ℕ) → Checked ds bs → valid_bodies ctx ds bs ≡ true →
+    at_index ds i ≡ Some (id, (params, results)) → Target ctx bs i params results
+target ctx [] bs i id params results good valid h = grind auto
+target ctx (_ ∷ _) [] i id params results good valid h = elim good [ ]
+target ctx (d ∷ ds) (b ∷ bs) zero id params results good valid h = record {
+    body = b; found = grind auto; params_ok = grind auto; types = grind auto; arity = grind auto;
+    source = good.3; valid = grind auto;
+}
+target ctx (d ∷ ds) (b ∷ bs) (suc i) id params results good valid h =
+    let r = target ctx ds bs i id params results good.4 (grind auto) (grind auto) in
+    record { body = r.body; found = grind (auto, r.found); params_ok = r.params_ok;
+        types = r.types; arity = r.arity; source = r.source; valid = r.valid; }
+
+abbrev function : Program → List ℕ → Code → ℕ → Function
+function p params b ret = record { ctx = p.ctx; params = params; groups = b.0; ret = ret; }
+
+-- Suspended frames mention no particular store. A callee may change
+-- globals and memory before the caller gets its result.
+pub record Active (p : Program) (ret : ℕ) (a : Invocation) : Type 0 where
+    pub body : Code
+    pub params : List ℕ
+    pub here : a.0.0 ≡ 0
+    pub found : at_index p.bodies a.0.1 ≡ Some body
+    pub source : Source body.0 body.1
+    pub carry : a.2 ≡ not (eqb ret 64)
+    pub live : Live (function p params body ret) body.1 a.3.0 a.3.1 a.4
+    pub locals : Locals params body.0 a.1 a.5
+
+pub start : (p : Program) (addr : Address) (id : ℕ) (params results args : List ℕ) →
+    addr.0 ≡ 0 → at_index p.m.funcs addr.1 ≡ Some (id, (params, results)) →
+    Args args → accepts params args ≡ true →
+    Active p (result_type results) (current addr args (result_type results) 0 [] [])
+start p addr id params results args here found words ok =
+    let t = target p.ctx p.m.funcs p.bodies addr.1 id params results p.checked p.valid found in
+    let ret = result_type results in
+    record {
+        body = t.body; params = params; here = here; found = t.found; source = t.source; carry = grind auto;
+        live = record { state = ([], (0, ret, 0, false), []); depth = grind auto; limit = grind auto;
+            valid = grind (auto, t.valid); frames = grind (auto, t.types, t.arity); typed = empty ret; };
+        locals = initial params t.body.0 args t.params_ok t.source.locals words ok;
+    }
+
+abbrev resumed : Invocation → Option ℕ → Invocation
+resumed saved r = (saved.0, saved.1, saved.2, saved.3, C.push saved.4 r, saved.5)
+
+abbrev Stack : Program → ℕ → ℕ → ℕ → List Invocation → Type 0
+Stack p zero root ret callers = (callers ≡ []) × (ret ≡ root)
+Stack p (suc n) root ret callers =
+    (saved : Invocation) × (prev : List Invocation) × (t : ℕ) ×
+    ((callers ≡ prev ++ [ saved ]) × ((r : Option ℕ) → Returns ret r → Active p t (resumed saved r)) ×
+        Stack p n root t prev)
+
+abbrev Available : Program → Store → Type 0
+Available p store = (i : ℕ) (b : Code) → at_index p.bodies i ≡ Some b → Ready p.ctx p.m.refs store b.1
+
+abbrev LiveMachine : Program → ℕ → Invocation → List Invocation → Store → Type 0
+LiveMachine p root a callers store =
+    (ret : ℕ) × (Active p ret a × Stack p (length callers) root ret callers × Available p store)
+
+unfoldable pub Progress : Program → ℕ → Store → ℕ → Transition → Type 0
+Progress p root store n (Next (a, callers, state)) =
+    Effect p.m.refs store state true true × LiveMachine p root a callers state × (length callers ≤ n + 1)
+Progress p root store n (Finished state r) = (state ≡ store) × Returns root r
+Progress p root store n (Failed Trap state) = state ≡ store
+Progress p root store n (Failed Exhausted state) = (state ≡ store) × (1023 ≤ n)
+Progress _ _ _ _ (Failed Unsupported _) = ⊥
+
+pub call : (p : Program) (root ret : ℕ) (active : Invocation) (callers : List Invocation)
+    (store : Store) (a : Active p ret active) (item : Instruction) (addr : Address) (id : ℕ)
+    (params results xs : List ℕ) (s b : State) →
+    Stack p (length callers) root ret callers → Available p store →
+    active.3.0 < length a.body.1 → (eqb item.0 16 || eqb item.0 17) ≡ true →
+    addr.0 ≡ 0 → at_index p.m.funcs addr.1 ≡ Some (id, (params, results)) →
+    Typed s xs → arguments (length params) s params ≡ Some b →
+    let f = function p a.params a.body ret in
+    let dest = push b (result_type results) in
+    check f a.live.state item ≡ Some dest →
+    validates f dest (drop (active.3.0 + 1) a.body.1) ≡ true →
+    Progress p root store (length callers) (call_enter [ p.m ] (L.pending active xs) callers store addr)
+unfolding Progress Typed
+call p root ret active callers store a item addr id params results xs s b
+    stack ready limit kind here found h read checked valid =
+    let t = target p.ctx p.m.funcs p.bodies addr.1 id params results p.checked p.valid found in
+    let inputs = split s b xs params (length params) h t.params_ok (grind auto) read in
+    let words = fits params inputs.args inputs.count inputs.words in
+    let ok = accepted params inputs.args inputs.count inputs.words in
+    let enter = C.enter_call [ p.m ] p.m addr id params results inputs.base inputs.args
+        (L.pending active xs) callers store (grind auto) found (grind (inputs.count)) ok inputs.stack in
+    let callee = start p addr id params results inputs.args here found words ok in
+    let saved = L.pending active inputs.base in
+    let f = function p a.params a.body ret in
+    let s0 = a.live.state in
+    let pc = active.3.0 in
+    let labels = active.3.1 in
+    let result = result_type results in
+    let dest = push b result in
+    let info = facts f a.body.1 (length labels) s0 labels a.live.frames in
+    let same = kept p.ctx a.params a.body.0 ret s0 dest item (grind auto) info.0 checked in
+    let back : (r : Option ℕ) → Returns result r → Active p ret (resumed saved r) =
+        λ r value.
+            let typed = returned b inputs.base result r inputs.typed value in
+            record { body = a.body; params = a.params; found = a.found; source = a.source;
+                here = a.here; carry = a.carry; locals = a.locals;
+                live = record { state = dest; depth = grind (auto, a.live.depth); limit = grind auto;
+                    valid = valid; typed = typed;
+                    frames = retained f a.body.1 (length labels) s0 dest labels a.live.frames same typed.0; };
+            } in
+    let more : Stack p (suc (length callers)) root result (callers ++ [ saved ]) =
+        (saved, callers, ret, (refl, back, stack)) in
+    let next : LiveMachine p root (current addr inputs.args result 0 [] []) (callers ++ [ saved ]) store =
+        (result, (callee, grind only (auto, more), ready)) in
+    grind only (auto, enter, next, idle p.m.refs store true true)
+
+pub direct_target : (p : Program) (i : ℕ) (params results : List ℕ) →
+    function_type p.ctx.types p.ctx.imports p.ctx.functions i ≡ Some (params, results) →
+    (id : ℕ) × (at_index p.m.funcs i ≡ Some (id, (params, results)))
+direct_target p i params results h =
+    let local : function_type p.ctx.types [] p.m.funcs i ≡ Some (params, results) =
+        grind only (auto, p.imports, p.funcs, h) in
+    resolved (get_elem? p.m.funcs i) (λ fail. grind auto) (λ d found.
+        (d.0, grind (auto, get_elem?-eq-none p.m.funcs {n = i})))
+
+pub indirect_target : (p : Program) (store : Store) (i slot : ℕ) (addr : Address) (params results : List ℕ) →
+    lookup p.ctx.types i ≡ Some (params, results) →
+    indirect [ p.m ] p.m store.entries i slot ≡ Some addr →
+    (id : ℕ) × ((addr.0 ≡ 0) × (at_index p.m.funcs addr.1 ≡ Some (id, (params, results))))
+indirect_target p store i slot addr params results h ok =
+    let same : matches_function [ p.m ] addr (params, results) ≡ true = grind (auto, p.types) in
+    let here : addr.0 ≡ 0 = grind auto in
+    let exists : at_index [ p.m ] addr.0 ≡ Some p.m = grind auto in
+    resolved (at_index p.m.funcs addr.1) (λ fail. grind auto) (λ d found.
+        let sig = C.signature_match [ p.m ] p.m addr d.0 d.1.0 d.1.1 params results exists found in
+        (d.0, (here, grind auto)))
+
+pub trap : (p : Program) (root : ℕ) (store : Store) (n : ℕ) → Progress p root store n (Failed Trap store)
+unfolding Progress
+trap p root store n = refl
+
+pub dispatch : (p : Program) (root ret : ℕ) (active : Invocation) (callers : List Invocation)
+    (store : Store) (a : Active p ret active) (op : ℕ) (bytes : List ℕ) (dest : State) →
+    Stack p (length callers) root ret callers → Available p store →
+    active.3.0 < length a.body.1 → (eqb op 16 || eqb op 17) ≡ true →
+    let f = function p a.params a.body ret in
+    check f a.live.state (op, bytes) ≡ Some dest →
+    validates f dest (drop (active.3.0 + 1) a.body.1) ≡ true →
+    Progress p root store (length callers)
+        (call_instruction [ p.m ] p.m a.body.1 (L.pending active active.4, callers, store) (op, bytes))
+unfolding step
+dispatch p root ret active callers store a op bytes dest stack ready limit kind checked valid =
+    let f = function p a.params a.body ret in
+    let s = a.live.state in
+    let forward = call p root ret active callers store a (op, bytes) in
+    resolved (read_u32 bytes) (λ fail. grind auto) (λ read parsed.
+        let i = read.0 in
+        let direct = λ (is : op ≡ 16).
+            resolved (function_type p.ctx.types p.ctx.imports p.ctx.functions i) (λ fail. grind auto)
+                (λ sig found.
+                    let d = direct_target p i sig.0 sig.1 found in
+                    resolved (arguments (length sig.0) s sig.0) (λ fail. grind auto) (λ b args.
+                        let h = forward (0, i) d.0 sig.0 sig.1 active.4 s b stack ready limit kind
+                            refl d.1 a.live.typed args (grind auto) (grind auto) in
+                        let step = C.direct_call [ p.m ] p.m a.body.1 (L.pending active active.4) callers store bytes read.1 i parsed in
+                        let addr : func_addr active.0.0 p.m.refs.functions i ≡ (0, i) =
+                            grind only (auto, a.here, p.local) in
+                        let result : Progress p root store (length callers)
+                                (call_instruction [ p.m ] p.m a.body.1 (L.pending active active.4, callers, store) (16, bytes)) =
+                            grind only (auto, step, addr, h) in
+                        result)) in
+        let table = λ (is : op ≡ 17).
+            let take = consumed s active.4 127 a.live.typed refl (λ fail. grind auto) in
+            let pick = last active.4 in
+            let step = C.indirect_call [ p.m ] p.m a.body.1 (L.pending active active.4) callers store
+                (rest active.4) bytes read.1 i pick parsed (grind (auto, take.2, take.3)) take.1 in
+            resolved (lookup p.ctx.types i) (λ fail. grind auto) (λ sig found.
+                resolved (arguments (length sig.0) (under s) sig.0) (λ fail. grind auto) (λ b args.
+                    let next = λ (addr : Address) (hit : indirect [ p.m ] p.m store.entries i pick ≡ Some addr).
+                        let d = indirect_target p store i pick addr sig.0 sig.1 found hit in
+                        forward addr d.0 sig.0 sig.1 (rest active.4) (under s) b stack ready limit
+                            kind d.1.0 d.1.1 take.4 args (grind auto) (grind auto) in
+                    let result : Progress p root store (length callers)
+                            (call_instruction [ p.m ] p.m a.body.1 (L.pending active active.4, callers, store) (17, bytes)) =
+                        grind only (auto, step, next, trap p root store (length callers)) in
+                    result)) in
+        grind only (auto, kind, direct, table))
+
+pub ordinary : (p : Program) (root ret : ℕ) (active : Invocation) (callers : List Invocation)
+    (store : Store) (a : Active p ret active) (item : Instruction) (alone nested : Transition) →
+    Stack p (length callers) root ret callers → Available p store →
+    L.Same active.0 callers alone nested →
+    NextStep (function p a.params a.body ret) a.body.1 active.1 active.0 p.m.refs store item alone →
+    Progress p root store (length callers) nested
+unfolding Progress L.Same NextStep
+ordinary p root ret active callers store a item (Finished _ _) nested stack ready same step = elim same [ ]
+ordinary p root ret active callers store a item (Failed fault state) nested stack ready same step = grind auto
+ordinary p root ret active callers store a item (Next (pending, prev, state)) nested stack ready same step =
+    let r = step.2 in
+    let next : Active p ret pending = record {
+        body = a.body; params = a.params; source = a.source; here = grind (auto, a.here);
+        found = grind (auto, a.found); carry = grind only (auto, r.shape); live = r.live;
+        locals = grind only (auto, r.shape, r.locals);
+    } in
+    let effect = compose p.m.refs store state state true true (writes item.0) (eqb item.0 36) (λ x. refl) (λ x. refl)
+        step.1 (idle p.m.refs state true true) in
+    let more : Available p state = λ i b in_code.
+        preserved p.ctx p.m.refs store state b.1 true true (ready i b in_code) effect in
+    let progress : Progress p root store (length callers) (Next (pending, callers, state)) =
+        (effect, (ret, (next, stack, more)), grind auto) in
+    grind only (auto, same, progress)
+
+pub finish : (p : Program) (root ret n : ℕ) (callers : List Invocation) (store : Store)
+    (r : Option ℕ) → n ≡ length callers → Stack p n root ret callers → Available p store → Returns ret r →
+    Progress p root store n (resume (C.push [] r) callers store)
+unfolding Progress
+finish p root ret zero callers store r depth stack ready h = grind (auto, C.complete r store)
+finish p root ret (suc n) callers store r depth stack ready h =
+    let saved = stack.0 in
+    let prev = stack.1 in
+    let back = stack.3.1 r h in
+    let more : LiveMachine p root (resumed saved r) prev store =
+        (stack.2, (back, grind only (auto, stack.3.2, depth, stack.3.0), ready)) in
+    grind only (auto, depth, more, stack.3.0, idle p.m.refs store true true, C.resume_call saved prev store r)
+
+pub instruction : (p : Program) (root ret : ℕ) (active : Invocation) (callers : List Invocation)
+    (store : Store) (a : Active p ret active) (item : Instruction) →
+    Stack p (length callers) root ret callers → Available p store →
+    active.3.0 < length a.body.1 → get_elem? a.body.1 active.3.0 ≡ Some item →
+    Progress p root store (length callers)
+        (call_instruction [ p.m ] p.m a.body.1 (L.pending active active.4, callers, store) item)
+instruction p root ret active callers store a item stack ready inside read =
+    let f = function p a.params a.body ret in
+    let code = a.body.1 in
+    let pc = active.3.0 in
+    let raw = a.source in
+    let decoded = decoded_expression (suc (length raw.bytes)) [] [] raw.bytes raw.limit code
+        raw.raw tt raw.parsed in
+    let kind = selected code pc item decoded read in
+    let r : Running f code active.1 active.0 p.m.refs active store = record {
+        shape = grind only (auto, a.carry); live = a.live; locals = a.locals;
+        ready = ready active.0.1 a.body a.found;
+    } in
+    let rest : validates f a.live.state (item ∷ drop (pc + 1) code) ≡ true =
+        grind only (a.live.valid, suffix code pc item read) in
+    resolved (check f a.live.state item) (λ fail. grind only (auto, rest, fail)) (λ dest checked.
+        let valid : validates f dest (drop (pc + 1) code) ≡ true = grind only (auto, rest, checked) in
+        let single = λ (simple : allowed item ≡ true).
+            let run = advance f [ p.m ] p.m code active.0 active.1 store active dest item r inside
+                simple kind.1 kind.3 kind.4 checked valid in
+            let same = L.step [ p.m ] p.m code item (L.pending active active.4) callers store
+                (grind auto) in
+            ordinary p root ret active callers store a item _ _ stack ready same (grind only (auto, a.carry, run)) in
+        let nested = λ (call : (eqb item.0 16 || eqb item.0 17) ≡ true).
+            dispatch p root ret active callers store a item.0 item.1 dest stack ready inside call checked valid in
+        grind only (auto, single, nested, kind.1.4))
+
+pub cycle_progress : (p : Program) (root : ℕ) (active : Invocation) (callers : List Invocation)
+    (store : Store) → LiveMachine p root active callers store →
+    Progress p root store (length callers) (cycle [ p.m ] (active, callers, store))
+cycle_progress p root active callers store h =
+    let ret = h.0 in
+    let a = h.1.0 in
+    let code = a.body.1 in
+    let pc = active.3.0 in
+    let f = function p a.params a.body ret in
+    let fetch = C.fetch [ p.m ] p.m p.bodies a.body.0 code active callers store
+        (grind only (auto, a.here)) p.wasm a.found in
+    let done = λ (past : length code ≤ pc).
+        let end = results f code active a.live (grind (auto, a.live.limit)) in
+        let r = get_elem? active.4 (length active.4 - 1) in
+        let result = finish p root ret (length callers) callers store r refl h.1.1 h.1.2
+            (grind only (auto, end)) in
+        let shape : active.4 ≡ C.push [] r = grind only (auto, end) in
+        let ok : Progress p root store (length callers) (cycle [ p.m ] (active, callers, store)) =
+            grind only (auto, fetch.0 past, shape, result) in ok in
+    let next = λ (inside : pc < length code).
+        let item = get_or code pc (1, []) in
+        let read = get_elem?-eq-get_or code (1, []) {n = pc} inside in
+        let proof = instruction p root ret active callers store a item h.1.1 h.1.2 inside read in
+        let ok : Progress p root store (length callers) (cycle [ p.m ] (active, callers, store)) =
+            grind only (fetch.1 item inside read, proof) in ok in
+    grind only (auto, done, next)
+
+-- Failure with fuel remaining can only come from the call depth
+-- limit. Starting at the root, reaching it costs at least 1024 steps.
+unfoldable pub Safe : Program → ℕ → Store → ℕ → ℕ → Outcome × ℕ → Type 0
+Safe p root store depth fuel (Ok (state, result), left) =
+    Effect p.m.refs store state true true × (left < fuel) × Returns root result
+Safe p root store depth fuel (Err (Trap, state), left) =
+    Effect p.m.refs store state true true × (left < fuel)
+Safe p root store depth fuel (Err (Exhausted, state), left) =
+    Effect p.m.refs store state true true × (left ≤ fuel) × (0 < left → 1024 + left ≤ depth + fuel)
+Safe _ _ _ _ _ (Err (Unsupported, _), _) = ⊥
+
+pub charge : (p : Program) (root : ℕ) (store state : Store) (n m fuel : ℕ) (out : Outcome × ℕ) →
+    Effect p.m.refs store state true true → m ≤ n + 1 → Safe p root state m fuel out →
+    Safe p root store n (suc fuel) out
+unfolding Safe
+charge p root store state n m fuel (Ok (final, r), left) step bound tail =
+    (compose p.m.refs store state final true true true true (λ x. x) (λ x. x) step tail.0,
+     grind auto, tail.2)
+charge p root store state n m fuel (Err (Trap, final), left) step bound tail =
+    (compose p.m.refs store state final true true true true (λ x. x) (λ x. x) step tail.0, grind auto)
+charge p root store state n m fuel (Err (Exhausted, final), left) step bound tail =
+    (compose p.m.refs store state final true true true true (λ x. x) (λ x. x) step tail.0,
+     grind auto, λ pos. grind (auto, tail.2 pos))
+charge p root store state n m fuel (Err (Unsupported, final), left) step bound tail = tail
+
+pub proceed : (p : Program) (root : ℕ) (a : Invocation) (stack : List Invocation) (store : Store)
+    (fuel : ℕ) (next : Transition) →
+    cycle [ p.m ] (a, stack, store) ≡ next → Progress p root store (length stack) next →
+    ((b : Invocation) (callers : List Invocation) (state : Store) →
+        LiveMachine p root b callers state →
+        Safe p root state (length callers) fuel (execution fuel [ p.m ] (b, callers, state))) →
+    Safe p root store (length stack) (suc fuel) (execution (suc fuel) [ p.m ] (a, stack, store))
+unfolding Progress Safe
+proceed p root a stack store fuel (Finished state r) h progress tail =
+    grind only (auto, h, progress, idle p.m.refs store true true)
+proceed p root a stack store fuel (Failed Trap state) h progress tail =
+    grind only (auto, h, progress, idle p.m.refs store true true)
+proceed p root a stack store fuel (Failed Exhausted state) h progress tail =
+    grind only (auto, h, progress, idle p.m.refs store true true)
+proceed p root a stack store fuel (Failed Unsupported state) h progress tail = elim progress [ ]
+proceed p root a stack store fuel (Next (b, callers, state)) h progress tail =
+    let ok = charge p root store state (length stack) (length callers) fuel _
+        progress.0 progress.2 (tail b callers state progress.1) in
+    grind only (auto, h, ok)
+
+pub loop : (p : Program) (root fuel : ℕ) (a : Invocation) (stack : List Invocation) (store : Store) →
+    LiveMachine p root a stack store →
+    Safe p root store (length stack) fuel (execution fuel [ p.m ] (a, stack, store))
+unfolding Safe
+loop p root zero a stack store h = (idle p.m.refs store true true, grind auto, λ pos. grind auto)
+loop p root (suc fuel) a stack store h =
+    proceed p root a stack store fuel _ refl (cycle_progress p root a stack store h) (loop p root fuel)
+
+pub execution_result : (p : Program) (i id : ℕ) (params outputs args : List ℕ)
+    (store : Store) (fuel : ℕ) →
+    at_index p.m.funcs i ≡ Some (id, (params, outputs)) →
+    Args args → accepts params args ≡ true → Available p store →
+    let ret = result_type outputs in
+    Safe p ret store 0 fuel (execution fuel [ p.m ] (current (0, i) args ret 0 [] [], [], store))
+execution_result p i id params outputs args store fuel found words ok ready =
+    let ret = result_type outputs in
+    let a = start p (0, i) id params outputs args refl found words ok in
+    loop p ret fuel (current (0, i) args ret 0 [] []) [] store
+        (ret, (a, (refl, refl), ready))
+
+unfoldable pub Result : Program → List ℕ → Store → Outcome → Type 0
+Result p outputs store (Ok (state, None)) =
+    Effect p.m.refs store state true true × (outputs ≡ [])
+Result p outputs store (Ok (state, Some x)) =
+    Effect p.m.refs store state true true ×
+    (outputs ≡ [ result_type outputs ]) × Word (result_type outputs) x
+Result p _ store (Err (Trap, state)) = Effect p.m.refs store state true true
+Result p _ store (Err (Exhausted, state)) = Effect p.m.refs store state true true
+Result _ _ _ (Err (Unsupported, _)) = ⊥
+
+pub result : (p : Program) (outputs : List ℕ) (store : Store) (fuel : ℕ) (out : Outcome × ℕ) →
+    value_types outputs ≡ true → length outputs ≤ 1 →
+    Safe p (result_type outputs) store 0 fuel out → Result p outputs store out.0
+unfolding Safe Result
+result p [] store fuel (Ok (state, value), left) types arity h = grind auto
+result p (t ∷ ts) store fuel (Ok (state, value), left) types arity h = grind (auto, empty_list ts)
+result p outputs store fuel (Err (Trap, state), left) types arity h = h.0
+result p outputs store fuel (Err (Exhausted, state), left) types arity h = h.0
+result p outputs store fuel (Err (Unsupported, state), left) types arity h = h
+
+pub invocation : (p : Program) (i id : ℕ) (params outputs args : List ℕ)
+    (store : Store) (budget : Option ℕ) (spent : ℕ) →
+    at_index p.m.funcs i ≡ Some (id, (params, outputs)) →
+    Args args → accepts params args ≡ true → Available p store →
+    Result p outputs store (run [ p.m ] (0, i) args store (budget, spent)).0
+invocation p i id params outputs args store budget spent found words ok ready =
+    let t = target p.ctx p.m.funcs p.bodies i id params outputs p.checked p.valid found in
+    let answer = λ (fuel : ℕ). result p outputs store fuel _ t.types t.arity
+        (execution_result p i id params outputs args store fuel found words ok ready) in
+    grind only (auto, answer, p.wasm, t.found, found, ok)

@@ -987,6 +987,18 @@ program = """(module
     i32.const 1 i32.add br 0 unreachable)
   (func (export "resume") (param i32) (result i32)
     i32.const 10 local.get 0 call $choose i32.add local.get 0 i32.add)
+  (type $walk (func (param i64 i32) (result i64)))
+  (table 3 funcref)
+  (elem (i32.const 0) $walk $choose)
+  (func $walk (export "walk") (type $walk)
+    local.get 1 if (result i64)
+      i64.const 1 local.get 0 local.get 1 i32.const 1 i32.sub
+      i32.const 0 call_indirect (type $walk) i64.add
+    else
+      local.get 0
+    end)
+  (func (export "dispatch") (param i32) (result i64)
+    i64.const 4294967296 i32.const 2 local.get 0 call_indirect (type $walk))
   (func (export "table-exit") (param i32) (result i32)
     i64.const -1 i32.const 7 local.get 0 br_table 0 0 0 unreachable)
   (func (export "arms") (param i32) (result i32)
@@ -1054,6 +1066,14 @@ check_fuel(composition, 8, b"8\n", "--invoke", "choose", "0")
 # The caller resumes with 10 below the result and its parameter intact.
 check_fuel(composition, 12, b"19\n", "--invoke", "resume", "2")
 check_fuel(composition, 15, b"18\n", "--invoke", "resume", "0")
+# The base case costs five steps. Each suspended frame adds thirteen,
+# preserving a 64-bit argument and the operand below both arguments.
+check_fuel(composition, 5 + 2 * 13 + 5, b"4294967298\n", "--invoke", "dispatch", "0")
+check_fuel(composition, 1023 * 13 + 5, b"4294968319\n", "--invoke", "walk", "4294967296", "1023")
+run(composition, 4, b"", "--fuel", "20000", "--invoke", "walk", "0", "1024")
+for slot in ("1", "2", "3"):  # Wrong signature, empty entry, outside the table.
+    run(composition, 4, b"", "--fuel", "3", "--invoke", "dispatch", slot)
+    run(composition, 3, b"", "--fuel", "4", "--invoke", "dispatch", slot)
 for selector in ("1", "4294967295"):
     check_fuel(composition, 5, b"7\n", "--invoke", "table-exit", selector)
 check_fuel(composition, 6, b"7\n7\n", "--invoke", "early", "--invoke", "early")

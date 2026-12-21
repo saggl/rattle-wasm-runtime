@@ -11,7 +11,7 @@ from Rattle.wasm.crate.proofs.Frames use
 from Rattle.wasm.crate.proofs.Branches use branch_move
 from Rattle.wasm.crate.proofs.Preservation use
     running, current, straight, Immediate, Decoded, decoded_expression, Typed,
-    complete, empty, empty_list, CanTrap, Returns, validated_step, Progress
+    complete, last, empty, empty_list, CanTrap, Returns, validated_step, Progress
 from Rattle.wasm.crate.proofs.CoreMemory use Bytes
 from Rattle.wasm.crate.proofs.CoreControl use fetch, simple_control
 from Rattle.wasm.crate.proofs.CoreLocals use Word, Locals, initial, Args, Groups
@@ -45,17 +45,17 @@ fragment [] = true
 fragment (item ∷ code) = allowed item && fragment code
 
 pub selected : (code : List Instruction) (pc : ℕ) (item : Instruction) →
-    fragment code ≡ true → Decoded code → get_elem? code pc ≡ Some item →
-    (allowed item ≡ true) × Immediate item ×
+    Decoded code → get_elem? code pc ≡ Some item →
+    (fragment code ≡ true → allowed item ≡ true) × Immediate item ×
     (writes item.0 ≡ true → may_write code ≡ true) ×
     (memory_op item.0 ≡ true → uses_memory code ≡ true) ×
     (global item.0 ≡ true → uses_globals code ≡ true) ×
     (eqb item.0 36 ≡ true → assigns code ≡ true)
-selected [] pc item permitted decoded found = grind auto
-selected (x ∷ code) zero item permitted decoded found = grind auto
-selected (x ∷ code) (suc pc) item permitted decoded found =
-    let valid = selected code pc item (grind auto) decoded.1 (grind auto) in
-    (valid.0, valid.1, λ store. grind (auto, valid.2 store), λ uses. grind (auto, valid.3 uses),
+selected [] pc item decoded found = grind auto
+selected (x ∷ code) zero item decoded found = grind auto
+selected (x ∷ code) (suc pc) item decoded found =
+    let valid = selected code pc item decoded.1 (grind auto) in
+    (λ h. valid.0 (grind auto), valid.1, λ store. grind (auto, valid.2 store), λ uses. grind (auto, valid.3 uses),
      λ uses. grind (auto, valid.4 uses), λ writes. grind (auto, valid.5 writes))
 
 pub move : (f : Function) (code : List Instruction) (pc : ℕ) (labels : List Label)
@@ -222,11 +222,11 @@ fetch_step f instances m bodies code addr args store active item found wasm body
     let shape = r.shape in
     let fetched = (fetch instances m bodies f.groups code active [] store
                       (grind auto) wasm (grind auto)).1 item limit read in
-    let allowed = selected code pc item plain decoded read in
+    let allowed = selected code pc item decoded read in
     let rest : validates f r.live.state (item ∷ drop (pc + 1) code) ≡ true =
         grind only (r.live.valid, suffix code pc item read) in
     let progress = λ (a : State).
-        advance f instances m code addr args store active a item r limit allowed.0 allowed.1 allowed.3 allowed.4 in
+        advance f instances m code addr args store active a item r limit (allowed.0 plain) allowed.1 allowed.3 allowed.4 in
     grind only (auto, rest, shape, fetched, progress)
 
 -- The failure case records an actual instruction in the body with a
@@ -284,6 +284,17 @@ proceed f instances ref code addr args store active item fuel (Next (pending, ca
 
 -- A validated empty suffix has no remaining block frames. This is
 -- where returning more than one result is ruled out.
+pub results : (f : Function) (code : List Instruction) (active : Invocation) →
+    Live f code active.3.0 active.3.1 active.4 → active.3.0 ≡ length code →
+    (f.ret ≡ 64 → active.4 ≡ []) ×
+    (eqb f.ret 64 ≡ false → (active.4 ≡ [ last active.4 ]) × Word f.ret (last active.4))
+results f code active live end =
+    let s = live.state in
+    let info = facts f code (length active.3.1) s active.3.1 live.frames in
+    let checked = live.valid in
+    let body = info.5 (grind (auto, drop-length)) in
+    complete s active.4 f.ret body (grind auto) live.typed (grind (auto, drop-length))
+
 pub finish : (f : Function) (instances : List Instance) (ref : Bindings)
     (code : List Instruction) (addr : Address) (args : List ℕ) (store : Store)
     (active : Invocation) (fuel : ℕ) →
@@ -292,11 +303,7 @@ pub finish : (f : Function) (instances : List Instance) (ref : Bindings)
     Safe ref f.ret store code (suc fuel) (execution (suc fuel) instances (active, [], store))
 unfolding Safe
 finish f instances ref code addr args store active fuel r end done =
-    let s = r.live.state in
-    let info = facts f code (length active.3.1) s active.3.1 r.live.frames in
-    let checked = r.live.valid in
-    let body = info.5 (grind (auto, drop-length)) in
-    let typed = complete s active.4 f.ret body (grind auto) r.live.typed (grind (auto, drop-length)) in
+    let typed = results f code active r.live end in
     grind (auto, idle ref store (may_write code) (assigns code))
 
 pub loop : (f : Function) (instances : List Instance) (m : Instance)
@@ -321,7 +328,7 @@ loop f instances m bodies code addr args store active (suc fuel) found wasm body
         let progress = fetch_step f instances m bodies code addr args store active item
                          found wasm body plain decoded r inside actual in
         proceed f instances m.refs code addr args store active item fuel _ refl actual
-            (selected code pc item plain decoded actual).2 (selected code pc item plain decoded actual).5 progress
+            (selected code pc item decoded actual).2 (selected code pc item decoded actual).5 progress
             (λ pending state. loop f instances m bodies code addr args state pending fuel found wasm body plain decoded) in
     grind only (auto, r.live.limit, end, next)
 

@@ -1,0 +1,75 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod Arguments ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.wasm.crate.proofs.CoreLocals use Word, Args
+from Rattle.wasm.crate.proofs.Preservation use
+    Typed, Returns, append, consumed, last, rest, under
+use Rattle.wasm.crate.proofs.CoreControl as C
+from Rattle.wasm.specs use
+    arguments, accepts, value_type, value_types, State, pop, push, result_type
+from RattleGenerated.Prelude use
+    List, Option, Some, None, ℕ, refl, length, eqb, cond,
+    ◌≡◌, ◌<◌, ◌≤◌, ◌+◌, ◌-◌, ◌^◌, ◌||◌
+from std.Bool use Bool, false, true
+from std.List use [], ◌∷◌, ◌++◌, append-nil, append_assoc
+from native.List use get_or, get_elem?, elements, get_elem?-eq-get_or, get_or-eq_default
+from Prim.Native.Nat use zero, suc
+
+pub parameter : (params : List ℕ) (i : ℕ) →
+    value_types params ≡ true → i < length params → value_type (get_or params i 0) ≡ true
+parameter [] i types ok = grind auto
+parameter (t ∷ ts) zero types ok = grind auto
+parameter (t ∷ ts) (suc i) types ok = parameter ts i (grind auto) (grind auto)
+
+abbrev Match : List ℕ → List ℕ → ℕ → Type 0
+Match params args n = (i : ℕ) → i < n → Word (get_or params i 0) (get_or args i 0)
+
+-- The validator pops values in reverse. The interpreter passes the
+-- same suffix, in declaration order, leaving earlier operands alone.
+pub record Split (b : State) (xs params : List ℕ) (n : ℕ) : Type 0 where
+    pub base : List ℕ
+    pub args : List ℕ
+    pub stack : xs ≡ base ++ args
+    pub count : length args ≡ n
+    pub typed : Typed b base
+    pub words : Match params args n
+
+pub split : (s b : State) (xs params : List ℕ) (n : ℕ) →
+    Typed s xs → value_types params ≡ true → n ≤ length params →
+    arguments n s params ≡ Some b → Split b xs params n
+split s b xs params zero h types bound ok = record {
+    base = xs; args = []; stack = grind (append-nil xs); count = refl;
+    typed = grind only (auto, ok, h); words = λ i p. grind auto;
+}
+split s b xs params (suc n) h types bound ok =
+    let t = get_or params n 0 in
+    let valid = parameter params n types bound in
+    let found = get_elem?-eq-get_or params 0 {n = n} bound in
+    let pick = consumed s xs t h (grind auto) (λ fail. grind auto) in
+    let input = split (under s) b (rest xs) params n pick.4 types (grind auto) (grind auto) in
+    record {
+        base = input.base; args = input.args ++ [ last xs ];
+        stack = grind only (auto, pick.1, input.stack, append_assoc input.base input.args [ last xs ]);
+        count = grind only (auto, input.count); typed = input.typed;
+        words = λ i p. grind only (auto, p, elements, input.count, valid, pick.2, pick.3, input.words i);
+    }
+
+pub accepted : (params args : List ℕ) → length args ≡ length params →
+    Match params args (length params) → accepts params args ≡ true
+accepted [] args size valid = grind auto
+accepted (_ ∷ _) [] size valid = grind auto
+accepted (t ∷ ts) (x ∷ xs) size valid =
+    let tail = accepted ts xs (grind auto) (λ i h. valid (suc i) (grind auto)) in
+    grind (auto, valid 0)
+
+pub fits : (params args : List ℕ) → length args ≡ length params →
+    Match params args (length params) → Args args
+fits params args size valid i = grind (auto, valid i, get_or-eq_default args 0 {n = i})
+
+pub returned : (s : State) (xs : List ℕ) (ret : ℕ) (r : Option ℕ) →
+    Typed s xs → Returns ret r → Typed (push s ret) (C.push xs r)
+returned s xs ret None h result = grind auto
+returned s xs ret (Some x) h result = append s xs ret x h result
