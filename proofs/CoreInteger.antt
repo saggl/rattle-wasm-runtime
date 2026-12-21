@@ -1,0 +1,300 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod CoreInteger ⦃this_target : ThisTarget⦄ where
+
+from native.Bits use bit_and_step, bit_not_of_lt, bit_and-bit_not-add, bit_and_self, zero-bit_and,
+    bit_and-le_left, bit_or-lt-two-pow, bit_xor-lt-two-pow,
+    test_bit-two-pow-sub-one, test_bit_def, two-pow-le-two-pow, two-pow-pos, log2_self-le, lt-log2_self
+from Rattle.core.specs.Numbers.Bits use count_ones
+from Rattle.core.specs.Lemmas.Numbers.Integers.Bits use leading_zeros, highest_place
+from RattleLanguage.Bits use bit_at, count_places
+from Rattle.wasm.crate.proofs.Operands use unary_step, binary_step, push_result, binary_eq, unary_eq
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Numbers.Int use signed, unsigned
+from RattleIntegers.Integer use
+    ℤ, pos, negsuc, negative, difference, eqb_ℤ, leb_ℤ, ltb_ℤ, floor_div, ◌/ℤ◌, ◌%ℤ◌
+from Rattle.wasm.specs use
+    arithmetic, divide, shift, compare, count_bits, binary_integer, unary_integer,
+    execute_step, numeric_binary, numeric_unary, float_binary, numeric_effect
+from RattleGenerated.Prelude use
+    List, Option, None, Some, refl, ℕ, eqb, leb, ltb, ◌*◌, ◌^◌, ◌≡◌, ◌-◌, ◌+◌,
+    ◌%◌, ◌/◌, ◌<◌, ◌≤◌, ◌&&◌, ◌||◌
+from Prim.Native.Nat use zero, suc, log2, bit_and, bit_or, bit_xor
+from std.Bool use Bool, cond, true, false
+from native.Nat use div-le_self, mod-eq_of_lt, mod-le, div-lt_self, pow-suc
+from std.List use [], ◌∷◌, ◌++◌
+from std.Path use ap, ◌∙◌
+
+abbrev Width : ℕ → Type 0
+Width n = (eqb n 32 || eqb n 64) ≡ true
+
+-- The Core rules use mathematical signed operands. /ℤ truncates toward
+-- zero, whereas a signed right shift rounds toward negative infinity.
+abbrev quotient : ℕ → ℕ → ℕ → Option ℕ
+quotient n x y =
+    let q = signed n x /ℤ signed n y in
+    cond (eqb y 0 || eqb_ℤ q (pos (2 ^ (n - 1)))) None (Some (unsigned n q))
+
+pub negative_bits : (n x : ℕ) → Width n → x < 2 ^ n →
+    unsigned n (negative x) ≡ (2 ^ n - x) % 2 ^ n
+negative_bits n zero h p = grind auto
+negative_bits n (suc x) h p = grind auto
+
+-- A quotient of +2^(n-1) is outside the signed range. The implementation
+-- detects it from the two input bit patterns before it divides.
+pub division : (n x y : ℕ) → Width n → x < 2 ^ n → y < 2 ^ n →
+    divide n (2 ^ (n - 1)) 109 x y ≡ quotient n x y
+division n x y h p q = grind (auto, div-le_self, div-lt_self, negative_bits)
+
+pub remainder : (n x y : ℕ) → Width n → x < 2 ^ n → y < 2 ^ n →
+    divide n (2 ^ (n - 1)) 111 x y ≡
+      cond (eqb y 0) None (Some (unsigned n (signed n x %ℤ signed n y)))
+remainder n x y h p q = grind (auto, mod-le, negative_bits)
+
+pub signed_shift : (n x y : ℕ) → Width n → x < 2 ^ n →
+    shift n (2 ^ (n - 1)) 117 x y ≡ unsigned n (floor_div (signed n x) (2 ^ (y % n)))
+signed_shift n x y h p = grind (auto, div-le_self)
+
+pub extension : (x : ℕ) → x < 2 ^ 32 → unary_integer 172 x ≡ Some (unsigned 64 (signed 32 x))
+extension x h = grind auto
+
+-- Both widths use the same ordering of the fifteen binary operators.
+-- A rotation joins the shifted word with the bits that crossed its end.
+abbrev calculate : ℕ → ℕ → ℕ → ℕ → Option ℕ
+calculate n k x y =
+    let places = y % n in
+    let scale = 2 ^ places in
+    let other = 2 ^ (n - places) in
+    cond (eqb k 0) (Some ((x + y) % 2 ^ n))
+    (cond (eqb k 1) (Some (unsigned n (difference x y)))
+    (cond (eqb k 2) (Some ((x * y) % 2 ^ n))
+    (cond (eqb k 3) (quotient n x y)
+    (cond (eqb k 4) (cond (eqb y 0) None (Some (x / y)))
+    (cond (eqb k 5) (cond (eqb y 0) None (Some (unsigned n (signed n x %ℤ signed n y))))
+    (cond (eqb k 6) (cond (eqb y 0) None (Some (x % y)))
+    (cond (eqb k 7) (Some (bit_and x y))
+    (cond (eqb k 8) (Some (bit_or x y))
+    (cond (eqb k 9) (Some (bit_xor x y))
+    (cond (eqb k 10) (Some ((x * scale) % 2 ^ n))
+    (cond (eqb k 11) (Some (unsigned n (floor_div (signed n x) scale)))
+    (cond (eqb k 12) (Some (x / scale))
+    (cond (eqb k 13) (Some ((x * scale + x / other) % 2 ^ n))
+      (Some ((x * other + x / scale) % 2 ^ n)))))))))))))))
+
+-- Any returned bit pattern must be usable as an operand of the same width.
+pub unsigned_bound : (n : ℕ) (x : ℤ) → unsigned n x < 2 ^ n
+unsigned_bound n (pos x) = grind (auto, two-pow-pos n)
+unsigned_bound n (negsuc x) = grind (auto, two-pow-pos n)
+
+pub arithmetic_bound : (n k x y z : ℕ) → x < 2 ^ n → y < 2 ^ n →
+    calculate n k x y ≡ Some z → z < 2 ^ n
+arithmetic_bound n k x y z p q result =
+    grind (auto, two-pow-pos n, unsigned_bound, div-le_self, mod-le, bit_and-le_left,
+           bit_or-lt-two-pow n x y p q, bit_xor-lt-two-pow n x y p q)
+
+pub binary_value : (n k x y : ℕ) → Width n → k < 15 → x < 2 ^ n → y < 2 ^ n →
+    arithmetic n (2 ^ (n - 1)) (106 + k) x y ≡ calculate n k x y
+binary_value n k x y h j p q =
+    grind (auto, division n x y h p q, remainder n x y h p q, signed_shift n x y h p)
+
+-- The ten comparisons in opcode order. Signed comparisons are ordinary
+-- ordering on the mathematical integers represented by each operand.
+abbrev relation : ℕ → ℕ → ℕ → ℕ → Bool
+relation n k x y =
+    let a = signed n x in
+    let b = signed n y in
+    cond (eqb k 0) (eqb x y)
+    (cond (eqb k 1) (cond (eqb x y) false true)
+    (cond (eqb k 2) (ltb_ℤ a b)
+    (cond (eqb k 3) (ltb x y)
+    (cond (eqb k 4) (ltb_ℤ b a)
+    (cond (eqb k 5) (ltb y x)
+    (cond (eqb k 6) (leb_ℤ a b)
+    (cond (eqb k 7) (leb x y)
+    (cond (eqb k 8) (leb_ℤ b a) (leb y x)))))))))
+
+pub compare_value : (n k x y : ℕ) → Width n → k < 10 → x < 2 ^ n → y < 2 ^ n →
+    compare (70 + k) x y (2 ^ (n - 1)) ≡ relation n k x y
+compare_value n k x y h j p q = grind auto
+
+abbrev by_width : ℕ → ℕ → ℕ → ℕ
+by_width n first second = cond (eqb n 32) first second
+
+abbrev type_code : ℕ → ℕ
+type_code n = by_width n 127 126
+
+-- Integer faults also pass through floating-point dispatch. No floating
+-- binary instruction accepts any of these opcodes.
+pub otherwise_none : (a b : Option ℕ) → b ≡ None →
+    (elim a [ Some x ↦ Some x | None ↦ b ]) ≡ a
+otherwise_none None b h = h
+otherwise_none (Some x) b h = refl
+
+pub binary_dispatch : (op x y : ℕ) →
+    ((leb 70 op && leb op 79) || (leb 81 op && leb op 90) ||
+     (leb 106 op && leb op 120) || (leb 124 op && leb op 138)) ≡ true →
+    (numeric_unary op y ≡ None) × (numeric_binary op x y ≡ binary_integer op x y)
+binary_dispatch op x y h =
+    (grind (auto, unary_eq),
+     binary_eq op x y ∙ otherwise_none (binary_integer op x y) (float_binary op x y) (grind auto))
+
+-- The i64 binary opcodes start 18 places after the i32 opcodes. Only
+-- the i32 path needs to narrow the runtime's 64-bit operands.
+pub normalize32 : (op x y : ℕ) → 106 ≤ op → op ≤ 120 → x < 2 ^ 32 → y < 2 ^ 32 →
+    binary_integer op x y ≡ arithmetic 32 (2 ^ 31) op x y
+normalize32 op x y low high p q = grind auto
+
+pub normalize64 : (op x y : ℕ) → 124 ≤ op → op ≤ 138 →
+    binary_integer op x y ≡ arithmetic 64 (2 ^ 63) (op - 18) x y
+normalize64 op x y low high = grind auto
+
+pub normalize : (n k x y : ℕ) → Width n → k < 15 → x < 2 ^ n → y < 2 ^ n →
+    binary_integer (by_width n 106 124 + k) x y ≡ arithmetic n (2 ^ (n - 1)) (106 + k) x y
+normalize n k x y h j p q =
+    grind (auto, normalize32 (106 + k) x y, normalize64 (124 + k) x y)
+
+-- 127 and 126 encode i32 and i64. The validator uses 64 for an absent
+-- operand. The rest of the operand stack is arbitrary in every step.
+pub arithmetic_step : (stack : List ℕ) (n k x y : ℕ) →
+    Width n → k < 15 → x < 2 ^ n → y < 2 ^ n →
+    let op = by_width n 106 124 + k in
+    (numeric_effect op ≡ (type_code n, type_code n, type_code n)) ×
+    (execute_step ((stack ++ [ x ]) ++ [ y ]) (op, []) ≡ push_result stack (calculate n k x y))
+arithmetic_step stack n k x y h j p q =
+    let op = by_width n 106 124 + k in
+    let route = binary_dispatch op x y (grind auto) in
+    (grind auto, binary_step stack op x y (grind auto) route.0
+       ∙ ap (push_result stack) (route.1 ∙ normalize n k x y h j p q ∙ binary_value n k x y h j p q))
+
+pub comparison_step : (stack : List ℕ) (n k x y : ℕ) →
+    Width n → k < 10 → x < 2 ^ n → y < 2 ^ n →
+    let op = by_width n 70 81 + k in
+    (numeric_effect op ≡ (type_code n, type_code n, 127)) ×
+    (execute_step ((stack ++ [ x ]) ++ [ y ]) (op, []) ≡
+      Some (stack ++ [ cond (relation n k x y) 1 0 ]))
+comparison_step stack n k x y h j p q =
+    let op = by_width n 70 81 + k in
+    let route = binary_dispatch op x y (grind auto) in
+    (grind auto, grind (auto, binary_step stack op x y (grind auto) route.0, compare_value n k x y h j p q))
+
+pub is_zero_step : (stack : List ℕ) (n x : ℕ) → Width n → x < 2 ^ n →
+    let op = by_width n 69 80 in
+    (numeric_effect op ≡ (type_code n, 64, 127)) ×
+    (execute_step (stack ++ [ x ]) (op, []) ≡ Some (stack ++ [ cond (eqb x 0) 1 0 ]))
+is_zero_step stack n x h p = (grind auto, unary_step stack _ x _ (grind auto) (grind (auto, unary_eq)))
+
+pub conversion_step : (stack : List ℕ) (op x : ℕ) →
+    (eqb op 167 || eqb op 172 || eqb op 173) ≡ true →
+    x < cond (eqb op 167) (2 ^ 64) (2 ^ 32) →
+    let value = cond (eqb op 167) (x % 2 ^ 32) (cond (eqb op 172) (unsigned 64 (signed 32 x)) x) in
+    (numeric_effect op ≡ cond (eqb op 167) (126, 64, 127) (127, 64, 126)) ×
+    (value < cond (eqb op 167) (2 ^ 32) (2 ^ 64)) ×
+    (execute_step (stack ++ [ x ]) (op, []) ≡ Some (stack ++ [ value ]))
+conversion_step stack op x where_op fits =
+    (grind auto, grind auto,
+     unary_step stack op x _ (grind auto) (grind (auto, unary_eq, extension x)))
+
+-- Count one trailing zero for each even step, stopping at the first one.
+abbrev trailing : ℕ → ℕ → ℕ
+trailing zero _ = 0
+trailing (suc n) x = cond (eqb (x % 2) 0) (trailing n (x / 2) + 1) 0
+
+pub trailing_bound : (n x : ℕ) → trailing n x ≤ n
+trailing_bound zero _ = grind auto
+trailing_bound (suc n) x = grind (auto, trailing_bound n (x / 2))
+
+pub trailing_zero : (n : ℕ) → trailing n 0 ≡ n
+trailing_zero zero = refl
+trailing_zero (suc n) = grind (auto, trailing_zero n)
+
+-- For odd x the upper bits of x and its negation are complements.
+-- For even x, remove a low zero and use the next smaller width.
+pub isolated_bit : (n x : ℕ) → x < 2 ^ n →
+    bit_and x (2 ^ n - x) ≡ cond (eqb x 0) 0 (2 ^ trailing n x)
+isolated_bit zero x h = grind (auto, zero-bit_and)
+isolated_bit (suc n) x h =
+    let half = x / 2 in
+    let smaller = isolated_bit n half (grind (auto, pow-suc 2 n)) in
+    grind (auto, bit_and_step x (2 ^ suc n - x), pow-suc 2 n, pow-suc 2 (trailing n half),
+           bit_not_of_lt n half, bit_and-bit_not-add n half half, bit_and_self half)
+
+pub ones_mask : (n k : ℕ) →
+    count_ones n (2 ^ k - 1) ≡ cond (leb k n) k n
+ones_mask zero k = grind auto
+ones_mask (suc n) k = grind (auto, ones_mask n k, test_bit-two-pow-sub-one k n,
+                             test_bit_def (2 ^ k - 1) n)
+
+pub count_low : (n x : ℕ) → Width n → x < 2 ^ n → count_bits n 104 x ≡ trailing n x
+count_low n x h p =
+    let mask : (bit_and x ((2 ^ n - x) % 2 ^ n) + 2 ^ n - 1) % 2 ^ n ≡ 2 ^ trailing n x - 1 =
+          grind (auto, trailing_bound n x, trailing_zero n, isolated_bit n x p, zero-bit_and,
+                 two-pow-le-two-pow (trailing n x) n, two-pow-pos (trailing n x)) in
+    let size : cond (leb (trailing n x) n) (trailing n x) n ≡ trailing n x =
+          grind (auto, trailing_bound n x) in
+    ap (count_ones n) mask ∙ ones_mask n (trailing n x) ∙ size
+
+pub count_set : (n x : ℕ) → count_ones n x ≡ count_places n (bit_at x)
+count_set zero x = refl
+count_set (suc n) x = grind (auto, count_set n x)
+
+pub leading_zero : (n : ℕ) → leading_zeros n 0 ≡ n
+leading_zero zero = refl
+leading_zero (suc n) = grind (auto, leading_zero n, div-le_self)
+
+-- The index of the highest set bit is the unique i with 2^i ≤ x < 2^(i+1).
+pub count_high : (n x : ℕ) → 0 < x → x < 2 ^ n →
+    count_bits n 103 x ≡ leading_zeros n x
+count_high n x p h =
+    let high = highest_place n x p h in
+    let i = n - 1 - leading_zeros n x in
+    grind (auto, log2_self-le x p, lt-log2_self x, pow-suc 2 i, pow-suc 2 (log2 x),
+           two-pow-le-two-pow (suc i) (log2 x), two-pow-le-two-pow (suc (log2 x)) i)
+
+-- First select the count operator, then show that narrowing a valid i32
+-- operand leaves it unchanged. This keeps dispatch independent of its bits.
+pub count32 : (op x : ℕ) → 103 ≤ op → op ≤ 105 →
+    unary_integer op x ≡ Some (count_bits 32 op (x % 2 ^ 32))
+count32 op x low high = grind auto
+
+pub count32_word : (op x : ℕ) → 103 ≤ op → op ≤ 105 → x < 2 ^ 32 →
+    unary_integer op x ≡ Some (count_bits 32 op x)
+count32_word op x low high p =
+    count32 op x low high ∙ ap Some (ap (count_bits 32 op) (mod-eq_of_lt p))
+
+pub count64 : (op x : ℕ) → 121 ≤ op → op ≤ 123 →
+    unary_integer op x ≡ Some (count_bits 64 (op - 18) x)
+count64 op x low high = grind auto
+
+pub unary_dispatch : (op x result : ℕ) → unary_integer op x ≡ Some result →
+    numeric_unary op x ≡ Some result
+unary_dispatch op x result h = grind (auto, unary_eq)
+
+pub count_dispatch : (n k x : ℕ) → Width n → k < 3 → x < 2 ^ n →
+    numeric_unary (by_width n 103 121 + k) x ≡ Some (count_bits n (103 + k) x)
+count_dispatch n k x h j p =
+    unary_dispatch _ x _ (grind (auto, count32_word (103 + k) x, count64 (121 + k) x))
+
+abbrev count : ℕ → ℕ → ℕ → ℕ
+count n k x = cond (eqb k 0) (leading_zeros n x)
+                   (cond (eqb k 1) (trailing n x) (count_places n (bit_at x)))
+
+pub places_bound : (n : ℕ) (test : ℕ → Bool) → count_places n test ≤ n
+places_bound zero test = grind auto
+places_bound (suc n) test = grind (auto, places_bound n test)
+
+pub count_bound : (n k x : ℕ) → count n k x ≤ n
+count_bound n k x = grind (auto, trailing_bound n x, places_bound)
+
+pub count_value : (n k x : ℕ) → Width n → k < 3 → x < 2 ^ n →
+    count_bits n (103 + k) x ≡ count n k x
+count_value n k x h j p =
+    grind only (auto, j, p, count_set n x, count_high n x, leading_zero n, count_low n x h p)
+
+pub count_step : (stack : List ℕ) (n k x : ℕ) → Width n → k < 3 → x < 2 ^ n →
+    let op = by_width n 103 121 + k in
+    (numeric_effect op ≡ (type_code n, 64, type_code n)) ×
+    (execute_step (stack ++ [ x ]) (op, []) ≡ Some (stack ++ [ count n k x ]))
+count_step stack n k x h j p =
+    (grind auto, unary_step stack _ x _ (grind auto)
+      (count_dispatch n k x h j p ∙ ap Some (count_value n k x h j p)))

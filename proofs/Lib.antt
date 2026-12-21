@@ -2,8 +2,11 @@
 
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
+pub mod Operands
 pub mod CoreMemory
+pub mod CoreInteger
 from Rattle.wasm.crate.proofs.CoreMemory use splice
+from Rattle.wasm.crate.proofs.Operands use unary_eq, binary_eq, execute_eq
 
 from Rattle.core.specs.Lemmas.Auto use auto
 from Rattle.core.specs.Lemmas.Traits.Clone use either_equal, equal_clones
@@ -25,8 +28,7 @@ from Rattle.wasm.crate.needs use
     exports-decode-loop-left-preserved-goal, globals-decode-loop-left-preserved-goal,
     imports-decode-loop-left-preserved-goal, signatures-decode-loop-left-preserved-goal
 from Rattle.wasm.specs use
-    numeric_unary, numeric_unary_rule, numeric_binary, numeric_binary_rule,
-    execute_step, execute_rule, BorrowedInstruction, instructions, BorrowedCode, code_values,
+    BorrowedInstruction, instructions, BorrowedCode, code_values,
     Context, Local, Instruction, State, step, step_rule, Control, Bindings, Activation, tick, tick_rule,
     element_value, data_value, code_value, immediate, immediate_rule, instruction, nest, nest_rule,
     BorrowedGlobal, globals, BorrowedSignature, declaration, declarations, export_value,
@@ -100,21 +102,6 @@ pub lookup_code : (items : List BorrowedCode) (index : ℕ) →
 lookup_code [] _ = refl
 lookup_code (_ ∷ _) zero = refl
 lookup_code (_ ∷ rest) (suc index) = lookup_code rest index
-
--- Keep the arithmetic cases local to the numeric helpers. Stack transitions
--- need only the result of dispatch, even if a particular operation traps.
-pub unary_eq : (op x : ℕ) → numeric_unary op x ≡ numeric_unary_rule op x
-unfolding numeric_unary
-unary_eq _ _ = refl
-
-pub binary_eq : (op x y : ℕ) → numeric_binary op x y ≡ numeric_binary_rule op x y
-unfolding numeric_binary
-binary_eq _ _ _ = refl
-
-pub execute_eq : (values : List ℕ) (item : Instruction) →
-    execute_step values item ≡ execute_rule values item
-unfolding execute_step
-execute_eq _ _ = refl
 
 pub lookup_instruction : (items : List BorrowedInstruction) (index : ℕ) →
     get_elem? (instructions items) index ≡

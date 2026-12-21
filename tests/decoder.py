@@ -913,6 +913,19 @@ for name in ("i32", "i64", "f32", "f64", "f32_bitwise", "f64_bitwise", "f32_cmp"
     source = (fixtures / f"{name}.wast").read_text().split("\n)", 1)[0] + "\n)"
     if name in ("i32", "i64"):
         case, data = script_modules(name, invoke=(350, 9))[0]
+        # -7 / 2 truncates to -3. Shifting by one after masking rounds down to -4.
+        width = int(name[1:])
+        modulus = 1 << width
+        negative_seven = str(modulus - 7)
+        minimum, minus_one = str(modulus // 2), str(modulus - 1)
+        calls = [
+            "--invoke", "div_s", negative_seven, "2",
+            "--invoke", "shr_s", negative_seven, str(width + 1),
+            "--invoke", "rem_s", minimum, minus_one,
+        ]
+        run(data, 0, f"{modulus - 3}\n{modulus - 4}\n0\n".encode(), *calls)
+        # MIN % -1 succeeds, but a subsequent MIN / -1 discards all results.
+        run(data, 3, b"", *calls, "--invoke", "div_s", minimum, minus_one)
         run(data, 1, b"", "--invoke", "missing")
         run(data, 1, b"", "--invoke", "add", "1")
         run(data, 1, b"", "--invoke", "add", "1", "2", "3")

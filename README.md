@@ -545,11 +545,24 @@ The [entry contract](src/execute.rt) checks that the step count never
 decreases and stays within a supplied command limit. Each subsequent
 start or call receives the remaining fuel.
 
+### Integer operations
+
 The [integer operations](src/integer.rt) use bit patterns for both signed
 and unsigned arithmetic. Division by zero, remainder by zero and signed
 division of the minimum value by minus one trap. Signed remainder in
-that last case returns zero. The [AnTT model](specs/Integer.antt) specifies
-these operations at both widths.
+that last case returns zero. Signed division rounds toward zero, so
+`-7 / 2` gives `-3`. A signed right shift rounds down, so `-7 >> 1` gives `-4`.
+
+The [integer proofs](proofs/CoreInteger.antt) relate the [AnTT model](specs/Integer.antt)
+to handwritten rules for 61 Core 1.0 [integer operations](https://github.com/WebAssembly/spec/blob/977f97014c962f7bd1291fcc6d28b41a924882bf/document/core/exec/numerics.rst#L140-L614)
+and [integer conversions](https://github.com/WebAssembly/spec/blob/977f97014c962f7bd1291fcc6d28b41a924882bf/document/core/exec/numerics.rst#L1371-L1413).
+For each decoded opcode with operands that fit their declared widths,
+AnTT checks the validator's input and result types and one interpreter
+step. Success replaces just the operands with the result. A trap produces
+no result. Arithmetic results fit the operand width, and bit counts never
+exceed it. The proofs also cover bitwise operations, shifts, rotations,
+comparisons, zero tests, wrapping and both extensions.
+Constants and conversions involving floats are outside these proofs.
 
 ### Floating point
 

@@ -1,0 +1,52 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod Operands ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.wasm.specs use
+    numeric_unary, numeric_unary_rule, numeric_binary, numeric_binary_rule,
+    execute_step, execute_rule, Instruction
+from RattleGenerated.Prelude use
+    List, Option, None, Some, refl, ℕ, take, length, ◌≡◌, ◌<◌
+from native.List use take-append_of_le, take-length, get_elem?-eq-get_or, get_elem?, elements
+from std.List use [], ◌∷◌, ◌++◌
+
+-- The final element of the operand list is the top of the Wasm stack.
+pub stack_top : (xs : List ℕ) (x : ℕ) → get_elem? (xs ++ [ x ]) (length xs) ≡ Some x
+stack_top xs x = grind (auto, elements, get_elem?-eq-get_or (xs ++ [ x ]) 0 {n = length xs})
+
+pub stack_rest : (xs : List ℕ) (x : ℕ) → take (length xs) (xs ++ [ x ]) ≡ xs
+stack_rest xs x = grind (auto, take-append_of_le, take-length xs)
+
+-- Keep the arithmetic cases local to the numeric helpers. Stack transitions
+-- need only the result of dispatch, even if a particular operation traps.
+pub unary_eq : (op x : ℕ) → numeric_unary op x ≡ numeric_unary_rule op x
+unfolding numeric_unary
+unary_eq _ _ = refl
+
+pub binary_eq : (op x y : ℕ) → numeric_binary op x y ≡ numeric_binary_rule op x y
+unfolding numeric_binary
+binary_eq _ _ _ = refl
+
+pub execute_eq : (values : List ℕ) (item : Instruction) →
+    execute_step values item ≡ execute_rule values item
+unfolding execute_step
+execute_eq _ _ = refl
+
+pub unary_step : (stack : List ℕ) (op x value : ℕ) → 68 < op →
+    numeric_unary op x ≡ Some value →
+    execute_step (stack ++ [ x ]) (op, []) ≡ Some (stack ++ [ value ])
+unary_step stack op x value opcode result =
+    grind (auto, execute_eq, stack_top stack x, stack_rest stack x)
+
+abbrev pub push_result : List ℕ → Option ℕ → Option (List ℕ)
+push_result _ None = None
+push_result stack (Some value) = Some (stack ++ [ value ])
+
+pub binary_step : (stack : List ℕ) (op x y : ℕ) → 68 < op →
+    numeric_unary op y ≡ None →
+    execute_step ((stack ++ [ x ]) ++ [ y ]) (op, []) ≡ push_result stack (numeric_binary op x y)
+binary_step stack op x y opcode h =
+    grind (auto, execute_eq, stack_top stack x, stack_rest stack x,
+           stack_top (stack ++ [ x ]) y, stack_rest (stack ++ [ x ]) y)

@@ -3,6 +3,7 @@
 from RattleGenerated.Prelude use ThisTarget
 mod CoreMemory ⦃this_target : ThisTarget⦄ where
 
+from Rattle.wasm.crate.proofs.Operands use stack_top, stack_rest
 from Prim.Native.Nat use suc, zero
 from Rattle.core.specs.Lemmas.Auto use auto
 from Rattle.core.specs.Numbers.Bits use little_endian
@@ -14,7 +15,7 @@ from RattleGenerated.Prelude use
     List, None, Some, refl, ℕ, take, drop, length, eqb, leb,
     ◌*◌, ◌^◌, ◌≡◌, ◌-◌, ◌+◌, ◌%◌, ◌/◌, ◌<◌, ◌≤◌, ◌&&◌, ◌||◌
 from std.Bool use Bool, cond
-from native.List use take-append_of_le, take-length, set-get_or, get_elem?-eq-get_or, get_elem?,
+from native.List use set-get_or, get_elem?-eq-get_or,
     get_or, get_or-eq_default, get_or_irrel, elements, lengths, replicate, set
 from std.List use [], ◌∷◌, ◌++◌
 
@@ -168,13 +169,6 @@ abbrev extend : ℕ → ℕ → Bool → ℕ → ℕ
 extend width bits signed value =
     let modulus = 256 ^ width in
     cond (signed && leb modulus (2 * value)) (value + 2 ^ bits - modulus) value
-
--- The final element of the operand list is the top of the Wasm stack.
-pub stack_top : (xs : List ℕ) (x : ℕ) → get_elem? (xs ++ [ x ]) (length xs) ≡ Some x
-stack_top xs x = grind (auto, elements, get_elem?-eq-get_or (xs ++ [ x ]) 0 {n = length xs})
-
-pub stack_rest : (xs : List ℕ) (x : ℕ) → take (length xs) (xs ++ [ x ]) ≡ xs
-stack_rest xs x = grind (auto, take-append_of_le, take-length xs)
 
 pub memory_size : (target : MemoryRef) (stack : List ℕ) (memories : List LinearMemory)
     (left : ℕ) (m : LinearMemory) (flat : List ℕ) →
