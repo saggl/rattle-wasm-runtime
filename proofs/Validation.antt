@@ -8,8 +8,10 @@ use Rattle.wasm.specs as W
 use Rattle.wasm.crate.proofs.Continuations as K
 use Rattle.wasm.crate.proofs.CoreMemory as Memory
 use Rattle.wasm.crate.proofs.Sections as Decl
+from Rattle.wasm.crate.proofs.Declarations use index, lookup
 use Rattle.wasm.crate.proofs.Module as D
 use Rattle.wasm.crate.proofs.Reduction as R
+use Rattle.wasm.crate.proofs.Binary as B
 from Rattle.wasm.crate.proofs.Fuel use cases
 from Rattle.wasm.crate.proofs.CoreMemory use Bytes
 from Rattle.wasm.specs.Stack use Frame
@@ -167,7 +169,7 @@ target s (suc d) =
 abbrev uniform : ℕ → State → ℕ → List ℕ → Bool
 uniform zero _ _ xs = eqb (length xs) 0
 uniform (suc n) s t xs =
-    elim (W.read_u32 xs) [
+    elim (B.read xs) [
         None ↦ false
       | Some (i, rest) ↦ elim (label s i) [
             None ↦ false
@@ -177,9 +179,9 @@ uniform (suc n) s t xs =
 
 abbrev table : State → List ℕ → Option ℕ
 table s xs =
-    elim (W.read_u32 xs) [
+    elim (B.read xs) [
         None ↦ None
-      | Some (count, rest) ↦ elim (W.read_u32 rest) [
+      | Some (count, rest) ↦ elim (B.read rest) [
             None ↦ None
           | Some (depth, tail) ↦ elim (label s depth) [
                 None ↦ None
@@ -191,17 +193,17 @@ table s xs =
 pub consistent : (n : ℕ) (s : State) (t : ℕ) (bs : List ℕ) →
     W.same_labels n s t bs ≡ uniform n (view s) t bs
 consistent zero s t bs = refl
-consistent (suc n) s t bs = grind (auto, target s, consistent n s t)
+consistent (suc n) s t bs = grind (auto, B.prefix bs, target s, consistent n s t)
 
 abbrev exit_type : State → ℕ → List ℕ → ℕ → Option ℕ
 exit_type s op bs ret =
     cond (eqb op 15) (Some ret)
     (cond (eqb op 14) (table s bs)
-        (elim (W.read_u32 bs) [ None ↦ None | Some (i, _) ↦ label s i ]))
+        (elim (B.read bs) [ None ↦ None | Some (i, _) ↦ label s i ]))
 
 pub exits : (s : State) (op : ℕ) (bs : List ℕ) (ret : ℕ) →
     W.branch_label s op bs ret ≡ exit_type (view s) op bs ret
-exits s op bs ret = grind (auto, target s, λ (n : ℕ). consistent n s)
+exits s op bs ret = grind (auto, B.prefix bs, B.prefix, target s, λ (n : ℕ). consistent n s)
 
 abbrev jump : State → ℕ → List ℕ → ℕ → Option State
 jump s op bs ret =
@@ -218,7 +220,11 @@ branch s op bs ret =
     let selector = cond (eqb op 13 || eqb op 14) 127 64 in
     let exit = exits s op bs ret in
     cases (W.branch_label s op bs ret) (λ miss. grind only (auto, exit, miss)) (λ t hit.
-        grind only (auto, exit, hit, apply s selector t t, apply s selector t 64, unreachable))
+        let yes = apply s selector t t in
+        let no = apply s selector t 64 in
+        cases (W.apply s selector t 64)
+            (λ miss. grind only (auto, exit, hit, yes, no, miss))
+            (λ a taken. grind only (auto, exit, hit, yes, no, taken, unreachable a)))
 
 -- Reverse the parameter vector once and consume arguments in stack order.
 abbrev inputs : State → List ℕ → Option State
@@ -277,27 +283,6 @@ global [] (g ∷ gs) (suc i) = global [] gs i
 global (item ∷ rest) gs zero = grind (auto, global rest gs 0)
 global (item ∷ rest) gs (suc i) = grind (auto, global rest gs i, global rest gs (suc i))
 
-abbrev functions : W.Signatures → List W.Import → List Declaration → List (Option (List ℕ × List ℕ))
-functions _ [] ds = map (λ (d : Declaration). Some d.1) ds
-functions types (item ∷ rest) ds =
-    elim item.2 [
-        W.Func n ↦ get_elem? types n ∷ functions types rest ds
-      | _ ↦ functions types rest ds
-    ]
-
-abbrev index : W.Signatures → List W.Import → List Declaration → ℕ → Option (List ℕ × List ℕ)
-index types items ds i =
-    elim (get_elem? (functions types items ds) i) [ None ↦ None | Some sig ↦ sig ]
-
-pub lookup : (types : W.Signatures) (items : List W.Import) (ds : List Declaration) (i : ℕ) →
-    W.function_type types items ds i ≡ index types items ds i
-lookup types [] [] i = grind auto
-lookup types [] (d ∷ ds) zero = refl
-lookup types [] (d ∷ ds) (suc i) = lookup types [] ds i
-lookup types (item ∷ rest) ds zero = grind (auto, lookup types rest ds 0)
-lookup types (item ∷ rest) ds (suc i) =
-    grind (auto, lookup types rest ds i, lookup types rest ds (suc i))
-
 abbrev invoke : State → Bool → List ℕ → List ℕ → Option State
 invoke s indirect ps rs =
     elim (consume s (cond indirect 127 64)) [
@@ -310,7 +295,7 @@ invoke s indirect ps rs =
 
 abbrev call : Context → State → Bool → List ℕ → Option State
 call ctx s indirect bytes =
-    elim (W.read_u32 bytes) [
+    elim (B.read bytes) [
         None ↦ None
       | Some (i, _) ↦
             let sig = cond indirect (cond ctx.table (get_elem? ctx.types i) None)
@@ -328,11 +313,11 @@ function ctx s indirect bs =
     let args : (ps : List ℕ) (a : State) →
             lift (W.arguments (length ps) a ps) ≡ inputs (view a) (reverse ps) =
         λ ps a. grind only (auto, arguments ps (length ps) a (grind auto), take-length ps) in
-    grind only (auto, pop s (cond indirect 127 64), args, result, push, lookup ctx.types ctx.imports ctx.functions)
+    grind only (auto, B.prefix bs, pop s (cond indirect 127 64), args, result, push, lookup ctx.types ctx.imports ctx.functions)
 
 abbrev variable : Context → List ℕ → List Local → State → ℕ → List ℕ → Option State
 variable ctx ps groups s op bs =
-    elim (W.read_u32 bs) [
+    elim (B.read bs) [
         None ↦ None
       | Some (i, _) ↦
             let info : Option (ℕ × Bool) = cond (leb op 34)
@@ -348,7 +333,7 @@ variable ctx ps groups s op bs =
 
 pub variable_type : (ctx : Context) (ps : List ℕ) (groups : List Local) (s : State) (op : ℕ) (bs : List ℕ) →
     lift (W.variable s op bs ps groups ctx.imports ctx.globals) ≡ variable ctx ps groups (view s) op bs
-variable_type ctx ps groups s op bs = grind (auto, apply s, push s, local ps groups, global ctx.imports ctx.globals)
+variable_type ctx ps groups s op bs = grind (auto, B.prefix bs, apply s, push s, local ps groups, global ctx.imports ctx.globals)
 
 -- Core 1.0 §3.3.1. Determine the operand and result types by family.
 -- Arity is shared with the reference evaluator, including both eqz tests.
@@ -395,7 +380,7 @@ memory false _ _ _ = None
 memory true s op bytes =
     cond (eqb op 63) (Some (produce s 127))
     (cond (eqb op 64) (effect s 127 64 127)
-        (elim (W.read_u32 bytes) [
+        (elim (B.read bytes) [
             None ↦ None
           | Some (align, _) ↦ elim (access_type op align) [
                 None ↦ None
@@ -405,7 +390,7 @@ memory true s op bytes =
 
 pub access : (s : State) (op : ℕ) (bs : List ℕ) (available : Bool) →
     37 ≤ op → op ≤ 64 → lift (W.memory_step s op bs available) ≡ memory available (view s) op bs
-access s op bs available lo hi = grind (auto, push s 127, apply s, alignment op)
+access s op bs available lo hi = grind (auto, B.prefix bs, push s 127, apply s, alignment op)
 
 abbrev pub check : Context → List ℕ → List Local → ℕ → State → Instruction → Option State
 check ctx ps groups ret s (op, bs) =

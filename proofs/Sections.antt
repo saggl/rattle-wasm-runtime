@@ -12,7 +12,7 @@ use Rattle.wasm.crate.proofs.Instructions as Code
 from Rattle.wasm.crate.proofs.Instructions use tail_at
 from Rattle.wasm.crate.proofs.Declarations use
     Parser, Bytestring, Reads, Loop, section, vector, name, text, number, items,
-    external, descriptor, desc, imports, functions, resources, definition, function
+    external, descriptor, desc, index, lookup, imports, functions, resources, definition, function
 from Rattle.wasm.crate.proofs.CoreMemory use Bytes
 from Rattle.wasm.crate.proofs.Fuel use cases
 from Rattle.wasm.specs use
@@ -58,7 +58,7 @@ size types t op bs raw =
     let word = B.u32 bs in
     let global : op ≡ 35 → W.width t op bs types ≡ width types t op bs = λ is.
         cases (W.u32_prefix bs) (λ fail. grind only (auto, word, is, fail)) (λ pair parsed.
-            let i = R.digits bs (2 ^ 32) pair.0 pair.1 raw parsed in
+            let i = R.digits bs (2 ^ 32) pair.0 pair.1 parsed in
             grind only (auto, i, is, parsed, word, elements)) in
     grind only (auto, global, B.i32 bs, B.i64 bs)
 
@@ -120,11 +120,11 @@ pub fresh : (xs : List Export) (label : Bytestring) → W.fresh xs label ≡ ava
 fresh [] label = refl
 fresh (x ∷ xs) label = grind (auto, I.equality x.0 label, fresh xs label)
 
-abbrev lookup : Counts → ℕ → ℕ
-lookup counts kind = get_or [ counts.0, counts.1, counts.2, counts.3 ] kind 0
+abbrev count_at : Counts → ℕ → ℕ
+count_at counts kind = get_or [ counts.0, counts.1, counts.2, counts.3 ] kind 0
 
 pub fits : (a b : Counts) (kind i : ℕ) →
-    W.fits_export kind i a b ≡ ltb i (lookup a kind + lookup b kind)
+    W.fits_export kind i a b ≡ ltb i (count_at a kind + count_at b kind)
 fits a b zero i = refl
 fits a b (suc zero) i = refl
 fits a b (suc (suc zero)) i = refl
@@ -136,7 +136,7 @@ exported a b bytes =
     elim (name bytes) [
         Some (label, kind ∷ rest) ↦ elim (B.read rest) [
             None ↦ None
-          | Some (i, tail) ↦ cond (ltb i (lookup a kind + lookup b kind)) (Some ((label, kind, i), tail)) None
+          | Some (i, tail) ↦ cond (ltb i (count_at a kind + count_at b kind)) (Some ((label, kind, i), tail)) None
         ]
       | _ ↦ None
     ]
@@ -150,7 +150,7 @@ export a b bs raw =
     let first = text bs raw in
     cases (name bs) (λ miss. grind only (auto, first.0, miss)) (λ p hit.
         let tail : Bytes (drop 1 p.1) = λ i. grind (auto, elements, first.1 p hit (suc i)) in
-        let num = B.prefix (drop 1 p.1) tail in
+        let num = B.prefix (drop 1 p.1) in
         (grind only (auto, first.0, hit, num, fits a b),
          λ pair parsed. number (drop 1 p.1) (pair.0.2, pair.1) tail (grind only (auto, first.0, hit, parsed))))
 
@@ -176,7 +176,7 @@ pub labels : (input : Option Bytestring) (a b : Counts) → B.Raw input →
     W.export_payload input a b ≡ exports a b input
 labels None a b raw = refl
 labels (Some bs) a b raw =
-    let size = B.prefix bs (raw bs refl) in
+    let size = B.prefix bs in
     cases (W.read_u32 bs) (λ miss. grind only (auto, size, miss)) (λ p hit.
         let rest = distinct p.0 [] p.1 a b (number bs p (raw bs refl) hit) in
         grind only (auto, size, hit, rest))
@@ -185,7 +185,7 @@ abbrev start : W.Signatures → List Import → List Declaration → Option Byte
 start _ _ _ None = Some None
 start types xs ds (Some bs) =
     elim (B.read bs) [
-        Some (i, []) ↦ elim (W.function_type types xs ds i) [
+        Some (i, []) ↦ elim (index types xs ds i) [
             Some ([], []) ↦ Some (Some i)
           | _ ↦ None
         ]
@@ -196,7 +196,7 @@ pub startup : (ts : W.Signatures) (xs : List Import) (ds : List Declaration)
     (input : Option Bytestring) → B.Raw input →
     W.checked_start ts xs ds input ≡ start ts xs ds input
 startup ts xs ds None raw = refl
-startup ts xs ds (Some bs) raw = grind (auto, B.prefix bs (raw bs refl))
+startup ts xs ds (Some bs) raw = grind (auto, B.prefix bs, lookup ts xs ds)
 
 -- Element indices have a count but must leave the following segment
 -- untouched. Data segments use the ordinary byte vector grammar.
@@ -215,7 +215,7 @@ pub indices : (n limit : ℕ) (acc bs : Bytestring) → Bytes bs →
     ]) × ((p : Bytestring × Bytestring) → refs limit n bs ≡ Some p → Bytes p.1)
 indices zero limit acc bs raw = (grind (auto, append-nil acc), λ p hit i. grind (auto, raw i))
 indices (suc n) limit acc bs raw =
-    let read = B.prefix bs raw in
+    let read = B.prefix bs in
     cases (W.read_u32 bs) (λ miss. grind only (auto, read, miss)) (λ p hit.
         let rest = indices n limit (acc ++ [ p.0 ]) p.1 (number bs p raw hit) in
         cases (refs limit n p.1) (λ miss. grind only (auto, read, hit, miss, rest.0)) (λ q more.
@@ -228,7 +228,7 @@ functions_in limit bs =
 
 pub functions_read : (limit : ℕ) → Reads (λ bs. W.function_indices bs limit) (functions_in limit)
 functions_read limit bs raw =
-    let read = B.prefix bs raw in
+    let read = B.prefix bs in
     cases (W.read_u32 bs) (λ miss. grind only (auto, read, miss)) (λ p hit.
         let rest = indices p.0 limit [] p.1 (number bs p raw hit) in
         (grind only (auto, read, hit, rest.0),
@@ -260,7 +260,7 @@ read_segment entries types has bs =
 pub segment_read : (runtime parse : Parser Bytestring) (types : Bytestring) (has : Bool) →
     Reads runtime parse → Reads (read_segment runtime types has) (segment parse types has)
 segment_read runtime parse types has read bs raw =
-    let first = B.prefix bs raw in
+    let first = B.prefix bs in
     cases (W.read_u32 bs) (λ miss. grind only (auto, first, miss)) (λ p hit.
         let init = expression types 127 p.1 (number bs p raw hit) in
         cases (constant types 127 p.1) (λ miss. grind only (auto, first, hit, init.0, miss)) (λ e parsed.
@@ -283,7 +283,7 @@ pub data_read : (input : Option Bytestring) (types : Bytestring) (has : Bool) �
     W.data_payload input types has ≡ vector (segment B.vector types has) input
 data_read input types has raw =
     let bytes : Reads W.byte_vector B.vector = λ bs small.
-        (B.framed bs small, λ p hit. (B.slices bs p.0 p.1 small hit).1) in
+        (B.framed bs, λ p hit. (B.slices bs p.0 p.1 small hit).1) in
     let loop : Loop Element = λ n acc bs. W.data_entries n acc bs types has in
     let read = segment_read W.byte_vector B.vector types has bytes in
     let eq = section (read_segment W.byte_vector types has) (segment B.vector types has) loop read

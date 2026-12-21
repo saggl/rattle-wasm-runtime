@@ -67,7 +67,7 @@ two op x y =
 
 abbrev pub index : List ℕ → ℕ
 index [] = 0
-index (b ∷ bs) = cond (ltb b 128) b (b % 128 + 128 * index bs)
+index (b ∷ bs) = cond (ltb b 128) b (b - 128 + 128 * index bs)
 
 abbrev pub skip : List ℕ → List ℕ
 skip [] = []
@@ -116,12 +116,12 @@ reduce (op, bytes) stack =
 
 -- The following bridge is the first place that uses interpreter definitions.
 
-pub digits : (bs : List ℕ) (limit x size : ℕ) → Bytes bs →
+pub digits : (bs : List ℕ) (limit x size : ℕ) →
     W.unsigned limit bs ≡ Some (x, size) → index bs ≡ x
-digits [] limit x size raw ok = grind auto
-digits (b ∷ bs) limit x size raw ok =
-    let tail = λ (n k : ℕ). digits bs (limit / 128) n k (λ i. raw (suc i)) in
-    grind (auto, tail, raw 0)
+digits [] limit x size ok = grind auto
+digits (b ∷ bs) limit x size ok =
+    let tail = λ (n k : ℕ). digits bs (limit / 128) n k in
+    grind (auto, tail)
 
 pub skipped : (bs : List ℕ) (limit x size : ℕ) →
     W.unsigned limit bs ≡ Some (x, size) → skip bs ≡ drop size bs

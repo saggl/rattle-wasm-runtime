@@ -388,6 +388,12 @@ the single-result restriction. The comparison proves agreement at
 that boundary. It does not establish that the split itself matches the
 W3C distinction between malformed and invalid modules.
 
+[`Binary.utf8`](proofs/Binary.antt) connects the name check to the
+[UTF-8 grammar](https://github.com/WebAssembly/spec/blob/977f97014c962f7bd1291fcc6d28b41a924882bf/document/core/binary/values.rst#names).
+Accepted bytes split into encodings of Unicode scalar values, and any
+such concatenation passes the check. The rules exclude overlong forms,
+surrogates and code points above U+10FFFF.
+
 The whole-module decoder scans the file once. It checks that every
 [custom section](https://github.com/WebAssembly/spec/blob/wg-1.0/document/core/binary/modules.rst#custom-section)
 starts with a length-prefixed UTF-8 name that fits inside that section.
@@ -809,13 +815,19 @@ default allowance suffices for those bodies. If fuel runs out, only
 the writes from completed steps are visible. The trace exists only
 in the proof.
 
-The comparison shares UTF-8 checking, start function type lookup,
-immediate reading during validation, host provider setup, public
-argument checks and the project's mathematical integer and floating-point
-rules, including its choice of NaN results. It uses the same store representation, byte writer and
-prototype resource limits. Agreement with this handwritten evaluator
-leaves the connection to the W3C specification and the native executable
-to be proved.
+The reference validator and decoder use the same integer field rules
+and function index spaces. Public argument checking allows the full
+64-bit range for `i64` and `f64`, and requires the upper 32 bits to be
+zero for `i32` and `f32`. The proof uses the types of the resolved
+function, including calls through re-exports.
+
+Some definitions remain shared between the runtime contract and the
+reference rules. These include the UTF-8 predicate proved above, host
+instance layouts, store representation, byte writer, initializer value
+decoding, resource limits and mathematical integer and floating-point
+operations. Floating-point arithmetic chooses a canonical NaN.
+The reference rules are handwritten. Their correspondence with the W3C
+specification and the native executable remains an open proof obligation.
 
 ### Integer operations
 

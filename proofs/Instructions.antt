@@ -76,7 +76,7 @@ targets (suc n) size bs =
 pub table_size : (bs : Bytestring) → Bytes bs → W.branch_table bs ≡ table bs
 table_size bs raw =
     cases (W.u32_prefix bs) (λ miss. grind (auto, B.u32 bs)) (λ p hit.
-        grind only (auto, B.u32 bs, hit, R.digits bs (2 ^ 32) p.0 p.1 raw hit,
+        grind only (auto, B.u32 bs, hit, R.digits bs (2 ^ 32) p.0 p.1 hit,
             targets p.0 p.1 (drop p.1 bs)))
 
 pub tail_at : (bs : Bytestring) (n : ℕ) →
@@ -96,7 +96,7 @@ size op bs limit raw =
     let goal = W.immediate op bs limit ≡ immediate op bs limit in
     let indexed : W.has_index op ≡ true → goal = λ yes.
         cases (W.u32_prefix bs) (λ miss. grind only (auto, B.u32 bs, miss, yes)) (λ p hit.
-            grind only (auto, yes, hit, R.digits bs (2 ^ 32) p.0 p.1 raw hit, B.u32 bs, at bs p.1)) in
+            grind only (auto, yes, hit, R.digits bs (2 ^ 32) p.0 p.1 hit, B.u32 bs, at bs p.1)) in
     let mem : 40 ≤ op → op ≤ 62 → goal = λ lo hi.
         cases (W.u32_prefix bs) (λ miss. grind only (auto, lo, hi, miss, B.u32 bs)) (λ p hit.
             grind only (auto, hit, lo, hi, B.u32 bs, B.u32 (drop p.1 bs))) in
@@ -181,7 +181,7 @@ pub locals : (n : ℕ) (acc : List Local) (total : ℕ) (bytes : Bytestring) →
     ]) × ((p : List Local × ℕ × Bytestring) → groups n total bytes ≡ Some p → Bytes p.2)
 locals zero acc total bytes raw = (grind (auto, append-nil acc), λ p hit i. grind (auto, raw i))
 locals (suc n) acc total bytes raw =
-    let size = B.prefix bytes raw in
+    let size = B.prefix bytes in
     cases (W.read_u32 bytes) (λ miss. grind only (auto, miss, size)) (λ p hit.
         let rest = number bytes p raw hit in
         let tail : Bytes (drop 1 p.1) = λ i. grind (auto, elements, rest (suc i)) in
@@ -209,10 +209,10 @@ body params bs =
 
 pub single : (params : ℕ) → Reads (λ bs. W.code_entry bs params) (body params)
 single params bs raw =
-    let framed = B.framed bs raw in
+    let framed = B.framed bs in
     cases (W.byte_vector bs) (λ miss. grind only (auto, framed, miss)) (λ pair vector.
         let input = B.slices bs pair.0 pair.1 raw vector in
-        let size = B.prefix pair.0 input.0 in
+        let size = B.prefix pair.0 in
         let tail : (p : Code × Bytestring) → W.code_entry bs params ≡ Some p → Bytes p.1 =
             λ p parsed i. grind only (auto, vector, parsed, input.1 i) in
         cases (W.read_u32 pair.0) (λ fail. (grind only (auto, fail, size, framed, vector), tail)) (λ p hit.
@@ -256,7 +256,7 @@ pub exact : (input : Option Bytestring) (ds : List Declaration) → B.Raw input 
 exact None [] raw = refl
 exact None (d ∷ ds) raw = grind auto
 exact (Some bs) ds raw =
-    let size = B.prefix bs (raw bs refl) in
+    let size = B.prefix bs in
     cases (W.read_u32 bs) (λ miss. grind only (auto, size, miss)) (λ p hit.
         let rest = functions ds [] p.1 (number bs p (raw bs refl) hit) in
         grind only (auto, size, hit, rest))

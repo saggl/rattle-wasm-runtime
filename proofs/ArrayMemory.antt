@@ -132,55 +132,53 @@ growth ref s r xs bytes n small =
     grind only (auto, same, r.bound, parsed, ok.0, found ref s r, snoc xs n,
         snoc xs (length r.flat / 65536), snoc xs (2 ^ 32 - 1))
 
-pub offset : (bytes : List ℕ) (arg : ℕ × ℕ × ℕ) → B.Bytes bytes →
+pub offset : (bytes : List ℕ) (arg : ℕ × ℕ × ℕ) →
     memarg bytes ≡ Some arg → index (skip bytes) ≡ arg.1
-offset bytes arg raw parsed =
-    let rest = λ (n : ℕ) (i : ℕ).
-        let bound : get_or (drop n bytes) i 0 < 256 = grind (auto, elements, raw (n + i)) in bound in
-    let second = λ (n k : ℕ). digits (drop n bytes) (2 ^ 32) arg.1 k (rest n) in
+offset bytes arg parsed =
+    let second = λ (n k : ℕ). digits (drop n bytes) (2 ^ 32) arg.1 k in
     grind only (auto, parsed, skipped bytes (2 ^ 32), second)
 
 pub loaded : (ref : Option MemoryRef) (s : Store) (r : M.Region ref s) (xs bytes : List ℕ)
     (op base : ℕ) (arg : ℕ × ℕ × ℕ) → 40 ≤ op → op ≤ 53 → base < 2 ^ 32 →
-    B.Bytes bytes → memarg bytes ≡ Some arg → Exact ref s (xs ++ [ base ]) op bytes
+    memarg bytes ≡ Some arg → Exact ref s (xs ++ [ base ]) op bytes
 unfolding Exact
-loaded ref s r xs bytes op base arg lo hi small raw decoded =
+loaded ref s r xs bytes op base arg lo hi small decoded =
     let same = view r.memory r.flat r.valid in
     let ok = B.load_step r.target xs s.memories s.pages_left op base bytes arg r.memory r.flat
         r.found r.valid lo hi small decoded in
     let x = B.extend (B.width op) (B.result_bits op) (B.signed_load op)
         (B.word (B.width op) r.flat (base + arg.1)) in
-    grind only (auto, same, r.bound, ok, found ref s r, snoc xs base, snoc xs x, offset bytes arg raw decoded, lo, hi)
+    grind only (auto, same, r.bound, ok, found ref s r, snoc xs base, snoc xs x, offset bytes arg decoded, lo, hi)
 
 pub saved : (ref : Option MemoryRef) (s : Store) (r : M.Region ref s) (xs bytes : List ℕ)
     (op base x : ℕ) (arg : ℕ × ℕ × ℕ) → 54 ≤ op → op ≤ 62 → base < 2 ^ 32 →
-    B.Bytes bytes → memarg bytes ≡ Some arg → Exact ref s ((xs ++ [ base ]) ++ [ x ]) op bytes
+    memarg bytes ≡ Some arg → Exact ref s ((xs ++ [ base ]) ++ [ x ]) op bytes
 unfolding Exact
-saved ref s r xs bytes op base x arg lo hi small raw decoded =
+saved ref s r xs bytes op base x arg lo hi small decoded =
     let same = view r.memory r.flat r.valid in
     let ok = B.store_step r.target xs s.memories s.pages_left op base x bytes arg r.memory r.flat
         r.found r.valid lo hi small decoded in
     grind only (auto, same, r.bound, ok.0, found ref s r, snoc xs base, snoc (xs ++ [ base ]) x,
-        offset bytes arg raw decoded, lo, hi)
+        offset bytes arg decoded, lo, hi)
 
 pub transfer : (ref : Option MemoryRef) (store : Store) (r : M.Region ref store)
     (s next : State) (xs : List ℕ) (op : ℕ) (bytes : List ℕ)
     (arg e : ℕ × ℕ × ℕ) → 40 ≤ op → op ≤ 62 →
-    B.Bytes bytes → memarg bytes ≡ Some arg → access op arg.0 ≡ Some e → P.Typed s xs →
+    memarg bytes ≡ Some arg → access op arg.0 ≡ Some e → P.Typed s xs →
     apply s e.0 e.1 e.2 ≡ Some next → Exact ref store xs op bytes
-transfer ref store r s next xs op bytes arg e lo hi raw parsed signature h checked =
+transfer ref store r s next xs op bytes arg e lo hi parsed signature h checked =
     let types = P.access_types op arg.0 e lo hi signature in
     let read = λ (upper : op ≤ 53).
         let base = P.consumed s xs 127 h (grind auto) (λ fail. grind auto) in
         let actual : Exact ref store xs op bytes =
             grind only (base.1, loaded ref store r (P.rest xs) bytes op (P.last xs) arg lo upper
-                (grind auto) raw parsed) in actual in
+                (grind auto) parsed) in actual in
     let write = λ (lower : 54 ≤ op).
         let value = P.consumed s xs (M.store_type op) h (grind auto) (λ fail. grind auto) in
         let base = P.consumed (P.under s) (P.rest xs) 127 value.4 (grind auto) (λ fail. grind auto) in
         let actual : Exact ref store xs op bytes =
             grind only (value.1, base.1, saved ref store r (P.rest (P.rest xs)) bytes op
-                (P.last (P.rest xs)) (P.last xs) arg lower hi (grind auto) raw parsed) in actual in
+                (P.last (P.rest xs)) (P.last xs) arg lower hi (grind auto) parsed) in actual in
     grind only (auto, read, write)
 
 pub exact : (ctx : Context) (params : List ℕ) (groups : List Local) (ret : ℕ)
@@ -199,6 +197,6 @@ exact ctx params groups ret ref store r s next xs op bytes kind decoded h accept
             resolved (memarg bytes) (decoded.2 (grind auto) (grind auto)) (λ arg parsed.
             let fast = λ (e : ℕ × ℕ × ℕ) (sig : access op arg.0 ≡ Some e)
                     (check : apply s e.0 e.1 e.2 ≡ Some next).
-                transfer ref store r s next xs op bytes arg e (grind auto) (grind auto) decoded.5 parsed sig h check in
+                transfer ref store r s next xs op bytes arg e (grind auto) (grind auto) parsed sig h check in
             grind only (auto, kind, range, accepted, parsed, fast)))
         (λ special. grind only (auto, kind, special, accepted, size ref store r xs bytes, more))

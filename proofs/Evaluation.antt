@@ -298,12 +298,12 @@ jump ctx ps groups ret all m bodies addr args store s a xs locals env full tail 
     grind only (auto, exits, same, test, take, skip, inputs.0, charged store store fuel, R.snoc (P.rest xs) (P.last xs))
 
 pub global_exact : (refs : Bindings) (store : Store) (op : ℕ) (bytes xs : List ℕ)
-    (pair : List ℕ × List ℕ) → G.global op ≡ true → Bytes bytes →
+    (pair : List ℕ × List ℕ) → G.global op ≡ true →
     global_access refs.globals xs store.globals op bytes ≡ Some pair →
     global_step refs store op bytes (reverse xs) ≡ (G.with_values store pair.1, reverse pair.0)
-global_exact refs store op bytes xs pair kind raw accessed =
+global_exact refs store op bytes xs pair kind accessed =
     let i = index bytes in
-    grind only (auto, kind, accessed, λ (k n : ℕ). digits bytes (2 ^ 32) k n raw, R.snoc xs (get_or store.globals (get_or refs.globals i (0, 0, false)).0 0),
+    grind only (auto, kind, accessed, λ (k n : ℕ). digits bytes (2 ^ 32) k n, R.snoc xs (get_or store.globals (get_or refs.globals i (0, 0, false)).0 0),
         get_elem?-eq-get_or refs.globals (0, 0, false) {n = i},
         get_elem?-eq-get_or store.globals 0 {n = (get_or refs.globals i (0, 0, false)).0},
         R.snoc (P.rest xs) (P.last xs), P.split xs, stack_top (P.rest xs) (P.last xs),
@@ -333,7 +333,7 @@ global_result ctx ps groups ret all m addr args store s a xs locals env full tai
         let changed : G.Changes m.refs store.globals pair.1 = grind only (auto, valid, accessed) in
         let binding = G.binding m.refs store.globals pair.1 ctx changed ready in
         let result = later state pair.0 binding refl (grind only (auto, valid, accessed)) in
-        let same = global_exact m.refs store op bytes xs pair kind raw accessed in
+        let same = global_exact m.refs store op bytes xs pair kind accessed in
         grind only (auto, kind, fetched, accessed, same, result, charged store state fuel))
 
 pub memory_result : (ctx : Context) (ps : List ℕ) (groups : List Local) (ret : ℕ)

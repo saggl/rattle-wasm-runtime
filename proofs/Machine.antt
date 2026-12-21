@@ -310,12 +310,12 @@ local all m code a prev s op bs kind raw ok =
 
 pub global : (all : List Instance) (m : Instance) (code : List Instruction) (a : Invocation)
     (prev : List Invocation) (s : Store) (op : ℕ) (bs : List ℕ) →
-    G.global op ≡ true → Bytes bs → valid all m code a prev s (op, bs) →
+    G.global op ≡ true → valid all m code a prev s (op, bs) →
     sim all m code a prev s (op, bs)
 unfolding tick
-global all m code a prev s op bs kind raw ok =
+global all m code a prev s op bs kind ok =
     resolved (global_access m.refs.globals a.4 s.globals op bs) (λ fail. grind auto) (λ pair hit.
-        let exact = E.global_exact m.refs s op bs a.4 pair kind raw hit in
+        let exact = E.global_exact m.refs s op bs a.4 pair kind hit in
         grind only (auto, kind, exact, hit))
 
 pub memory : (all : List Instance) (m : Instance) (code : List Instruction) (a : Invocation)
@@ -371,7 +371,7 @@ checked p ret a prev s b op bs inv inside found ok =
                 grind only (auto, exact, kind) in
             let jump = λ (kind : S.structure op ≡ true). transfer p.all m code a prev s op bs kind info.1.5 ok in
             let var = λ (kind : E.variable op ≡ true). local p.all m code a prev s op bs kind info.1.5 ok in
-            let shared = λ (kind : G.global op ≡ true). global p.all m code a prev s op bs kind info.1.5 ok in
+            let shared = λ (kind : G.global op ≡ true). global p.all m code a prev s op bs kind ok in
             let trap : op ≡ 0 → goal = λ is.
                 grind only (auto, is, ok, info.1.0, D.simple_control p.all m code (Leaf.pending a a.4) prev s) in
             grind only (auto, info.1.4, pure, mem, call_step, jump, var, shared, trap))

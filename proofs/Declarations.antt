@@ -13,7 +13,7 @@ from Rattle.wasm.specs use Descriptor, Func, Memory, Table, Global, Import, Decl
 from RattleGenerated.Prelude use
     List, Option, Some, None, ℕ, refl, length, drop, cond, eqb, leb, ltb,
     ◌≡◌, ◌<◌, ◌≤◌, ◌+◌, ◌-◌, ◌&&◌, ◌||◌
-from std.List use [], ◌∷◌, ◌++◌, append_assoc, append-nil
+from std.List use [], ◌∷◌, ◌++◌, map, append_assoc, append-nil
 from native.List use get_elem?, elements
 from std.Bool use Bool, false, true, not
 from Prim.Native.Nat use zero, suc
@@ -49,7 +49,7 @@ name bs = elim (B.vector bs) [
 pub text : (bs : Bytestring) → Bytes bs →
     (W.name bs ≡ name bs) × ((p : Bytestring × Bytestring) → name bs ≡ Some p → Bytes p.1)
 text bs raw =
-    let same = B.framed bs raw in
+    let same = B.framed bs in
     (grind only (auto, same), λ p hit. (B.framed_tail bs p.0 p.1 raw (grind auto)).0)
 
 pub number : (bs : Bytestring) (p : ℕ × Bytestring) → Bytes bs →
@@ -138,10 +138,10 @@ pub limits : (table : Bool) (bs : Bytestring) → Bytes bs →
 limits table [] raw = (refl, λ d tail hit. grind auto)
 limits table (flag ∷ bs) raw =
     let small : Bytes bs = λ i. raw (suc i) in
-    let size = B.prefix bs small in
+    let size = B.prefix bs in
     cases (W.read_u32 bs) (λ fail. grind only (auto, size, fail)) (λ a parsed.
         let rest = number bs a small parsed in
-        let cap = B.prefix a.1 rest in
+        let cap = B.prefix a.1 in
         (grind only (auto, size, parsed, cap),
          λ d tail hit.
             cases (W.read_u32 a.1) (λ miss i. grind only (auto, parsed, hit, miss, rest i)) (λ b ok i.
@@ -153,7 +153,7 @@ pub desc : (bs : Bytestring) → Bytes bs →
 desc [] raw = (refl, λ d tail hit. grind auto)
 desc (tag ∷ bs) raw =
     let small : Bytes bs = λ i. raw (suc i) in
-    let num = B.prefix bs small in
+    let num = B.prefix bs in
     let mem = limits false bs small in
     let table = limits true (drop 1 bs) (λ i. grind (auto, elements, small (suc i))) in
     let tail : (d : Descriptor) (rest : Bytestring) → descriptor (tag ∷ bs) ≡ Some (d, rest) → Bytes rest =
@@ -203,7 +203,7 @@ pub imports : (count : ℕ) (input : Option Bytestring) → B.Raw input →
     W.checked_imports count input ≡ vector (external count) input
 imports count None raw = refl
 imports count (Some bs) raw =
-    let size = B.prefix bs (raw bs refl) in
+    let size = B.prefix bs in
     cases (W.read_u32 bs) (λ miss. grind only (auto, size, miss)) (λ p hit.
         let rest = entries p.0 count [] p.1 (number bs p (raw bs refl) hit) in
         grind only (auto, size, hit, rest))
@@ -214,7 +214,7 @@ pub locals : (types : W.Signatures) (n : ℕ) (acc : List Declaration) (bytes : 
 locals types zero acc [] raw = grind (auto, append-nil acc)
 locals types zero acc (b ∷ bs) raw = grind auto
 locals types (suc n) acc bytes raw =
-    let size = B.prefix bytes raw in
+    let size = B.prefix bytes in
     cases (W.read_u32 bytes) (λ miss. grind only (auto, size, miss)) (λ p hit.
         let small = number bytes p raw hit in
         let more = λ (d : Declaration). locals types n (acc ++ [ d ]) p.1 small in
@@ -224,10 +224,31 @@ pub functions : (types : W.Signatures) (input : Option Bytestring) → B.Raw inp
     W.definitions types input ≡ vector (function types) input
 functions types None raw = refl
 functions types (Some bs) raw =
-    let size = B.prefix bs (raw bs refl) in
+    let size = B.prefix bs in
     cases (W.read_u32 bs) (λ miss. grind only (auto, size, miss)) (λ p hit.
         let rest = locals types p.0 [] p.1 (number bs p (raw bs refl) hit) in
         grind only (auto, size, hit, rest))
+
+abbrev function_types : W.Signatures → List W.Import → List Declaration → List (Option (List ℕ × List ℕ))
+function_types _ [] ds = map (λ (d : Declaration). Some d.1) ds
+function_types types (item ∷ rest) ds =
+    elim item.2 [
+        W.Func n ↦ get_elem? types n ∷ function_types types rest ds
+      | _ ↦ function_types types rest ds
+    ]
+
+abbrev pub index : W.Signatures → List W.Import → List Declaration → ℕ → Option (List ℕ × List ℕ)
+index types items ds i =
+    elim (get_elem? (function_types types items ds) i) [ None ↦ None | Some sig ↦ sig ]
+
+pub lookup : (types : W.Signatures) (items : List W.Import) (ds : List Declaration) (i : ℕ) →
+    W.function_type types items ds i ≡ index types items ds i
+lookup types [] [] i = grind auto
+lookup types [] (d ∷ ds) zero = refl
+lookup types [] (d ∷ ds) (suc i) = lookup types [] ds i
+lookup types (item ∷ rest) ds zero = grind (auto, lookup types rest ds 0)
+lookup types (item ∷ rest) ds (suc i) =
+    grind (auto, lookup types rest ds i, lookup types rest ds (suc i))
 
 -- The table and memory index spaces are each limited to one entry
 -- across imports and definitions in Core 1.0.
@@ -268,7 +289,7 @@ pub resources : (k : Kind) (input : Option Bytestring) (xs : List Import) → B.
     W.checked_definition k input xs ≡ definition k input xs
 resources k None xs raw = grind (auto, unique k false xs)
 resources k (Some bs) xs raw =
-    let size = B.prefix bs (raw bs refl) in
+    let size = B.prefix bs in
     cases (W.read_u32 bs) (λ miss. grind only (auto, size, miss)) (λ p hit.
         let small = number bs p (raw bs refl) hit in
         let goal = W.checked_definition k (Some bs) xs ≡ definition k (Some bs) xs in
@@ -319,7 +340,7 @@ pub section : {A : Type 0} (runtime parse : Parser A) (loop : Loop A) →
     (input : Option Bytestring) → B.Raw input → counted loop input ≡ vector parse input
 section runtime parse loop reads it None raw = refl
 section runtime parse loop reads it (Some bs) raw =
-    let size = B.prefix bs (raw bs refl) in
+    let size = B.prefix bs in
     cases (W.read_u32 bs) (λ miss. grind only (auto, size, miss)) (λ p hit.
         let rest = many runtime parse loop reads it p.0 [] p.1 (number bs p (raw bs refl) hit) in
         grind only (auto, size, hit, rest))

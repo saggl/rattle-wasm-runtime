@@ -24,12 +24,12 @@ from Rattle.wasm.specs use
     Fault, Report, Fuel, Numbers, Written, Unsupported, at_index, request_id,
     exported, func_addr, accepts, run, requests, World, Providers, Expect,
     invoke, empty_store, instantiate, load_providers, read_global, Provider, WasmModule, Sink,
-    Success, Exhausted, input_provider, output_provider,
+    Success, Exhausted, shared,
     checked_module, resolve_imports, reserve, allocate
 from RattleOwnership.References use RefValue
 from RattleGenerated.Prelude use
-    List, Option, Some, None, Ok, Err, Result, ℕ, refl, length, cond, ltb,
-    ◌≡◌, ◌-◌
+    List, Option, Some, None, Ok, Err, Result, ℕ, refl, length, cond, ltb, eqb,
+    ◌≡◌, ◌-◌, ◌^◌, ◌&&◌, ◌||◌
 from std.List use [], ◌∷◌, ◌++◌
 from std.Bool use Bool, true, false
 from native.List use get_or, get_elem?, get_elem?-eq-get_or, elements
@@ -58,6 +58,21 @@ select all main hidden q =
       | Some id ↦ elim (get_elem? all id) [ None ↦ None | Some m ↦ Some (id, m) ]
     ]
 
+-- The public interface uses a u64 for each argument. The two 32-bit
+-- types additionally require zeroes in the upper half of the word.
+abbrev arguments : List ℕ → List ℕ → Bool
+arguments [] [] = true
+arguments [] (_ ∷ _) = false
+arguments (_ ∷ _) [] = false
+arguments (t ∷ ts) (x ∷ xs) =
+    (eqb t 124 || eqb t 126 || ltb x (2 ^ 32)) && arguments ts xs
+
+pub accepted : (ps xs : List ℕ) → W.value_types ps ≡ true → accepts ps xs ≡ arguments ps xs
+accepted [] [] valid = refl
+accepted [] (x ∷ xs) valid = grind auto
+accepted (t ∷ ts) [] valid = refl
+accepted (t ∷ ts) (x ∷ xs) valid = grind (auto, accepted ts xs)
+
 abbrev pub action : List Instance → ℕ → Bool → Request → Action
 action all main hidden q =
     elim (select all main hidden q) [
@@ -70,7 +85,7 @@ action all main hidden q =
           | Some args ↦ elim (I.field m.exports q.0.now 0) [
                 None ↦ Invalid
               | Some i ↦ let addr = I.address id m.refs.functions i in
-                  cond (accepts (L.signature all addr).0 args) (Call addr args) Invalid
+                  cond (arguments (L.signature all addr).0 args) (Call addr args) Invalid
             ]
         ]
     ]
@@ -120,6 +135,16 @@ resolved_call all addr args s budget live matched words ok =
     let safe = L.invocation all addr sig.0 sig.1 args s budget live matched words ok in
     (grind only (auto, result, d.2.0), λ after v hit. grind only (auto, hit, safe))
 
+pub checked_args : (all : List Instance) (s : Store) (addr : Address) (args : List ℕ) →
+    L.Live all s → W.matches_function all addr (L.signature all addr) ≡ true →
+    accepts (L.signature all addr).0 args ≡ arguments (L.signature all addr).0 args
+checked_args all s addr args live matched =
+    let sig = L.signature all addr in
+    let d = declaration all addr sig.0 sig.1 matched in
+    let p = L.machine all s live.0 in
+    let entry = C.entry p addr d.0 d.1 sig.0 sig.1 d.2.0 d.2.1 (p.owner addr.0 d.0 d.2.0) in
+    accepted sig.0 args entry.params
+
 pub exact : (all : List Instance) (main : ℕ) (hidden : Bool) (qs : List Request)
     (s : Store) (budget : Fuel) (pages : ℕ) (prev : List ℕ) → L.Live all s → Q.Inputs qs →
     requests all main hidden s budget pages prev qs ≡ batch all main hidden s budget pages prev qs
@@ -137,7 +162,11 @@ exact all main hidden ((name, Some args, source) ∷ qs) s budget pages prev liv
             (ok : accepts (L.signature all (func_addr id m.refs.functions i)).0 args ≡ true).
         let matched = L.function_export all s id m name.now i live here found in
         resolved_call all (func_addr id m.refs.functions i) args s budget live matched inputs.0 ok in
-    grind only (auto, tail, call, source_eq all main hidden source, elements,
+    let allowed = λ (id : ℕ) (m : Instance) (i : ℕ) (here : at_index all id ≡ Some m)
+            (found : exported m.exports name.now 0 ≡ Some i).
+        checked_args all s (func_addr id m.refs.functions i) args live
+            (L.function_export all s id m name.now i live here found) in
+    grind only (auto, tail, call, allowed, source_eq all main hidden source, elements,
         λ (m : Instance). I.export m.exports name.now 0, I.redirected, λ (addr : Address). Q.rejected all addr args s budget)
 
 -- Start with a decoded, validated module. Resolve externals and initialize
@@ -168,8 +197,17 @@ launch (all, s, budget) name bytes mode =
 
 abbrev add : World → RefValue (List ℕ) → Provider → Result World Fault
 add w name (WasmModule input) = launch w name.now input Success
-add w name (W.Bytes input) = input_provider w name.now input
-add w name (Sink size) = output_provider w name.now size
+add (all, s, budget) name (W.Bytes input) =
+    let size = length input in
+    let host = W.input_instance name.now input (length s.globals) in
+    let state = shared s.memories s.pages_left (s.globals ++ [ size ]) s.entries s.output in
+    cond (ltb size (2 ^ 32)) (Ok (all ++ [ host ], state, budget)) (Err Unsupported)
+add (all, s, budget) name (Sink size) =
+    elim s.output [
+        None ↦ Ok (all ++ [ W.output_instance name.now ],
+            shared s.memories s.pages_left s.globals s.entries (Some (size, [])), budget)
+      | Some _ ↦ Err Unsupported
+    ]
 
 abbrev providers : World → Providers → Result World Fault
 providers w [] = Ok w
@@ -215,8 +253,8 @@ start w name bytes mode live raw =
 pub added : (w : World) (name : RefValue (List ℕ)) (item : Provider) → L.Live w.0 w.1 →
     L.supplied item → supply w name item ≡ add w name item
 added w name (WasmModule bytes) live raw = start w name.now bytes Success live raw
-added w name (W.Bytes bytes) live raw = refl
-added w name (Sink size) live raw = refl
+added w name (W.Bytes bytes) live raw = grind auto
+added w name (Sink size) live raw = grind auto
 
 pub linked : (w : World) (sources : Providers) → L.Live w.0 w.1 → L.Sources sources →
     load_providers w sources ≡ providers w sources

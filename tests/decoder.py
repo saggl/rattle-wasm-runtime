@@ -705,6 +705,16 @@ check_declarations(
     b'(export "" (table 0))\n(export "\\c3\\a9" (memory 0))\n'
     b'(export "e\\cc\\81" (memory 0))\n(export "\\00\\22\\5c" (memory 0))\n',
 )
+# Boundaries between UTF-8 lengths and on either side of the surrogate gap.
+scalars = (0, 0x7f, 0x80, 0x7ff, 0x800, 0xd7ff, 0xe000, 0xffff, 0x10000, 0x10ffff)
+label = "".join(map(chr, scalars)).encode()
+for name, status in (
+    (label, 0), (label[:-1], 1),
+    (b"\xed\xa0\x80", 1), (b"\xed\xbf\xbf", 1),  # surrogate range
+    (b"\xf4\x90\x80\x80", 1), (b"\xf0\x8f\xbf\xbf", 1),
+):
+    entry = bytes([1, len(name)]) + name + b"\x02\x00"
+    run(locals_only + small_section(7, entry), status, b"", "--validate")
 for bad in (
     "", "00 00", "01", "01 02 61", "01 02 c080 0200", "01 01 ff 0200",
     "01 00", "01 00 02", "01 00 0280", "01 00 0400", "01 00 02 ffffffff0f",
@@ -1133,6 +1143,18 @@ for option in ("--fuel", "--memory-pages"):
     run(composition, 2, b"", option, "0", option, "1", "--instantiate")
     run(composition, 2, b"", option, "1", "--validate")
 
+
+# An argument is a raw bit pattern. Test the same word against all four
+# parameter types, even when the guest immediately returns it unchanged.
+for tag in ("i32", "f32", "i64", "f64"):
+    identity = helper_module(f"argument_{tag}", f"""(module
+      (func (export "id") (param {tag}) (result {tag}) local.get 0))""").read_bytes()
+    top = 2 ** int(tag[1:]) - 1
+    run(identity, 0, f"{top}\n".encode(), "--invoke", "id", str(top))
+    run(identity, 1, b"", "--invoke", "id")
+    run(identity, 1, b"", "--invoke", "id", "0", "0")
+    if top == 2**32 - 1:
+        run(identity, 1, b"", "--invoke", "id", str(top + 1))
 
 # The first group in align.wast uses every load and store at its natural alignment.
 source = (fixtures / "align.wast").read_text().split("(assert_malformed", 1)[0]
