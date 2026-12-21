@@ -1,0 +1,669 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod Preservation ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+use Rattle.wasm.crate.proofs.CoreInteger as I
+use Rattle.wasm.crate.proofs.CoreFloat as F
+from Rattle.wasm.crate.proofs.CoreMemory use Bytes
+from Rattle.wasm.crate.proofs.CoreLocals use Word, Locals, Groups, Args, initial, written
+from Rattle.wasm.crate.proofs.CoreControl use fetch, at_split
+from RattleIeee.Float use Format, binary32, binary64
+from RattleIeee.Bits use top, of_bits, to_bits
+from RattleSep.Proofs.Ieee.Bits use of_bits-fits
+from Rattle.core.specs.Numbers.Int use signed, unsigned
+from Rattle.wasm.crate.proofs.Operands use stack_top, stack_rest, execute_eq, unary_eq, push_result
+from Rattle.wasm.specs use
+    local_access, LocalState, local_type, read_u32,
+    value_type, value_types, State, pop, push, apply, select, finish, Context, Local, Instruction,
+    step, validate_steps, valid_body, execute_step, numeric_effect, numeric_constant,
+    fixed_bits, failed_step, Trap, Exhausted, Unsupported, result_type,
+    Instance, Wasm, Address, Store, Invocation, Outcome, Transition, Next, Failed, Finished,
+    at_index, tick, call_instruction, cycle, execution, immediate, expression_steps, expression, accepts, run
+from RattleGenerated.Prelude use
+    List, Option, Some, None, Ok, Err, ℕ, refl, length, drop, take, cond, eqb, leb, ltb,
+    ◌≡◌, ◌<◌, ◌≤◌, ◌+◌, ◌-◌, ◌^◌, ◌%◌, ◌*◌, ◌&&◌, ◌||◌
+from std.Bool use Bool, false, true
+from std.List use append_assoc, [], ◌∷◌, ◌++◌
+from native.List use get_or, get_elem?-eq-get_or, take-suc, take-length, lengths, elements
+from Prim.Native.Nat use zero, suc
+from native.Nat use pow-suc, mod-le
+
+-- The runtime carries raw bit patterns. The validator distinguishes
+-- integers and floats even when their representations have the same size.
+-- No polymorphic pops from unreachable code. The current frame's entry
+-- height is a lower bound on both stacks.
+unfoldable pub Typed : State → List ℕ → Type 0
+Typed s xs =
+    (s.1.3 ≡ false) × (s.1.2 ≤ length xs) × (length s.0 ≡ length xs) ×
+    ((i : ℕ) → i < length xs → Word (get_or s.0 i 0) (get_or xs i 0))
+
+pub empty : (ret : ℕ) → Typed ([], (0, ret, 0, false), []) []
+unfolding Typed
+empty ret = (refl, grind auto, refl, λ i h. grind auto)
+
+pub append : (s : State) (xs : List ℕ) (t x : ℕ) → Typed s xs → Word t x →
+    Typed (push s t) (xs ++ [ x ])
+unfolding Typed
+append s xs t x h fits =
+    (grind auto, grind auto, grind auto, λ i p. grind (auto, elements, h.3 i))
+
+abbrev last : List ℕ → ℕ
+last xs = get_or xs (length xs - 1) 0
+
+abbrev rest : List ℕ → List ℕ
+rest xs = take (length xs - 1) xs
+
+pub split : (xs : List ℕ) → 0 < length xs → xs ≡ rest xs ++ [ last xs ]
+split xs h = grind (auto, take-suc xs (length xs - 1) 0, take-length xs)
+
+-- A successful pop from a reachable frame requires a real operand above
+-- the frame boundary. Type 0 requests the actual type (drop and select).
+pub remove : (s a : State) (xs : List ℕ) (expected t : ℕ) →
+    Typed s xs → eqb expected 64 ≡ false →
+    pop s expected ≡ Some (a, t) →
+    (xs ≡ rest xs ++ [ last xs ]) × (Word t (last xs)) ×
+    ((eqb expected 0 || eqb expected t) ≡ true) × Typed a (rest xs)
+unfolding Typed
+remove s a xs expected t h real popped =
+    let i = length xs - 1 in
+    let positive : 0 < length xs = grind auto in
+    let actual = h.3 i (grind auto) in
+    let top = get_elem?-eq-get_or s.0 0 {n = i} (grind auto) in
+    (split xs positive, grind auto, grind auto,
+     (grind auto, grind auto, grind auto, λ j p. grind (auto, lengths, elements, h.3 j)))
+
+-- Success must leave exactly one result above the untouched prefix.
+-- Failure is allowed only at opcodes for which the runtime reports Trap.
+unfoldable pub Produces : ℕ → List ℕ → ℕ → Option (List ℕ) → Type 0
+Produces op base t None = failed_step op ≡ Trap
+Produces op base t (Some ys) = (ys ≡ base ++ [ last ys ]) × Word t (last ys)
+
+pub single : (op : ℕ) (base : List ℕ) (t x : ℕ) → Word t x →
+    Produces op base t (Some (base ++ [ x ]))
+unfolding Produces
+single op base t x h = grind (auto, elements)
+
+pub optional : (op : ℕ) (base : List ℕ) (t : ℕ) (r : Option ℕ) →
+    (r ≡ None → failed_step op ≡ Trap) → ((z : ℕ) → r ≡ Some z → Word t z) →
+    Produces op base t (push_result base r)
+unfolding Produces
+optional op base t None fault bound = fault refl
+optional op base t (Some z) fault bound = single op base t z (bound z refl)
+
+unfoldable pub Safe : ℕ → State → Option (List ℕ) → Type 0
+Safe op s None = failed_step op ≡ Trap
+Safe op s (Some ys) = Typed s ys
+
+pub extend : (op : ℕ) (a : State) (base : List ℕ) (t : ℕ) (r : Option (List ℕ)) →
+    Typed a base → Produces op base t r → Safe op (push a t) r
+unfolding Produces Safe
+extend op a base t None h p = p
+extend op a base t (Some ys) h p = grind (auto, append a base t (last ys) h p.1)
+
+unfoldable pub Unary : ℕ → Type 0
+Unary op =
+    let e = numeric_effect op in
+    (eqb e.0 64 ≡ false) × (e.1 ≡ 64) ×
+    ((xs : List ℕ) (x : ℕ) → Word e.0 x →
+      Produces op xs e.2 (execute_step (xs ++ [ x ]) (op, [])))
+
+unfoldable pub Binary : ℕ → Type 0
+Binary op =
+    let e = numeric_effect op in
+    (eqb e.0 64 ≡ false) × (eqb e.1 64 ≡ false) ×
+    ((xs : List ℕ) (x y : ℕ) → Word e.1 x → Word e.0 y →
+      Produces op xs e.2 (execute_step ((xs ++ [ x ]) ++ [ y ]) (op, [])))
+
+abbrev under : State → State
+under s = (rest s.0, s.1, s.2)
+
+pub consumed : (s : State) (xs : List ℕ) (t : ℕ) → Typed s xs → eqb t 64 ≡ false →
+    (pop s t ≡ None → ⊥) →
+    (pop s t ≡ Some (under s, last s.0)) × (xs ≡ rest xs ++ [ last xs ]) ×
+    Word (last s.0) (last xs) × ((eqb t 0 || eqb t (last s.0)) ≡ true) × Typed (under s) (rest xs)
+unfolding Typed
+consumed s xs t h real ok =
+    let i = length s.0 - 1 in
+    let positive : 0 < length xs = grind auto in
+    let actual = h.3 i (grind auto) in
+    let top = get_elem?-eq-get_or s.0 0 {n = i} (grind auto) in
+    let popped : pop s t ≡ Some (under s, last s.0) = grind auto in
+    let fact = remove s (under s) xs t (last s.0) h real popped in
+    (popped, fact.0, fact.1, fact.2, fact.3)
+
+pub unary : (op : ℕ) (s next : State) (xs : List ℕ) →
+    let e = numeric_effect op in
+    Unary op → Typed s xs → apply s e.0 e.1 e.2 ≡ Some next →
+    Safe op next (execute_step xs (op, []))
+unfolding Unary
+unary op s next xs rule h accepted =
+    let e = numeric_effect op in
+    let top = consumed s xs e.0 h rule.0 (λ fail. grind auto) in
+    let result = rule.2 (rest xs) (last xs) (grind auto) in
+    let safe = extend op (under s) (rest xs) e.2 _ top.4 result in
+    grind auto
+
+pub binary : (op : ℕ) (s next : State) (xs : List ℕ) →
+    let e = numeric_effect op in
+    Binary op → Typed s xs → apply s e.0 e.1 e.2 ≡ Some next →
+    Safe op next (execute_step xs (op, []))
+unfolding Binary
+binary op s next xs rule h accepted =
+    let base = rest (rest xs) in
+    let e = numeric_effect op in
+    let right = consumed s xs e.0 h rule.0 (λ fail. grind auto) in
+    let left = consumed (under s) (rest xs) e.1 right.4 rule.1 (λ fail. grind auto) in
+    let result = rule.2 base (last (rest xs)) (last xs) (grind auto) (grind auto) in
+    let safe = extend op (under (under s)) base e.2 _ left.4 result in
+    grind auto
+
+pub drop_step : (s next : State) (xs : List ℕ) →
+    Typed s xs → apply s 0 64 64 ≡ Some next →
+    Safe 26 next (execute_step xs (26, []))
+unfolding Safe
+drop_step s next xs h accepted =
+    grind (auto, remove, execute_eq, stack_top (rest xs) (last xs), stack_rest (rest xs) (last xs))
+
+pub pick : (xs : List ℕ) (x y test : ℕ) →
+    execute_step (((xs ++ [ x ]) ++ [ y ]) ++ [ test ]) (27, []) ≡
+      Some (xs ++ [ cond (eqb test 0) y x ])
+pick xs x y test =
+    grind (auto, execute_eq, unary_eq, stack_top xs x, stack_rest xs x,
+           stack_top (xs ++ [ x ]) y, stack_rest (xs ++ [ x ]) y,
+           stack_top ((xs ++ [ x ]) ++ [ y ]) test, stack_rest ((xs ++ [ x ]) ++ [ y ]) test)
+
+pub select_step : (s next : State) (xs : List ℕ) →
+    Typed s xs → select s ≡ Some next → Safe 27 next (execute_step xs (27, []))
+unfolding Safe
+select_step s next xs h accepted =
+    let base = rest (rest (rest xs)) in
+    let x = last (rest (rest xs)) in
+    let y = last (rest xs) in
+    let test = consumed s xs 127 h refl (λ fail. grind auto) in
+    let second = consumed (under s) (rest xs) 0 test.4 refl (λ fail. grind auto) in
+    let b = under (under s) in
+    let t = last (under s).0 in
+    let first = consumed b (rest (rest xs)) t second.4 (grind auto) (λ fail. grind auto) in
+    let typed = append (under b) base t (cond (eqb (last xs) 0) y x) first.4 (grind auto) in
+    grind (auto, pick base x y (last xs))
+
+-- The decoder supplies bytes for the four-byte f32 immediate.
+pub fixed_bound : (bytes : List ℕ) → Bytes bytes → fixed_bits bytes < 256 ^ length bytes
+fixed_bound [] h = grind auto
+fixed_bound (b ∷ bytes) h =
+    let sub = fixed_bound bytes (λ i. h (suc i)) in
+    grind (auto, h 0, pow-suc 256 (length bytes), mod-le)
+
+pub constant : (op : ℕ) (bytes : List ℕ) → 65 ≤ op → op ≤ 68 →
+    (op ≡ 67 → (length bytes ≡ 4) × Bytes bytes) →
+    Word (numeric_effect op).2 (numeric_constant op bytes)
+constant op [] low high size = grind auto
+constant op (b ∷ bs) low high size = grind (auto, fixed_bound (b ∷ bs))
+
+pub constant_step : (op : ℕ) (bytes : List ℕ) (s next : State) (xs : List ℕ) →
+    65 ≤ op → op ≤ 68 → (op ≡ 67 → (length bytes ≡ 4) × Bytes bytes) →
+    Typed s xs → apply s (numeric_effect op).0 (numeric_effect op).1 (numeric_effect op).2 ≡ Some next →
+    Safe op next (execute_step xs (op, bytes))
+unfolding Safe
+constant_step op bytes s next xs low high size h accepted =
+    grind (auto, execute_eq, append s xs (numeric_effect op).2 (numeric_constant op bytes) h (constant op bytes low high size))
+
+-- Connect the existing operator proofs to the widths required by the
+-- validator. Keep opcode offsets in the same order as the binary grammar.
+pub int_test : (n : ℕ) → I.Width n → Unary (I.by_width n 69 80)
+unfolding Unary
+int_test n h = (grind auto, grind auto, λ xs x p.
+    let rule = I.is_zero_step xs n x h (grind auto) in
+    grind (auto, single (I.by_width n 69 80) xs 127 (cond (eqb x 0) 1 0)))
+
+pub int_count : (n k : ℕ) → I.Width n → k < 3 → Unary (I.by_width n 103 121 + k)
+unfolding Unary
+int_count n k h j = (grind auto, grind auto, λ xs x p.
+    let rule = I.count_step xs n k x h j (grind auto) in
+    let value = single (I.by_width n 103 121 + k) xs (I.type_code n) (I.count n k x)
+                  (grind (auto, I.count_bound n k x)) in
+    grind auto)
+
+pub int_compare : (n k : ℕ) → I.Width n → k < 10 → Binary (I.by_width n 70 81 + k)
+unfolding Binary
+int_compare n k h j = (grind auto, grind auto, λ xs x y p q.
+    let rule = I.comparison_step xs n k x y h j (grind auto) (grind auto) in
+    let value = single (I.by_width n 70 81 + k) xs 127 (cond (I.relation n k x y) 1 0) (grind auto) in
+    grind auto)
+
+pub int_math : (n k : ℕ) → I.Width n → k < 15 → Binary (I.by_width n 106 124 + k)
+unfolding Binary
+int_math n k h j = (grind auto, grind auto, λ xs x y p q.
+    let op = I.by_width n 106 124 + k in
+    let px : x < 2 ^ n = grind auto in
+    let py : y < 2 ^ n = grind auto in
+    let rule = I.arithmetic_step xs n k x y h j px py in
+    let value = optional op xs (I.type_code n) (I.calculate n k x y)
+      (λ fault. grind auto)
+      (λ z eq. grind (auto, I.arithmetic_bound n k x y z px py eq)) in
+    grind auto)
+
+pub int_convert : (op : ℕ) → (eqb op 167 || eqb op 172 || eqb op 173) ≡ true → Unary op
+unfolding Unary
+int_convert op h = (grind auto, grind auto, λ xs x p.
+    let rule = I.conversion_step xs op x h (grind auto) in
+    let y = cond (eqb op 167) (x % 2 ^ 32) (cond (eqb op 172) (unsigned 64 (signed 32 x)) x) in
+    let value = single op xs (numeric_effect op).2 y (grind auto) in
+    grind auto)
+
+pub int_ops : (op : ℕ) →
+    ((leb 69 op && leb op 90) || (leb 103 op && leb op 138) ||
+     eqb op 167 || eqb op 172 || eqb op 173) ≡ true →
+    cond (eqb (numeric_effect op).1 64) (Unary op) (Binary op)
+int_ops op h = grind (auto, int_test 32, int_test 64, int_count 32 (op - 103), int_count 64 (op - 121),
+    int_compare 32 (op - 70), int_compare 64 (op - 81), int_math 32 (op - 106), int_math 64 (op - 124), int_convert op)
+
+pub float_sign : (f : Format) (k : ℕ) → k < 2 → Unary (F.select f 139 153 + k)
+unfolding Unary
+float_sign f k j = (grind auto, grind auto, λ xs x p.
+    let rule = F.sign_step xs f k x j (grind auto) in
+    let y = x % top f + cond (eqb k 1 && ltb x (top f)) (top f) 0 in
+    let value = single (F.select f 139 153 + k) xs (F.code f) y (grind auto) in
+    grind auto)
+
+pub float_copy : (f : Format) → Binary (F.select f 152 166)
+unfolding Binary
+float_copy f = (grind auto, grind auto, λ xs x y p q.
+    let rule = F.copy_step xs f x y (grind auto) (grind auto) in
+    let z = x % top f + cond (leb (top f) y) (top f) 0 in
+    let value = single (F.select f 152 166) xs (F.code f) z (grind auto) in
+    grind auto)
+
+pub float_compare : (f : Format) (k : ℕ) → k < 6 → Binary (F.select f 91 97 + k)
+unfolding Binary
+float_compare f k j = (grind auto, grind auto, λ xs x y p q.
+    let rule = F.compare_step xs f k x y j (grind auto) (grind auto) in
+    let z = cond (F.relation k (of_bits f x) (of_bits f y)) 1 0 in
+    let value = single (F.select f 91 97 + k) xs 127 z (grind auto) in
+    grind auto)
+
+pub float_round : (f : Format) (k : ℕ) → k < 5 → Unary (F.select f 141 155 + k)
+unfolding Unary
+float_round f k j = (grind auto, grind auto, λ xs x p.
+    let rule = F.round_step xs f k x j (grind auto) in
+    let fit = (F.round_result f k (of_bits f x)).0 in
+    let y = to_bits f (F.whole f k (of_bits f x)) in
+    let value = single (F.select f 141 155 + k) xs (F.code f) y (grind auto) in
+    grind auto)
+
+pub float_math : (f : Format) (k : ℕ) → k < 6 → Binary (F.select f 146 160 + k)
+unfolding Binary
+float_math f k j = (grind auto, grind auto, λ xs x y p q.
+    let rule = F.arithmetic_step xs f k x y j (grind auto) (grind auto) in
+    let a = of_bits f x in
+    let b = of_bits f y in
+    let fit = (F.arithmetic_result f k a b (of_bits-fits f x) (of_bits-fits f y)).0 in
+    let z = to_bits f (F.calculate f k a b) in
+    let value = single (F.select f 146 160 + k) xs (F.code f) z (grind auto) in
+    grind auto)
+
+pub float_convert : (f : Format) (k : ℕ) → k < 5 → Unary (F.select f 178 183 + k)
+unfolding Unary
+float_convert f k j = (grind auto, grind auto, λ xs x p.
+    let rule = F.convert_step xs f k x j (grind auto) in
+    let fit = (F.convert_result f k x).0 in
+    let y = to_bits f (F.converted f k x) in
+    let value = single (F.select f 178 183 + k) xs (F.code f) y (grind auto) in
+    grind auto)
+
+pub float_trunc : (op : ℕ) → F.TruncOp op → Unary op
+unfolding Unary
+float_trunc op h = (grind auto, grind auto, λ xs x p.
+    let rule = F.trunc_step xs op x h (grind auto) in
+    let a = of_bits (F.source op) x in
+    let r = F.integer (F.target op) (eqb (op % 2) 0) a in
+    let value = optional op xs (numeric_effect op).2 r (λ fault. grind auto)
+      (λ z eq. grind (auto, F.integer_bound op z a h eq)) in
+    grind auto)
+
+pub reinterpret : (op : ℕ) → 188 ≤ op → op ≤ 191 → Unary op
+unfolding Unary
+reinterpret op low high = (grind auto, grind auto, λ xs x p.
+    let rule = F.reinterpret_step xs op x low high in
+    let value = single op xs (numeric_effect op).2 x (grind auto) in
+    grind auto)
+
+abbrev Rule : ℕ → Type 0
+Rule op = cond (eqb (numeric_effect op).1 64) (Unary op) (Binary op)
+
+pub float_ops : (op : ℕ) →
+    ((leb 91 op && leb op 102) || (leb 139 op && leb op 166) ||
+     (leb 168 op && leb op 171) || (leb 174 op && leb op 191)) ≡ true → Rule op
+float_ops op h =
+    grind (auto, float_compare binary32 (op - 91), float_compare binary64 (op - 97),
+      float_sign binary32 (op - 139), float_sign binary64 (op - 153),
+      float_round binary32 (op - 141), float_round binary64 (op - 155),
+      float_math binary32 (op - 146), float_math binary64 (op - 160),
+      float_copy binary32, float_copy binary64, float_trunc op, reinterpret op,
+      float_convert binary32 (op - 178), float_convert binary64 (op - 183))
+
+pub numeric : (op : ℕ) (s next : State) (xs : List ℕ) →
+    69 ≤ op → op ≤ 191 → Typed s xs →
+    apply s (numeric_effect op).0 (numeric_effect op).1 (numeric_effect op).2 ≡ Some next →
+    Safe op next (execute_step xs (op, []))
+numeric op s next xs low high h validated =
+    let rule : Rule op = grind (auto, int_ops op, float_ops op) in
+    grind (auto, unary op s next xs, binary op s next xs)
+
+pub nop_step : (s : State) (xs : List ℕ) → Typed s xs → Safe 1 s (execute_step xs (1, []))
+unfolding Safe
+nop_step s xs h = grind (auto, execute_eq)
+
+-- Only the opcode selects the fragment. The remaining conditions on
+-- immediates follow from decoding the input byte sequence.
+abbrev simple : ℕ → Bool
+simple op = eqb op 1 || eqb op 26 || eqb op 27 || (leb 69 op && leb op 191)
+
+abbrev local_op : ℕ → Bool
+local_op op = leb 32 op && leb op 34
+
+abbrev pub straight : List Instruction → Bool
+straight [] = true
+straight ((op, _) ∷ code) =
+    (local_op op || simple op || (leb 65 op && leb op 68)) && straight code
+
+abbrev Immediate : Instruction → Type 0
+Immediate (op, bytes) =
+    (simple op ≡ true → bytes ≡ []) × (op ≡ 67 → (length bytes ≡ 4) × Bytes bytes)
+
+abbrev Decoded : List Instruction → Type 0
+Decoded [] = Unit {0}
+Decoded (item ∷ code) = Immediate item × Decoded code
+
+pub decoded_append : (items : List Instruction) (item : Instruction) →
+    Decoded items → Immediate item → Decoded (items ++ [ item ])
+decoded_append [] item prev h = (h, tt)
+decoded_append (x ∷ xs) item prev h = (prev.0, decoded_append xs item prev.1 h)
+
+pub decoded_immediate : (op : ℕ) (xs : List ℕ) (limit size : ℕ) →
+    Bytes xs → immediate op xs limit ≡ Some size → size ≤ length xs →
+    Immediate (op, take size xs)
+unfolding immediate
+decoded_immediate op xs limit size bytes width fits =
+    (λ easy. grind auto, λ f32. (grind auto, λ i. grind (auto, elements, bytes i)))
+
+pub decoded_expression : (fuel : ℕ) (items : List Instruction) (frames : List Bool)
+    (bytes : List ℕ) (limit : ℕ) (code : List Instruction) →
+    Bytes bytes → Decoded items → expression_steps fuel items frames bytes limit ≡ Some code →
+    Decoded code
+decoded_expression zero items frames bytes limit code small prev h = grind auto
+decoded_expression (suc fuel) items frames [] limit code small prev h = grind auto
+decoded_expression (suc fuel) items frames (op ∷ xs) limit code small prev h =
+    let rest : Bytes xs = λ i. small (suc i) in
+    let tail = λ (size : ℕ) (next : List Bool) (width : immediate op xs limit ≡ Some size)
+                 (fits : size ≤ length xs).
+        decoded_expression fuel (items ++ [ (op, take size xs) ]) next (drop size xs) limit code
+            (λ i. grind (auto, elements, rest (size + i)))
+            (decoded_append items _ prev (decoded_immediate op xs limit size rest width fits)) in
+    grind (auto, tail)
+
+abbrev Plain : Instruction → Type 0
+Plain item = (local_op item.0 ≡ false) × (straight [ item ] ≡ true) × Immediate item
+
+pub preservation : (ctx : Context) (params : List ℕ) (groups : List Local) (ret : ℕ)
+    (s next : State) (xs : List ℕ) (item : Instruction) →
+    Plain item → Typed s xs → step ctx params groups ret s item ≡ Some next →
+    Safe item.0 next (execute_step xs item)
+unfolding step
+preservation ctx params groups ret s next xs (op, bytes) plain h checked =
+    let nop : Safe 1 s (execute_step xs (1, [])) = nop_step s xs h in
+    grind (auto, numeric op s next xs, constant_step op bytes s next xs,
+           drop_step s next xs h, select_step s next xs h)
+
+abbrev Body : State → ℕ → Type 0
+Body s ret = (s.1.1 ≡ ret) × (s.1.2 ≡ 0) × (s.2 ≡ [])
+
+pub operand_frame : (s next : State) (ret a b t : ℕ) → Body s ret →
+    (apply s a b t ≡ Some next → Body next ret) ×
+    (select s ≡ Some next → Body next ret)
+operand_frame s next ret a b t active = (λ h. grind auto, λ h. grind auto)
+
+pub frame : (ctx : Context) (params : List ℕ) (groups : List Local) (ret : ℕ)
+    (s next : State) (item : Instruction) →
+    Plain item → Body s ret → step ctx params groups ret s item ≡ Some next → Body next ret
+unfolding step
+frame ctx params groups ret s next (op, bytes) plain active checked =
+    let e = numeric_effect op in
+    grind (auto, operand_frame s next ret 0 64 64 active,
+           operand_frame s next ret e.0 e.1 e.2 active)
+
+pub empty_list : (xs : List ℕ) → length xs ≡ 0 → xs ≡ []
+empty_list [] h = refl
+empty_list (_ ∷ _) h = grind auto
+
+pub complete : (s : State) (xs : List ℕ) (ret : ℕ) →
+    Body s ret → (eqb ret 64 || value_type ret) ≡ true → Typed s xs → finish s ≡ true →
+    (ret ≡ 64 → xs ≡ []) × (eqb ret 64 ≡ false → (xs ≡ [ last xs ]) × Word ret (last xs))
+unfolding Typed
+complete s xs ret body valid h accepted =
+    (λ void. grind (auto, empty_list xs), λ value.
+       let end = consumed s xs ret h value (λ fail. grind auto) in
+       grind (auto, empty_list (rest xs)))
+
+-- A successful return takes one step per instruction plus the implicit
+-- end. A trap can stop early. No other outcome is possible with enough fuel.
+abbrev Returns : ℕ → Option ℕ → Type 0
+Returns ret None = ret ≡ 64
+Returns ret (Some x) = Word ret x
+
+-- Only integer division, remainder and float-to-integer conversions
+-- can trap here. The remaining fuel identifies the opcode.
+abbrev CanTrap : ℕ → Type 0
+CanTrap op =
+    ((leb 109 op && leb op 112) || (leb 127 op && leb op 130) ||
+     (leb 168 op && leb op 171) || (leb 174 op && leb op 177)) ≡ true
+
+unfoldable pub Correct : ℕ → Store → List Instruction → ℕ → Outcome × ℕ → Type 0
+Correct ret store code fuel (Ok (state, value), left) =
+    (state ≡ store) × (left + length code + 1 ≡ fuel) × Returns ret value
+Correct ret store code fuel (Err (Trap, state), left) =
+    (state ≡ store) × (left < fuel) × (fuel ≤ left + length code) ×
+    CanTrap (get_or code (fuel - left - 1) (1, [])).0
+Correct ret store code fuel (Err (Exhausted, state), left) =
+    (state ≡ store) × (left ≡ 0) × (fuel ≤ length code)
+Correct ret store code fuel (Err (Unsupported, _), _) = ⊥
+
+pub charged : (ret : ℕ) (store : Store) (item : Instruction) (code : List Instruction)
+    (fuel : ℕ) (out : Outcome × ℕ) →
+    Correct ret store code fuel out → Correct ret store (item ∷ code) (suc fuel) out
+unfolding Correct
+charged ret store item code fuel (Ok (state, value), left) h = (h.0, grind auto, h.2)
+charged ret store item code fuel (Err (Trap, state), left) h =
+    grind (auto, elements)
+charged ret store item code fuel (Err (Exhausted, state), left) h = grind auto
+charged ret store item code fuel (Err (Unsupported, state), left) h = h
+
+abbrev current : Address → List ℕ → ℕ → ℕ → List ℕ → LocalState → Invocation
+current addr args ret pc xs locals = (addr, args, cond (eqb ret 64) false true, (pc, []), xs, locals)
+
+pub dispatch : (instances : List Instance) (m : Instance) (code : List Instruction)
+    (addr : Address) (args : List ℕ) (ret pc : ℕ) (xs : List ℕ) (locals : LocalState) (store : Store)
+    (item : Instruction) → Plain item →
+    let pending = current addr args ret (pc + 1) xs locals in
+    let state = call_instruction instances m code (pending, [], store) item in
+    (execute_step xs item ≡ None → state ≡ Failed (failed_step item.0) store) ×
+    ((ys : List ℕ) → execute_step xs item ≡ Some ys →
+       state ≡ Next (current addr args ret (pc + 1) ys locals, [], store))
+unfolding tick
+dispatch instances m code addr args ret pc xs locals store (op, bytes) plain =
+    (λ fail. grind auto, λ ys ok. grind auto)
+
+-- local.get reads a typed argument, a zero or an earlier write. set
+-- and tee consume the same operand, but only tee leaves it on the stack.
+unfoldable pub LocalResult : List ℕ → List Local → List ℕ → State →
+    Option (List ℕ × LocalState) → Type 0
+LocalResult _ _ _ _ None = ⊥
+LocalResult params groups args next (Some (xs, locals)) =
+    Typed next xs × Locals params groups args locals
+
+pub local_step : (ctx : Context) (params : List ℕ) (groups : List Local) (ret : ℕ)
+    (s next : State) (xs args : List ℕ) (locals : LocalState) (op : ℕ) (bytes : List ℕ) →
+    local_op op ≡ true → Body s ret → Typed s xs → Locals params groups args locals →
+    step ctx params groups ret s (op, bytes) ≡ Some next →
+    Body next ret × LocalResult params groups args next (local_access xs locals args op bytes)
+unfolding step LocalResult
+local_step ctx params groups ret s next xs args locals op bytes is_local active h valid accepted =
+    let write : (i t : ℕ) (tail : List ℕ) → read_u32 bytes ≡ Some (i, tail) →
+        local_type params groups i ≡ Some t → eqb op 32 ≡ false →
+        Body next ret × LocalResult params groups args next (local_access xs locals args op bytes) =
+      λ i t tail parsed typed other.
+        let value = valid i t typed in
+        let top = consumed s xs t h (grind auto) (λ fail. grind auto) in
+        let w : Word t (last xs) = grind auto in
+        let keep = append (under s) (rest xs) t (last xs) top.4 w in
+        let changed = written params groups args locals i t (last xs) valid typed w in
+        grind (auto, stack_top (rest xs) (last xs), stack_rest (rest xs) (last xs)) in
+    grind (auto, write, append, valid)
+
+-- Expose just the two transitions that a validated instruction can
+-- produce. The induction on the remaining code need not open the dispatcher.
+unfoldable pub Progress : List ℕ → List Local → Address → List ℕ → ℕ → ℕ → Store → State →
+    ℕ → Transition → Type 0
+Progress params groups addr args ret pc store next op (Next (active, callers, state)) =
+    (active ≡ current addr args ret pc active.4 active.5) × (callers ≡ []) × (state ≡ store) ×
+    Body next ret × Typed next active.4 × Locals params groups args active.5
+Progress _ _ _ _ _ _ store _ op (Failed fault state) = (fault ≡ Trap) × (state ≡ store) × CanTrap op
+Progress _ _ _ _ _ _ _ _ _ (Finished _ _) = ⊥
+
+pub validated_step : (ctx : Context) (params : List ℕ) (groups : List Local) (ret : ℕ)
+    (instances : List Instance) (m : Instance) (code : List Instruction)
+    (addr : Address) (args : List ℕ) (pc : ℕ) (store : Store) (s next : State) (xs : List ℕ)
+    (locals : LocalState) (item : Instruction) →
+    straight [ item ] ≡ true → Immediate item → Body s ret → Typed s xs →
+    Locals params groups args locals → step ctx params groups ret s item ≡ Some next →
+    Progress params groups addr args ret (pc + 1) store next item.0
+      (call_instruction instances m code (current addr args ret (pc + 1) xs locals, [], store) item)
+unfolding Safe LocalResult Progress tick
+validated_step ctx params groups ret instances m code addr args pc store s next xs locals
+    (op, bytes) easy decoded active h slots checked =
+    let item : Instruction = (op, bytes) in
+    let plain : local_op op ≡ false → Plain item = λ no. (no, easy, decoded) in
+    grind (auto, frame ctx params groups ret s next item,
+       preservation ctx params groups ret s next xs item,
+       dispatch instances m code addr args ret pc xs locals store item,
+       local_step ctx params groups ret s next xs args locals op bytes)
+
+pub continue_step : (params : List ℕ) (groups : List Local) (ret : ℕ)
+    (instances : List Instance) (addr : Address) (args : List ℕ) (store : Store) (pc : ℕ)
+    (item : Instruction) (code : List Instruction) (fuel : ℕ)
+    (active : Invocation) (next : State) (out : Transition) →
+    cycle instances (active, [], store) ≡ out →
+    Progress params groups addr args ret pc store next item.0 out →
+    ((ys : List ℕ) (dest : LocalState) → Body next ret → Typed next ys → Locals params groups args dest →
+      Correct ret store code fuel (execution fuel instances (current addr args ret pc ys dest, [], store))) →
+    Correct ret store (item ∷ code) (suc fuel) (execution (suc fuel) instances (active, [], store))
+unfolding Correct Progress
+continue_step params groups ret instances addr args store pc item code fuel active next (Failed fault state)
+    read progress tail = grind auto
+continue_step params groups ret instances addr args store pc item code fuel active next (Finished state value)
+    read progress tail = elim progress [ ]
+continue_step params groups ret instances addr args store pc item code fuel active next (Next (pending, callers, state))
+    read progress tail =
+    let ok = tail pending.4 pending.5 progress.3 progress.4 progress.5 in
+    let paid = charged ret store item code fuel _ ok in
+    grind auto
+
+pub sequence : (ctx : Context) (params : List ℕ) (groups : List Local) (ret : ℕ)
+    (instances : List Instance) (m : Instance) (bodies : List (List Local × List Instruction))
+    (addr : Address) (args : List ℕ) (store : Store) (s : State) (xs : List ℕ)
+    (locals : LocalState) (before code : List Instruction) (fuel : ℕ) →
+    at_index instances addr.0 ≡ Some m → m.code ≡ Wasm bodies →
+    at_index bodies addr.1 ≡ Some (groups, before ++ code) →
+    straight code ≡ true → Decoded code → Body s ret → (eqb ret 64 || value_type ret) ≡ true → Typed s xs →
+    Locals params groups args locals → validate_steps ctx params groups ret s code ≡ true →
+    Correct ret store code fuel
+      (execution fuel instances (current addr args ret (length before) xs locals, [], store))
+unfolding Correct Progress
+sequence ctx params groups ret instances m bodies addr args store s xs locals before code zero
+    resolved wasm body simple_code decoded active valid h slots checked = grind auto
+sequence ctx params groups ret instances m bodies addr args store s xs locals before [] (suc fuel)
+    resolved wasm body simple_code decoded active valid h slots checked =
+    let end = complete s xs ret active valid h checked in
+    let done = (fetch instances m bodies groups (before ++ []) (current addr args ret (length before) xs locals)
+                    [] store resolved wasm body).0 (grind auto) in
+    grind auto
+sequence ctx params groups ret instances m bodies addr args store s xs locals before (item ∷ code) (suc fuel)
+    resolved wasm body simple_code decoded active valid h slots checked =
+    let all = before ++ (item ∷ code) in
+    let read = (fetch instances m bodies groups all (current addr args ret (length before) xs locals)
+                    [] store resolved wasm body).1 item (grind auto)
+                    (grind (auto, append_assoc before [ item ] code, at_split before item code)) in
+    let advance = λ (next : State).
+        validated_step ctx params groups ret instances m all addr args (length before) store s next xs
+          locals item (grind auto) decoded.0 active h slots in
+    let tail = λ (next : State) (ys : List ℕ) (dest : LocalState).
+        sequence ctx params groups ret instances m bodies addr args store next ys dest (before ++ [ item ]) code
+          fuel resolved wasm (grind (auto, append_assoc before [ item ] code)) (grind auto) decoded.1 in
+    let carry = λ (next : State) (ok : step ctx params groups ret s item ≡ Some next)
+                  (rest : validate_steps ctx params groups ret next code ≡ true).
+        continue_step params groups ret instances addr args store (length before + 1) item code fuel
+          (current addr args ret (length before) xs locals) next _ read (advance next ok)
+          (λ ys dest live typed ready. grind (auto, tail next ys dest live valid typed ready rest)) in
+    grind (auto, carry)
+
+pub body_result : (ctx : Context) (params results : List ℕ) (groups : List Local)
+    (bytes : List ℕ) (limit : ℕ) (code : List Instruction) (instances : List Instance) (m : Instance)
+    (bodies : List (List Local × List Instruction)) (addr : Address) (args : List ℕ)
+    (store : Store) (fuel : ℕ) →
+    at_index instances addr.0 ≡ Some m → m.code ≡ Wasm bodies →
+    at_index bodies addr.1 ≡ Some (groups, code) →
+    value_types params ≡ true → Groups groups → Args args → accepts params args ≡ true →
+    Bytes bytes → expression bytes limit ≡ Some code → straight code ≡ true →
+    (eqb (result_type results) 64 || value_type (result_type results)) ≡ true →
+    valid_body ctx (params, results) groups code ≡ true →
+    Correct (result_type results) store code fuel
+      (execution fuel instances (current addr args (result_type results) 0 [] [], [], store))
+body_result ctx params results groups bytes limit code instances m bodies addr args store fuel
+    resolved wasm body types valid_groups words accepted small parsed plain valid checked =
+    let decoded = decoded_expression (suc (length bytes)) [] [] bytes limit code small tt parsed in
+    let ret = result_type results in
+    sequence ctx params groups ret instances m bodies addr args store ([], (0, ret, 0, false), [])
+      [] [] [] code fuel resolved wasm body plain decoded (refl, refl, refl) valid (empty ret)
+      (initial params groups args types valid_groups words accepted) checked
+
+-- With the default limit or at least one step beyond the instruction
+-- count, the only possible error is a Wasm trap.
+abbrev pub Result : List ℕ → Store → Outcome → Type 0
+Result results store (Ok (state, None)) = (state ≡ store) × (results ≡ [])
+Result results store (Ok (state, Some x)) =
+    (state ≡ store) × (results ≡ [ result_type results ]) × Word (result_type results) x
+Result _ store (Err (fault, state)) = (state ≡ store) × (fault ≡ Trap)
+
+pub enough : (results : List ℕ) (store : Store) (code : List Instruction) (fuel : ℕ) (out : Outcome × ℕ) →
+    value_types results ≡ true → length results ≤ 1 → length code < fuel →
+    Correct (result_type results) store code fuel out → Result results store out.0
+unfolding Correct
+enough [] store code fuel (Ok (state, value), left) types arity more h = grind auto
+enough (t ∷ ts) store code fuel (Ok (state, value), left) types arity more h =
+    grind (auto, empty_list ts)
+enough results store code fuel (Err (fault, state), left) types arity more h = grind auto
+
+pub invocation : (ctx : Context) (params results : List ℕ) (groups : List Local)
+    (bytes : List ℕ) (limit : ℕ) (code : List Instruction) (instances : List Instance) (m : Instance)
+    (bodies : List (List Local × List Instruction)) (addr : Address) (type_id : ℕ)
+    (args : List ℕ) (store : Store) (budget : Option ℕ) (spent : ℕ) →
+    at_index instances addr.0 ≡ Some m → m.code ≡ Wasm bodies →
+    at_index m.funcs addr.1 ≡ Some (type_id, (params, results)) →
+    at_index bodies addr.1 ≡ Some (groups, code) →
+    value_types results ≡ true → length results ≤ 1 →
+    value_types params ≡ true → Groups groups → Args args → accepts params args ≡ true →
+    Bytes bytes → expression bytes limit ≡ Some code → straight code ≡ true →
+    valid_body ctx (params, results) groups code ≡ true →
+    ((cap : ℕ) → budget ≡ Some cap → spent + length code < cap) →
+    Result results store (run instances addr args store (budget, spent)).0
+invocation ctx params results groups bytes limit code instances m bodies addr type_id args store budget spent
+    resolved wasm decl body types arity inputs valid_groups words accepted small parsed plain checked remaining =
+    let valid : (eqb (result_type results) 64 || value_type (result_type results)) ≡ true = grind auto in
+    let safe = λ (fuel : ℕ).
+        body_result ctx params results groups bytes limit code instances m bodies addr args store fuel
+          resolved wasm body inputs valid_groups words accepted small parsed plain valid checked in
+    let result = λ (fuel : ℕ) (more : length code < fuel).
+        enough results store code fuel _ types arity more (safe fuel) in
+    grind (auto, result)

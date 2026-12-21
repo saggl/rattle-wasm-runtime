@@ -26,7 +26,7 @@ from native.Nat use div-le_self, mod-eq_of_lt, mod-le, div-lt_self, pow-suc
 from std.List use [], ◌∷◌, ◌++◌
 from std.Path use ap, ◌∙◌
 
-abbrev Width : ℕ → Type 0
+abbrev pub Width : ℕ → Type 0
 Width n = (eqb n 32 || eqb n 64) ≡ true
 
 -- The Core rules use mathematical signed operands. /ℤ truncates toward
@@ -61,7 +61,7 @@ extension x h = grind auto
 
 -- Both widths use the same ordering of the fifteen binary operators.
 -- A rotation joins the shifted word with the bits that crossed its end.
-abbrev calculate : ℕ → ℕ → ℕ → ℕ → Option ℕ
+abbrev pub calculate : ℕ → ℕ → ℕ → ℕ → Option ℕ
 calculate n k x y =
     let places = y % n in
     let scale = 2 ^ places in
@@ -100,7 +100,7 @@ binary_value n k x y h j p q =
 
 -- The ten comparisons in opcode order. Signed comparisons are ordinary
 -- ordering on the mathematical integers represented by each operand.
-abbrev relation : ℕ → ℕ → ℕ → ℕ → Bool
+abbrev pub relation : ℕ → ℕ → ℕ → ℕ → Bool
 relation n k x y =
     let a = signed n x in
     let b = signed n y in
@@ -118,10 +118,10 @@ pub compare_value : (n k x y : ℕ) → Width n → k < 10 → x < 2 ^ n → y <
     compare (70 + k) x y (2 ^ (n - 1)) ≡ relation n k x y
 compare_value n k x y h j p q = grind auto
 
-abbrev by_width : ℕ → ℕ → ℕ → ℕ
+abbrev pub by_width : ℕ → ℕ → ℕ → ℕ
 by_width n first second = cond (eqb n 32) first second
 
-abbrev type_code : ℕ → ℕ
+abbrev pub type_code : ℕ → ℕ
 type_code n = by_width n 127 126
 
 -- Integer faults also pass through floating-point dispatch. No floating
@@ -275,7 +275,7 @@ pub count_dispatch : (n k x : ℕ) → Width n → k < 3 → x < 2 ^ n →
 count_dispatch n k x h j p =
     unary_dispatch _ x _ (grind (auto, count32_word (103 + k) x, count64 (121 + k) x))
 
-abbrev count : ℕ → ℕ → ℕ → ℕ
+abbrev pub count : ℕ → ℕ → ℕ → ℕ
 count n k x = cond (eqb k 0) (leading_zeros n x)
                    (cond (eqb k 1) (trailing n x) (count_places n (bit_at x)))
 

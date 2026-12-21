@@ -7,6 +7,8 @@ pub mod CoreMemory
 pub mod CoreInteger
 pub mod CoreFloat
 pub mod CoreControl
+pub mod CoreLocals
+pub mod Preservation
 from Rattle.wasm.crate.proofs.CoreMemory use splice
 from Rattle.wasm.crate.proofs.Operands use unary_eq, binary_eq, execute_eq
 

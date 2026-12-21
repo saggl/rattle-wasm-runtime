@@ -970,6 +970,14 @@ program = """(module
     local.get 0 f64.reinterpret_i64 i64.reinterpret_f64)
   (func (export "sign") (result i32)
     f32.const -0 i32.reinterpret_f32 f32.reinterpret_i32 i32.reinterpret_f32)
+  (func (export "discard")
+    nop i64.const -1 i64.const 2 i32.const 0 select drop)
+  (func (export "locals") (param $x i32) (result i32) (local $saved i32)
+    local.get $saved local.get $x local.set $saved
+    i32.const 1 local.set $x i32.const 2 local.tee $x
+    local.get $saved i32.add local.get $x i32.add i32.add)
+  (func (export "divide") (result i32)
+    i32.const 7 i32.const 0 i32.div_u i32.const 1 i32.add)
   (func (export "trap") (result i32) unreachable)
   (func (export "block") (result i32) block (result i32) i32.const 1 end)
   (func (export "forever") (loop br 0))
@@ -995,6 +1003,13 @@ run(composition, 0, b"4294967294\n", "--invoke", "pick", "1")
 run(composition, 0, b"4294967293\n", "--invoke", "pick", "0")
 payload = str(0xfff0000000000001)
 run(composition, 0, (payload + "\n2147483648\n").encode(), "--invoke", "raw", payload, "--invoke", "sign")
+check_fuel(composition, 5, b"2147483648\n", "--invoke", "sign")
+check_fuel(composition, 7, b"", "--invoke", "discard")
+# The zero, saved input and both copies of the final parameter add up to 42.
+check_fuel(composition, 13, b"42\n", "--invoke", "locals", "38")
+# Division traps on the third step, before the addition or implicit end.
+run(composition, 4, b"", "--fuel", "2", "--invoke", "divide")
+run(composition, 3, b"", "--fuel", "3", "--invoke", "divide")
 run(composition, 3, b"", "--invoke", "trap")
 run(composition, 0, b"1\n", "--invoke", "block")
 run(composition, 4, b"", "--invoke", "forever")

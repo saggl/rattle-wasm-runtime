@@ -1655,7 +1655,7 @@ memory_access stack m op bytes =
           ]
       ])
 
-abbrev LocalState : Type 0
+abbrev pub LocalState : Type 0
 LocalState = List (ℕ × ℕ)
 
 abbrev pub local_position : LocalState → ℕ → ℕ → ℕ
@@ -1663,14 +1663,14 @@ local_position [] _ slot = slot
 local_position (item ∷ rest) index slot =
     cond (eqb item.0 index) slot (local_position rest index (slot + 1))
 
-abbrev local_read : LocalState → List ℕ → ℕ → ℕ
+abbrev pub local_read : LocalState → List ℕ → ℕ → ℕ
 local_read locals args index =
     let slot = local_position locals index 0 in
     cond (ltb slot (length locals))
       (elim (get_elem? locals slot) [ None ↦ 0 | Some x ↦ x.1 ])
       (cond (ltb index (length args)) (elim (get_elem? args index) [ None ↦ 0 | Some x ↦ x ]) 0)
 
-abbrev local_write : LocalState → ℕ → ℕ → LocalState
+abbrev pub local_write : LocalState → ℕ → ℕ → LocalState
 local_write locals index value =
     let slot = local_position locals index 0 in
     cond (ltb slot (length locals))
@@ -1784,7 +1784,7 @@ advance refs frame args item =
             | Some next ↦ Some (next, frame.1, frame.2)
           ])))
 
-abbrev failed_step : ℕ → Fault
+abbrev pub failed_step : ℕ → Fault
 failed_step op =
     cond (eqb op 0 || (leb 40 op && leb op 62) || (leb 109 op && leb op 112) || (leb 127 op && leb op 130)
           || (leb 168 op && leb op 171) || (leb 174 op && leb op 177)) Trap Unsupported
@@ -1942,7 +1942,7 @@ pub data Transition : Type 0 where
     Finished : Store → Option ℕ → Transition
     Failed : Fault → Store → Transition
 
-abbrev Outcome : Type 0
+abbrev pub Outcome : Type 0
 Outcome = Result (Store × Option ℕ) (Fault × Store)
 
 abbrev pub finish_values : List ℕ → Store → Transition

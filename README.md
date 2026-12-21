@@ -609,6 +609,34 @@ integer. For example, `i32.trunc_f64_s(-2147483648.5)` returns the minimum
 signed `i32`. The [pinned reference interpreter](https://github.com/WebAssembly/spec/blob/977f97014c962f7bd1291fcc6d28b41a924882bf/interpreter/exec/i32_convert.ml#L25-L33)
 checks the untruncated input and traps for this case.
 
+### Straight-line functions
+
+The [preservation proof](proofs/Preservation.antt) connects decoding,
+validation and execution for straight-line functions such as [`addTwo`](#try-it).
+It covers numeric constants, all 123 numeric operators, `nop`, `drop`,
+`select`, `local.get`, `local.set` and `local.tee`. At each step the runtime
+stack has the height the validator predicts, and each bit pattern fits
+the corresponding type. Validation rules out missing operands. Integer
+division, integer remainder and float-to-integer conversion can still trap.
+
+The [local variable proofs](proofs/CoreLocals.antt) show that parameters
+start with the supplied arguments and other locals start at zero. A write
+changes what a read at that index returns and leaves all other indices
+unchanged. The interpreter stores only the slots written so far.
+
+`body_result` checks the interpreter loop for every fuel budget. A successful
+call uses one step per instruction plus one for the implicit end. If a
+call traps after `n` steps, instruction `n` must be one of the arithmetic
+operations above. Fuel exhaustion leaves no steps. All three outcomes
+preserve the store and exclude `Unsupported`.
+
+`invocation` assumes the resolved function and its signature match the
+decoded, validated body, the signature and local types are valid and
+the 64-bit arguments pass the entry check. With the default budget or
+enough remaining fuel, `run` either traps or returns the declared number
+of results (zero or one) with the expected bit width. This theorem
+excludes global accesses, memory, calls and structured control.
+
 ### Linear memory
 
 `--memory-pages` accepts an unsigned decimal count from 0 through 2⁶⁴ − 1.

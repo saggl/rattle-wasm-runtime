@@ -57,7 +57,7 @@ read_written pages start (byte ∷ rest) i h =
 
 -- Core 1.0 memory instances have a flat sequence of bytes. Outside the
 -- sequence the zero default also constrains pages exposed by future growth.
-abbrev Bytes : List ℕ → Type 0
+abbrev pub Bytes : List ℕ → Type 0
 Bytes xs = (i : ℕ) → get_or xs i 0 < 256
 
 abbrev pub Matches : LinearMemory → List ℕ → Type 0

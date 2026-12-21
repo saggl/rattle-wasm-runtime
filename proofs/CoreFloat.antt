@@ -43,11 +43,11 @@ from native.Nat use div-le_self, mul-div_cancel, mul-lt-mul_of_pos_right, mul-le
 
 -- Each group uses a zero-based offset k in Core binary opcode order.
 -- The validator encodes f32/f64 as 125/124 and a missing operand as 64.
-abbrev select : Format → ℕ → ℕ → ℕ
+abbrev pub select : Format → ℕ → ℕ → ℕ
 select binary32 a _ = a
 select binary64 _ b = b
 
-abbrev code : Format → ℕ
+abbrev pub code : Format → ℕ
 code f = select f 125 124
 
 pub unary_dispatch : (op x : ℕ) →
@@ -125,7 +125,7 @@ reinterpret_step stack op x low high =
     (grind auto, unary_step stack op x _ (grind auto) (unary_dispatch op x (grind auto) ∙ (grind auto)))
 
 -- Equality treats the two zeroes alike. Only ne holds for an unordered pair.
-abbrev relation : ℕ → Float → Float → Bool
+abbrev pub relation : ℕ → Float → Float → Bool
 relation k a b =
     cond (eqb k 0) (eq a b)
     (cond (eqb k 1) (not (eq a b))
@@ -171,7 +171,7 @@ pub nearest_even : (a b : ℕ) →
 nearest_even a b = grind auto
 
 -- ceil, floor, trunc, nearest and sqrt share one opcode range.
-abbrev whole : Format → ℕ → Float → Float
+abbrev pub whole : Format → ℕ → Float → Float
 whole f k a =
     cond (eqb k 0) (to_whole toward_positive f a)
     (cond (eqb k 1) (to_whole toward_negative f a)
@@ -210,7 +210,7 @@ extreme minimum a b =
         (cond minimum (cond (is_sign_negative a) a b) (cond (is_sign_negative a) b a))
         (cond (lt a b) (cond minimum a b) (cond minimum b a)))
 
-abbrev calculate : Format → ℕ → Float → Float → Float
+abbrev pub calculate : Format → ℕ → Float → Float → Float
 calculate f k a b =
     cond (eqb k 0) (add f a b)
     (cond (eqb k 1) (sub f a b)
@@ -287,13 +287,13 @@ checked width sign negative n =
       (cond (ltb n (2 ^ width) && (not negative || eqb n 0)) (Some n) None)
 
 -- In both opcode groups the even opcodes are signed and the odd ones unsigned.
-abbrev target : ℕ → ℕ
+abbrev pub target : ℕ → ℕ
 target op = cond (leb op 171) 32 64
 
-abbrev TruncOp : ℕ → Type 0
+abbrev pub TruncOp : ℕ → Type 0
 TruncOp op = ((leb 168 op && leb op 171) || (leb 174 op && leb op 177)) ≡ true
 
-abbrev integer : ℕ → Bool → Float → Option ℕ
+abbrev pub integer : ℕ → Bool → Float → Option ℕ
 integer bits sign (nan _ _ _) = None
 integer bits sign (inf _) = None
 integer bits sign (fin s m e) = checked bits sign s (m * up e / down e)
@@ -325,7 +325,7 @@ truncated op (inf _) h p = grind auto
 truncated op (fin s m e) h p =
     checked_value op s _ (to_whole toward_zero binary64 (fin s m e)) h (exact_trunc s m e p)
 
-abbrev source : ℕ → Format
+abbrev pub source : ℕ → Format
 source op = cond (eqb op 168 || eqb op 169 || eqb op 174 || eqb op 175) binary32 binary64
 
 pub trunc32 : (op x : ℕ) → TruncOp op → source op ≡ binary32 → x < 2 ^ 32 →
@@ -358,10 +358,10 @@ trunc_step stack op x h p =
 
 -- Convert integers directly to the target precision. Going via f64 could
 -- round twice. Promotion is exact and demotion rounds to binary32 once.
-abbrev input : Format → ℕ → ℕ
+abbrev pub input : Format → ℕ → ℕ
 input f k = cond (ltb k 2) 127 (cond (ltb k 4) 126 (select f 124 125))
 
-abbrev converted : Format → ℕ → ℕ → Float
+abbrev pub converted : Format → ℕ → ℕ → Float
 converted f k x =
     cond (ltb k 4)
       (of_int f (cond (eqb (k % 2) 0) (signed (cond (ltb k 2) 32 64) x) (pos x)))
@@ -388,7 +388,7 @@ pub widen_float : (x : ℕ) → x < 2 ^ 32 →
     convert_float 187 x ≡ Some (to_bits binary64 (converted binary64 4 x))
 widen_float x p = grind (auto, widen (of_bits binary32 x) (of_bits-fits binary32 x))
 
-abbrev InputFits : Format → ℕ → ℕ → Type 0
+abbrev pub InputFits : Format → ℕ → ℕ → Type 0
 InputFits f k x = x < 2 ^ cond (eqb (input f k) 127 || eqb (input f k) 125) 32 64
 
 pub convert_value : (f : Format) (k x : ℕ) → k < 5 →
@@ -410,7 +410,7 @@ convert_step stack f k x j p =
 -- Check that encoding the result retains the IEEE value, with the
 -- positive canonical pattern for every arithmetic NaN.
 -- The two encodings are 0x7fc00000 and 0x7ff8000000000000.
-abbrev Result : Format → Float → Type 0
+abbrev pub Result : Format → Float → Type 0
 Result f v = (to_bits f v < 2 * top f) × (of_bits f (to_bits f v) ≡ v) ×
     (is_nan v ≡ true → to_bits f v ≡ select f 2143289344 9221120237041090560)
 

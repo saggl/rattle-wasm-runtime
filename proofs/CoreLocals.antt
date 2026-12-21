@@ -1,0 +1,95 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod CoreLocals ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.wasm.specs use LocalState, local_position, local_read, local_write,
+    Local, group_type, local_type, value_type, value_types, accepts
+from RattleGenerated.Prelude use
+    List, Some, ℕ, length, cond, eqb,
+    ◌≡◌, ◌<◌, ◌≤◌, ◌+◌, ◌-◌, ◌^◌, ◌||◌
+from std.Bool use true
+from std.List use [], ◌∷◌, ◌++◌
+from native.List use get_or, get_elem?-eq-get_or, elements
+from Prim.Native.Nat use suc
+
+-- A slot records only locals that have been written. Locate the first
+-- matching slot or the end of the list, where a new slot can be added.
+pub position : (locals : LocalState) (index base : ℕ) →
+    local_position locals index base ≡ base + local_position locals index 0
+position [] index base = grind auto
+position (item ∷ rest) index base =
+    grind (auto, position rest index (base + 1), position rest index 1)
+
+pub hit : (locals : LocalState) (index : ℕ) →
+    let slot = local_position locals index 0 in
+    (slot ≤ length locals) × (slot < length locals → (get_or locals slot (0, 0)).0 ≡ index)
+hit [] index = (grind auto, λ h. grind auto)
+hit (item ∷ rest) index =
+    let prev = hit rest index in
+    (grind (auto, position rest index 1), λ h. grind (auto, position rest index 1, elements))
+
+-- Sparse slots initially fall back to arguments and then zero. A write
+-- overrides exactly one index, including repeated writes to parameters.
+pub write_head : (head : ℕ × ℕ) (rest : LocalState) (index x : ℕ) →
+    local_write (head ∷ rest) index x ≡
+      cond (eqb head.0 index) ((index, x) ∷ rest) (head ∷ local_write rest index x)
+write_head head rest index x =
+    grind (auto, position rest index 1, hit rest index)
+
+pub read_head : (head : ℕ × ℕ) (rest : LocalState) (args : List ℕ) (i : ℕ) →
+    local_read (head ∷ rest) args i ≡ cond (eqb head.0 i) head.1 (local_read rest args i)
+read_head head rest args i =
+    grind (auto, position rest i 1, hit rest i, elements)
+
+pub read_write : (locals : LocalState) (args : List ℕ) (index x i : ℕ) →
+    local_read (local_write locals index x) args i ≡
+      cond (eqb index i) x (local_read locals args i)
+read_write [] args index x i = grind (auto, read_head (index, x) [] args i)
+read_write (head ∷ rest) args index x i =
+    grind (auto, write_head head rest index x, read_head head rest args i,
+           read_head (index, x) rest args i, read_head head (local_write rest index x) args i,
+           read_write rest args index x i)
+
+abbrev pub Word : ℕ → ℕ → Type 0
+Word t x = (value_type t ≡ true) × (x < cond (eqb t 127 || eqb t 125) (2 ^ 32) (2 ^ 64))
+
+abbrev pub Groups : List Local → Type 0
+Groups [] = Unit {0}
+Groups (g ∷ rest) = (value_type g.1 ≡ true) × Groups rest
+
+pub group_valid : (groups : List Local) (i t : ℕ) →
+    Groups groups → group_type groups i ≡ Some t → value_type t ≡ true
+group_valid [] i t ok h = grind auto
+group_valid (g ∷ rest) i t ok h = grind (auto, group_valid rest (i - g.0) t ok.1)
+
+abbrev pub Args : List ℕ → Type 0
+Args args = (i : ℕ) → get_or args i 0 < 2 ^ 64
+
+pub parameters : (params args : List ℕ) → value_types params ≡ true → Args args →
+    accepts params args ≡ true → (length params ≡ length args) ×
+    ((i : ℕ) → i < length params → Word (get_or params i 0) (get_or args i 0))
+parameters [] args types words ok = (grind auto, λ i h. grind auto)
+parameters (t ∷ ts) [] types words ok = grind auto
+parameters (t ∷ ts) (x ∷ xs) types words ok =
+    let tail = parameters ts xs (grind auto) (λ i. words (suc i)) (grind auto) in
+    (grind auto, λ i h. grind (auto, elements, words 0, tail.1 (i - 1)))
+
+abbrev pub Locals : List ℕ → List Local → List ℕ → LocalState → Type 0
+Locals params groups args locals = (i t : ℕ) → local_type params groups i ≡ Some t →
+    Word t (local_read locals args i)
+
+pub initial : (params : List ℕ) (groups : List Local) (args : List ℕ) →
+    value_types params ≡ true → Groups groups → Args args → accepts params args ≡ true →
+    Locals params groups args []
+initial params groups args types valid words ok i t h =
+    let input = parameters params args types words ok in
+    grind (auto, get_elem?-eq-get_or, input.1 i, group_valid groups (i - length params) t valid)
+
+pub written : (params : List ℕ) (groups : List Local) (args : List ℕ) (locals : LocalState)
+    (index tag x : ℕ) → Locals params groups args locals →
+    local_type params groups index ≡ Some tag → Word tag x →
+    Locals params groups args (local_write locals index x)
+written params groups args locals index tag x valid ty fits i t h =
+    grind (auto, read_write locals args index x i, valid i t h)
