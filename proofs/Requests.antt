@@ -10,18 +10,20 @@ use Rattle.wasm.crate.proofs.Calls as C
 use Rattle.wasm.crate.proofs.MemoryEffects as M
 from Rattle.wasm.crate.proofs.CoreMemory use Bytes
 from Rattle.wasm.crate.proofs.CoreLocals use Word, Args
-from Rattle.wasm.crate.proofs.Module use Runnable, exported_index, invoke_export, after, load, instance, empty, startup_supported
+from Rattle.wasm.crate.proofs.Module use
+    Runnable, exported_index, invoke_export, after, load, instance, empty, startup_supported, no_imports
 from Rattle.wasm.specs use
-    Instance, Store, GlobalRef, result_type, exported, accepts, func_addr, run, read_global, Outcome, requests, invoke,
-    Module, Bindings, allocate, reserve, checked_module, empty_store, instantiate, Success, Fault, Trap, Exhausted, Unsupported, Response, Numbers, Written
+    Instance, Store, GlobalRef, result_type, exported, accepts, func_addr, run, read_global, Outcome,
+    requests, invoke, Module, Bindings, allocate, reserve, resolve_imports, checked_module, empty_store, instantiate,
+    Success, Fault, Trap, Exhausted, Unsupported, Response, Numbers, Written
 from RattleOwnership.References use RefValue
 from RattleGenerated.Prelude use
-    List, Option, Some, None, Result, Ok, Err, ℕ, refl, length, leb, cond, ◌≡◌, ◌-◌, ◌≤◌
+    List, Option, Some, None, Result, Ok, Err, ℕ, refl, length, eqb, leb, cond, ◌≡◌, ◌-◌, ◌≤◌
 from std.List use [], ◌∷◌, ◌++◌, append_assoc, append-nil
 from std.Bool use true, false
-from native.List use get_or, get_elem?-eq-get_or
+from native.List use get_or, get_elem?-eq-get_or, length-eq-zero_iff
 
-abbrev Request : Type 0
+abbrev pub Request : Type 0
 Request = RefValue (List ℕ) × Option (List ℕ) × Option (RefValue (List ℕ))
 
 abbrev Fuel : Type 0
@@ -30,51 +32,70 @@ Fuel = Option ℕ × ℕ
 abbrev Report : Type 0
 Report = Result (Response × ℕ × ℕ) Fault
 
--- Request types are determined by the instance, independently of any
--- execution outcome. The caller must name an export of the right kind.
+-- Determine request types from the export declarations, independently
+-- of execution. A missing export or signature mismatch yields None.
 abbrev signature : Instance → ℕ → List ℕ × List ℕ
 signature inst i = (get_or inst.funcs i (0, ([], []))).1
 
 abbrev tag : Instance → ℕ → ℕ
 tag inst i = (get_or inst.refs.globals i (0, 0, false)).1
 
-abbrev Valid : Instance → Request → Type 0
-Valid inst (name, Some args, None) =
-    (i : ℕ) × ((exported inst.exports name.now 0 ≡ Some i) × Args args ×
-        (accepts (signature inst i).0 args ≡ true))
-Valid inst (name, None, None) = (i : ℕ) × (exported inst.exports name.now 3 ≡ Some i)
-Valid _ (_, _, Some _) = ⊥
+-- Only assume the representation of the host's u64 arguments. Names,
+-- arity, argument widths and provider references can all be wrong.
+abbrev pub Inputs : List Request → Type 0
+Inputs [] = Unit {0}
+Inputs ((_, Some args, _) ∷ qs) = Args args × Inputs qs
+Inputs ((_, None, _) ∷ qs) = Inputs qs
 
-abbrev pub Batch : Instance → List Request → Type 0
-Batch inst [] = Unit {0}
-Batch inst (q ∷ qs) = Valid inst q × Batch inst qs
+abbrev Types : Type 0
+Types = Option (List ℕ)
 
-abbrev pub outputs : (inst : Instance) (items : List Request) → Batch inst items → List ℕ
-outputs inst [] h = []
-outputs inst ((_, Some _, None) ∷ qs) h = (signature inst h.0.0).1 ++ outputs inst qs h.1
-outputs inst ((_, None, None) ∷ qs) h = tag inst h.0.0 ∷ outputs inst qs h.1
-outputs inst ((_, _, Some _) ∷ qs) h = elim h.0 [ ]
+abbrev extend : List ℕ → Types → Types
+extend _ None = None
+extend ts (Some rest) = Some (ts ++ rest)
+
+abbrev pub outputs : Instance → List Request → Types
+outputs inst [] = Some []
+outputs inst ((_, _, Some _) ∷ qs) = None
+outputs inst ((name, Some args, None) ∷ qs) =
+    elim (exported inst.exports name.now 0) [
+        None ↦ None
+      | Some i ↦ let sig = signature inst i in
+          cond (accepts sig.0 args) (extend sig.1 (outputs inst qs)) None
+    ]
+outputs inst ((name, None, None) ∷ qs) =
+    elim (exported inst.exports name.now 3) [
+        None ↦ None
+      | Some i ↦ extend [ tag inst i ] (outputs inst qs)
+    ]
 
 abbrev Words : List ℕ → List ℕ → Type 0
 Words [] xs = xs ≡ []
 Words (_ ∷ _) [] = ⊥
 Words (t ∷ ts) (x ∷ xs) = Word t x × Words ts xs
 
--- The prefix consists of earlier successful replies. A failing command
--- has no response vector, so it cannot publish a partial prefix.
-abbrev pub Answers : List ℕ → List ℕ → Report → Type 0
-Answers prev ts (Ok (Numbers xs, _, _)) = (suffix : List ℕ) × ((xs ≡ prev ++ suffix) × Words ts suffix)
-Answers _ _ (Ok (Written _, _, _)) = ⊥
+-- A bad request prevents success, but an earlier call can still trap
+-- or run out of fuel before the runtime reaches the offending request.
+abbrev pub Answers : List ℕ → Types → Report → Type 0
+Answers prev (Some ts) (Ok (Numbers xs, _, _)) =
+    (suffix : List ℕ) × ((xs ≡ prev ++ suffix) × Words ts suffix)
+Answers _ None (Ok _) = ⊥
+Answers _ (Some _) (Ok (Written _, _, _)) = ⊥
 Answers _ _ (Err Trap) = Unit {0}
 Answers _ _ (Err Exhausted) = Unit {0}
-Answers _ _ (Err Unsupported) = ⊥
+Answers _ ts (Err Unsupported) = ts ≡ None
 
-pub prepend : (prev ts : List ℕ) (t x : ℕ) (out : Report) →
-    Word t x → Answers (prev ++ [ x ]) ts out → Answers prev (t ∷ ts) out
-prepend prev ts t x (Ok (Numbers xs, _, _)) good h =
+pub prepend : (prev : List ℕ) (ts : Types) (t x : ℕ) (out : Report) →
+    Word t x → Answers (prev ++ [ x ]) ts out → Answers prev (extend [ t ] ts) out
+prepend prev (Some ts) t x (Ok (Numbers xs, _, _)) good h =
     (x ∷ h.0, (grind only (h.1.0, append_assoc prev [ x ] h.0), (good, h.1.1)))
-prepend prev ts t x (Ok (Written _, _, _)) good h = h
+prepend prev (Some ts) t x (Ok (Written _, _, _)) good h = h
+prepend prev None t x (Ok _) good h = h
 prepend prev ts t x (Err fault) good h = grind auto
+
+pub nothing : (ts : Types) → extend [] ts ≡ ts
+nothing None = refl
+nothing (Some ts) = refl
 
 pub global : (inst : Instance) (state : Store) (name : List ℕ) (i : ℕ) →
     Runnable inst state → exported inst.exports name 3 ≡ Some i →
@@ -101,59 +122,69 @@ reply inst qs pages prev (Ok (state, Some x), left) =
     requests [ inst ] 0 false state left pages (prev ++ [ x ]) qs
 reply inst qs pages prev (Err (fault, _), _) = Err fault
 
-pub finish : (inst : Instance) (qs : List Request) (pages : ℕ) (prev ts more : List ℕ)
+pub finish : (inst : Instance) (qs : List Request) (pages : ℕ) (prev ts : List ℕ) (more : Types)
     (state : Store) (out : Outcome × Fuel) →
     state.output ≡ None → C.Result inst.refs ts state out.0 →
     Runnable inst (after out.0) →
     ((next : Store) (left : Fuel) (ys : List ℕ) → Runnable inst next → next.output ≡ None →
         Answers ys more (requests [ inst ] 0 false next left pages ys qs)) →
-    Answers prev (ts ++ more) (reply inst qs pages prev out)
+    Answers prev (extend ts more) (reply inst qs pages prev out)
 unfolding M.Effect C.Result
 finish inst qs pages prev ts more state (Ok (next, None), left) sink safe ready tail =
     let result = tail next left prev ready (grind only (safe.0.0.1.output, sink)) in
-    grind only (auto, result, safe.1)
+    grind only (auto, result, safe.1, nothing more)
 finish inst qs pages prev ts more state (Ok (next, Some x), left) sink safe ready tail =
     let result = tail next left (prev ++ [ x ]) ready (grind only (safe.0.0.1.output, sink)) in
     let h = prepend prev more (result_type ts) x _ safe.2 result in
     grind only (auto, h, safe.1)
 finish inst qs pages prev ts more state (Err (Trap, _), _) sink safe ready tail = tt
 finish inst qs pages prev ts more state (Err (Exhausted, _), _) sink safe ready tail = tt
-finish inst qs pages prev ts more state (Err (Unsupported, _), _) sink safe ready tail = safe
+finish inst qs pages prev ts more state (Err (Unsupported, _), _) sink safe ready tail = elim safe [ ]
 
-pub batch : (inst : Instance) (items : List Request) (pages : ℕ) (h : Batch inst items)
+pub rejected : (inst : Instance) (i : ℕ) (args : List ℕ) (state : Store) (budget : Fuel) →
+    Runnable inst state → accepts (signature inst i).0 args ≡ false →
+    run [ inst ] (func_addr 0 inst.refs.functions i) args state budget ≡ (Err (Unsupported, state), budget)
+rejected inst i args state budget ready bad =
+    let local : inst.refs.functions ≡ [] = grind only (auto, ready.same, ready.p.local) in
+    grind only (auto, bad, local, get_elem?-eq-get_or inst.funcs (0, ([], [])) {n = i})
+
+pub batch : (inst : Instance) (items : List Request) (pages : ℕ) (h : Inputs items)
     (state : Store) (budget : Fuel) (prev : List ℕ) → Runnable inst state → state.output ≡ None →
-    Answers prev (outputs inst items h) (requests [ inst ] 0 false state budget pages prev items)
+    Answers prev (outputs inst items) (requests [ inst ] 0 false state budget pages prev items)
 batch inst [] pages h state budget prev ready sink =
-    let result : Answers prev [] (Ok (Numbers prev, budget.1, pages - state.pages_left)) =
+    let result : Answers prev (Some []) (Ok (Numbers prev, budget.1, pages - state.pages_left)) =
         ([], (grind (append-nil prev), refl)) in
     grind only (auto, result, sink)
-batch inst ((_, _, Some _) ∷ qs) pages h state budget prev ready sink = elim h.0 [ ]
+batch inst ((_, _, Some _) ∷ qs) pages h state budget prev ready sink = grind auto
 batch inst ((name, None, None) ∷ qs) pages h state budget prev ready sink =
-    let i = h.0.0 in
-    let read = global inst state name.now i ready h.0.1 in
-    let tail = batch inst qs pages h.1 state budget (prev ++ [ read.0 ]) ready sink in
-    let result = prepend prev (outputs inst qs h.1) (tag inst i) read.0 _ read.1.1 tail in
-    grind only (auto, result, read.1.0, h.0.1)
+    let valid = λ (i : ℕ) (found : exported inst.exports name.now 3 ≡ Some i).
+        let read = global inst state name.now i ready found in
+        let tail = batch inst qs pages h state budget (prev ++ [ read.0 ]) ready sink in
+        let result = prepend prev (outputs inst qs) (tag inst i) read.0 _ read.1.1 tail in
+        let ok : Answers prev (extend [ tag inst i ] (outputs inst qs))
+                (requests [ inst ] 0 false state budget pages prev ((name, None, None) ∷ qs)) =
+            grind only (auto, result, read.1.0, found) in ok in
+    grind only (auto, valid)
 batch inst ((name, Some args, None) ∷ qs) pages h state budget prev ready sink =
-    let i = h.0.0 in
-    let valid = h.0.1 in
-    let sig = signature inst i in
-    let target = invoke_export inst state name.now i ready valid.0 in
-    let index = get_elem?-eq-get_or inst.funcs (0, ([], [])) {n = i}
-        (grind only (auto, target.1.0)) in
-    let same : target.0.1 ≡ sig = grind only (auto, target.1.0, index) in
-    let out = run [ inst ] (func_addr 0 inst.refs.functions i) args state budget in
-    let step = target.1.1 args budget valid.1 (grind only (auto, same, valid.2)) in
-    let result = finish inst qs pages prev sig.1 (outputs inst qs h.1) state out sink
-        (grind only (auto, step.0, same)) step.1 (batch inst qs pages h.1) in
-    grind only (auto, result, valid.0)
+    let matching = λ (i : ℕ) (found : exported inst.exports name.now 0 ≡ Some i)
+            (valid : accepts (signature inst i).0 args ≡ true).
+        let sig = signature inst i in
+        let target = invoke_export inst state name.now i ready found in
+        let index = get_elem?-eq-get_or inst.funcs (0, ([], [])) {n = i}
+            (grind only (auto, target.1.0)) in
+        let same : target.0.1 ≡ sig = grind only (auto, target.1.0, index) in
+        let out = run [ inst ] (func_addr 0 inst.refs.functions i) args state budget in
+        let step = target.1.1 args budget h.0 (grind only (auto, same, valid)) in
+        finish inst qs pages prev sig.1 (outputs inst qs) state out sink
+            (grind only (auto, step.0, same)) step.1 (batch inst qs pages h.1) in
+    grind only (auto, matching, λ (i : ℕ). rejected inst i args state budget ready)
 
 -- Match the public execute::invoke contract with no host providers.
 pub invocation : (bytes : List ℕ) (budget : Option ℕ) (pages : ℕ) (inst : Instance)
-    (state : Store) (remaining : Fuel) (items : List Request) (h : Batch inst items) →
+    (state : Store) (remaining : Fuel) (items : List Request) (h : Inputs items) →
     Bytes bytes →
     instantiate ([], empty_store pages, (budget, 0)) [] bytes Success ≡ Ok ([ inst ], state, remaining) →
-    Answers [] (outputs inst items h) (invoke [] bytes Success items budget pages)
+    Answers [] (outputs inst items) (invoke [] bytes Success items budget pages)
 invocation bytes budget pages inst state remaining items h raw ok =
     let ready = load [] bytes (empty_store pages) state (budget, 0) remaining inst raw ok in
     let result = batch inst items pages h state remaining [] ready.0 ready.1 in
@@ -171,20 +202,19 @@ on_load (Ok (instances, next, remaining)) bad trap limit done = done instances n
 -- Link a successful allocation to startup and subsequent calls.
 pub allocated : (bytes : List ℕ) (m : Module) (refs : Bindings) (state : Store)
     (budget : Option ℕ) (pages : ℕ) (items : List Request)
-    (h : Batch (instance [] m refs) items) →
+    (h : Inputs items) →
     Bytes bytes → checked_module bytes ≡ Some m → m.imports ≡ [] →
     allocate 0 empty (empty_store pages) m.table m.memory m.globals m.elements m.data_segments
         ≡ Some (refs, state) →
-    Answers [] (outputs (instance [] m refs) items h) (invoke [] bytes Success items budget pages)
+    Answers [] (outputs (instance [] m refs) items) (invoke [] bytes Success items budget pages)
 allocated bytes m refs state budget pages items h raw checked closed ok =
     let store = empty_store pages in
     let inst = instance [] m refs in
     let loaded = instantiate ([], store, (budget, 0)) [] bytes Success in
-    let ts = outputs inst items h in
+    let ts = outputs inst items in
     let output = invoke [] bytes Success items budget pages in
-    let started = invocation bytes budget pages inst in
     let answer = λ (next : Store) (remaining : Fuel) (done : loaded ≡ Ok ([ inst ], next, remaining)).
-        started next remaining items h raw done in
+        invocation bytes budget pages inst next remaining items h raw done in
     let unsupported : loaded ≡ Err Unsupported → ⊥ = λ fail.
         let bound = λ (left : ℕ) (fits : reserve m.memory pages ≡ Some left).
             startup_supported [] bytes m store state (budget, 0) left refs raw checked closed fits ok fail in
@@ -199,22 +229,22 @@ allocated bytes m refs state budget pages items h raw checked closed ok =
 
 -- Both the request types and the range checks now use the decoded
 -- declarations. No successful allocation or startup is assumed.
-abbrev pub expected : Module → ℕ → List ℕ → Report → Type 0
+abbrev pub expected : Module → ℕ → Types → Report → Type 0
 expected m pages ts out =
     cond (leb (P.pages m.memory) pages)
         (cond (P.within m) (Answers [] ts out) (out ≡ Err Unsupported))
         (out ≡ Err Exhausted)
 
 pub standalone : (bytes : List ℕ) (m : Module) (budget : Option ℕ) (pages : ℕ) (items : List Request)
-    (h : Batch (instance [] m (P.layout_of m)) items) →
+    (h : Inputs items) →
     Bytes bytes → checked_module bytes ≡ Some m → m.imports ≡ [] →
-    expected m pages (outputs (instance [] m (P.layout_of m)) items h)
+    expected m pages (outputs (instance [] m (P.layout_of m)) items)
         (invoke [] bytes Success items budget pages)
 standalone bytes m budget pages items h raw checked closed =
     let store = empty_store pages in
     let inst = instance [] m (P.layout_of m) in
     let out = invoke [] bytes Success items budget pages in
-    let ts = outputs inst items h in
+    let ts = outputs inst items in
     let alloc = allocate 0 empty store m.table m.memory m.globals m.elements m.data_segments in
     let ok = λ (fits : P.within m ≡ true).
         let answer : Answers [] ts out =
@@ -227,3 +257,37 @@ standalone bytes m budget pages items h raw checked closed =
     let rejected = λ (bad : P.within m ≡ false) (enough : P.pages m.memory ≤ pages).
         (P.failed bytes [] m [] store (budget, 0) raw checked closed bad enough).0 in
     grind only (auto, ok, rejected, P.short bytes [] m [] store (budget, 0) checked closed)
+
+-- No import can resolve in an empty instance list. Both validation
+-- and import resolution precede the page reservation.
+pub missing : (store : Store) (m : Module) →
+    (m.imports ≡ [] → ⊥) →
+    resolve_imports [] store.memories m.types empty m.imports ≡ None
+missing store m imports = grind (auto, λ (refs : Bindings). no_imports store m.types m.imports refs)
+
+abbrev pub specification : Option Module → ℕ → List Request → Report → Type 0
+specification None pages items out = out ≡ Err Unsupported
+specification (Some m) pages items out =
+    cond (eqb (length m.imports) 0)
+        (expected m pages (outputs (instance [] m (P.layout_of m)) items) out)
+        (out ≡ Err Unsupported)
+
+pub checked : (result : Option Module) (pages : ℕ) (items : List Request) (out : Report) →
+    (result ≡ None → out ≡ Err Unsupported) →
+    ((m : Module) → result ≡ Some m → specification (Some m) pages items out) →
+    specification result pages items out
+checked None pages items out failed valid = failed refl
+checked (Some m) pages items out failed valid = valid m refl
+
+pub public_call : (bytes : List ℕ) (budget : Option ℕ) (pages : ℕ) (items : List Request) →
+    Bytes bytes → Inputs items →
+    specification (checked_module bytes) pages items (invoke [] bytes Success items budget pages)
+public_call bytes budget pages items raw words =
+    let out = invoke [] bytes Success items budget pages in
+    let valid = λ (m : Module) (checked : checked_module bytes ≡ Some m).
+        let loaded = standalone bytes m budget pages items words raw checked in
+        let absent : (m.imports ≡ [] → ⊥) → out ≡ Err Unsupported =
+            λ nonempty. grind only (auto, checked, missing (empty_store pages) m nonempty) in
+        let result : specification (Some m) pages items out =
+            grind only (auto, loaded, absent, (length-eq-zero_iff m.imports).0) in result in
+    checked (checked_module bytes) pages items out (λ fail. grind only (auto, fail)) valid

@@ -514,15 +514,18 @@ module has no imports.
   An empty segment can start exactly at the end. A failed placement
   leaves the original store, page allowance and fuel intact when the
   host expects a link failure.
-* [`Requests.standalone`](proofs/Requests.antt) covers the public
-  `execute::invoke` contract for a validated module without imports.
-  Each request must name an exported global or function on that module
-  and supply arguments of the required widths. An insufficient initial
-  page budget yields `Exhausted` before placement. Otherwise an
-  out-of-range segment yields `Unsupported`. When the segments fit,
-  execution can succeed, trap or exhaust a resource. Success yields one
-  number per global read or non-void call with the declared widths in
-  request order. Failures return no partial vector of replies.
+* [`Requests.public_call`](proofs/Requests.antt) covers the public
+  `execute::invoke` contract in normal mode without providers. It takes
+  arbitrary module bytes and requests with unsigned 64-bit arguments.
+  A rejected module or unresolved import yields `Unsupported`.
+  An insufficient page allowance yields `Exhausted` before placement.
+  Otherwise an out-of-range segment yields `Unsupported`.
+* Once placement succeeds, a request with the wrong name, kind, arity,
+  argument width or provider prevents success. An earlier trap or
+  resource limit can stop execution before that request. A well-typed
+  batch excludes `Unsupported`. Success yields one number per global
+  read or non-void call with the declared widths in request order.
+  Failures return no partial vector of replies.
 
 These are theorems about the AnTT model used in the Rattle contracts.
 They do not prove that the decoder accepts exactly the standard's valid

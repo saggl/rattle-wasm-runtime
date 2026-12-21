@@ -1226,6 +1226,14 @@ run(initialized, 3, b"", *batch, "--invoke", "load", "131072")
 run(initialized, 4, b"", "--memory-pages", "0", *batch)
 run(initialized, 3, b"", "--memory-pages", "1", *batch)
 run(initialized, 4, b"", "--memory-pages", "2", "--fuel", "0", *batch)
+# Requests are checked in order. A wrong export kind, argument or
+# provider discards earlier results, but cannot mask an earlier failure.
+for bad_request in (("--get", "initial"), ("--invoke", "current"),
+                    ("--invoke", "load", "4294967296"), ("--get-from", "absent", "g")):
+    run(initialized, 1, b"", *batch, *bad_request)
+run(initialized, 3, b"", *batch, "--invoke", "load", "131072", "--get", "missing")
+run(initialized, 4, b"", "--fuel", "33", *batch, "--get", "missing")
+run(initialized, 1, b"", *batch, "--get", "missing", "--invoke", "load", "131072")
 for slot in ("1", "2", "4294967295"):
     run(mem, 3, b"", "--invoke", "share", slot)
 run(mem, 4, b"", "--fuel", "7", "--invoke", "propagate")
