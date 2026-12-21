@@ -722,6 +722,21 @@ main start functions, expected link failures and startup traps,
 invalid requests, global reads and calls across linked instances.
 There is no restriction on the instructions in a validated body.
 
+Before execution, [`Imports.exact`](proofs/Imports.antt) compares the
+loader with rules that resolve each import to a typed external value,
+then collect the bindings in declaration order. Names match byte for
+byte. Function signatures compare parameter and result types across
+modules. Tables and memories must satisfy the requested minimum and
+maximum, including after growth and re-export.
+
+[`Initialization.exact`](proofs/Initialization.antt) compares allocation
+with a construction of the new store from the old one. It checks all
+element and data ranges using the starting offset as a 32-bit word and
+the end as an unbounded sum. `Initialization.initialized` shows that
+the resulting memory contains the data segments written in order.
+A failed placement leaves the provider store unchanged. A start
+function that traps can leave earlier writes visible.
+
 [`Machine.exact`](proofs/Machine.antt) compares the outcome, store and
 remaining fuel from any reachable machine state for any budget.
 The proof relates one charged step at a time, then uses induction on
@@ -755,12 +770,13 @@ default allowance suffices for those bodies. If fuel runs out, only
 the writes from completed steps are visible. The trace exists only
 in the proof.
 
-The comparison shares decoding, validation, name and import resolution,
-allocation, function signature checks, and the project's mathematical
-integer and floating-point rules, including its choice of NaN results.
-It also uses the same store representation and prototype resource
-limits. Agreement with this handwritten evaluator leaves the connection
-to the W3C specification and the native executable to be proved.
+The comparison shares decoding, validation, constant-expression
+decoding, host provider setup, public argument checks and the project's
+mathematical integer and floating-point rules, including its choice of
+NaN results. It uses the same store representation, byte writer and
+prototype resource limits. Agreement with this handwritten evaluator
+leaves the connection to the W3C specification and the native executable
+to be proved.
 
 ### Integer operations
 

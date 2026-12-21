@@ -1,0 +1,223 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod Imports ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Traits.Cmp use text_eq, list_eq
+from Rattle.wasm.crate.proofs.Fuel use cases
+from Rattle.wasm.specs use
+    Address, Instance, GlobalRef, TableRef, MemoryRef, Descriptor, Table, Memory, Global, Func, Signatures, Import,
+    Bindings, bindings, LinearMemory, func_addr, matches_function, provider, exported,
+    within_limits, bind_import, resolve_imports
+from RattleGenerated.Prelude use
+    List, Option, Some, None, ℕ, refl, length, cond, eqb, ltb,
+    ◌≡◌, ◌+◌, ◌-◌, ◌&&◌, ◌||◌
+from std.List use [], ◌∷◌, ◌++◌
+from std.Bool use Bool, true, false, not
+from native.List use get_elem?, get_or, get_elem?-eq-get_or, elements
+
+abbrev Name : Type 0
+Name = List ℕ
+
+abbrev Export : Type 0
+Export = Name × ℕ × ℕ
+
+abbrev Signature : Type 0
+Signature = List ℕ × List ℕ
+
+-- Names compare byte for byte. Function types compare parameter and
+-- result sequences, regardless of type indices in either module.
+abbrev equal : List ℕ → List ℕ → Bool
+equal [] [] = true
+equal [] (_ ∷ _) = false
+equal (_ ∷ _) [] = false
+equal (x ∷ xs) (y ∷ ys) = eqb x y && equal xs ys
+
+pub equality : (xs ys : List ℕ) →
+    (equal xs ys ≡ true → xs ≡ ys) × (xs ≡ ys → equal xs ys ≡ true) ×
+    (equal xs ys ≡ list_eq eqb xs ys) × (equal xs ys ≡ text_eq xs ys)
+equality [] [] = grind auto
+equality [] (y ∷ ys) = grind auto
+equality (x ∷ xs) [] = grind auto
+equality (x ∷ xs) (y ∷ ys) = grind (auto, equality xs ys)
+
+-- Number providers in declaration order. The first matching name wins.
+abbrev find : List Instance → ℕ → Name → Option ℕ
+find [] _ _ = None
+find (m ∷ rest) i name = cond (equal m.name name) (Some i) (find rest (i + 1) name)
+
+abbrev pub module_id : List Instance → Name → Option ℕ
+module_id all name = find all 0 name
+
+abbrev pub field : List Export → Name → ℕ → Option ℕ
+field [] _ _ = None
+field ((n, tag, index) ∷ rest) name kind =
+    cond (eqb kind tag && equal n name) (Some index) (field rest name kind)
+
+pub numbered : (all rest : List Instance) (i : ℕ) (name : Name) → length all ≡ i + length rest →
+    provider all name rest ≡ find rest i name
+numbered all [] i name h = refl
+numbered all (m ∷ rest) i name h =
+    grind (auto, equality m.name name, numbered all rest (i + 1) name (grind auto))
+
+pub lookup : (all : List Instance) (name : Name) → provider all name all ≡ module_id all name
+lookup all name = numbered all all 0 name (grind auto)
+
+pub export : (items : List Export) (name : Name) (kind : ℕ) →
+    exported items name kind ≡ field items name kind
+export [] name kind = refl
+export ((n, tag, index) ∷ rest) name kind =
+    grind (auto, equality n name, export rest name kind)
+
+-- An imported function can itself be a re-export of an older instance.
+abbrev pub address : ℕ → List Address → ℕ → Address
+address id refs i = get_or refs i (id, i - length refs)
+
+pub redirected : (id : ℕ) (refs : List Address) (i : ℕ) → func_addr id refs i ≡ address id refs i
+redirected id refs i =
+    grind (auto, elements, get_elem?-eq-get_or refs (id, i - length refs) {n = i})
+
+abbrev pub signature : List Instance → Address → Option Signature
+signature all addr =
+    elim (get_elem? all addr.0) [
+        None ↦ None
+      | Some m ↦ elim (get_elem? m.funcs addr.1) [ None ↦ None | Some f ↦ Some f.1 ]
+    ]
+
+abbrev pub matches : List Instance → Address → Signature → Bool
+matches all addr sig =
+    elim (signature all addr) [
+        None ↦ false
+      | Some actual ↦ equal actual.0 sig.0 && equal actual.1 sig.1
+    ]
+
+pub accepts : (all : List Instance) (addr : Address) (sig : Signature) →
+    (matches all addr sig ≡ true → signature all addr ≡ Some sig) ×
+    (signature all addr ≡ Some sig → matches all addr sig ≡ true)
+accepts all addr sig =
+    cases (signature all addr) (λ miss. grind auto) (λ other hit.
+        grind (auto, equality other.0 sig.0, equality other.1 sig.1))
+
+pub checked : (all : List Instance) (addr : Address) (sig : Signature) →
+    matches_function all addr sig ≡ matches all addr sig
+checked all addr sig =
+    cases (get_elem? all addr.0) (λ miss. grind auto) (λ m found.
+    cases (get_elem? m.funcs addr.1) (λ miss. grind auto) (λ f hit.
+        grind (auto, elements, equality f.1.0 sig.0, equality f.1.1 sig.1)))
+
+-- The provider's possible sizes must be a subset of the requested range.
+abbrev fits : ℕ → Option ℕ → ℕ → Option ℕ → Bool
+fits size _ min None = not (ltb size min)
+fits _ None _ (Some _) = false
+fits size (Some max) min (Some cap) = not (ltb size min || ltb cap max)
+
+pub limits : (size : ℕ) (max : Option ℕ) (min : ℕ) (cap : Option ℕ) →
+    within_limits size max min cap ≡ fits size max min cap
+limits size max min None = grind auto
+limits size None min (Some cap) = grind auto
+limits size (Some max) min (Some cap) = grind auto
+
+-- Resolve each import to one typed external value. Only a complete
+-- vector of external values can be installed in the new instance.
+pub data External : Type 0 where
+    Function : Address → External
+    Variable : GlobalRef → External
+    Array : TableRef → External
+    Buffer : MemoryRef → External
+
+abbrev kind : Descriptor → ℕ
+kind (Func _) = 0
+kind (Table _ _) = 1
+kind (Memory _ _) = 2
+kind (Global _ _) = 3
+
+abbrev check : List Instance → List LinearMemory → Signatures → ℕ → Instance → ℕ → Descriptor → Option External
+check all _ types id m index (Func t) =
+    let addr = address id m.refs.functions index in
+    elim (get_elem? types t) [
+        None ↦ None
+      | Some sig ↦ cond (matches all addr sig) (Some (Function addr)) None
+    ]
+check _ _ _ _ m _ (Table min cap) =
+    elim m.refs.table [
+        None ↦ None
+      | Some tab ↦ cond (fits tab.1 tab.2 min cap) (Some (Array tab)) None
+    ]
+check _ memories _ _ m _ (Memory min cap) =
+    elim m.refs.memory [
+        None ↦ None
+      | Some mem ↦ elim (get_elem? memories mem.0) [
+            None ↦ None
+          | Some current ↦ cond (fits current.0 mem.1 min cap) (Some (Buffer mem)) None
+        ]
+    ]
+check _ _ _ _ m index (Global t mutable) =
+    elim (get_elem? m.refs.globals index) [
+        None ↦ None
+      | Some g ↦ cond (eqb t g.1 && cond mutable g.2 (not g.2)) (Some (Variable g)) None
+    ]
+
+abbrev pub resolve : List Instance → List LinearMemory → Signatures → Import → Option External
+resolve all memories types (name, key, desc) =
+    elim (module_id all name) [
+        None ↦ None
+      | Some id ↦ elim (get_elem? all id) [
+            None ↦ None
+          | Some m ↦ elim (field m.exports key (kind desc)) [
+                None ↦ None
+              | Some index ↦ check all memories types id m index desc
+            ]
+        ]
+    ]
+
+abbrev pub externals : List Instance → List LinearMemory → Signatures → List Import → Option (List External)
+externals _ _ _ [] = Some []
+externals all memories types (x ∷ xs) =
+    elim (resolve all memories types x) [
+        None ↦ None
+      | Some ext ↦ elim (externals all memories types xs) [
+            None ↦ None
+          | Some rest ↦ Some (ext ∷ rest)
+        ]
+    ]
+
+abbrev install : Bindings → External → Bindings
+install r (Function a) = bindings (r.functions ++ [ a ]) r.globals r.table r.memory
+install r (Variable g) = bindings r.functions (r.globals ++ [ g ]) r.table r.memory
+install r (Array t) = bindings r.functions r.globals (Some t) r.memory
+install r (Buffer m) = bindings r.functions r.globals r.table (Some m)
+
+abbrev collect : Bindings → List External → Bindings
+collect r [] = r
+collect r (x ∷ xs) = collect (install r x) xs
+
+abbrev pub imports : List Instance → List LinearMemory → Signatures → Bindings → List Import → Option Bindings
+imports all memories types refs items =
+    elim (externals all memories types items) [
+        None ↦ None
+      | Some xs ↦ Some (collect refs xs)
+    ]
+
+pub one : (all : List Instance) (memories : List LinearMemory) (types : Signatures)
+    (r : Bindings) (name key : Name) (desc : Descriptor) →
+    bind_import all memories types r (name, key, desc) ≡
+        elim (resolve all memories types (name, key, desc)) [ None ↦ None | Some x ↦ Some (install r x) ]
+one all memories types r name key (Func t) =
+    grind (auto, lookup all name, elements, λ (m : Instance). export m.exports key 0,
+        redirected, checked all)
+one all memories types r name key (Table min cap) =
+    grind (auto, lookup all name, elements, λ (m : Instance). export m.exports key 1, limits)
+one all memories types r name key (Memory min cap) =
+    grind (auto, lookup all name, elements, λ (m : Instance). export m.exports key 2, limits)
+one all memories types r name key (Global tag mutable) =
+    grind (auto, lookup all name, elements, λ (m : Instance). export m.exports key 3)
+
+pub exact : (all : List Instance) (memories : List LinearMemory) (types : Signatures)
+    (r : Bindings) (items : List Import) →
+    resolve_imports all memories types r items ≡ imports all memories types r items
+exact all memories types r [] = refl
+exact all memories types r ((name, key, desc) ∷ xs) =
+    let step = one all memories types r name key desc in
+    cases (resolve all memories types (name, key, desc)) (λ miss. grind only (auto, step, miss)) (λ ext hit.
+        grind only (auto, step, hit, exact all memories types (install r ext) xs))

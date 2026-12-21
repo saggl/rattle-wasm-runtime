@@ -26,6 +26,8 @@ pub mod Linked
 pub mod ArrayMemory
 pub mod Evaluation
 pub mod Continuations
+pub mod Imports
+pub mod Initialization
 pub mod Machine
 pub mod Placement
 pub mod Requests

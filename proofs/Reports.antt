@@ -8,6 +8,8 @@ use Rattle.wasm.crate.proofs.Calls as C
 use Rattle.wasm.specs as W
 use Rattle.wasm.crate.proofs.Linked as L
 use Rattle.wasm.crate.proofs.Machine as M
+use Rattle.wasm.crate.proofs.Imports as I
+use Rattle.wasm.crate.proofs.Initialization as Init
 use Rattle.wasm.crate.proofs.Module as D
 use Rattle.wasm.crate.proofs.MemoryEffects as Memory
 from Rattle.wasm.crate.proofs.Fuel use cases, supply
@@ -20,16 +22,16 @@ from Rattle.wasm.specs use
     Store, Instance, Outcome, Address, Request,
     Fault, Report, Fuel, Numbers, Written, Unsupported, at_index, request_id,
     exported, func_addr, accepts, run, requests, World, Providers, Expect,
-    invoke, empty_store, instantiate, load_providers, read_global, provider, Provider, WasmModule, Sink,
-    Success, LinkFailure, StartTrap, Exhausted, input_provider, output_provider,
+    invoke, empty_store, instantiate, load_providers, read_global, Provider, WasmModule, Sink,
+    Success, Exhausted, input_provider, output_provider,
     checked_module, resolve_imports, reserve, allocate
 from RattleOwnership.References use RefValue
 from RattleGenerated.Prelude use
-    List, Option, Some, None, Ok, Err, Result, ℕ, refl, length, cond,
+    List, Option, Some, None, Ok, Err, Result, ℕ, refl, length, cond, ltb,
     ◌≡◌, ◌-◌
 from std.List use [], ◌∷◌, ◌++◌
 from std.Bool use Bool, true, false
-from native.List use get_or, get_elem?-eq-get_or, elements
+from native.List use get_or, get_elem?, get_elem?-eq-get_or, elements
 
 -- Public actions resolve names and imports once. A global action
 -- remembers its physical slot, so a later read observes earlier writes.
@@ -38,18 +40,35 @@ pub data Action : Type 0 where
     Get : ℕ → Action
     Call : Address → List ℕ → Action
 
+abbrev source_id : List Instance → ℕ → Bool → Option (RefValue (List ℕ)) → Option ℕ
+source_id _ main hidden None = cond hidden None (Some main)
+source_id all main _ (Some name) =
+    elim (I.module_id all name.now) [ None ↦ None | Some id ↦ cond (ltb id main) (Some id) None ]
+
+pub source_eq : (all : List Instance) (main : ℕ) (hidden : Bool) (name : Option (RefValue (List ℕ))) →
+    request_id all main hidden name ≡ source_id all main hidden name
+source_eq all main hidden None = refl
+source_eq all main hidden (Some name) = grind (auto, I.lookup all name.now)
+
+abbrev select : List Instance → ℕ → Bool → Request → Option (ℕ × Instance)
+select all main hidden q =
+    elim (source_id all main hidden q.2) [
+        None ↦ None
+      | Some id ↦ elim (get_elem? all id) [ None ↦ None | Some m ↦ Some (id, m) ]
+    ]
+
 abbrev pub action : List Instance → ℕ → Bool → Request → Action
 action all main hidden q =
-    elim (Q.selected all main hidden q) [
+    elim (select all main hidden q) [
         None ↦ Invalid
       | Some (id, m) ↦ elim q.1 [
-            None ↦ elim (exported m.exports q.0.now 3) [
+            None ↦ elim (I.field m.exports q.0.now 3) [
                 None ↦ Invalid
               | Some i ↦ Get (get_or m.refs.globals i (0, 0, false)).0
             ]
-          | Some args ↦ elim (exported m.exports q.0.now 0) [
+          | Some args ↦ elim (I.field m.exports q.0.now 0) [
                 None ↦ Invalid
-              | Some i ↦ let addr = func_addr id m.refs.functions i in
+              | Some i ↦ let addr = I.address id m.refs.functions i in
                   cond (accepts (L.signature all addr).0 args) (Call addr args) Invalid
             ]
         ]
@@ -107,7 +126,8 @@ exact all main hidden [] s budget pages prev live inputs = grind auto
 exact all main hidden ((name, None, source) ∷ qs) s budget pages prev live inputs =
     let tail = λ (x : ℕ). exact all main hidden qs s budget pages (prev ++ [ x ]) live inputs in
     let read = λ (id : ℕ) (inst : Instance) (i : ℕ). global_value all id inst s name.now i live in
-    grind only (auto, tail, read)
+    grind only (auto, tail, read, source_eq all main hidden source, elements,
+        λ (m : Instance). I.export m.exports name.now 3)
 exact all main hidden ((name, Some args, source) ∷ qs) s budget pages prev live inputs =
     let tail = λ (state : Store) (left : Fuel) (xs : List ℕ) (ready : L.Live all state).
         exact all main hidden qs state left pages xs ready inputs.1 in
@@ -116,20 +136,21 @@ exact all main hidden ((name, Some args, source) ∷ qs) s budget pages prev liv
             (ok : accepts (L.signature all (func_addr id m.refs.functions i)).0 args ≡ true).
         let matched = L.function_export all s id m name.now i live here found in
         resolved_call all (func_addr id m.refs.functions i) args s budget live matched inputs.0 ok in
-    grind only (auto, tail, call, λ (addr : Address). Q.rejected all addr args s budget)
+    grind only (auto, tail, call, source_eq all main hidden source, elements,
+        λ (m : Instance). I.export m.exports name.now 0, I.redirected, λ (addr : Address). Q.rejected all addr args s budget)
 
--- Use the same decoded modules, import resolution and allocation. Run
--- every start function with the reference evaluator, including imports.
+-- Start with a decoded, validated module. Resolve externals and initialize
+-- a new store before running any start function, including imported ones.
 abbrev launch : World → List ℕ → List ℕ → Expect → Result World Fault
 launch (all, s, budget) name bytes mode =
     let w : World = (all, s, budget) in
     elim (checked_module bytes) [
         None ↦ Err Unsupported
-      | Some m ↦ elim (resolve_imports all s.memories m.types D.empty m.imports) [
+      | Some m ↦ elim (I.imports all s.memories m.types D.empty m.imports) [
             None ↦ L.failed w mode
-          | Some refs ↦ elim (reserve m.memory s.pages_left) [
+          | Some refs ↦ elim (Init.budget m.memory s.pages_left) [
                 None ↦ Err Exhausted
-              | Some left ↦ elim (allocate (length all) refs s m.table m.memory m.globals m.elements m.data_segments) [
+              | Some left ↦ elim (Init.initialize (length all) refs s m) [
                     None ↦ L.failed w mode
                   | Some (final, store) ↦
                         let next = all ++ [ D.instance name m final ] in
@@ -137,7 +158,7 @@ launch (all, s, budget) name bytes mode =
                         elim m.start [
                             None ↦ elim mode [ Success ↦ Ok (next, state, budget) | _ ↦ Err Unsupported ]
                           | Some i ↦ L.startup next mode
-                                (execute next state budget (Call (func_addr (length all) final.functions i) []))
+                                (execute next state budget (Call (I.address (length all) final.functions i) []))
                         ]
                 ]
             ]
@@ -152,7 +173,7 @@ add w name (Sink size) = output_provider w name.now size
 abbrev providers : World → Providers → Result World Fault
 providers w [] = Ok w
 providers w ((name, item) ∷ rest) =
-    elim (provider w.0 name.now w.0) [
+    elim (I.module_id w.0 name.now) [
         Some _ ↦ Err Unsupported
       | None ↦ elim (add w name item) [
             Err fault ↦ Err fault
@@ -164,12 +185,17 @@ pub start : (w : World) (name bytes : List ℕ) (mode : Expect) → L.Live w.0 w
     instantiate w name bytes mode ≡ launch w name bytes mode
 start w name bytes mode live raw =
     cases (checked_module bytes) (λ fail. grind only (auto, fail)) (λ m checked.
+    let same_imports = I.exact w.0 w.1.memories m.types D.empty m.imports in
     cases (resolve_imports w.0 w.1.memories m.types D.empty m.imports)
-        (λ fail. grind only (auto, checked, fail)) (λ refs imports.
-    cases (reserve m.memory w.1.pages_left) (λ fail. grind only (auto, checked, imports, fail)) (λ left reserved.
+        (λ fail. grind only (auto, checked, same_imports, fail)) (λ refs imports.
+    let page_cost = Init.charged m.memory w.1.pages_left in
+    let initialized = Init.exact (length w.0) refs w.1 m in
+    cases (reserve m.memory w.1.pages_left)
+        (λ fail. grind only (auto, checked, same_imports, imports, page_cost, fail)) (λ left reserved.
     cases (allocate (length w.0) refs w.1 m.table m.memory m.globals m.elements m.data_segments)
-        (λ fail. grind only (auto, checked, imports, reserved, fail)) (λ pair allocated.
-    cases m.start (λ none. grind only (auto, checked, imports, reserved, allocated, none)) (λ i begin.
+        (λ fail. grind only (auto, checked, same_imports, imports, page_cost, reserved, initialized, fail)) (λ pair allocated.
+    cases m.start (λ none.
+        grind only (auto, checked, same_imports, imports, page_cost, reserved, initialized, allocated, none)) (λ i begin.
         let next = w.0 ++ [ D.instance name m pair.0 ] in
         let state = Memory.update pair.1 pair.1.memories left in
         let addr = func_addr (length w.0) pair.0.functions i in
@@ -181,7 +207,8 @@ start w name bytes mode live raw =
             get_elem?-eq-get_or d.0.funcs (0, ([], [])) {n = addr.1}, elements) in
         let call = (resolved_call next addr [] state w.2 ready.0
             (grind only (auto, same, matched)) (λ i. grind auto) (grind only (auto, same))).0 in
-        grind only (auto, checked, imports, reserved, allocated, begin, call))))))
+        grind only (auto, checked, same_imports, imports, page_cost, reserved, initialized, allocated,
+            begin, I.redirected (length w.0) pair.0.functions i, call))))))
 
 pub added : (w : World) (name : RefValue (List ℕ)) (item : Provider) → L.Live w.0 w.1 →
     L.supplied item → supply w name item ≡ add w name item
@@ -193,10 +220,11 @@ pub linked : (w : World) (sources : Providers) → L.Live w.0 w.1 → L.Sources 
     load_providers w sources ≡ providers w sources
 linked w [] live raw = refl
 linked w ((name, item) ∷ rest) live raw =
+    let named = I.lookup w.0 name.now in
     let same = added w name item live raw.0 in
-    H.loaded_world (supply w name item) (λ fault fail. grind only (auto, fail, same)) (λ next ok.
+    H.loaded_world (supply w name item) (λ fault fail. grind only (auto, named, fail, same)) (λ next ok.
         let ready = L.provided w next name item raw.0 live ok in
-        grind only (auto, ok, same, linked next rest ready raw.1))
+        grind only (auto, named, ok, same, linked next rest ready raw.1))
 
 abbrev pub expected : Providers → List ℕ → Expect → List Request → Option ℕ → ℕ → Result Report Fault
 expected sources bytes mode qs budget pages =

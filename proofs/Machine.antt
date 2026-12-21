@@ -15,6 +15,7 @@ use Rattle.wasm.crate.proofs.CoreControl as D
 use Rattle.wasm.crate.proofs.Calls as C
 use Rattle.wasm.crate.proofs.Capabilities as H
 use Rattle.wasm.crate.proofs.Linked as L
+use Rattle.wasm.crate.proofs.Imports as I
 use Rattle.wasm.crate.proofs.LeafCalls as Leaf
 use Rattle.wasm.crate.proofs.Structured as S
 from Rattle.wasm.crate.proofs.CoreMemory use Bytes
@@ -24,7 +25,7 @@ from Rattle.wasm.crate.proofs.Fuel use cases
 from Rattle.wasm.specs use
     Address, Store, Entry, Instance, Instruction, Invocation, control, Fuel, Outcome, Transition, Failed, Finished,
     Next, Trap, Exhausted, Unsupported, Wasm, Input, Output, Bindings, Code, result_type, accepts, shared,
-    at_index, func_addr, table_lookup, indirect, matches_function, read_u32, call_enter, call_instruction, resume,
+    at_index, func_addr, table_lookup, indirect, read_u32, call_enter, call_instruction, resume,
     local_read, local_access, apply_memory, execute_step, global_access, tick, step, cycle, execution, run
 from RattleGenerated.Prelude use
     List, Option, Some, None, Ok, Err, ℕ, refl, length, take, drop, cond, eqb, ltb, leb,
@@ -90,7 +91,7 @@ resolve all m entries index i =
             None ↦ None
           | Some addr ↦ elim (get_elem? m.types index) [
                 None ↦ None
-              | Some sig ↦ cond (matches_function all addr sig) (Some addr) None
+              | Some sig ↦ cond (I.matches all addr sig) (Some addr) None
             ]
         ]
     ]
@@ -113,7 +114,7 @@ enter all addr f callers s =
 abbrev call : List Instance → Instance → Frame → List Frame → Store → ℕ → ℕ → Step
 call all m f callers s op index =
     cond (eqb op 16)
-        (enter all (get_or m.refs.functions index (f.0.0, index - length m.refs.functions)) f callers s)
+        (enter all (I.address f.0.0 m.refs.functions index) f callers s)
         (elim (resolve all m s.entries index (get_or f.3.2 0 0 % 2 ^ 32)) [
             None ↦ Done (Err (Trap, s))
           | Some addr ↦ enter all addr (update f (drop 1 f.3.2)) callers s
@@ -205,7 +206,7 @@ lookup_slot (a ∷ parts) tab i prior =
 
 pub target : (all : List Instance) (m : Instance) (entries : List Entry) (index i : ℕ) →
     indirect all m entries index i ≡ resolve all m entries index i
-target all m entries index i = grind (auto, λ (tab : ℕ). lookup_slot entries tab i None)
+target all m entries index i = grind (auto, I.checked all, λ (tab : ℕ). lookup_slot entries tab i None)
 
 pub args : (xs : List ℕ) (n : ℕ) → n ≤ length xs →
     reverse (take n (reverse xs)) ≡ drop (length xs - n) xs
@@ -243,9 +244,8 @@ dispatched all m code a prev s op bs kind raw valid =
         let goal = project (call_instruction all m code (a, prev, s) (op, bs)) ≡
             call all m (frame a) (stack prev) s op (R.index bs) in
         let direct : op ≡ 16 → goal = λ is.
-            let addr = get_or m.refs.functions pair.0 (a.0.0, pair.0 - length m.refs.functions) in
-            let same : func_addr a.0.0 m.refs.functions pair.0 ≡ addr =
-                grind (auto, elements, get_elem?-eq-get_or m.refs.functions (a.0.0, pair.0 - length m.refs.functions) {n = pair.0}) in
+            let addr = I.address a.0.0 m.refs.functions pair.0 in
+            let same = I.redirected a.0.0 m.refs.functions pair.0 in
             let hit : call_instruction all m code (a, prev, s) (op, bs) ≡ call_enter all a prev s addr =
                 grind only (auto, is, parsed, same, D.direct_call all m code a prev s bs pair.1 pair.0 parsed) in
             grind only (auto, is, index, hit, entered all addr a prev s (λ fail. valid (grind only (fail, hit)))) in

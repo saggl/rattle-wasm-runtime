@@ -1,0 +1,199 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod Initialization ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+use Rattle.wasm.crate.proofs.Imports as I
+use Rattle.wasm.crate.proofs.CoreMemory as B
+use Rattle.wasm.crate.proofs.ArrayMemory as A
+from Rattle.wasm.crate.proofs.Fuel use cases
+from Rattle.wasm.specs use
+    Address, Store, Module, Entry, Definition, DataSegment, Element, Placements, LinearMemory,
+    GlobalRef, MemoryRef, TableRef, Bindings, bindings, Descriptor, Table, Memory,
+    shared, allocate, allocate_memory, prepare, reserve, commit, addresses, init_table, initial_globals, const_value,
+    numeric_constant, read_u32
+from RattleGenerated.Prelude use
+    List, Option, Some, None, ℕ, length, cond, eqb, ltb, leb,
+    ◌≡◌, ◌+◌, ◌-◌, ◌%◌, ◌^◌, ◌*◌, ◌&&◌, ◌||◌
+from std.List use [], ◌∷◌, ◌++◌, map, append-nil, append_assoc
+from std.Bool use Bool, true, false
+from native.List use set, get_elem?, elements
+
+-- Constant expressions can only read the values present before startup.
+abbrev value : List GlobalRef → List ℕ → ℕ → List ℕ → Option ℕ
+value refs globals op bytes =
+    cond (eqb op 35)
+        (elim (read_u32 bytes) [
+            None ↦ None
+          | Some (i, _) ↦ elim (get_elem? refs i) [
+                None ↦ None
+              | Some g ↦ get_elem? globals g.0
+            ]
+        ])
+        (Some (numeric_constant op bytes))
+
+pub constant : (refs : List GlobalRef) (globals : List ℕ) (op : ℕ) (bytes : List ℕ) →
+    const_value refs globals op bytes ≡ value refs globals op bytes
+constant refs globals op bytes = grind (auto, elements)
+
+-- Tables and data obey the same range rule. Only the starting offset
+-- is a 32-bit word. The end of the range is a mathematical natural.
+abbrev place : List GlobalRef → List ℕ → ℕ → Bool → List Element → Option Placements
+place _ _ _ _ [] = Some []
+place refs globals size is_data (part ∷ rest) =
+    elim (value refs globals part.1 part.2) [
+        None ↦ None
+      | Some x ↦
+            let i = x % 2 ^ 32 in
+            let n = length part.3 in
+            cond (ltb size (i + n) || (is_data && leb (2 ^ 32) n)) None
+                (elim (place refs globals size is_data rest) [
+                    None ↦ None
+                  | Some xs ↦ Some ((i, part.3) ∷ xs)
+                ])
+    ]
+
+pub data_ranges : (pages : ℕ) (refs : List GlobalRef) (globals : List ℕ)
+    (acc : Placements) (ds : List DataSegment) →
+    prepare pages refs globals acc ds ≡
+        elim (place refs globals (pages * 65536) true ds) [ None ↦ None | Some xs ↦ Some (acc ++ xs) ]
+data_ranges pages refs globals acc [] = grind (auto, append-nil acc)
+data_ranges pages refs globals acc (d ∷ ds) =
+    let next = λ (i : ℕ). data_ranges pages refs globals (acc ++ [ (i, d.3) ]) ds in
+    grind (auto, constant refs globals d.1 d.2, next, append_assoc acc)
+
+pub initialized : (m : LinearMemory) (flat : List ℕ) (refs : List GlobalRef)
+    (globals : List ℕ) (ds : List DataSegment) (items : Placements) →
+    B.Matches m flat → B.Payloads ds → place refs globals (m.0 * 65536) true ds ≡ Some items →
+    A.flat (m.0, m.1, commit m.2 items) ≡ B.initialize flat items
+initialized m flat refs globals ds items valid small placed =
+    A.view (m.0, m.1, commit m.2 items) _ (B.segment_writes m flat refs globals ds items valid small
+        (grind only (auto, data_ranges m.0 refs globals [] ds, placed)))
+
+abbrev segment : ℕ → List Address → ℕ → (ℕ × List ℕ) → Entry
+segment id functions table part = (table, part.0, map (I.address id functions) part.1)
+
+pub functions : (id : ℕ) (refs acc : List Address) (indices : List ℕ) →
+    addresses id refs acc indices ≡ acc ++ map (I.address id refs) indices
+functions id refs acc [] = grind (auto, append-nil acc)
+functions id refs acc (i ∷ rest) =
+    grind (auto, append_assoc acc, I.redirected id refs i, functions id refs (acc ++ [ I.address id refs i ]) rest)
+
+abbrev entries : ℕ → List Address → List GlobalRef → List ℕ → Option TableRef → List Element → Option (List Entry)
+entries _ _ _ _ None [] = Some []
+entries _ _ _ _ None (_ ∷ _) = None
+entries id fs refs globals (Some (tab, size, _)) parts =
+    elim (place refs globals size false parts) [
+        None ↦ None
+      | Some xs ↦ Some (map (segment id fs tab) xs)
+    ]
+
+pub table_ranges : (id : ℕ) (r : Bindings) (globals : List ℕ) (acc : List Entry) (ds : List Element) →
+    init_table id r globals acc ds ≡
+        elim (entries id r.functions r.globals globals r.table ds) [ None ↦ None | Some xs ↦ Some (acc ++ xs) ]
+table_ranges id r globals acc [] = cases r.table (λ no. grind (auto, append-nil acc)) (λ t yes. grind (auto, append-nil acc))
+table_ranges id r globals acc (d ∷ ds) =
+    cases r.table (λ no. grind auto) (λ t yes.
+        let next = λ (i : ℕ). table_ranges id r globals (acc ++ [ segment id r.functions t.0 (i, d.3) ]) ds in
+        grind (auto, constant r.globals globals d.1 d.2, functions id r.functions [] d.3, next, append_assoc acc))
+
+-- Each defined global receives one new slot. Its value is inaccessible
+-- to other initializers, which read only the pre-existing store.
+abbrev globals : List GlobalRef → List ℕ → ℕ → List Definition → Option (List GlobalRef × List ℕ)
+globals _ _ _ [] = Some ([], [])
+globals refs old i (d ∷ ds) =
+    let g : GlobalRef = (i, d.0, d.1) in
+    elim (value refs old d.2 d.3) [
+        None ↦ None
+      | Some x ↦ elim (globals (refs ++ [ g ]) old (i + 1) ds) [
+            None ↦ None
+          | Some (tail, xs) ↦ Some (g ∷ tail, x ∷ xs)
+        ]
+    ]
+
+pub defined : (refs : List GlobalRef) (old acc : List ℕ) (ds : List Definition) →
+    initial_globals refs old acc ds ≡
+        elim (globals refs old (length old + length acc) ds) [
+            None ↦ None
+          | Some (gs, xs) ↦ Some (refs ++ gs, acc ++ xs)
+        ]
+defined refs old acc [] = grind (auto, append-nil acc, append-nil refs)
+defined refs old acc (d ∷ ds) =
+    let g : GlobalRef = (length old + length acc, d.0, d.1) in
+    let next = λ (x : ℕ). defined (refs ++ [ g ]) old (acc ++ [ x ]) ds in
+    grind (auto, constant refs old d.2 d.3, next, append_assoc refs, append_assoc acc)
+
+abbrev pages : Option Descriptor → ℕ
+pages (Some (Memory min _)) = min
+pages _ = 0
+
+abbrev pub budget : Option Descriptor → ℕ → Option ℕ
+budget desc left = cond (ltb left (pages desc)) None (Some (left - pages desc))
+
+pub charged : (desc : Option Descriptor) (left : ℕ) → reserve desc left ≡ budget desc left
+charged desc left = grind auto
+
+abbrev table : ℕ → Option TableRef → Option Descriptor → Option TableRef
+table id _ (Some (Table size max)) = Some (id, size, max)
+table _ imported _ = imported
+
+abbrev image : LinearMemory → List GlobalRef → List ℕ → List DataSegment → Option LinearMemory
+image m refs values ds =
+    elim (place refs values (m.0 * 65536) true ds) [
+        None ↦ None
+      | Some items ↦ Some (m.0, m.1, commit m.2 items)
+    ]
+
+abbrev memory : Option MemoryRef → Option Descriptor → List LinearMemory → List GlobalRef → List ℕ →
+    List DataSegment → Option (Option MemoryRef × List LinearMemory)
+memory (Some mem) _ ms refs old ds =
+    elim (get_elem? ms mem.0) [
+        None ↦ None
+      | Some m ↦ elim (image m refs old ds) [
+            None ↦ None
+          | Some after ↦ Some (Some mem, set ms mem.0 after)
+        ]
+    ]
+memory None (Some (Memory size max)) ms refs old ds =
+    let cap : ℕ = elim max [ None ↦ 65536 | Some n ↦ n ] in
+    elim (image (size, cap, []) refs old ds) [
+        None ↦ None
+      | Some after ↦ Some (Some (length ms, max), ms ++ [ after ])
+    ]
+memory None _ ms _ _ [] = Some (None, ms)
+memory None _ _ _ _ (_ ∷ _) = None
+
+pub bytes : (imported : Option MemoryRef) (decl : Option Descriptor) (ms : List LinearMemory)
+    (refs : List GlobalRef) (old : List ℕ) (ds : List DataSegment) →
+    allocate_memory imported decl ms refs old ds ≡ memory imported decl ms refs old ds
+bytes (Some mem) decl ms refs old ds =
+    grind (auto, elements, λ (n : ℕ). data_ranges n refs old [] ds)
+bytes None decl ms refs old ds =
+    grind (auto, λ (n : ℕ). data_ranges n refs old [] ds)
+
+-- Construct the entire new store from the old one before publishing it.
+abbrev pub initialize : ℕ → Bindings → Store → Module → Option (Bindings × Store)
+initialize id refs s m =
+    let tab = table id refs.table m.table in
+    elim (globals refs.globals s.globals (length s.globals) m.globals) [
+        None ↦ None
+      | Some (gs, xs) ↦ elim (entries id refs.functions refs.globals s.globals tab m.elements) [
+            None ↦ None
+          | Some parts ↦ elim (memory refs.memory m.memory s.memories refs.globals s.globals m.data_segments) [
+                None ↦ None
+              | Some (mem, ms) ↦
+                    Some (bindings refs.functions (refs.globals ++ gs) tab mem,
+                          shared ms s.pages_left (s.globals ++ xs) (s.entries ++ parts) s.output)
+            ]
+        ]
+    ]
+
+pub exact : (id : ℕ) (refs : Bindings) (s : Store) (m : Module) →
+    allocate id refs s m.table m.memory m.globals m.elements m.data_segments ≡ initialize id refs s m
+exact id refs s m =
+    let linked = bindings refs.functions refs.globals (table id refs.table m.table) refs.memory in
+    let tables = table_ranges id linked s.globals [] m.elements in
+    let values = defined refs.globals s.globals [] m.globals in
+    let segments = bytes refs.memory m.memory s.memories refs.globals s.globals m.data_segments in
+    grind only (auto, tables, values, segments)

@@ -2196,7 +2196,7 @@ requests instances main trapped store budget pages results (item ∷ rest) =
 
 -- Element and data writes are prepared separately from the live store.
 -- Allocation publishes both lists together, or fails without any changes.
-abbrev allocate_memory :
+abbrev pub allocate_memory :
     Option MemoryRef → Option Descriptor → List LinearMemory → List GlobalRef → List ℕ →
     List DataSegment → Option (Option MemoryRef × List LinearMemory)
 allocate_memory (Some (slot, max)) _ memories refs values segments =

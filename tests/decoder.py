@@ -1395,14 +1395,17 @@ run(mutate, 1, b"", *unchanged)
 run(header, 1, b"", *unchanged)
 run(b"bad", 1, b"", *unchanged)
 
-# A re-export keeps the original maximum and the current size after growth.
+# Re-exports retain the original limits and the current size after growth.
 grown = helper_module("grown", """(module
   (import "spectest" "memory" (memory 1))
+  (import "spectest" "table" (table 1 funcref))
   (export "mem" (memory 0))
+  (export "tab" (table 0))
   (func $grow (drop (memory.grow (i32.const 1))))
   (start $grow))""")
 consumer = helper_module("consumer", """(module
   (import "grown" "mem" (memory 2 2))
+  (import "grown" "tab" (table 10 20 funcref))
   (data (i32.const 65532) "abcdefgh")
   (data (i32.const 65535) "XY")
   (func (export "size") (result i32) memory.size)
@@ -1417,6 +1420,16 @@ run(consumer, 0, b"2\n", "--usage", "--memory-pages", "2", *through_alias,
     stderr=b"fuel=6 memory_pages=2 output_bytes=0\n")
 run(consumer, 1, b"", "--memory-pages", "1", *through_alias)
 run(consumer, 1, b"", "--link", "grown", str(grown), *spectest_link, "--instantiate")
+
+# Deny growth so both resources meet the requested minimum. Narrow
+# one maximum at a time, keeping the other import and all names fixed.
+alias = [*spectest_link, "--link", "grown", str(grown), "--memory-pages", "1"]
+for mem_max, table_max in ((2, 20), (1, 20), (2, 19)):
+    limits = helper_module(f"limits_{mem_max}_{table_max}", f"""(module
+      (import "grown" "mem" (memory 1 {mem_max}))
+      (import "grown" "tab" (table 10 {table_max} funcref)))""").read_bytes()
+    mode = [] if (mem_max, table_max) == (2, 20) else ["--expect-link-failure"]
+    run(limits, 0, b"666\n", *alias, *mode, "--get-from", "spectest", "global_i32")
 
 # Overlapping segments and an unaligned store both span the page boundary.
 run(consumer, 0, b"2\n%d\n%d\n" % (int.from_bytes(b"abcXYfgh", "little"),
