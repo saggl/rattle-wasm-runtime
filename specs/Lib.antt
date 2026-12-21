@@ -1227,7 +1227,7 @@ table_label s bytes =
         ]
     ]
 
-abbrev branch_label : State → ℕ → List ℕ → ℕ → Option ℕ
+abbrev pub branch_label : State → ℕ → List ℕ → ℕ → Option ℕ
 branch_label s op bytes ret =
     cond (eqb op 15) (Some ret)
       (cond (eqb op 14) (table_label s bytes)

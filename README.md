@@ -541,14 +541,14 @@ A block exit or return can carry one result.
 For calls, the proofs check argument order, the saved return position,
 the caller's remaining operands and locals, and how a result reaches the
 caller. Indirect calls check parameter and result types at the resolved
-address. These steps assume decoded immediates, the required stack shape
-and matching delimiters where applicable. Proving that validation
-establishes those conditions throughout execution remains open.
+address. These call rules assume a resolved function and the required
+argument stack. Proving that validation and linking establish those
+conditions at every call site remains open.
 
 The [leaf call proof](proofs/LeafCalls.antt) connects call entry, execution
 and return for a callee that makes no further calls. Given a resolved
 direct or indirect call with the required arguments, `call` applies
-the [function body proof](#functions-with-a-single-path-and-early-exits)
+the [function body proof](#structured-control-flow)
 below. After charging for the call, the callee runs with the remaining
 fuel. If it returns, the caller resumes at its next instruction with its
 own locals, labels and earlier operands, plus any result. Memory changes
@@ -623,46 +623,53 @@ integer. For example, `i32.trunc_f64_s(-2147483648.5)` returns the minimum
 signed `i32`. The [pinned reference interpreter](https://github.com/WebAssembly/spec/blob/977f97014c962f7bd1291fcc6d28b41a924882bf/interpreter/exec/i32_convert.ml#L25-L33)
 checks the untruncated input and traps for this case.
 
-### Functions with a single path and early exits
+### Structured control flow
 
-The [preservation proof](proofs/Preservation.antt) connects decoding,
-validation and execution for functions such as [`addTwo`](#try-it).
-It covers numeric constants, all 123 numeric operators, all 25 memory
-instructions, `nop`, `drop`, `select`, `local.get`, `local.set` and
-`local.tee`. At each step the runtime stack has the height the validator
-predicts, and each bit pattern fits the corresponding type. Validation
-rules out missing operands. Integer division, integer remainder,
-float-to-integer conversion, out-of-bounds loads and stores, and
-`unreachable` can still trap.
+The [function proof](proofs/Structured.antt) connects decoding, validation
+and execution for Core 1.0 functions without calls or global accesses.
+It covers all 123 numeric operators, the four constants, all 25 memory
+instructions, local variables, stack operations and nested control flow.
 
-The function itself is the only branch target in this proof. A `return`,
-`br`, taken `br_if` or `br_table` keeps the declared result, discards
-other operands and skips the remaining instructions. With a zero
-condition, `br_if` pops the condition and keeps the branch argument
-for the next instruction. The table proof covers every entry and the
-default target.
+Three results explain how validation predicts the next runtime stack.
+
+* The [delimiter proof](proofs/Delimiters.antt) shows that the interpreter
+  can find the matching `else` or `end` in a validated body. It checks
+  the types at the destination even when the skipped code contains
+  unreachable instructions or nested blocks.
+* The [frame proof](proofs/Frames.antt) relates runtime labels to the
+  validator's control stack. Entering and leaving blocks, loops and
+  conditionals preserves the operand types below each frame.
+* The [branch proof](proofs/Branches.antt) covers `br`, `br_if`, `br_table`
+  and `return`. It checks the label selected by the actual table index
+  or the default. Branching to a loop restores the entry stack. Other
+  targets can take one result. A false `br_if` pops only the condition.
 
 The [local variable proofs](proofs/CoreLocals.antt) show that parameters
 start with the supplied arguments and other locals start at zero. A write
 changes what a read at that index returns and leaves all other indices
 unchanged. The interpreter stores only the slots written so far.
 
-`body_result` checks the interpreter loop for every fuel budget. A successful
-call uses one step per executed instruction plus one for the implicit end.
-Skipped instructions consume no fuel and cannot modify memory. If a
-call traps after `n` steps, instruction `n` must be one of the operations
-above that can trap. The trapping instruction leaves the store unchanged.
-Earlier writes remain visible. Fuel exhaustion stops before the next
-instruction. All three outcomes exclude `Unsupported`.
+`Structured.body_result` checks the interpreter loop for every fuel
+budget. The proof follows the remaining fuel because a branch can
+revisit earlier instructions. A successful return has the declared
+result width. A trap requires a potentially trapping instruction in
+the body. Exhaustion leaves no fuel. All three outcomes exclude
+`Unsupported` and preserve the memory guarantees below. A validated
+loop can still exhaust any finite budget.
 
-`invocation` assumes the resolved function and its signature match the
-decoded, validated body, the signature and local types are valid and
-the 64-bit arguments pass the entry check. Bodies that use memory also
-require a resolved memory matching the flat byte sequence described below.
-With the default budget or enough remaining fuel, `run` either traps or
-returns the declared number of results (zero or one) with the expected
-bit width. This body theorem excludes global accesses, calls, blocks,
-loops and `if` constructs.
+`Structured.invocation` assumes the resolved function and signature
+match the decoded, validated body, the signature and local types are
+valid and the 64-bit arguments pass the entry check. Bodies that use
+memory also require a resolved memory matching the flat byte sequence
+described below. These are type and memory preservation results. Full
+equivalence of every execution to the written standard remains open.
+
+The [single-path proof](proofs/Preservation.antt) gives stronger fuel
+guarantees for the subset without nested control constructs. An early
+exit skips the remaining instructions. A successful call uses one step
+per executed instruction plus one for the implicit end. If a call traps
+after `n` steps, instruction `n` must be a potentially trapping operation.
+Only the completed prefix can change memory.
 
 ### Linear memory
 
@@ -721,7 +728,8 @@ zeroes beyond its end. The flat sequence exists only in the proof.
 | [Size and growth](https://github.com/WebAssembly/spec/blob/977f97014c962f7bd1291fcc6d28b41a924882bf/document/core/exec/instructions.rst#L546-L625) | `memory_size` counts pages. `memory_grow` appends zeroes or returns the failure value with memory and budget intact. Core permits the host to refuse growth. |
 
 The [memory proofs for sequences](proofs/MemoryEffects.antt) connect
-these rules to execution across multiple instructions. For byte-valued data segments,
+these rules to execution across multiple instructions. For byte-valued
+data segments,
 `local_region` establishes the flat representation after successful
 allocation with a valid initial page count. `imported_region` preserves
 it when applying segments to an imported memory that already satisfies

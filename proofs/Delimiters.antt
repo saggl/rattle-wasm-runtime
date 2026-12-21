@@ -1,0 +1,279 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod Delimiters ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.wasm.specs use
+    State, pop, apply, push, select, enter, close, leave, unreachable, arguments,
+    numeric_effect, branch, check_call, variable, memory_step, step, validate_steps, skip_items, skip, Instruction, Context, Local
+from RattleGenerated.Prelude use
+    List, Option, Some, ℕ, length, take, drop, cond, eqb, leb,
+    ◌≡◌, ◌<◌, ◌≤◌, ◌+◌, ◌-◌, ◌&&◌, ◌||◌
+from std.Bool use Bool, false, true
+from std.List use [], ◌∷◌, ◌++◌
+from native.List use
+    get_or, get_elem?-eq-get_or, take-take, take-length, take-append_of_le, take_left, elements,
+    drop-drop
+from Prim.Native.Nat use zero, suc
+
+-- Validation retains the types below the active frame even after a
+-- branch makes the rest of that frame stack-polymorphic.
+abbrev pub base : State → List ℕ
+base s = take s.1.2 s.0
+
+abbrev pub Open : State → Type 0
+Open s = s.1.2 ≤ length s.0
+
+abbrev pub Same : State → State → Type 0
+Same s a = (a.1 ≡ s.1) × (a.2 ≡ s.2) × (base a ≡ base s) × Open a
+
+pub pushed : (s : State) (t : ℕ) → Open s → Same s (push s t)
+pushed s t fits = grind (auto, take-append_of_le)
+
+pub popped : (s a : State) (t x : ℕ) →
+    Open s → pop s t ≡ Some (a, x) → Same s a
+popped s a t x fits ok = grind (auto, take-take)
+
+pub applied : (s a : State) (x y t : ℕ) →
+    Open s → apply s x y t ≡ Some a → Same s a
+applied s a x y t fits ok = grind (auto, popped, pushed)
+
+pub actuals : (s a : State) (params : List ℕ) (n : ℕ) →
+    Open s → arguments n s params ≡ Some a → Same s a
+actuals s a params zero fits ok = grind auto
+actuals s a params (suc n) fits ok = grind (auto, popped, λ (b : State). actuals b a params n)
+
+-- Exclude opening and closing delimiters. Branches may set the
+-- unreachable flag, but cannot change a frame's type or height.
+abbrev pub opens : ℕ → Bool
+opens op = leb 2 op && leb op 4
+
+abbrev pub ordinary : ℕ → Bool
+ordinary op = cond (opens op || eqb op 5 || eqb op 11) false true
+
+abbrev pub Retained : State → State → Type 0
+Retained s a =
+    (a.1.0 ≡ s.1.0) × (a.1.1 ≡ s.1.1) × (a.1.2 ≡ s.1.2) ×
+    (a.2 ≡ s.2) × (base a ≡ base s) × Open a
+
+pub dead : (s a : State) → Same s a → Retained s (unreachable a)
+dead s a same = grind (auto, take-take)
+
+pub kept : (ctx : Context) (params : List ℕ) (groups : List Local) (ret : ℕ)
+    (s a : State) (item : Instruction) →
+    ordinary item.0 ≡ true → Open s → step ctx params groups ret s item ≡ Some a → Retained s a
+unfolding step
+kept ctx params groups ret s a (op, bytes) normal fits accepted =
+    let picked : select s ≡ Some a → Same s a = λ ok. grind only (auto, fits, ok, popped, pushed) in
+    let jump : branch s op bytes ret ≡ Some a → Retained s a =
+        λ ok. grind only (auto, fits, ok, dead s, popped, pushed) in
+    let call : check_call s (eqb op 17) bytes ctx.types ctx.imports ctx.functions ctx.table ≡ Some a → Same s a =
+        λ ok. grind only (auto, fits, ok, pushed, popped, actuals) in
+    let var : variable s op bytes params groups ctx.imports ctx.globals ≡ Some a → Same s a =
+        λ ok. grind only (auto, fits, ok, applied, pushed) in
+    let mem : memory_step s op bytes ctx.memory ≡ Some a → Same s a =
+        λ ok. grind only (auto, fits, ok, applied, pushed) in
+    let e = numeric_effect op in
+    grind only (auto, normal, fits, accepted, picked, jump, call, var, mem, dead s s,
+                applied s a 0 64 64 fits, applied s a e.0 e.1 e.2 fits)
+
+-- Removing a frame recovers its suspended parent with exactly the
+-- entry types. The result is added only when validating the end.
+abbrev pub parent : State → State
+parent s =
+    let top = length s.2 - 1 in
+    (base s, get_or s.2 top (0, 64, 0, false), take top s.2)
+
+pub opened : (s a : State) (op t : ℕ) → Open s → enter s op t ≡ Some a →
+    (0 < length a.2) × Open a × Same s (parent a)
+opened s a op t fits accepted =
+    grind (auto, popped, take-length, take_left s.2 [ s.1 ], elements)
+
+pub closed : (s a : State) → Open s → close s ≡ Some a →
+    Same s a × (a.0 ≡ base s)
+closed s a fits accepted = grind (auto, popped, take-length)
+
+pub ended : (s a : State) → Open s → leave s false ≡ Some a →
+    (0 < length s.2) × (a ≡ push (parent s) s.1.1) × (s.1.0 ≡ 4 → s.1.1 ≡ 64)
+ended s a fits accepted =
+    grind (auto, closed, get_elem?-eq-get_or s.2 (0, 64, 0, false) {n = length s.2 - 1})
+
+abbrev pub alternate : State → State
+alternate s = (base s, (5, s.1.1, s.1.2, false), s.2)
+
+pub switched : (s a : State) → Open s → leave s true ≡ Some a →
+    (s.1.0 ≡ 4) × (a ≡ alternate s) × Open a × (parent a ≡ parent s)
+switched s a fits accepted = grind (auto, closed, take-take)
+
+-- When looking for an else, the target must still be a then frame.
+-- An end search also accepts the corresponding else frame.
+abbrev pub Inside : State → Bool → ℕ → State → Type 0
+Inside target alt zero s =
+    Open s × (0 < length s.2) × (base s ≡ target.0) × (s.2 ≡ target.2) ×
+    (s.1.1 ≡ target.1.1) × (s.1.2 ≡ target.1.2) × (alt ≡ true → s.1.0 ≡ 4)
+Inside target alt (suc depth) s =
+    Open s × (0 < length s.2) × Inside target alt depth (parent s)
+
+pub retained : (target : State) (alt : Bool) (depth : ℕ) (s a : State) →
+    Inside target alt depth s → Retained s a → Inside target alt depth a
+retained target alt zero s a inside same = grind auto
+retained target alt (suc depth) s a inside same = (same.5, grind auto, grind auto)
+
+pub open_frame : (target : State) (alt : Bool) (depth : ℕ) (s : State) →
+    Inside target alt depth s → Open s × (0 < length s.2)
+open_frame target alt zero s h = (h.0, h.1)
+open_frame target alt (suc depth) s h = (h.0, h.1)
+
+pub descend : (target : State) (alt : Bool) (depth : ℕ) (s a : State) (op t : ℕ) →
+    Inside target alt depth s → enter s op t ≡ Some a → Inside target alt (suc depth) a
+descend target alt depth s a op t inside accepted =
+    let entry = opened s a op t (open_frame target alt depth s inside).0 accepted in
+    (entry.1, entry.0, retained target alt depth s (parent a) inside (grind auto))
+
+pub ascend : (target : State) (alt : Bool) (depth : ℕ) (s a : State) →
+    Inside target alt (suc depth) s → leave s false ≡ Some a → Inside target alt depth a
+ascend target alt depth s a inside accepted =
+    let end = ended s a inside.0 accepted in
+    let p = parent s in
+    let next = pushed p s.1.1 (open_frame target alt depth p inside.2).0 in
+    retained target alt depth p a inside.2 (grind auto)
+
+-- The common continuation at an end has exactly the result type on
+-- top. A false if starts its other arm with just the entry types.
+abbrev pub destination : State → Bool → State
+destination target alt =
+    let entry : State = (target.0, (5, target.1.1, target.1.2, false), target.2) in
+    cond alt entry (push entry target.1.1)
+
+pub resume_end : (target : State) (alt : Bool) (s a : State) →
+    Inside target alt 0 s → leave s false ≡ Some a →
+    leave (destination target alt) false ≡ Some a
+resume_end target alt s a inside accepted =
+    let end = ended s a inside.0 accepted in
+    let t = target.1.1 in
+    let k = length target.2 - 1 in
+    grind (auto, elements, take_left target.0 [ t ], take-length,
+           get_elem?-eq-get_or (target.0 ++ [ t ]) t {n = length target.0},
+           get_elem?-eq-get_or target.2 (0, 64, 0, false) {n = k})
+
+pub resume_else : (target : State) (s a : State) →
+    Inside target true 0 s → leave s true ≡ Some a → destination target true ≡ a
+resume_else target s a inside accepted = grind (auto, switched s a inside.0 accepted)
+
+pub pass_else : (target : State) (alt : Bool) (depth : ℕ) (s a : State) →
+    Inside target alt depth s → leave s true ≡ Some a → (alt && eqb depth 0) ≡ false →
+    Inside target alt depth a
+pass_else target alt zero s a inside accepted skip_else =
+    grind (auto, switched s a inside.0 accepted, take-take)
+pass_else target alt (suc depth) s a inside accepted skip_else =
+    let other = switched s a inside.0 accepted in
+    (other.2, grind auto, grind auto)
+
+pub record Function : Type 0 where
+    pub ctx : Context
+    pub params : List ℕ
+    pub groups : List Local
+    pub ret : ℕ
+
+abbrev pub validates : Function → State → List Instruction → Bool
+validates f = validate_steps f.ctx f.params f.groups f.ret
+
+abbrev pub check : Function → State → Instruction → Option State
+check f = step f.ctx f.params f.groups f.ret
+
+pub record Landing (f : Function) (body : List Instruction) (pc depth : ℕ) (alt : Bool)
+    (target : State) : Type 0 where
+    pub dest : ℕ
+    pub found : skip_items body pc depth alt ≡ Some dest
+    pub lower : pc ≤ dest
+    pub upper : dest ≤ pc + length body
+    pub valid : validates f (destination target alt) (drop (dest - pc) body) ≡ true
+
+pub next_depth : (f : Function) (target : State) (alt : Bool) (depth : ℕ) (s a : State)
+    (op : ℕ) (bytes : List ℕ) →
+    Inside target alt depth s → check f s (op, bytes) ≡ Some a →
+    (eqb op 11 && eqb depth 0) ≡ false →
+    (eqb op 5 && alt && eqb depth 0) ≡ false →
+    Inside target alt (cond (eqb op 11) (depth - 1) (cond (opens op) (depth + 1) depth)) a
+unfolding step
+next_depth f target alt zero s a op bytes inside accepted more other =
+    let same = kept f.ctx f.params f.groups f.ret s a (op, bytes) in
+    grind (auto, same, retained target alt 0 s a inside, pass_else target alt 0 s a inside,
+           λ (t : ℕ). descend target alt 0 s a op t inside)
+next_depth f target alt (suc depth) s a op bytes inside accepted more other =
+    let same = kept f.ctx f.params f.groups f.ret s a (op, bytes) in
+    grind (auto, same, retained target alt (suc depth) s a inside,
+           pass_else target alt (suc depth) s a inside, ascend target alt depth s a inside,
+           λ (t : ℕ). descend target alt (suc depth) s a op t inside)
+
+pub advance : (f : Function) (target : State) (alt : Bool) (depth pc : ℕ) (item : Instruction)
+    (body : List Instruction) →
+    (eqb item.0 11 && eqb depth 0) ≡ false →
+    (eqb item.0 5 && alt && eqb depth 0) ≡ false →
+    let d = cond (eqb item.0 11) (depth - 1) (cond (opens item.0) (depth + 1) depth) in
+    Landing f body (pc + 1) d alt target → Landing f (item ∷ body) pc depth alt target
+advance f target alt depth pc item body more other tail =
+    let index : tail.dest - pc ≡ suc (tail.dest - (pc + 1)) = grind auto in
+    record {
+        dest = tail.dest; found = grind auto; lower = grind auto; upper = grind auto;
+        valid = grind only (index, tail.valid);
+    }
+
+pub continue_scan : (f : Function) (body : List Instruction) (pc depth : ℕ) (alt : Bool)
+    (target s : State) (item : Instruction) →
+    validates f s (item ∷ body) ≡ true →
+    ((eqb item.0 11 && eqb depth 0) ≡ true → Landing f (item ∷ body) pc depth alt target) →
+    ((eqb item.0 5 && alt && eqb depth 0) ≡ true → Landing f (item ∷ body) pc depth alt target) →
+    ((a : State) → check f s item ≡ Some a → validates f a body ≡ true →
+        (eqb item.0 11 && eqb depth 0) ≡ false →
+        (eqb item.0 5 && alt && eqb depth 0) ≡ false →
+        Landing f (item ∷ body) pc depth alt target) →
+    Landing f (item ∷ body) pc depth alt target
+continue_scan f body pc depth alt target s item valid end other rest = grind auto
+
+pub lands : (f : Function) (body : List Instruction) (pc depth : ℕ) (alt : Bool)
+    (target s : State) → Inside target alt depth s → validates f s body ≡ true →
+    Landing f body pc depth alt target
+unfolding step
+lands f [] pc depth alt target s inside valid =
+    let opened = open_frame target alt depth s inside in
+    grind auto
+lands f ((op, bytes) ∷ body) pc depth alt target s inside valid =
+    let item : Instruction = (op, bytes) in
+    let found_end : (eqb op 11 && eqb depth 0) ≡ true → Landing f (item ∷ body) pc depth alt target =
+        λ end. record {
+            dest = pc; found = grind auto; lower = grind auto; upper = grind auto;
+            valid = grind (auto, resume_end target alt s);
+        } in
+    let found_else : (eqb op 5 && alt && eqb depth 0) ≡ true → Landing f (item ∷ body) pc depth alt target =
+        λ other. record {
+            dest = pc + 1; found = grind auto; lower = grind auto; upper = grind auto;
+            valid = grind (auto, resume_else target s);
+        } in
+    let rest = λ (a : State) (accepted : check f s item ≡ Some a) (ok : validates f a body ≡ true)
+        (more : (eqb op 11 && eqb depth 0) ≡ false)
+        (other : (eqb op 5 && alt && eqb depth 0) ≡ false).
+        let next = next_depth f target alt depth s a op bytes inside accepted more other in
+        let d = cond (eqb op 11) (depth - 1) (cond (opens op) (depth + 1) depth) in
+        advance f target alt depth pc item body more other (lands f body (pc + 1) d alt target a next ok) in
+    continue_scan f body pc depth alt target s item valid found_end found_else rest
+
+pub record Target (f : Function) (code : List Instruction) (pc depth : ℕ) (alt : Bool)
+    (target : State) : Type 0 where
+    pub dest : ℕ
+    pub found : skip code pc depth alt ≡ Some dest
+    pub lower : pc ≤ dest
+    pub upper : dest ≤ length code
+    pub valid : validates f (destination target alt) (drop dest code) ≡ true
+
+pub locate : (f : Function) (code : List Instruction) (pc depth : ℕ) (alt : Bool)
+    (target s : State) → depth ≤ pc → pc ≤ length code →
+    Inside target alt depth s → validates f s (drop pc code) ≡ true →
+    Target f code pc depth alt target
+locate f code pc depth alt target s low high inside valid =
+    let hit = lands f (drop pc code) pc depth alt target s inside valid in
+    record {
+        dest = hit.dest; found = grind auto; lower = hit.lower; upper = grind auto;
+        valid = grind (auto, drop-drop, hit.valid);
+    }

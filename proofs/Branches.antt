@@ -1,0 +1,339 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod Branches ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+use Rattle.wasm.crate.proofs.Delimiters as D
+from Rattle.wasm.crate.proofs.Delimiters use
+    Function, validates, check, base, parent, Retained, Inside, locate, destination,
+    pushed, popped, kept
+from Rattle.wasm.crate.proofs.Frames use
+    valid_type, outer, top, Aligned, Frames, Live, Move, facts, linked, suspended, entry,
+    tag, reframe, retained, get_or_pc
+from Rattle.wasm.crate.proofs.Preservation use
+    Typed, append, consumed, last, rest, under
+from Rattle.wasm.crate.proofs.CoreLocals use Word
+from Rattle.wasm.crate.proofs.Operands use stack_top, stack_rest
+from Rattle.wasm.specs use
+    step, State, Instruction, Label, push, pop, label, branch, branch_label, read_u32, transfer, unwind,
+    same_labels, table_label, target_entry, target_label
+from RattleGenerated.Prelude use
+    List, Option, Some, None, ℕ, refl, length, take, drop, cond, eqb, ltb,
+    ◌≡◌, ◌<◌, ◌≤◌, ◌+◌, ◌-◌, ◌&&◌, ◌||◌
+from std.Bool use Bool, false, true, not
+from std.List use [], ◌∷◌, ◌++◌
+from native.List use
+    get_or, get_elem?, get_elem?-eq-get_or, take-take, take-length, elements,
+    drop-length
+from Prim.Native.Nat use zero, suc
+
+-- Descend through the validator's frames and the interpreter's labels
+-- in lockstep. Depth zero denotes the innermost open construct.
+abbrev pub ancestor : State → ℕ → State
+ancestor s zero = s
+ancestor s (suc d) = ancestor (parent s) d
+
+pub outer_label : (s : State) (d : ℕ) → 0 < length s.2 →
+    label s (suc d) ≡ label (parent s) d
+outer_label s zero live =
+    grind (auto, get_elem?-eq-get_or s.2 (0, 64, 0, false) {n = length s.2 - 1})
+outer_label s (suc d) live =
+    let i = length s.2 - 1 - (suc d) in
+    grind (auto, elements, get_elem?-eq-get_or s.2 (0, 64, 0, false) {n = i},
+           get_elem?-eq-get_or (parent s).2 (0, 64, 0, false) {n = i})
+
+pub lookup : (f : Function) (code : List Instruction) (s : State) (labels : List Label) (d : ℕ) →
+    Frames f code s labels → d ≤ length labels →
+    let a = ancestor s d in
+    let stack = take (length labels - d) labels in
+    Frames f code a stack × (label s d ≡ Some (tag a)) ×
+    (a.1.2 ≤ s.1.2) × (base a ≡ take a.1.2 s.0)
+lookup f code s labels zero frames bound = (grind (auto, take-length), refl, grind auto, refl)
+lookup f code s labels (suc d) frames bound =
+    let info = facts f code (length labels) s labels frames in
+    let above = suspended f code s labels frames (grind auto) in
+    let part = lookup f code (parent s) (outer labels) d above.1 (grind auto) in
+    let up = outer_label s d (grind auto) in
+    let p = facts f code (length (outer labels)) (parent s) (outer labels) above.1 in
+    (grind (auto, take-take), grind auto, grind auto, grind (auto, take-take))
+
+pub label_ok : (s : State) (d t : ℕ) → label s d ≡ Some t → d ≤ length s.2
+label_ok s zero t h = grind auto
+label_ok s (suc d) t h = grind auto
+
+pub implicit : (f : Function) (code : List Instruction) (s : State) (labels : List Label) →
+    Frames f code s labels → label s (length labels) ≡ Some f.ret
+implicit f code s labels frames =
+    let target = ancestor s (length labels) in
+    let selected = lookup f code s labels (length labels) frames (grind auto) in
+    let info = facts f code 0 target [] (grind auto) in
+    grind (auto, info.5 refl)
+
+pub nested : (f : Function) (code : List Instruction) (s : State) (labels : List Label) (d : ℕ) →
+    Frames f code s labels → d < length labels → Inside (entry (ancestor s d)) false d s
+nested f code s labels zero frames depth =
+    let info = facts f code (length labels) s labels frames in
+    grind auto
+nested f code s labels (suc d) frames depth =
+    let info = facts f code (length labels) s labels frames in
+    let above = suspended f code s labels frames (grind auto) in
+    (info.0, grind auto, nested f code (parent s) (outer labels) d above.1 (grind auto))
+
+-- The payload is selected before unwinding. It may be separated from
+-- the target prefix by arbitrary temporaries, even of different types.
+abbrev pub carry : ℕ → List ℕ → List ℕ → List ℕ
+carry t xs ys = cond (eqb t 64) ys (ys ++ [ last xs ])
+
+abbrev pub Payload : State → List ℕ → ℕ → Type 0
+Payload s xs t = Typed s xs × (eqb t 64 ≡ false →
+    (s.1.2 < length xs) × Word t (last xs))
+
+pub payload : (s : State) (xs : List ℕ) (t : ℕ) →
+    Typed s xs → valid_type t ≡ true → (pop s t ≡ None → ⊥) → Payload s xs t
+unfolding Typed
+payload s xs t h valid ok =
+    (h, λ real.
+        let top = consumed s xs t h real ok in
+        grind auto)
+
+pub unwind_ok : (s : State) (xs : List ℕ) (t height : ℕ) →
+    Payload s xs t → height ≤ s.1.2 →
+    unwind xs height (not (eqb t 64)) ≡ Some (carry t xs (take height xs))
+unfolding Typed
+unwind_ok s xs t height h bound =
+    grind (auto, h.1, take-take, get_elem?-eq-get_or xs 0 {n = length xs - 1})
+
+pub prefix_ok : (f : Function) (code : List Instruction) (s a : State) (labels : List Label)
+    (xs : List ℕ) → Typed s xs → Frames f code a labels →
+    a.1.2 ≤ s.1.2 → base a ≡ take a.1.2 s.0 →
+    Typed (entry a) (take a.1.2 xs)
+unfolding Typed
+prefix_ok f code s a labels xs h frames bound same =
+    let info = facts f code (length labels) a labels frames in
+    grind (auto, elements, h.3)
+
+pub block_ok : (f : Function) (code : List Instruction) (a : State) (labels : List Label)
+    (xs ys : List ℕ) → Frames f code a labels → 0 < length labels →
+    eqb a.1.0 3 ≡ false → Typed (entry a) ys →
+    (eqb (tag a) 64 ≡ false → Word (tag a) (last xs)) →
+    Frames f code (destination (entry a) false) labels ×
+    Typed (destination (entry a) false) (carry (tag a) xs ys)
+unfolding Typed
+block_ok f code a labels xs ys frames depth block h value =
+    let info = facts f code (length labels) a labels frames in
+    let prev = suspended f code a labels frames depth in
+    let start : State = (base a, (5, a.1.1, a.1.2, false), a.2) in
+    let ready : Frames f code start labels =
+        let link : linked f code start labels = grind auto in
+        let full : Aligned f code (suc (length labels - 1)) start labels =
+            (grind auto, refl, info.2, grind auto, grind auto, link, grind (auto, take-take)) in
+        grind only (auto, full, depth) in
+    let added = pushed start a.1.1 (grind auto) in
+    let next = retained f code (length labels) start (push start a.1.1) labels ready (grind auto) (grind auto) in
+    let init = reframe (entry a) start ys h refl (grind auto) refl in
+    (next, grind (auto, append start ys a.1.1 (last xs) init, value))
+
+pub record Jump (f : Function) (code : List Instruction) (pc : ℕ) (labels : List Label)
+    (xs : List ℕ) (d : ℕ) : Type 0 where
+    pub dest : ℕ
+    pub stack : List Label
+    pub values : List ℕ
+    pub moved : transfer code pc labels xs d (not (eqb f.ret 64)) ≡
+          Some ((dest, stack), values)
+    pub live : Live f code dest stack values
+
+pub finish : (f : Function) (code : List Instruction) (pc : ℕ) (labels : List Label)
+    (s : State) (xs : List ℕ) → valid_type f.ret ≡ true → Payload s xs f.ret →
+    Jump f code pc labels xs (length labels)
+unfolding Typed
+finish f code pc labels s xs valid h =
+    let fresh : State = ([], (0, f.ret, 0, false), []) in
+    let dest = push fresh f.ret in
+    let empty : Typed fresh [] = (refl, grind auto, refl, λ i p. grind auto) in
+    let moved = unwind_ok s xs f.ret 0 h (grind auto) in
+    record {
+        dest = length code; stack = []; values = carry f.ret xs [];
+        moved = grind auto;
+        live = record {
+            state = dest; depth = grind auto; limit = grind auto;
+            valid = grind (auto, drop-length, elements, get_elem?-eq-get_or [ f.ret ] 0 {n = 0});
+            frames = grind auto;
+            typed = grind (auto, h.1, append fresh [] f.ret (last xs) empty);
+        };
+    }
+
+pub interior : (f : Function) (code : List Instruction) (pc : ℕ) (labels : List Label)
+    (s next : State) (xs : List ℕ) (d t : ℕ) →
+    length labels < pc → pc ≤ length code → Frames f code s labels →
+    d < length labels → label s d ≡ Some t → Payload s xs t →
+    Retained s next → validates f next (drop pc code) ≡ true → Jump f code pc labels xs d
+interior f code pc labels s next xs d t low high frames depth selected h same valid =
+    let a = ancestor s d in
+    let k = length labels - d in
+    let stack = take k labels in
+    let l = top stack in
+    let info = lookup f code s labels d frames (grind auto) in
+    let frame = facts f code (length stack) a stack info.0 in
+    let target = (suspended f code a stack info.0 (grind auto)).0 in
+    let tag_eq : t ≡ tag a = grind auto in
+    let index : get_elem? labels (k - 1) ≡ Some l =
+        grind (auto, elements, get_elem?-eq-get_or labels (None, 0, false) {n = k - 1}) in
+    let ys = take a.1.2 xs in
+    let popped = unwind_ok s xs t a.1.2 h info.2 in
+    let ready = prefix_ok f code s a stack xs h.0 info.0 info.2 info.3 in
+    let loop : a.1.0 ≡ 3 → Jump f code pc labels xs d = λ repeat.
+        let back = target.3 repeat in
+        let live = retained f code (length stack) a (entry a) stack info.0
+                        (grind (auto, take-take)) frame.1 in
+        record {
+            dest = get_or_pc l.0; stack = stack; values = ys;
+            moved = grind auto;
+            live = record { state = entry a; depth = back.1; limit = back.2;
+                            frames = live; typed = ready; valid = back.3; };
+        } in
+    let block : eqb a.1.0 3 ≡ false → Jump f code pc labels xs d = λ forward.
+        let inside = nested f code s labels d frames depth in
+        let scan = D.retained (entry a) false d s next inside same in
+        let hit = locate f code pc d false (entry a) next (grind auto) high scan valid in
+        let result = block_ok f code a stack xs ys info.0 (grind auto) forward ready
+                        (λ real. grind (auto, h.1)) in
+        record {
+            dest = hit.dest; stack = stack; values = carry (tag a) xs ys;
+            moved = grind (auto, hit.found, target.2 forward);
+            live = record {
+                state = destination (entry a) false; depth = grind auto; limit = hit.upper;
+                valid = hit.valid; frames = result.0; typed = result.1;
+            };
+        } in
+    grind only (auto, loop, block)
+
+-- Validate the actual depth selected at run time, including the
+-- default slot. Different entries can refer to distinct frames.
+abbrev selected : Option ℕ → ℕ
+selected None = 0
+selected (Some d) = d
+
+abbrev Choice : State → ℕ → Option ℕ → Type 0
+Choice s t index = (index ≡ Some (selected index)) × (label s (selected index) ≡ Some t)
+
+pub pick : (n i : ℕ) (s : State) (t : ℕ) (bytes : List ℕ) →
+    i ≤ n → ((depth : ℕ) (more : List ℕ) → read_u32 bytes ≡ Some (depth, more) →
+        label s depth ≡ Some t → same_labels n s t more ≡ true →
+        Choice s t (target_entry i bytes))
+pick zero i s t bytes fits depth more parsed first rest = grind auto
+pick (suc n) zero s t bytes fits depth more parsed first rest = grind auto
+pick (suc n) (suc i) s t bytes fits depth more parsed first rest =
+    grind (auto, pick n i s t more (grind auto))
+
+pub table : (s : State) (t selector : ℕ) (bytes : List ℕ) →
+    table_label s bytes ≡ Some t → Choice s t (target_label bytes selector)
+table s t selector bytes parsed =
+    let chosen = λ (n : ℕ) (entries : List ℕ).
+        pick n (cond (ltb selector n) selector n) s t entries (grind auto) in
+    grind (auto, chosen)
+
+abbrev select_depth : List Label → ℕ → List ℕ → List ℕ → Option ℕ
+select_depth labels op bytes xs =
+    cond (eqb op 15) (Some (length labels))
+      (cond (eqb op 14) (target_label bytes (last xs))
+        (elim (read_u32 bytes) [ None ↦ None | Some pair ↦ Some pair.0 ]))
+
+pub chosen : (f : Function) (code : List Instruction) (s : State) (labels : List Label)
+    (op t : ℕ) (bytes xs : List ℕ) → Frames f code s labels →
+    branch_label s op bytes f.ret ≡ Some t → Choice s t (select_depth labels op bytes xs)
+chosen f code s labels op t bytes xs frames parsed =
+    grind (auto, table s t (last xs) bytes, implicit f code s labels frames)
+
+pub carries : (f : Function) (code : List Instruction) (s : State) (labels : List Label)
+    (d t : ℕ) → Frames f code s labels → label s d ≡ Some t → valid_type t ≡ true
+carries f code s labels d t frames selected =
+    let info = facts f code (length labels) s labels frames in
+    let target = lookup f code s labels d frames (grind (auto, label_ok s d t selected)) in
+    let a = ancestor s d in
+    let stack = take (length labels - d) labels in
+    let result = facts f code (length stack) a stack target.0 in
+    grind auto
+
+abbrev uses_selector : ℕ → Bool
+uses_selector op = eqb op 13 || eqb op 14
+
+abbrev arguments : ℕ → List ℕ → List ℕ
+arguments op xs = cond (uses_selector op) (rest xs) xs
+
+abbrev takes : ℕ → List ℕ → Bool
+takes op xs = cond (eqb op 13) (ltb 0 (last xs)) true
+
+pub operands : (s next : State) (xs bytes : List ℕ) (ret op t : ℕ) →
+    Typed s xs → branch s op bytes ret ≡ Some next →
+    branch_label s op bytes ret ≡ Some t → valid_type t ≡ true →
+    let a = cond (uses_selector op) (under s) s in
+    ((uses_selector op ≡ true → xs ≡ rest xs ++ [ last xs ])) ×
+    Payload a (arguments op xs) t ×
+    (takes op xs ≡ false → Typed next (arguments op xs))
+operands s next xs bytes ret op t h accepted parsed valid =
+    let test = λ (uses : uses_selector op ≡ true).
+        consumed s xs 127 h (grind auto) (λ fail. grind auto) in
+    let a = cond (uses_selector op) (under s) s in
+    let ys = arguments op xs in
+    let typed : Typed a ys = grind auto in
+    let ok : pop a t ≡ None → ⊥ = λ fail. grind auto in
+    let value = λ (real : eqb t 64 ≡ false). consumed a ys t typed real ok in
+    (λ uses. (test uses).1, payload a ys t typed valid ok,
+     λ fall. grind (auto, value, append, stack_top, stack_rest))
+
+pub jump : (f : Function) (code : List Instruction) (pc : ℕ) (labels : List Label)
+    (s next : State) (xs : List ℕ) (d t : ℕ) →
+    length labels < pc → pc ≤ length code → Frames f code s labels →
+    label s d ≡ Some t → Payload s xs t → Retained s next →
+    validates f next (drop pc code) ≡ true → Jump f code pc labels xs d
+jump f code pc labels s next xs d t low high frames selected h same valid =
+    let info = facts f code (length labels) s labels frames in
+    let bound = label_ok s d t selected in
+    let outer = implicit f code s labels frames in
+    let done : d ≡ length labels → Jump f code pc labels xs d = λ end.
+        let result = finish f code pc labels s xs (grind (auto, carries f code s labels d t frames selected))
+                        (grind only (selected, outer, end, h)) in
+        grind only (end, result) in
+    grind only (auto, info.3, bound, done, λ (inside : d < length labels).
+        interior f code pc labels s next xs d t low high frames inside selected h same valid)
+
+pub branch_move : (f : Function) (code : List Instruction) (pc : ℕ) (labels : List Label)
+    (s next : State) (xs bytes : List ℕ) (op : ℕ) →
+    length labels < pc → pc ≤ length code → Frames f code s labels → Typed s xs →
+    12 ≤ op → op ≤ 15 → check f s (op, bytes) ≡ Some next →
+    validates f next (drop pc code) ≡ true → Move f code pc labels xs (op, bytes)
+unfolding step Typed
+branch_move f code pc labels s next xs bytes op low high frames h lo hi accepted valid =
+    let info = facts f code (length labels) s labels frames in
+    let same = kept f.ctx f.params f.groups f.ret s next (op, bytes) (grind auto) info.0 accepted in
+    let ok : branch s op bytes f.ret ≡ Some next = grind auto in
+    let t = selected (branch_label s op bytes f.ret) in
+    let parsed : branch_label s op bytes f.ret ≡ Some t = grind auto in
+    let choice = chosen f code s labels op t bytes xs frames parsed in
+    let d = selected (select_depth labels op bytes xs) in
+    let good = carries f code s labels d t frames choice.1 in
+    let args = operands s next xs bytes f.ret op t h ok parsed good in
+    let ys = arguments op xs in
+    let a = cond (uses_selector op) (under s) s in
+    let test = λ (uses : uses_selector op ≡ true). args.0 uses in
+    let taken : takes op xs ≡ true → Move f code pc labels xs (op, bytes) = λ yes.
+        let base : Retained s a = grind only (auto, h, args.1.0, take-take) in
+        let live = retained f code (length labels) s a labels frames base args.1.0.0 in
+        let dest = jump f code pc labels a next ys d t low high live (grind only (base, choice.1)) args.1
+                     (grind only (auto, base, same)) valid in
+        record {
+            dest = dest.dest; stack = dest.stack; values = dest.values; live = dest.live;
+            moved = grind (auto, choice.0, dest.moved, test, stack_top (rest xs) (last xs),
+                           stack_rest (rest xs) (last xs));
+        } in
+    let fall : takes op xs ≡ false → Move f code pc labels xs (op, bytes) = λ no.
+        let typed = args.2 no in
+        record {
+            dest = pc; stack = labels; values = ys;
+            moved = grind (auto, test, stack_top (rest xs) (last xs), stack_rest (rest xs) (last xs));
+            live = record { state = next; depth = grind auto; limit = high; valid = valid;
+                frames = retained f code (length labels) s next labels frames same typed.0;
+                typed = typed; };
+        } in
+    grind only (taken, fall)

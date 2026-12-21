@@ -8,7 +8,8 @@ from Rattle.wasm.crate.proofs.CoreControl use enter_call, resume_call, push, fet
 from Rattle.wasm.crate.proofs.CoreLocals use Args, Groups, parameters
 from Rattle.wasm.crate.proofs.CoreMemory use Bytes
 from Rattle.wasm.crate.proofs.MemoryEffects use Ready
-from Rattle.wasm.crate.proofs.Preservation use current, linear, Correct, body_result
+from Rattle.wasm.crate.proofs.Preservation use current
+from Rattle.wasm.crate.proofs.Structured use fragment, Safe, body_result
 from Rattle.wasm.specs use
     Instruction, Local, Wasm, cycle, execution, Address, Instance, Store, Invocation,
     Transition, Outcome, Next, Failed, Finished, Unsupported, Exhausted, Trap,
@@ -28,9 +29,9 @@ abbrev pub leaf : List Instruction → Bool
 leaf [] = true
 leaf (item ∷ code) = cond (eqb item.0 16 || eqb item.0 17) false (leaf code)
 
-pub linear_leaf : (code : List Instruction) → linear code ≡ true → leaf code ≡ true
-linear_leaf [] h = refl
-linear_leaf (item ∷ code) h = grind (auto, linear_leaf code)
+pub fragment_leaf : (code : List Instruction) → fragment code ≡ true → leaf code ≡ true
+fragment_leaf [] h = refl
+fragment_leaf (item ∷ code) h = grind (auto, fragment_leaf code)
 
 pub fetched : (code : List Instruction) (pc : ℕ) (item : Instruction) →
     leaf code ≡ true → get_elem? code pc ≡ Some item → (eqb item.0 16 || eqb item.0 17) ≡ false
@@ -124,8 +125,8 @@ nested instances m bodies groups code active saved callers store (suc fuel) foun
     grind (auto, done, read, get_elem?-eq-get_or code (1, []) {n = pc})
 
 pub supported : (m : Instance) (ret : ℕ) (store : Store) (code : List Instruction) (fuel : ℕ)
-    (out : Outcome × ℕ) → Correct m.refs.memory ret store code fuel out → Supported out
-unfolding Correct
+    (out : Outcome × ℕ) → Safe m.refs.memory ret store code fuel out → Supported out
+unfolding Safe
 supported m ret store code fuel (Ok _, _) h = tt
 supported m ret store code fuel (Err (Unsupported, _), _) h = h
 supported m ret store code fuel (Err (Trap, _), _) h = tt
@@ -180,14 +181,14 @@ pub call : (ctx : Context) (params results : List ℕ) (groups : List Local)
     at_index bodies addr.1 ≡ Some (groups, code) →
     value_types params ≡ true → Groups groups → Args args → accepts params args ≡ true →
     value_types results ≡ true → length results ≤ 1 →
-    Bytes bytes → expression bytes limit ≡ Some code → linear code ≡ true →
+    Bytes bytes → expression bytes limit ≡ Some code → fragment code ≡ true →
     Ready m.refs.memory store code → valid_body ctx (params, results) groups code ≡ true →
     caller.4 ≡ base ++ args →
     cycle instances (active, callers, store) ≡ call_enter instances caller callers store addr →
     let ret = result_type results in
     let standalone = execution fuel instances (current addr args ret 0 [] [], [], store) in
     let saved : Invocation = (caller.0, caller.1, caller.2, caller.3, base, caller.5) in
-    Correct m.refs.memory ret store code fuel standalone ×
+    Safe m.refs.memory ret store code fuel standalone ×
     (execution (suc fuel) instances (active, callers, store) ≡
       cond (ltb (length callers) 1023) (continued instances saved callers standalone)
           (Err (Exhausted, store), fuel))
@@ -202,5 +203,5 @@ call ctx params results groups bytes limit code instances m bodies addr type_id 
     let invoke = enter_call instances m addr type_id params results base args caller callers store
         found declared (parameters params args types words accepted).0 accepted operands in
     let resumed = nested instances m bodies groups code entry saved callers store fuel
-        found wasm body (linear_leaf code plain) (supported m ret store code fuel _ safe) in
+        found wasm body (fragment_leaf code plain) (supported m ret store code fuel _ safe) in
     (safe, grind only (auto, resolved, invoke, resumed))

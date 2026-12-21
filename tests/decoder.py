@@ -989,6 +989,18 @@ program = """(module
     i32.const 10 local.get 0 call $choose i32.add local.get 0 i32.add)
   (func (export "table-exit") (param i32) (result i32)
     i64.const -1 i32.const 7 local.get 0 br_table 0 0 0 unreachable)
+  (func (export "arms") (param i32) (result i32)
+    i32.const 10
+    local.get 0 if (result i32)
+      i32.const 0 if (result i32) unreachable else i32.const 7 end
+    else
+      block (result i32)
+        i64.const -1 i32.const 8 br 0
+        if unreachable else unreachable end
+      end
+    end
+    i32.add)
+  (func (export "repeat") loop br 0 end)
   (func $route (param $again i32) (param $slot i32) (result i32)
     block $exit (result i32)
       loop $retry
@@ -1025,6 +1037,10 @@ run(composition, 0, b"7\n", "--invoke", "early")
 # The function target returns directly to the caller's pending addition.
 check_fuel(composition, 25, b"18\n", "--invoke", "route", "0")
 check_fuel(composition, 22, b"17\n", "--invoke", "route", "4294967295")
+# Nested delimiters in a skipped arm must not intercept the outer jump.
+check_fuel(composition, 11, b"17\n", "--invoke", "arms", "1")
+check_fuel(composition, 11, b"18\n", "--invoke", "arms", "0")
+run(composition, 4, b"", "--fuel", "4096", "--invoke", "repeat")
 run(composition, 0, b"0\n", "--invoke", "trunc", "0")
 run(composition, 3, b"", "--invoke", "trunc", str(0x7fc00000))
 run(composition + b"\x00\x01\x01", 1, b"", "--invoke", "pick", "1")

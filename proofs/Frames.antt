@@ -1,0 +1,236 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod Frames ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.wasm.crate.proofs.Delimiters use
+    Function, validates, base, parent, Open, Retained, locate, destination,
+    pushed, opened, closed, ended, switched, alternate, opens
+from Rattle.wasm.crate.proofs.Preservation use
+    Typed, Body, consumed, last, rest
+from Rattle.wasm.specs use
+    State, Instruction, Label, leave, enter, control, value_type
+from RattleGenerated.Prelude use
+    List, Option, Some, None, ℕ, refl, length, take, drop, cond, eqb,
+    ◌≡◌, ◌<◌, ◌≤◌, ◌+◌, ◌-◌, ◌&&◌, ◌||◌
+from std.Bool use Bool, false, true, not
+from std.List use [], ◌∷◌, ◌++◌
+from native.List use
+    get_or, get_elem?-eq-get_or, take-take, take-suc, take-length, take_left, elements
+from Prim.Native.Nat use zero, suc
+
+abbrev pub valid_type : ℕ → Bool
+valid_type t = eqb t 64 || value_type t
+
+abbrev pub outer : List Label → List Label
+outer labels = take (length labels - 1) labels
+
+abbrev pub top : List Label → Label
+top labels = get_or labels (length labels - 1) (None, 0, false)
+
+-- A loop records the validated continuation at its header. A block
+-- carries its result to the closing end, found from the branch site.
+abbrev pub entry : State → State
+entry s = (base s, s.1, s.2)
+
+abbrev pub tag : State → ℕ
+tag s = cond (eqb s.1.0 3) 64 s.1.1
+
+abbrev pub get_or_pc : Option ℕ → ℕ
+get_or_pc None = 0
+get_or_pc (Some n) = n
+
+abbrev pub linked : Function → List Instruction → State → List Label → Type 0
+linked f code s labels =
+    let l = top labels in
+    (l.1 ≡ s.1.2) × (l.2 ≡ not (eqb (tag s) 64)) ×
+    (eqb s.1.0 3 ≡ false → l.0 ≡ None) ×
+    (s.1.0 ≡ 3 →
+        let pc = get_or_pc l.0 in
+        (l.0 ≡ Some pc) × (length labels ≤ pc) × (pc ≤ length code) ×
+        (validates f (entry s) (drop pc code) ≡ true))
+
+-- The active frame and every suspended frame are live, with the
+-- validator and runtime agreeing on their heights and label types.
+abbrev pub Aligned : Function → List Instruction → ℕ → State → List Label → Type 0
+Aligned f code zero s labels =
+    Body s f.ret × Open s × (s.1.3 ≡ false) × (labels ≡ []) × (valid_type f.ret ≡ true)
+Aligned f code (suc n) s labels =
+    Open s × (s.1.3 ≡ false) × (valid_type s.1.1 ≡ true) ×
+    (length s.2 ≡ suc n) × (length labels ≡ suc n) × linked f code s labels ×
+    Aligned f code n (parent s) (outer labels)
+
+abbrev pub Frames : Function → List Instruction → State → List Label → Type 0
+Frames f code s labels = Aligned f code (length labels) s labels
+
+pub facts : (f : Function) (code : List Instruction) (n : ℕ) (s : State) (labels : List Label) →
+    Aligned f code n s labels → Open s × (s.1.3 ≡ false) × (valid_type s.1.1 ≡ true) ×
+    (length s.2 ≡ n) × (length labels ≡ n) × (n ≡ 0 → Body s f.ret)
+facts f code zero s labels h = grind auto
+facts f code (suc n) s labels h = grind auto
+
+pub suspended : (f : Function) (code : List Instruction) (s : State) (labels : List Label) →
+    Frames f code s labels → 0 < length labels →
+    linked f code s labels × Frames f code (parent s) (outer labels)
+suspended f code s labels frames positive =
+    let size : length labels ≡ suc (length labels - 1) = grind auto in
+    let h : Aligned f code (suc (length labels - 1)) s labels = grind only (frames, size) in
+    (h.5, grind (auto, h.6))
+
+pub retained : (f : Function) (code : List Instruction) (n : ℕ)
+    (s a : State) (labels : List Label) → Aligned f code n s labels →
+    Retained s a → a.1.3 ≡ false → Aligned f code n a labels
+retained f code zero s a labels h same live = grind auto
+retained f code (suc n) s a labels h same live =
+    let frame : a.1 ≡ s.1 = grind auto in
+    grind auto
+
+pub reframe : (s a : State) (xs : List ℕ) → Typed s xs →
+    a.1.3 ≡ false → Open a → a.0 ≡ s.0 → Typed a xs
+unfolding Typed
+reframe s a xs h live fits types = grind auto
+
+pub exited : (f : Function) (code : List Instruction) (s a : State) (labels : List Label) (xs : List ℕ) →
+    Frames f code s labels → Typed s xs → leave s false ≡ Some a →
+    (0 < length labels) × Frames f code a (outer labels) × Typed a xs
+unfolding Typed
+exited f code s a labels xs frames h accepted =
+    let active = facts f code (length labels) s labels frames in
+    let end = ended s a active.0 accepted in
+    let parent_ok = (suspended f code s labels frames (grind auto)).1 in
+    let info = facts f code (length (outer labels)) (parent s) (outer labels) parent_ok in
+    let same = pushed (parent s) s.1.1 info.0 in
+    let typed : a.0 ≡ s.0 = grind (auto, closed, take-suc s.0 (length s.0 - 1) 0,
+        get_elem?-eq-get_or s.0 0 {n = length s.0 - 1}, take-length) in
+    (grind auto,
+     retained f code (length (outer labels)) (parent s) a (outer labels) parent_ok (grind auto) (grind auto),
+     reframe s a xs h (grind auto) (grind auto) typed)
+
+pub record Live (f : Function) (code : List Instruction) (pc : ℕ) (labels : List Label)
+    (xs : List ℕ) : Type 0 where
+    pub state : State
+    pub depth : length labels ≤ pc
+    pub limit : pc ≤ length code
+    pub valid : validates f state (drop pc code) ≡ true
+    pub frames : Frames f code state labels
+    pub typed : Typed state xs
+
+pub record Move (f : Function) (code : List Instruction) (pc : ℕ) (labels : List Label)
+    (xs : List ℕ) (item : Instruction) : Type 0 where
+    pub dest : ℕ
+    pub stack : List Label
+    pub values : List ℕ
+    pub moved : control code (pc, labels) xs item (not (eqb f.ret 64)) ≡
+          Some ((dest, stack), values)
+    pub live : Live f code dest stack values
+
+abbrev pub new_label : ℕ → ℕ → ℕ → ℕ → Label
+new_label pc op t n =
+    (cond (eqb op 3) (Some pc) None, n, cond (eqb op 3 || eqb t 64) false true)
+
+pub enter_frame : (f : Function) (code : List Instruction) (pc : ℕ) (labels : List Label)
+    (s a : State) (op t : ℕ) →
+    length labels < pc → pc ≤ length code → valid_type t ≡ true →
+    Frames f code s labels → enter s op t ≡ Some a → validates f a (drop pc code) ≡ true →
+    Frames f code a (labels ++ [ new_label pc op t (length a.0) ])
+enter_frame f code pc labels s a op t depth limit tag_ok frames accepted valid =
+    let info = facts f code (length labels) s labels frames in
+    let child = opened s a op t info.0 accepted in
+    let l = new_label pc op t (length a.0) in
+    let next = labels ++ [ l ] in
+    let inner : linked f code a next =
+        grind (auto, elements, take-length, take_left labels [ l ]) in
+    let prev = retained f code (length labels) s (parent a) labels frames (grind auto) (grind auto) in
+    let ok : Aligned f code (suc (length labels)) a next =
+        (child.1, grind auto, grind auto, grind auto, grind auto, inner, grind (auto, take_left labels [ l ])) in
+    grind only (auto, ok)
+
+-- A false if starts with the entry stack. Replacing the then frame
+-- by the else frame does not change the suspended frames or the label.
+pub other_arm : (f : Function) (code : List Instruction) (s : State) (labels : List Label) →
+    Frames f code s labels → s.1.0 ≡ 4 → Frames f code (alternate s) labels
+other_arm f code s labels frames is_if =
+    let info = facts f code (length labels) s labels frames in
+    let positive : 0 < length labels = grind auto in
+    let aligned = suspended f code s labels frames positive in
+    let inner : linked f code (alternate s) labels = grind auto in
+    let ok : Aligned f code (suc (length labels - 1)) (alternate s) labels =
+        (grind auto, refl, info.2, grind auto, grind auto, inner, grind (auto, take-take)) in
+    grind only (auto, ok, positive)
+
+pub enter_move : (f : Function) (code : List Instruction) (pc : ℕ) (labels : List Label)
+    (s a : State) (xs : List ℕ) (op t : ℕ) (bytes : List ℕ) →
+    length labels < pc → pc ≤ length code → opens op ≡ true → valid_type t ≡ true →
+    Frames f code s labels → Typed s xs → enter s op t ≡ Some a →
+    validates f a (drop pc code) ≡ true → Move f code pc labels xs (op, t ∷ bytes)
+unfolding Typed
+enter_move f code pc labels s a xs op t bytes depth limit kind tag_ok frames h accepted valid =
+    let info = facts f code (length labels) s labels frames in
+    let child = opened s a op t info.0 accepted in
+    let aligned = enter_frame f code pc labels s a op t depth limit tag_ok frames accepted valid in
+    let ys = cond (eqb op 4) (rest xs) xs in
+    let test = λ (is_if : op ≡ 4). consumed s xs 127 h (grind auto) (λ fail. grind auto) in
+    let typed : Typed a ys = grind (auto, test, reframe, take-length) in
+    let next = labels ++ [ new_label pc op t (length a.0) ] in
+    let taken : (eqb op 4 && eqb (last xs) 0) ≡ false → Move f code pc labels xs (op, t ∷ bytes) =
+        λ run. record {
+            dest = pc; stack = next; values = ys;
+            moved = grind (auto, test, get_elem?-eq-get_or xs 0 {n = length xs - 1});
+            live = record { state = a; depth = grind auto; limit = limit;
+                            valid = valid; frames = aligned; typed = typed; };
+        } in
+    let skipped : (eqb op 4 && eqb (last xs) 0) ≡ true → Move f code pc labels xs (op, t ∷ bytes) =
+        λ miss.
+        let hit = locate f code pc 0 true (entry a) a (grind auto) limit (grind auto) valid in
+        let changed = other_arm f code a next aligned (grind auto) in
+        record {
+            dest = hit.dest; stack = next; values = ys;
+            moved = grind (auto, test, get_elem?-eq-get_or xs 0 {n = length xs - 1}, hit.found);
+            live = record {
+                state = alternate a; depth = grind auto; limit = hit.upper;
+                valid = grind only (hit.valid); frames = changed;
+                typed = reframe a (alternate a) ys typed refl (grind auto) (grind (auto, take-length));
+            };
+        } in
+    grind only (taken, skipped)
+
+pub end_move : (f : Function) (code : List Instruction) (pc : ℕ) (labels : List Label)
+    (s a : State) (xs bytes : List ℕ) →
+    length labels < pc → pc ≤ length code → Frames f code s labels → Typed s xs →
+    leave s false ≡ Some a → validates f a (drop pc code) ≡ true →
+    Move f code pc labels xs (11, bytes)
+end_move f code pc labels s a xs bytes depth limit frames h accepted valid =
+    let next = exited f code s a labels xs frames h accepted in
+    record {
+        dest = pc; stack = outer labels; values = xs;
+        moved = grind (auto, get_elem?-eq-get_or labels (None, 0, false) {n = length labels - 1});
+        live = record {
+            state = a; depth = grind auto; limit = limit; valid = valid; frames = next.1; typed = next.2;
+        };
+    }
+
+pub else_move : (f : Function) (code : List Instruction) (pc : ℕ) (labels : List Label)
+    (s a : State) (xs bytes : List ℕ) →
+    length labels < pc → pc ≤ length code → Frames f code s labels → Typed s xs →
+    leave s true ≡ Some a → validates f a (drop pc code) ≡ true →
+    Move f code pc labels xs (5, bytes)
+unfolding Typed
+else_move f code pc labels s a xs bytes depth limit frames h accepted valid =
+    let info = facts f code (length labels) s labels frames in
+    let change = switched s a info.0 accepted in
+    let other = other_arm f code s labels frames change.0 in
+    let hit = locate f code pc 0 false (entry s) a (grind auto) limit
+        (grind (auto, take-take)) valid in
+    let dest = destination (entry s) false in
+    let same = pushed (alternate s) s.1.1 (grind auto) in
+    let next = retained f code (length labels) (alternate s) dest labels other (grind auto) (grind auto) in
+    let types : dest.0 ≡ s.0 = grind (auto, closed, take-suc s.0 (length s.0 - 1) 0,
+        get_elem?-eq-get_or s.0 0 {n = length s.0 - 1}, take-length) in
+    record {
+        dest = hit.dest; stack = labels; values = xs; moved = grind (auto, hit.found);
+        live = record {
+            state = dest; depth = grind auto; limit = hit.upper; valid = hit.valid; frames = next;
+            typed = reframe s dest xs h (grind auto) (grind auto) types;
+        };
+    }
