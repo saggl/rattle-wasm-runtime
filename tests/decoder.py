@@ -1106,6 +1106,10 @@ linear = """(module
   (func (export "size") (param i32) (result i32) local.get 0 memory.grow drop memory.size)
   (func (export "zero") (result i64) i32.const 1 memory.grow drop i32.const 65536 i64.load)
   (func (export "preserve") (result i32) i32.const 1 memory.grow drop i32.const 0 i32.load)
+  (func (export "grow-store") (result i32)
+    i32.const 1 memory.grow drop
+    i32.const 0 i32.const -2 i32.store16 offset=65535 align=1
+    i32.const 65534 i32.load16_s offset=1 align=1)
   (func $old (param i32) unreachable)
   (func $new (param i32) i32.const 0 local.get 0 i32.store i32.const 37 local.set 0)
   (func (export "share") (param i32) (result i32)
@@ -1172,6 +1176,13 @@ grow_counter = ["--invoke-from", "counter", "grow", "1"]
 run(mem, 0, b"1\n4294967295\n1\n", "--memory-pages", "3", *provider, "--usage",
     "--fuel", "100", *grow_counter, "--invoke", "grow", "1", "--invoke", "size", "4294967295",
     stderr=b"fuel=21 memory_pages=3 output_bytes=0\n")
+# The store straddles the original page boundary. Only the main memory grows.
+run(mem, 0, b"4294967294\n0\n", "--memory-pages", "3", *provider, "--usage",
+    "--invoke", "grow-store", "--invoke-from", "counter", "load", "65528",
+    stderr=b"fuel=22 memory_pages=3 output_bytes=0\n")
+# Denied growth returns normally. The store traps on its own step.
+for fuel, status in ((10, 4), (11, 3)):
+    run(mem, status, b"", "--memory-pages", "1", "--fuel", str(fuel), "--invoke", "grow-store")
 run(mem, 0, b"4294967295\n1\n65536\n", *provider, "--memory-pages", "65538",
     "--invoke", "grow", "65536", "--invoke", "grow", "65535", "--invoke", "grow", "0")
 

@@ -103,7 +103,7 @@ abbrev Ready : ℕ → Placements → Type 0
 Ready _ [] = Unit {0}
 Ready size (x ∷ xs) = (x.0 + length x.1 ≤ size) × Bytes x.1 × Ready size xs
 
-abbrev Payloads : List DataSegment → Type 0
+abbrev pub Payloads : List DataSegment → Type 0
 Payloads [] = Unit {0}
 Payloads (x ∷ xs) = Bytes x.3 × Payloads xs
 
@@ -124,7 +124,7 @@ prepared pages refs values (x ∷ rest) xs items ok small h =
     let more = ready_append (pages * 65536) xs addr x.3 ok (grind auto) small.0 in
     prepared pages refs values rest (xs ++ [ (addr, x.3) ]) items more small.1 (grind auto)
 
-abbrev initialize : List ℕ → Placements → List ℕ
+abbrev pub initialize : List ℕ → Placements → List ℕ
 initialize flat [] = flat
 initialize flat (x ∷ xs) = initialize (splice flat x.0 x.1) xs
 
@@ -161,11 +161,11 @@ low_prefix (suc width) (suc size) value h =
 
 -- Natural-number value of a little-endian slice. Sign extension applies
 -- to the whole value after reading it, independently of the load loop.
-abbrev word : ℕ → List ℕ → ℕ → ℕ
+abbrev pub word : ℕ → List ℕ → ℕ → ℕ
 word zero _ _ = 0
 word (suc n) flat addr = get_or flat addr 0 + 256 * word n flat (addr + 1)
 
-abbrev extend : ℕ → ℕ → Bool → ℕ → ℕ
+abbrev pub extend : ℕ → ℕ → Bool → ℕ → ℕ
 extend width bits signed value =
     let modulus = 256 ^ width in
     cond (signed && leb modulus (2 * value)) (value + 2 ^ bits - modulus) value
@@ -198,7 +198,7 @@ memory_grow target stack memories left n m flat found valid h =
 
 -- The width in the binary instruction table is independent of the
 -- alignment hint in the immediate.
-abbrev width : ℕ → ℕ
+abbrev pub width : ℕ → ℕ
 width op =
     cond (eqb op 41 || eqb op 43 || eqb op 55 || eqb op 57) 8
     (cond (eqb op 40 || eqb op 42 || eqb op 52 || eqb op 53 || eqb op 54 || eqb op 56 || eqb op 62) 4
@@ -227,10 +227,10 @@ store_step target stack memories left op base value bytes arg m flat found valid
 
 -- Binary opcodes 0x28 through 0x35. The result is a bit pattern, also
 -- for floating point. A full-width load never extends the sign.
-abbrev result_bits : ℕ → ℕ
+abbrev pub result_bits : ℕ → ℕ
 result_bits op = cond (eqb op 40 || eqb op 42 || (leb 44 op && leb op 47)) 32 64
 
-abbrev signed_load : ℕ → Bool
+abbrev pub signed_load : ℕ → Bool
 signed_load op = leb 44 op && leb op 52 && eqb (op % 2) 0
 
 pub load_value : (op : ℕ) (m : LinearMemory) (flat : List ℕ) (addr : ℕ) →

@@ -1,0 +1,300 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod MemoryEffects ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Numbers.Bits use little_endian
+from Rattle.wasm.crate.proofs.CoreMemory use
+    Matches, width, result_bits, signed_load, word, extend, word_bound,
+    load_step, store_step, memory_size, memory_grow, splice,
+    initial, initialize, segment_writes, Payloads
+from Rattle.wasm.crate.proofs.CoreLocals use Word
+from Rattle.wasm.specs use
+    Instruction, MemoryRef, LinearMemory, Store, at_index, shared, apply_memory,
+    unsigned, memarg, write_bytes, Bindings, allocate, Descriptor, Memory,
+    Element, DataSegment, Definition, prepare, Placements, empty_memory, commit
+from RattleGenerated.Prelude use
+    List, Option, Some, None, ℕ, refl, length, take, cond, eqb, leb, ltb,
+    ◌≡◌, ◌<◌, ◌≤◌, ◌+◌, ◌-◌, ◌^◌, ◌*◌, ◌/◌, ◌&&◌, ◌||◌
+from std.Bool use Bool, false, true
+from std.List use [], ◌∷◌, ◌++◌
+from native.List use get_or, get_elem?-eq-get_or, elements, drop-take, replicate, set
+from Prim.Native.Nat use zero, suc
+
+-- The decoder retains only the prefix occupied by the immediate.
+-- Re-reading that slice must recover both alignment and offset.
+pub keep_unsigned : (bytes : List ℕ) (limit n value size : ℕ) →
+    unsigned limit bytes ≡ Some (value, size) → size ≤ n →
+    unsigned limit (take n bytes) ≡ Some (value, size)
+keep_unsigned [] limit n value size parsed fits = grind auto
+keep_unsigned (x ∷ xs) limit zero value size parsed fits = grind auto
+keep_unsigned (x ∷ xs) limit (suc n) value size parsed fits =
+    grind (auto, keep_unsigned xs (limit / 128) n)
+
+pub keep_memarg : (bytes : List ℕ) (arg : ℕ × ℕ × ℕ) →
+    memarg bytes ≡ Some arg → memarg (take arg.2 bytes) ≡ Some arg
+keep_memarg bytes arg parsed =
+    grind (auto, keep_unsigned bytes (2 ^ 32) arg.2, drop-take,
+           keep_unsigned)
+
+abbrev pub memory_op : ℕ → Bool
+memory_op op = leb 40 op && leb op 64
+
+abbrev pub writes : ℕ → Bool
+writes op = (leb 54 op && leb op 62) || eqb op 64
+
+abbrev pub uses_memory : List Instruction → Bool
+uses_memory [] = false
+uses_memory (item ∷ code) = memory_op item.0 || uses_memory code
+
+-- The binding is fixed for the invocation. Its current flat byte sequence
+-- can change after a store or growth. Other instances may share this slot.
+pub record Region (ref : Option MemoryRef) (store : Store) : Type 0 where
+    pub target : MemoryRef
+    pub memory : LinearMemory
+    pub flat : List ℕ
+    pub bound : ref ≡ Some target
+    pub found : at_index store.memories target.0 ≡ Some memory
+    pub valid : Matches memory flat
+
+abbrev pub Ready : Option MemoryRef → Store → List Instruction → Type 0
+Ready ref store code = uses_memory code ≡ true → Region ref store
+
+abbrev pub may_write : List Instruction → Bool
+may_write [] = false
+may_write (item ∷ code) = writes item.0 || may_write code
+
+abbrev slot : Store → ℕ → LinearMemory
+slot store i = get_or store.memories i (0, 0, [])
+
+-- Only the bound slot may change. Growth preserves the declared
+-- maximum and consumes exactly one unit of budget per new page.
+pub record Preserved (ref : Option MemoryRef) (old new : Store) : Type 0 where
+    pub globals : new.globals ≡ old.globals
+    pub table : new.entries ≡ old.entries
+    pub output : new.output ≡ old.output
+    pub count : length new.memories ≡ length old.memories
+    pub budget : new.pages_left ≤ old.pages_left
+    pub other : (i : ℕ) → ((target : MemoryRef) → ref ≡ Some target → eqb target.0 i ≡ false) →
+        at_index new.memories i ≡ at_index old.memories i
+    pub accounting : (target : MemoryRef) → ref ≡ Some target →
+        let a = slot old target.0 in
+        let b = slot new target.0 in
+        (b.0 + new.pages_left ≡ a.0 + old.pages_left) × (b.1 ≡ a.1) × (a.0 ≤ a.1 → b.0 ≤ b.1)
+    pub region : Region ref old → Region ref new
+
+unfoldable pub Effect : Option MemoryRef → Store → Store → Bool → Type 0
+Effect ref old new write = (write ≡ false → new ≡ old) × Preserved ref old new
+
+pub unchanged : (ref : Option MemoryRef) (store : Store) (write : Bool) → Effect ref store store write
+unfolding Effect
+unchanged ref store write =
+    (λ h. refl, record {
+        globals = refl; table = refl; output = refl; count = refl; budget = grind auto;
+        other = λ i h. refl; accounting = λ t h. (refl, refl, λ fits. fits); region = λ r. r;
+    })
+
+pub combine : (ref : Option MemoryRef) (a b c : Store) (x y : Bool) →
+    Effect ref a b x → Effect ref b c y → Effect ref a c (x || y)
+unfolding Effect
+combine ref a b c x y first second =
+    (λ h. grind auto, record {
+        globals = grind auto; table = grind auto; output = grind auto;
+        count = grind auto; budget = grind auto;
+        other = λ i apart. grind (first.1.other i apart, second.1.other i apart);
+        accounting = λ t bound.
+            let ab = first.1.accounting t bound in
+            let bc = second.1.accounting t bound in
+            (grind auto, grind auto, λ fits. bc.2 (ab.2 fits));
+        region = λ r. second.1.region (first.1.region r);
+    })
+
+abbrev pub update : Store → List LinearMemory → ℕ → Store
+update store memories left = shared memories left store.globals store.entries store.output
+
+pub replaced : (ref : Option MemoryRef) (store : Store) (r : Region ref store)
+    (m : LinearMemory) (flat : List ℕ) (left : ℕ) →
+    Matches m flat → left ≤ store.pages_left → m.0 + left ≡ r.memory.0 + store.pages_left →
+    m.1 ≡ r.memory.1 → (r.memory.0 ≤ r.memory.1 → m.0 ≤ m.1) →
+    let state = update store (set store.memories r.target.0 m) left in
+    Effect ref store state true
+unfolding Effect
+replaced ref store r m flat left valid small paid limit within =
+    let i = r.target.0 in
+    let found = r.found in
+    let old = get_elem?-eq-get_or store.memories (0, 0, []) {n = i} (grind auto) in
+    let bound = r.bound in
+    (λ h. grind auto, record {
+        globals = refl; table = refl; output = refl; count = grind auto; budget = small;
+        other = λ j apart. grind (auto, elements, apart r.target bound,
+            get_elem?-eq-get_or store.memories m {n = j},
+            get_elem?-eq-get_or (set store.memories i m) m {n = j});
+        accounting = λ t h. grind (auto, elements);
+        region = λ prev. record {
+            target = r.target; memory = m; flat = flat; bound = bound;
+            found = grind (auto, elements, get_elem?-eq-get_or); valid = valid;
+        };
+    })
+
+-- A successful load pushes a bit pattern of the type declared in
+-- the validation table, even when extending a negative narrow integer.
+abbrev pub load_type : ℕ → ℕ
+load_type op =
+    cond (eqb op 42) 125 (cond (eqb op 43) 124 (cond (eqb (result_bits op) 32) 127 126))
+
+abbrev pub store_type : ℕ → ℕ
+store_type op = cond (eqb op 56) 125 (cond (eqb op 57) 124
+    (cond (eqb op 54 || eqb op 58 || eqb op 59) 127 126))
+
+pub load_bound : (op : ℕ) (m : LinearMemory) (flat : List ℕ) (addr : ℕ) →
+    Matches m flat → 40 ≤ op → op ≤ 53 →
+    Word (load_type op) (extend (width op) (result_bits op) (signed_load op) (word (width op) flat addr))
+load_bound op m flat addr valid low high =
+    grind (auto, word_bound m flat addr (width op) valid)
+
+abbrev pub Access : Type 0
+Access = Option (List ℕ × List LinearMemory × ℕ)
+
+-- A failed access is out of bounds. A successful one leaves the memory
+-- ready for the next instruction, including when a growth request is denied.
+unfoldable pub Checked : Option MemoryRef → Store → ℕ → List ℕ → ℕ → Bool → Access → Type 0
+Checked _ _ _ _ _ outside None = outside ≡ true
+Checked ref store op stack t outside (Some (xs, memories, left)) =
+    let state = update store memories left in
+    (outside ≡ false) × Effect ref store state (writes op) ×
+    (t ≡ 64 → xs ≡ stack) ×
+    (eqb t 64 ≡ false → (xs ≡ stack ++ [ get_or xs (length stack) 0 ]) ×
+                         Word t (get_or xs (length stack) 0))
+
+pub load : (ref : Option MemoryRef) (store : Store) (r : Region ref store)
+    (stack : List ℕ) (op base : ℕ) (bytes : List ℕ) (arg : ℕ × ℕ × ℕ) →
+    40 ≤ op → op ≤ 53 → base < 2 ^ 32 → memarg bytes ≡ Some arg →
+    Checked ref store op stack (load_type op) (ltb (length r.flat) (base + arg.1 + width op))
+      (apply_memory ref (stack ++ [ base ]) store.memories store.pages_left op bytes)
+unfolding Checked
+load ref store r stack op base bytes arg lo hi small decoded =
+    let bound = r.bound in
+    let ok = load_step r.target stack store.memories store.pages_left op base bytes arg r.memory r.flat
+               r.found r.valid lo hi small decoded in
+    let fits = load_bound op r.memory r.flat (base + arg.1) r.valid lo hi in
+    grind (auto, unchanged, elements)
+
+pub save : (ref : Option MemoryRef) (store : Store) (r : Region ref store)
+    (stack : List ℕ) (op base x : ℕ) (bytes : List ℕ) (arg : ℕ × ℕ × ℕ) →
+    54 ≤ op → op ≤ 62 → base < 2 ^ 32 → memarg bytes ≡ Some arg →
+    Checked ref store op stack 64 (ltb (length r.flat) (base + arg.1 + width op))
+      (apply_memory ref ((stack ++ [ base ]) ++ [ x ]) store.memories store.pages_left op bytes)
+unfolding Checked
+save ref store r stack op base x bytes arg lo hi small decoded =
+    let bound = r.bound in
+    let ok = store_step r.target stack store.memories store.pages_left op base x bytes arg r.memory r.flat
+               r.found r.valid lo hi small decoded in
+    let low = little_endian (width op) x in
+    let addr = base + arg.1 in
+    let next : LinearMemory = (r.memory.0, r.memory.1, write_bytes r.memory.2 addr low) in
+    let keep = λ (fits : addr + width op ≤ length r.flat).
+       replaced ref store r next (splice r.flat addr low) store.pages_left (ok.1 fits) (grind auto) refl refl (λ h. h) in
+    grind (auto, keep)
+
+pub size : (ref : Option MemoryRef) (store : Store) (r : Region ref store) (stack bytes : List ℕ) →
+    Checked ref store 63 stack 127 false (apply_memory ref stack store.memories store.pages_left 63 bytes)
+unfolding Checked
+size ref store r stack bytes =
+    let bound = r.bound in
+    let valid = r.valid in
+    let ok = memory_size r.target stack store.memories store.pages_left r.memory r.flat r.found valid in
+    grind (auto, unchanged, elements)
+
+pub grow : (ref : Option MemoryRef) (store : Store) (r : Region ref store)
+    (stack bytes : List ℕ) (n : ℕ) → n < 2 ^ 32 →
+    Checked ref store 64 stack 127 false
+      (apply_memory ref (stack ++ [ n ]) store.memories store.pages_left 64 bytes)
+unfolding Checked
+grow ref store r stack bytes n small =
+    let bound = r.bound in
+    let valid = r.valid in
+    let ok = memory_grow r.target stack store.memories store.pages_left n r.memory r.flat
+               r.found valid small in
+    let count = length r.flat / 65536 + n in
+    let grown : LinearMemory = (count, r.memory.1, r.memory.2) in
+    let paid = λ (fits : count ≤ 65536) (room : n ≤ store.pages_left) (limit : count ≤ r.memory.1).
+        replaced ref store r grown (r.flat ++ replicate (n * 65536) 0) (store.pages_left - n)
+                 (ok.1 fits) (grind auto) (grind auto) refl (λ h. limit) in
+    grind (auto, paid, unchanged ref store true, elements)
+
+pub remaining : (ref : Option MemoryRef) (store state : Store) (item : Instruction) (code : List Instruction) →
+    Ready ref store (item ∷ code) → Effect ref store state (writes item.0) → Ready ref state code
+unfolding Effect
+remaining ref store state item code ready change used = change.1.region (ready (grind auto))
+
+pub no_writes : (code : List Instruction) (n : ℕ) →
+    may_write code ≡ false → may_write (take n code) ≡ false
+no_writes [] n h = grind auto
+no_writes (item ∷ code) zero h = refl
+no_writes (item ∷ code) (suc n) h = grind (auto, no_writes code n)
+
+pub prefix : (ref : Option MemoryRef) (store state : Store) (code : List Instruction) (n : ℕ) →
+    Effect ref store state (may_write (take n code)) → Effect ref store state (may_write code)
+unfolding Effect
+prefix ref store state code n h =
+    (λ pure. h.0 (no_writes code n pure), h.1)
+
+pub appended : (memories : List LinearMemory) (m : LinearMemory) →
+    at_index (memories ++ [ m ]) (length memories) ≡ Some m
+appended memories m =
+    grind (auto, elements, get_elem?-eq-get_or (memories ++ [ m ]) m {n = length memories})
+
+pub installed : (memories : List LinearMemory) (i : ℕ) (old m : LinearMemory) →
+    at_index memories i ≡ Some old → at_index (set memories i m) i ≡ Some m
+installed memories i old m found =
+    grind (auto, elements, get_elem?-eq-get_or (set memories i m) m {n = i})
+
+-- Connect successful instantiation to the precondition of a function.
+-- Installing the reserved budget changes no memory slot.
+pub local_region : (id : ℕ) (refs : Bindings) (store : Store) (table : Option Descriptor)
+    (n : ℕ) (limit : Option ℕ) (globals : List Definition) (elements : List Element)
+    (segments : List DataSegment) (linked : Bindings) (state : Store) (left : ℕ) →
+    refs.memory ≡ None → n ≤ 65536 → Payloads segments →
+    allocate id refs store table (Some (Memory n limit)) globals elements segments ≡ Some (linked, state) →
+    Region linked.memory (update state state.memories left)
+local_region id refs store table n limit globals elements segments linked state left local fits small ok =
+    let fresh = empty_memory (Some (Memory n limit)) in
+    let flat = replicate (n * 65536) 0 in
+    let items : Placements = elim (prepare n refs.globals store.globals [] segments) [
+        None ↦ [] | Some xs ↦ xs ] in
+    let placed : prepare n refs.globals store.globals [] segments ≡ Some items = grind auto in
+    let valid = segment_writes fresh flat refs.globals store.globals segments items
+        (initial n fresh.1 fits) small placed in
+    let next : LinearMemory = (n, fresh.1, commit [] items) in
+    let added : state.memories ≡ store.memories ++ [ next ] = grind auto in
+    record {
+        target = (length store.memories, limit);
+        memory = next;
+        flat = initialize flat items;
+        bound = grind auto;
+        found = grind only (added, appended store.memories next);
+        valid = valid;
+    }
+
+pub imported_region : (id : ℕ) (refs : Bindings) (store : Store) (table memory : Option Descriptor)
+    (globals : List Definition) (elements : List Element) (segments : List DataSegment)
+    (linked : Bindings) (state : Store) (left : ℕ) →
+    Region refs.memory store → Payloads segments →
+    allocate id refs store table memory globals elements segments ≡ Some (linked, state) →
+    Region linked.memory (update state state.memories left)
+imported_region id refs store table memory globals elements segments linked state left r small ok =
+    let bound = r.bound in
+    let found = r.found in
+    let items : Placements = elim (prepare r.memory.0 refs.globals store.globals [] segments) [
+        None ↦ [] | Some xs ↦ xs ] in
+    let placed : prepare r.memory.0 refs.globals store.globals [] segments ≡ Some items = grind auto in
+    let valid = segment_writes r.memory r.flat refs.globals store.globals segments items r.valid small placed in
+    let next : LinearMemory = (r.memory.0, r.memory.1, commit r.memory.2 items) in
+    let written : state.memories ≡ set store.memories r.target.0 next = grind auto in
+    record {
+        target = r.target; memory = next; flat = initialize r.flat items;
+        bound = grind auto;
+        found = grind only (written, installed store.memories r.target.0 r.memory next found);
+        valid = valid;
+    }

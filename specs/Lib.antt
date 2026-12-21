@@ -542,7 +542,7 @@ width tag opcode bytes tags =
         | Some (actual, size) ↦ cond (eqb tag actual) (Some size) None
       ])
 
-abbrev Definition : Type 0
+abbrev pub Definition : Type 0
 Definition = ℕ × Bool × ℕ × List ℕ
 
 abbrev pub BorrowedGlobal : Type 0
@@ -758,7 +758,7 @@ segment_header input tags present =
     ]
 
 -- Section 9. The payload is a vector of function indices.
-abbrev Element : Type 0
+abbrev pub Element : Type 0
 Element = ℕ × ℕ × List ℕ × List ℕ
 
 abbrev BorrowedElement : Type 0

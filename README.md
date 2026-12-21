@@ -613,11 +613,13 @@ checks the untruncated input and traps for this case.
 
 The [preservation proof](proofs/Preservation.antt) connects decoding,
 validation and execution for straight-line functions such as [`addTwo`](#try-it).
-It covers numeric constants, all 123 numeric operators, `nop`, `drop`,
-`select`, `local.get`, `local.set` and `local.tee`. At each step the runtime
+It covers numeric constants, all 123 numeric operators, all 25 memory
+instructions, `nop`, `drop`, `select`, `local.get`, `local.set` and
+`local.tee`. At each step the runtime
 stack has the height the validator predicts, and each bit pattern fits
 the corresponding type. Validation rules out missing operands. Integer
-division, integer remainder and float-to-integer conversion can still trap.
+division, integer remainder, float-to-integer conversion and out-of-bounds
+loads and stores can still trap.
 
 The [local variable proofs](proofs/CoreLocals.antt) show that parameters
 start with the supplied arguments and other locals start at zero. A write
@@ -626,16 +628,19 @@ unchanged. The interpreter stores only the slots written so far.
 
 `body_result` checks the interpreter loop for every fuel budget. A successful
 call uses one step per instruction plus one for the implicit end. If a
-call traps after `n` steps, instruction `n` must be one of the arithmetic
-operations above. Fuel exhaustion leaves no steps. All three outcomes
-preserve the store and exclude `Unsupported`.
+call traps after `n` steps, instruction `n` must be one of the operations
+above that can trap. The trapping instruction leaves the store unchanged.
+Earlier writes remain visible. Fuel exhaustion stops before the next
+instruction. All three outcomes exclude `Unsupported`.
 
 `invocation` assumes the resolved function and its signature match the
 decoded, validated body, the signature and local types are valid and
-the 64-bit arguments pass the entry check. With the default budget or
-enough remaining fuel, `run` either traps or returns the declared number
-of results (zero or one) with the expected bit width. This theorem
-excludes global accesses, memory, calls and structured control.
+the 64-bit arguments pass the entry check. Bodies that use memory also
+require a resolved memory matching the flat byte sequence described below.
+With the default budget or enough remaining fuel, `run` either traps or
+returns the declared number of results (zero or one) with the expected
+bit width. This theorem excludes global accesses, calls and structured
+control.
 
 ### Linear memory
 
@@ -693,10 +698,21 @@ zeroes beyond its end. The flat sequence exists only in the proof.
 | [Stores](https://github.com/WebAssembly/spec/blob/977f97014c962f7bd1291fcc6d28b41a924882bf/document/core/exec/instructions.rst#L470-L543) | `store_step` replaces only the selected slice with the low bytes of the value. Both loads and stores trap exactly when the full access exceeds the byte length. |
 | [Size and growth](https://github.com/WebAssembly/spec/blob/977f97014c962f7bd1291fcc6d28b41a924882bf/document/core/exec/instructions.rst#L546-L625) | `memory_size` counts pages. `memory_grow` appends zeroes or returns the failure value with memory and budget intact. Core permits the host to refuse growth. |
 
-These are single-instruction results. They assume a resolved memory
-matching the flat sequence, the required operands and a decoded memory
-argument where applicable. The rules are a handwritten reading of the
-standard. Reviewing that translation remains part of the trust boundary.
+The [memory proofs for sequences](proofs/MemoryEffects.antt) connect
+these rules to straight-line execution. For byte-valued data segments,
+`local_region` establishes the flat representation after successful
+allocation with a valid initial page count. `imported_region` preserves
+it when applying segments to an imported memory that already satisfies
+the representation.
+
+Only the bound memory can change. Imports that share its slot see the
+same writes. Other memory slots, globals, table entries and host output
+stay unchanged. The declared maximum stays fixed, and each new page
+consumes exactly one page of budget. Without a completed store or
+`memory.grow`, the entire store stays unchanged.
+
+The rules are a handwritten reading of the standard. Reviewing that
+translation remains part of the trust boundary.
 
 ### Proofs and tests
 
