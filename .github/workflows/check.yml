@@ -13,3 +13,5 @@ jobs:
           persist-credentials: false
       - run: sudo apt-get update && sudo apt-get install -y bubblewrap zstd
       - run: ./check "$RUNNER_TEMP/rattle-wasm-runtime"
+      - name: Compare WasmCert Core 1.0 examples
+        run: python3 tests/wasmcert.py "$RUNNER_TEMP/rattle-wasm-runtime/leb128"

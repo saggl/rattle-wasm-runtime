@@ -1213,6 +1213,39 @@ research preview. Its [trusted base and known gaps](https://github.com/anthropic
 apply, including the assumptions about the machine, scheduling and resource
 exhaustion.
 
+### Independent comparison with WasmCert
+
+After the proved build, CI runs the [comparison](tests/wasmcert.py)
+against the binary modules and recorded interpreter results in
+[WasmCert-Coq v1.0](https://github.com/WasmCert/WasmCert-Rocq/tree/1fda06ea0d52caae1ece83af109b48a9838b3869/tests).
+The script verifies the archive digest and reads the examples as data.
+It checks validation separately so an absent export cannot be confused
+with a rejected module. Thirteen examples agree. WasmCert completes
+the million-call example, while this runtime returns status 4 at its
+1,024-frame limit. Two calls check the exact boundary.
+
+```sh
+python3 tests/wasmcert.py "$HOME/tmp/rattle-wasm-runtime/leb128"
+```
+
+For a live comparison, supply a locally built interpreter. We tested
+[WasmCert-Rocq at 98c33ee](https://github.com/WasmCert/WasmCert-Rocq/tree/98c33ee39d37f86c02d53678da57368efb54d2f9),
+a newer interpreter that also supports later WebAssembly features.
+The inputs here stay within Core 1.0.
+
+```sh
+python3 tests/wasmcert.py "$HOME/tmp/rattle-wasm-runtime/leb128" \
+  --reference /path/to/wasm_rocq_interpreter.exe
+```
+
+This also substitutes each of the 123 Core numeric opcodes and
+`unreachable` into the upstream addition example. With two `i32`
+operands and an `i32` result, the interpreters agreed on 98 invalid
+modules, 25 returns and one trap. A single operand context exercises
+only part of the numeric semantics. These comparisons provide test
+evidence. Formal equivalence between the AnTT and WasmCert semantics
+remains open, and the v1.0 binary parser is experimental.
+
 ## Development
 
 OpenAI Codex wrote the Rattle implementation, AnTT specifications and proofs,
