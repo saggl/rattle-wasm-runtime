@@ -609,17 +609,24 @@ integer. For example, `i32.trunc_f64_s(-2147483648.5)` returns the minimum
 signed `i32`. The [pinned reference interpreter](https://github.com/WebAssembly/spec/blob/977f97014c962f7bd1291fcc6d28b41a924882bf/interpreter/exec/i32_convert.ml#L25-L33)
 checks the untruncated input and traps for this case.
 
-### Straight-line functions
+### Functions with a single path and early exits
 
 The [preservation proof](proofs/Preservation.antt) connects decoding,
-validation and execution for straight-line functions such as [`addTwo`](#try-it).
+validation and execution for functions such as [`addTwo`](#try-it).
 It covers numeric constants, all 123 numeric operators, all 25 memory
 instructions, `nop`, `drop`, `select`, `local.get`, `local.set` and
-`local.tee`. At each step the runtime
-stack has the height the validator predicts, and each bit pattern fits
-the corresponding type. Validation rules out missing operands. Integer
-division, integer remainder, float-to-integer conversion and out-of-bounds
-loads and stores can still trap.
+`local.tee`. At each step the runtime stack has the height the validator
+predicts, and each bit pattern fits the corresponding type. Validation
+rules out missing operands. Integer division, integer remainder,
+float-to-integer conversion, out-of-bounds loads and stores, and
+`unreachable` can still trap.
+
+The function itself is the only branch target in this proof. A `return`,
+`br`, taken `br_if` or `br_table` keeps the declared result, discards
+other operands and skips the remaining instructions. With a zero
+condition, `br_if` pops the condition and keeps the branch argument
+for the next instruction. The table proof covers every entry and the
+default target.
 
 The [local variable proofs](proofs/CoreLocals.antt) show that parameters
 start with the supplied arguments and other locals start at zero. A write
@@ -627,7 +634,8 @@ changes what a read at that index returns and leaves all other indices
 unchanged. The interpreter stores only the slots written so far.
 
 `body_result` checks the interpreter loop for every fuel budget. A successful
-call uses one step per instruction plus one for the implicit end. If a
+call uses one step per executed instruction plus one for the implicit end.
+Skipped instructions consume no fuel and cannot modify memory. If a
 call traps after `n` steps, instruction `n` must be one of the operations
 above that can trap. The trapping instruction leaves the store unchanged.
 Earlier writes remain visible. Fuel exhaustion stops before the next
@@ -639,8 +647,8 @@ the 64-bit arguments pass the entry check. Bodies that use memory also
 require a resolved memory matching the flat byte sequence described below.
 With the default budget or enough remaining fuel, `run` either traps or
 returns the declared number of results (zero or one) with the expected
-bit width. This theorem excludes global accesses, calls and structured
-control.
+bit width. This theorem excludes global accesses, calls, blocks, loops
+and `if` constructs.
 
 ### Linear memory
 
@@ -699,7 +707,7 @@ zeroes beyond its end. The flat sequence exists only in the proof.
 | [Size and growth](https://github.com/WebAssembly/spec/blob/977f97014c962f7bd1291fcc6d28b41a924882bf/document/core/exec/instructions.rst#L546-L625) | `memory_size` counts pages. `memory_grow` appends zeroes or returns the failure value with memory and budget intact. Core permits the host to refuse growth. |
 
 The [memory proofs for sequences](proofs/MemoryEffects.antt) connect
-these rules to straight-line execution. For byte-valued data segments,
+these rules to execution across multiple instructions. For byte-valued data segments,
 `local_region` establishes the flat representation after successful
 allocation with a valid initial page count. `imported_region` preserves
 it when applying segments to an imported memory that already satisfies

@@ -11,7 +11,7 @@ use Rattle.wasm.crate.proofs.MemoryEffects as M
 from Rattle.wasm.crate.proofs.MemoryEffects use
     memory_op, writes, may_write, Ready, Region, Effect, unchanged, combine, Access, Checked, update
 from Rattle.wasm.crate.proofs.CoreLocals use Word, Locals, Groups, Args, initial, written
-from Rattle.wasm.crate.proofs.CoreControl use fetch, at_split
+from Rattle.wasm.crate.proofs.CoreControl use fetch, at_split, simple_control
 from RattleIeee.Float use Format, binary32, binary64
 from RattleIeee.Bits use top, of_bits, to_bits
 from RattleSep.Proofs.Ieee.Bits use of_bits-fits
@@ -23,6 +23,7 @@ from Rattle.wasm.specs use
     step, validate_steps, valid_body, execute_step, numeric_effect, numeric_constant,
     fixed_bits, failed_step, Trap, Exhausted, Unsupported, result_type,
     Instance, Wasm, Address, Store, Invocation, Outcome, Transition, Next, Failed, Finished,
+    resume, label, same_labels, table_label, target_label, target_entry, branch, control,
     at_index, tick, call_instruction, cycle, execution, immediate, expression_steps, expression, accepts, run
 from RattleGenerated.Prelude use
     List, Option, Some, None, Ok, Err, ℕ, refl, length, drop, take, cond, eqb, leb, ltb,
@@ -374,7 +375,7 @@ straight ((op, _) ∷ code) =
 
 abbrev Immediate : Instruction → Type 0
 Immediate (op, bytes) =
-    (simple op ≡ true → bytes ≡ []) × (op ≡ 67 → (length bytes ≡ 4) × Bytes bytes) ×
+    ((eqb op 0 || simple op) ≡ true → bytes ≡ []) × (op ≡ 67 → (length bytes ≡ 4) × Bytes bytes) ×
     (40 ≤ op → op ≤ 62 → memarg bytes ≡ None → ⊥)
 
 abbrev Decoded : List Instruction → Type 0
@@ -423,7 +424,7 @@ preservation ctx params groups ret s next xs (op, bytes) plain h checked =
            drop_step s next xs h, select_step s next xs h)
 
 abbrev Body : State → ℕ → Type 0
-Body s ret = (s.1.1 ≡ ret) × (s.1.2 ≡ 0) × (s.2 ≡ [])
+Body s ret = (s.1.0 ≡ 0) × (s.1.1 ≡ ret) × (s.1.2 ≡ 0) × (s.2 ≡ [])
 
 pub operand_frame : (s next : State) (ret a b t : ℕ) → Body s ret →
     (apply s a b t ≡ Some next → Body next ret) ×
@@ -452,8 +453,100 @@ complete s xs ret body valid h accepted =
        let end = consumed s xs ret h value (λ fail. grind auto) in
        grind (auto, empty_list (rest xs)))
 
--- A successful return takes one step per instruction plus the implicit
--- end. A trap can stop early. No other outcome is possible with enough fuel.
+-- No enclosing labels other than the function itself. A validated
+-- branch table therefore selects depth zero, even for its default entry.
+pub function_table : (s : State) (ret n i : ℕ) (bytes : List ℕ) →
+    Body s ret → i ≤ n →
+    ((depth : ℕ) (more : List ℕ) → read_u32 bytes ≡ Some (depth, more) →
+        label s depth ≡ Some ret → same_labels n s ret more ≡ true →
+        target_entry i bytes ≡ Some 0)
+function_table s ret zero i bytes active valid depth more parsed first rest = grind auto
+function_table s ret (suc n) zero bytes active valid depth more parsed first rest = grind auto
+function_table s ret (suc n) (suc i) bytes active valid depth more parsed first rest =
+    grind (auto, function_table s ret n i more active (grind auto))
+
+pub table_target : (s : State) (ret t selector : ℕ) (bytes : List ℕ) →
+    Body s ret → table_label s bytes ≡ Some t →
+    (t ≡ ret) × (target_label bytes selector ≡ Some 0)
+table_target s ret t selector bytes active parsed =
+    let selected = λ (n : ℕ) (entries : List ℕ).
+        function_table s ret n (cond (ltb selector n) selector n) entries active (grind auto) in
+    (grind auto, grind (auto, selected))
+
+abbrev exits : ℕ → Bool
+exits op = leb 12 op && leb op 15
+
+abbrev jumps : ℕ → List ℕ → Bool
+jumps op xs = exits op && cond (eqb op 13) (ltb 0 (last xs)) true
+
+abbrev operands : ℕ → List ℕ → List ℕ
+operands op xs = cond (eqb op 13 || eqb op 14) (rest xs) xs
+
+abbrev returned : ℕ → List ℕ → List ℕ
+returned ret xs = cond (eqb ret 64) [] [ last xs ]
+
+-- The zero case of br_if pops the condition and keeps the branch
+-- argument. A taken branch drops all temporaries below that argument.
+pub branch_args : (s next : State) (ret op : ℕ) (bytes xs : List ℕ) →
+    Body s ret → (eqb ret 64 || value_type ret) ≡ true → Typed s xs →
+    exits op ≡ true → branch s op bytes ret ≡ Some next →
+    let values = operands op xs in
+    ((eqb op 13 || eqb op 14) ≡ true → xs ≡ rest xs ++ [ last xs ]) ×
+    (eqb ret 64 ≡ false → (values ≡ rest values ++ [ last values ]) × Word ret (last values)) ×
+    (jumps op xs ≡ false → Body next ret × Typed next values)
+branch_args s next ret op bytes xs active valid h exit checked =
+    let table = λ (t : ℕ). table_target s ret t 0 bytes active in
+    let selected : (eqb op 13 || eqb op 14) ≡ true → pop s 127 ≡ None → ⊥ =
+        λ uses fail. grind auto in
+    let condition = λ (uses : (eqb op 13 || eqb op 14) ≡ true).
+        consumed s xs 127 h (grind auto) (selected uses) in
+    let below = cond (eqb op 13 || eqb op 14) (under s) s in
+    let values = operands op xs in
+    let typed : Typed below values = grind auto in
+    let value = λ (real : eqb ret 64 ≡ false).
+        consumed below values ret typed real (λ fail. grind (auto, table)) in
+    (λ uses. (condition uses).1, λ real. grind (auto, value real),
+     λ fall. grind (auto, table, append, value, stack_top, stack_rest))
+
+pub jump_control : (s next : State) (ret op pc : ℕ) (bytes xs : List ℕ) (code : List Instruction) →
+    Body s ret → branch s op bytes ret ≡ Some next → jumps op xs ≡ true →
+    ((eqb op 13 || eqb op 14) ≡ true → xs ≡ rest xs ++ [ last xs ]) →
+    let values = operands op xs in
+    (eqb ret 64 ≡ false → values ≡ rest values ++ [ last values ]) →
+    control code (pc, []) xs (op, bytes) (cond (eqb ret 64) false true) ≡
+      Some ((length code, []), returned ret values)
+jump_control s next ret op pc bytes xs code active checked jump condition value =
+    let values = operands op xs in
+    let selected = λ (t : ℕ). table_target s ret t (last xs) bytes active in
+    grind (auto, selected, stack_top (rest xs) (last xs), stack_rest (rest xs) (last xs),
+           stack_top (rest values) (last values))
+
+-- These bodies have a single fall-through path with optional early
+-- exits. The decoder still checks every instruction, including dead code.
+abbrev pub linear : List Instruction → Bool
+linear [] = true
+linear (item ∷ code) =
+    (straight [ item ] || exits item.0 || eqb item.0 0) && linear code
+
+-- A normal completion is charged once after the executed prefix. If
+-- that prefix is shorter than the body, its last instruction was an exit.
+abbrev Completed : List Instruction → ℕ → ℕ → Type 0
+Completed code fuel left =
+    let n = fuel - left - 1 in
+    (left < fuel) × (n ≤ length code) ×
+    (n < length code → (0 < n) × (exits (get_or code (n - 1) (1, [])).0 ≡ true))
+
+pub no_exit : (code : List Instruction) (i : ℕ) → straight code ≡ true →
+    exits (get_or code i (1, [])).0 ≡ false
+no_exit [] i straight_code = grind auto
+no_exit (item ∷ code) zero straight_code = grind auto
+no_exit (item ∷ code) (suc i) straight_code = no_exit code i (grind auto)
+
+pub straight_cost : (code : List Instruction) (fuel left : ℕ) →
+    straight code ≡ true → Completed code fuel left → left + length code + 1 ≡ fuel
+straight_cost code fuel left straight_code done =
+    grind (auto, done.2, no_exit code (fuel - left - 1 - 1) straight_code)
+
 abbrev Returns : ℕ → Option ℕ → Type 0
 Returns ret None = ret ≡ 64
 Returns ret (Some x) = Word ret x
@@ -462,14 +555,15 @@ Returns ret (Some x) = Word ret x
 -- refusal returns a value and cannot trap.
 abbrev CanTrap : ℕ → Type 0
 CanTrap op =
-    ((leb 40 op && leb op 62) || (leb 109 op && leb op 112) || (leb 127 op && leb op 130) ||
+    (eqb op 0 || (leb 40 op && leb op 62) || (leb 109 op && leb op 112) || (leb 127 op && leb op 130) ||
      (leb 168 op && leb op 171) || (leb 174 op && leb op 177)) ≡ true
 
 -- Only completed instructions may change the store. A trapping
 -- instruction consumes fuel without committing a write.
 unfoldable pub Correct : Option MemoryRef → ℕ → Store → List Instruction → ℕ → Outcome × ℕ → Type 0
 Correct ref ret store code fuel (Ok (state, value), left) =
-    Effect ref store state (may_write code) × (left + length code + 1 ≡ fuel) × Returns ret value
+    Effect ref store state (may_write (take (fuel - left - 1) code)) ×
+    Completed code fuel left × Returns ret value
 Correct ref ret store code fuel (Err (Trap, state), left) =
     Effect ref store state (may_write (take (fuel - left - 1) code)) ×
     (left < fuel) × (fuel ≤ left + length code) ×
@@ -484,7 +578,9 @@ pub charged : (ref : Option MemoryRef) (ret : ℕ) (store state : Store)
     Correct ref ret state code fuel out → Correct ref ret store (item ∷ code) (suc fuel) out
 unfolding Correct
 charged ref ret store state item code fuel (Ok (final, value), left) first h =
-    (combine ref store state final _ _ first h.0, grind auto, h.2)
+    let change = combine ref store state final _ _ first h.0 in
+    let index : suc fuel - left - 1 ≡ suc (fuel - left - 1) = grind auto in
+    (grind (auto, take-suc), (grind auto, grind auto, λ short. grind (auto, elements, h.1.2)), h.2)
 charged ref ret store state item code fuel (Err (Trap, final), left) first h =
     let change = combine ref store state final _ _ first h.0 in
     let index : suc fuel - left - 1 ≡ suc (fuel - left - 1) = grind auto in
@@ -666,6 +762,81 @@ validated_step ctx params groups ret instances m code addr args pc store s next 
           yes decoded active h checked in
     grind (auto, pure, access)
 
+pub untaken : (ctx : Context) (params : List ℕ) (groups : List Local) (ret : ℕ)
+    (instances : List Instance) (m : Instance) (code : List Instruction)
+    (addr : Address) (args : List ℕ) (pc : ℕ) (store : Store) (s next : State) (xs : List ℕ)
+    (locals : LocalState) (bytes : List ℕ) →
+    Body s ret → Typed s xs → (eqb ret 64 || value_type ret) ≡ true → jumps 13 xs ≡ false →
+    Locals params groups args locals → step ctx params groups ret s (13, bytes) ≡ Some next →
+    Progress m.refs.memory params groups addr args ret (pc + 1) store next 13
+      (call_instruction instances m code (current addr args ret (pc + 1) xs locals, [], store) (13, bytes))
+unfolding step Progress tick
+untaken ctx params groups ret instances m code addr args pc store s next xs locals
+    bytes active h valid fall slots checked =
+    let test = branch_args s next ret 13 bytes xs active valid h refl (grind auto) in
+    let shape = test.0 refl in
+    let ok = test.2 fall in
+    grind (auto, unchanged m.refs.memory store false,
+           stack_top (rest xs) (last xs), stack_rest (rest xs) (last xs))
+
+-- br_if with a zero selector is the only branch that falls through.
+-- unreachable traps immediately, even when the validator accepts a
+-- polymorphic stack for the instructions that follow it.
+pub fallthrough : (ctx : Context) (params : List ℕ) (groups : List Local) (ret : ℕ)
+    (instances : List Instance) (m : Instance) (code : List Instruction)
+    (addr : Address) (args : List ℕ) (pc : ℕ) (store : Store) (s next : State) (xs : List ℕ)
+    (locals : LocalState) (item : Instruction) →
+    linear [ item ] ≡ true → Immediate item → Body s ret → Typed s xs →
+    (eqb ret 64 || value_type ret) ≡ true → jumps item.0 xs ≡ false →
+    Locals params groups args locals → Ready m.refs.memory store [ item ] →
+    step ctx params groups ret s item ≡ Some next →
+    Progress m.refs.memory params groups addr args ret (pc + 1) store next item.0
+      (call_instruction instances m code (current addr args ret (pc + 1) xs locals, [], store) item)
+unfolding Progress
+fallthrough ctx params groups ret instances m code addr args pc store s next xs locals
+    (op, bytes) easy decoded active h valid fall slots ready checked =
+    let item : Instruction = (op, bytes) in
+    let simple = λ (plain : straight [ item ] ≡ true).
+        validated_step ctx params groups ret instances m code addr args pc store s next xs locals
+            item plain decoded active h slots ready checked in
+    let test = untaken ctx params groups ret instances m code addr args pc store s next xs locals
+                 bytes active h valid in
+    let trap = (simple_control instances m code (current addr args ret (pc + 1) xs locals) [] store).0 in
+    grind only (auto, easy, fall, simple, test, trap, slots, checked, decoded.0)
+
+pub jumped : (ctx : Context) (params : List ℕ) (groups : List Local) (ret : ℕ)
+    (instances : List Instance) (m : Instance) (code : List Instruction)
+    (addr : Address) (args : List ℕ) (pc : ℕ) (store : Store) (s next : State) (xs : List ℕ)
+    (locals : LocalState) (item : Instruction) →
+    Body s ret → Typed s xs → (eqb ret 64 || value_type ret) ≡ true → jumps item.0 xs ≡ true →
+    step ctx params groups ret s item ≡ Some next →
+    let values = operands item.0 xs in
+    let dest = current addr args ret (length code) (returned ret values) locals in
+    (call_instruction instances m code (current addr args ret (pc + 1) xs locals, [], store) item ≡
+      Next (dest, [], store)) ×
+    (eqb ret 64 ≡ false → Word ret (last values))
+unfolding step tick
+jumped ctx params groups ret instances m code addr args pc store s next xs locals
+    (op, bytes) active h valid taken checked =
+    let accepted : branch s op bytes ret ≡ Some next = grind auto in
+    let inputs = branch_args s next ret op bytes xs active valid h (grind auto) accepted in
+    let moved = jump_control s next ret op (pc + 1) bytes xs code active accepted taken inputs.0
+                  (λ real. (inputs.1 real).0) in
+    (grind auto, λ real. (inputs.1 real).1)
+
+pub finish_jump : (ref : Option MemoryRef) (ret : ℕ) (instances : List Instance)
+    (store : Store) (item : Instruction) (code : List Instruction) (fuel : ℕ)
+    (active dest : Invocation) (values : List ℕ) →
+    exits item.0 ≡ true → cycle instances (active, [], store) ≡ Next (dest, [], store) →
+    cycle instances (dest, [], store) ≡ resume (returned ret values) [] store →
+    (eqb ret 64 ≡ false → Word ret (last values)) →
+    Correct ref ret store (item ∷ code) (suc fuel) (execution (suc fuel) instances (active, [], store))
+unfolding Correct
+finish_jump ref ret instances store item code zero active dest values exit moved done fits =
+    grind (auto, unchanged ref store false)
+finish_jump ref ret instances store item code (suc fuel) active dest values exit moved done fits =
+    grind (auto, unchanged ref store false, elements)
+
 pub continue_step : (ref : Option MemoryRef) (params : List ℕ) (groups : List Local) (ret : ℕ)
     (instances : List Instance) (addr : Address) (args : List ℕ) (store : Store) (pc : ℕ)
     (item : Instruction) (code : List Instruction) (fuel : ℕ)
@@ -695,7 +866,7 @@ pub sequence : (ctx : Context) (params : List ℕ) (groups : List Local) (ret : 
     (locals : LocalState) (before code : List Instruction) (fuel : ℕ) →
     at_index instances addr.0 ≡ Some m → m.code ≡ Wasm bodies →
     at_index bodies addr.1 ≡ Some (groups, before ++ code) →
-    straight code ≡ true → Decoded code → Body s ret → (eqb ret 64 || value_type ret) ≡ true → Typed s xs →
+    linear code ≡ true → Decoded code → Body s ret → (eqb ret 64 || value_type ret) ≡ true → Typed s xs →
     Locals params groups args locals → Ready m.refs.memory store code →
     validate_steps ctx params groups ret s code ≡ true →
     Correct m.refs.memory ret store code fuel
@@ -715,19 +886,29 @@ sequence ctx params groups ret instances m bodies addr args store s xs locals be
     let read = (fetch instances m bodies groups all (current addr args ret (length before) xs locals)
                     [] store resolved wasm body).1 item (grind auto)
                     (grind (auto, append_assoc before [ item ] code, at_split before item code)) in
-    let advance = λ (next : State).
-        validated_step ctx params groups ret instances m all addr args (length before) store s next xs
-          locals item (grind auto) decoded.0 active h slots (λ used. ready (grind auto)) in
+    let advance = λ (next : State) (fall : jumps item.0 xs ≡ false).
+        fallthrough ctx params groups ret instances m all addr args (length before) store s next xs
+          locals item (grind auto) decoded.0 active h valid fall slots (λ used. ready (grind auto)) in
+    let early = λ (next : State) (taken : jumps item.0 xs ≡ true)
+                  (ok : step ctx params groups ret s item ≡ Some next).
+        let values = operands item.0 xs in
+        let dest = current addr args ret (length all) (returned ret values) locals in
+        let moved = jumped ctx params groups ret instances m all addr args (length before)
+                      store s next xs locals item active h valid taken ok in
+        let done = (fetch instances m bodies groups all dest [] store resolved wasm body).0 refl in
+        finish_jump m.refs.memory ret instances store item code fuel
+          (current addr args ret (length before) xs locals) dest values
+          (grind auto) (grind only (read, moved.0)) done moved.1 in
     let tail = λ (next : State) (state : Store) (ys : List ℕ) (dest : LocalState).
         sequence ctx params groups ret instances m bodies addr args state next ys dest (before ++ [ item ]) code
           fuel resolved wasm (grind (auto, append_assoc before [ item ] code)) (grind auto) decoded.1 in
-    let carry = λ (next : State) (ok : step ctx params groups ret s item ≡ Some next)
+    let carry = λ (next : State) (fall : jumps item.0 xs ≡ false) (ok : step ctx params groups ret s item ≡ Some next)
                   (rest : validate_steps ctx params groups ret next code ≡ true).
         continue_step m.refs.memory params groups ret instances addr args store (length before + 1) item code fuel
-          (current addr args ret (length before) xs locals) next _ read (advance next ok) ready
+          (current addr args ret (length before) xs locals) next _ read (advance next fall ok) ready
           (λ state ys dest live typed valid_slots region.
              grind (auto, tail next state ys dest live valid typed valid_slots region rest)) in
-    grind (auto, carry)
+    grind (auto, carry, early)
 
 pub body_result : (ctx : Context) (params results : List ℕ) (groups : List Local)
     (bytes : List ℕ) (limit : ℕ) (code : List Instruction) (instances : List Instance) (m : Instance)
@@ -736,7 +917,7 @@ pub body_result : (ctx : Context) (params results : List ℕ) (groups : List Loc
     at_index instances addr.0 ≡ Some m → m.code ≡ Wasm bodies →
     at_index bodies addr.1 ≡ Some (groups, code) →
     value_types params ≡ true → Groups groups → Args args → accepts params args ≡ true →
-    Bytes bytes → expression bytes limit ≡ Some code → straight code ≡ true →
+    Bytes bytes → expression bytes limit ≡ Some code → linear code ≡ true →
     (eqb (result_type results) 64 || value_type (result_type results)) ≡ true →
     Ready m.refs.memory store code → valid_body ctx (params, results) groups code ≡ true →
     Correct m.refs.memory (result_type results) store code fuel
@@ -746,7 +927,7 @@ body_result ctx params results groups bytes limit code instances m bodies addr a
     let decoded = decoded_expression (suc (length bytes)) [] [] bytes limit code small tt parsed in
     let ret = result_type results in
     sequence ctx params groups ret instances m bodies addr args store ([], (0, ret, 0, false), [])
-      [] [] [] code fuel resolved wasm body plain decoded (refl, refl, refl) valid (empty ret)
+      [] [] [] code fuel resolved wasm body plain decoded (refl, refl, refl, refl) valid (empty ret)
       (initial params groups args types valid_groups words accepted) ready checked
 
 -- With the default limit or at least one step beyond the instruction
@@ -765,9 +946,10 @@ pub enough : (ref : Option MemoryRef) (results : List ℕ) (store : Store)
     value_types results ≡ true → length results ≤ 1 → length code < fuel →
     Correct ref (result_type results) store code fuel out → Result ref results store code out.0
 unfolding Correct
-enough ref [] store code fuel (Ok (state, value), left) types arity more h = grind auto
+enough ref [] store code fuel (Ok (state, value), left) types arity more h =
+    grind (auto, M.prefix ref store state code (fuel - left - 1))
 enough ref (t ∷ ts) store code fuel (Ok (state, value), left) types arity more h =
-    grind (auto, empty_list ts)
+    grind (auto, empty_list ts, M.prefix ref store state code (fuel - left - 1))
 enough ref results store code fuel (Err (fault, state), left) types arity more h =
     grind (auto, M.prefix ref store state code (fuel - left - 1))
 
@@ -780,7 +962,7 @@ pub invocation : (ctx : Context) (params results : List ℕ) (groups : List Loca
     at_index bodies addr.1 ≡ Some (groups, code) →
     value_types results ≡ true → length results ≤ 1 →
     value_types params ≡ true → Groups groups → Args args → accepts params args ≡ true →
-    Bytes bytes → expression bytes limit ≡ Some code → straight code ≡ true →
+    Bytes bytes → expression bytes limit ≡ Some code → linear code ≡ true →
     Ready m.refs.memory store code → valid_body ctx (params, results) groups code ≡ true →
     ((cap : ℕ) → budget ≡ Some cap → spent + length code < cap) →
     Result m.refs.memory results store code (run instances addr args store (budget, spent)).0

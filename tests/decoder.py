@@ -982,6 +982,11 @@ program = """(module
   (func (export "block") (result i32) block (result i32) i32.const 1 end)
   (func (export "forever") (loop br 0))
   (func (export "early") (result i32) i32.const 7 return unreachable)
+  (func (export "choose") (param i32) (result i32)
+    i32.const 99 i32.const 7 local.get 0 br_if 0
+    i32.const 1 i32.add br 0 unreachable)
+  (func (export "table-exit") (param i32) (result i32)
+    i64.const -1 i32.const 7 local.get 0 br_table 0 0 0 unreachable)
   (func $route (param $again i32) (param $slot i32) (result i32)
     block $exit (result i32)
       loop $retry
@@ -1025,6 +1030,11 @@ run(composition, 2, b"", "--invoke")
 
 # The early return executes a constant, return and completion. Skipped code is free.
 check_fuel(composition, 3, b"7\n", "--invoke", "early")
+# A taken branch drops the extra operand and still charges the implicit end.
+check_fuel(composition, 5, b"7\n", "--invoke", "choose", "1")
+check_fuel(composition, 8, b"8\n", "--invoke", "choose", "0")
+for selector in ("1", "4294967295"):
+    check_fuel(composition, 5, b"7\n", "--invoke", "table-exit", selector)
 check_fuel(composition, 6, b"7\n7\n", "--invoke", "early", "--invoke", "early")
 run(composition, 0, b"", "--fuel", "0", "--instantiate")
 run(composition, 4, b"", "--fuel", "0", "--invoke", "trap")
@@ -1110,6 +1120,9 @@ linear = """(module
     i32.const 1 memory.grow drop
     i32.const 0 i32.const -2 i32.store16 offset=65535 align=1
     i32.const 65534 i32.load16_s offset=1 align=1)
+  (func (export "skip-store") (param i32)
+    local.get 0 br_if 0
+    i32.const 0 i32.const 0 i32.store)
   (func $old (param i32) unreachable)
   (func $new (param i32) i32.const 0 local.get 0 i32.store i32.const 37 local.set 0)
   (func (export "share") (param i32) (result i32)
@@ -1146,6 +1159,8 @@ run(mem, 1, b"", "--invoke", "count", "--invoke", "missing")
 run(mem, 2, b"", "--invoke", "count", "--invoke")
 for export in ("initial", "preserve"):
     run(mem, 0, b"%d\n" % 0x0403FF01, "--invoke", export)
+run(mem, 0, b"%d\n0\n" % 0x0403FF01, "--invoke", "skip-store", "1", "--invoke", "initial",
+    "--invoke", "skip-store", "0", "--invoke", "initial")
 run(mem, 0, b"%d\n" % 0x04123401, "--invoke", "overwrite")
 run(mem, 0, b"", "--invoke", "store")
 run(mem, 3, b"", "--invoke", "cross")
