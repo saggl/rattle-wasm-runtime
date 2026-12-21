@@ -13,10 +13,10 @@ from Rattle.wasm.specs use
     MemoryRef, at_index, apply_memory, memarg, access_width,
     DataSegment, Placements, prepare, commit, GlobalRef, const_value
 from RattleGenerated.Prelude use
-    List, None, Some, refl, ℕ, take, drop, length, eqb, leb,
+    List, Option, None, Some, refl, ℕ, take, drop, length, eqb, leb, ltb,
     ◌*◌, ◌^◌, ◌≡◌, ◌-◌, ◌+◌, ◌%◌, ◌/◌, ◌<◌, ◌≤◌, ◌&&◌, ◌||◌
 from std.Bool use Bool, cond
-from native.List use set-get_or, get_elem?-eq-get_or,
+from native.List use set-get_or, get_elem?, get_elem?-eq-get_or,
     get_or, get_or-eq_default, get_or_irrel, elements, lengths, replicate, set
 from std.List use [], ◌∷◌, ◌++◌
 
@@ -133,6 +133,27 @@ commit_matches m flat [] valid ok = valid
 commit_matches m flat (x ∷ xs) valid ok =
     let step = replace_matches m flat x.0 x.1 valid (grind auto) ok.1 in
     commit_matches (m.0, m.1, write_bytes m.2 x.0 x.1) (splice flat x.0 x.1) xs step ok.2
+
+-- Look up a byte by address, giving later segments priority. Empty
+-- segments never cover an address, even at the end of the last page.
+abbrev pub covering : Placements → ℕ → Option ℕ
+covering [] _ = None
+covering ((start, payload) ∷ xs) i =
+    elim (covering xs i) [
+        Some x ↦ Some x
+      | None ↦ cond (ltb i start) None (get_elem? payload (i - start))
+    ]
+
+pub placed_byte : (pages : Pages) (size : ℕ) (items : Placements) (i : ℕ) →
+    size ≤ 2 ^ 32 → Ready size items →
+    read_byte (commit pages items) i ≡
+        elim (covering items i) [ None ↦ read_byte pages i | Some x ↦ x ]
+placed_byte pages size [] i small ok = refl
+placed_byte pages size ((start, payload) ∷ xs) i small ok =
+    let next = placed_byte (write_bytes pages start payload) size xs i small ok.2 in
+    let write = read_written pages start payload i (grind auto) in
+    grind (auto, elements, next, write, get_elem?-eq-get_or payload (read_byte pages i) {n = i - start},
+        get_or-eq_default payload (read_byte pages i) {n = i - start})
 
 pub segment_writes : (m : LinearMemory) (flat : List ℕ) (refs : List GlobalRef)
     (values : List ℕ) (segments : List DataSegment) (items : Placements) →

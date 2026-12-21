@@ -5,14 +5,15 @@ mod Initialization ⦃this_target : ThisTarget⦄ where
 
 from Rattle.core.specs.Lemmas.Auto use auto
 use Rattle.wasm.crate.proofs.Imports as I
+use Rattle.wasm.crate.proofs.Binary as Binary
+use Rattle.wasm.crate.proofs.Reduction as R
 use Rattle.wasm.crate.proofs.CoreMemory as B
 use Rattle.wasm.crate.proofs.ArrayMemory as A
 from Rattle.wasm.crate.proofs.Fuel use cases
 from Rattle.wasm.specs use
     Address, Store, Module, Entry, Definition, DataSegment, Element, Placements, LinearMemory,
-    GlobalRef, MemoryRef, TableRef, Bindings, bindings, Descriptor, Table, Memory,
-    shared, allocate, allocate_memory, prepare, reserve, commit, addresses, init_table, initial_globals, const_value,
-    numeric_constant, read_u32
+    read_byte, GlobalRef, MemoryRef, TableRef, Bindings, bindings, Descriptor, Table, Memory,
+    shared, allocate, allocate_memory, prepare, reserve, commit, addresses, init_table, initial_globals, const_value
 from RattleGenerated.Prelude use
     List, Option, Some, None, ℕ, length, cond, eqb, ltb, leb,
     ◌≡◌, ◌+◌, ◌-◌, ◌%◌, ◌^◌, ◌*◌, ◌&&◌, ◌||◌
@@ -24,18 +25,18 @@ from native.List use set, get_elem?, elements
 abbrev value : List GlobalRef → List ℕ → ℕ → List ℕ → Option ℕ
 value refs globals op bytes =
     cond (eqb op 35)
-        (elim (read_u32 bytes) [
+        (elim (Binary.read bytes) [
             None ↦ None
           | Some (i, _) ↦ elim (get_elem? refs i) [
                 None ↦ None
               | Some g ↦ get_elem? globals g.0
             ]
         ])
-        (Some (numeric_constant op bytes))
+        (Some (R.literal op bytes % 2 ^ 64))
 
 pub constant : (refs : List GlobalRef) (globals : List ℕ) (op : ℕ) (bytes : List ℕ) →
     const_value refs globals op bytes ≡ value refs globals op bytes
-constant refs globals op bytes = grind (auto, elements)
+constant refs globals op bytes = grind (auto, elements, Binary.prefix bytes, R.stored_literal op bytes)
 
 -- Tables and data obey the same range rule. Only the starting offset
 -- is a 32-bit word. The end of the range is a mathematical natural.
@@ -66,10 +67,14 @@ data_ranges pages refs globals acc (d ∷ ds) =
 pub initialized : (m : LinearMemory) (flat : List ℕ) (refs : List GlobalRef)
     (globals : List ℕ) (ds : List DataSegment) (items : Placements) →
     B.Matches m flat → B.Payloads ds → place refs globals (m.0 * 65536) true ds ≡ Some items →
-    A.flat (m.0, m.1, commit m.2 items) ≡ B.initialize flat items
+    (A.flat (m.0, m.1, commit m.2 items) ≡ B.initialize flat items) ×
+    ((i : ℕ) → read_byte (commit m.2 items) i ≡
+        elim (B.covering items i) [ None ↦ read_byte m.2 i | Some x ↦ x ])
 initialized m flat refs globals ds items valid small placed =
-    A.view (m.0, m.1, commit m.2 items) _ (B.segment_writes m flat refs globals ds items valid small
-        (grind only (auto, data_ranges m.0 refs globals [] ds, placed)))
+    let ready = B.prepared m.0 refs globals ds [] items tt small
+        (grind only (auto, data_ranges m.0 refs globals [] ds, placed)) in
+    (A.view (m.0, m.1, commit m.2 items) _ (B.commit_matches m flat items valid ready),
+     λ i. B.placed_byte m.2 (m.0 * 65536) items i (grind auto) ready)
 
 abbrev segment : ℕ → List Address → ℕ → (ℕ × List ℕ) → Entry
 segment id functions table part = (table, part.0, map (I.address id functions) part.1)

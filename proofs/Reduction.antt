@@ -81,7 +81,7 @@ signed_digits [] = (0, 0)
 signed_digits (b ∷ bs) =
     let tail = signed_digits bs in
     cond (ltb b 128) (b, cond (ltb b 64) 0 128)
-        (b % 128 + 128 * tail.0, 128 * tail.1)
+        (b - 128 + 128 * tail.0, 128 * tail.1)
 
 abbrev pub little : List ℕ → ℕ
 little [] = 0
@@ -91,7 +91,7 @@ abbrev pub literal : ℕ → List ℕ → ℕ
 literal op bytes =
     let value = signed_digits bytes in
     let m = cond (eqb op 65) (2 ^ 32) (2 ^ 64) in
-    cond (leb op 66) ((value.0 + m - value.1 % m) % m) (little bytes)
+    cond (eqb op 65 || eqb op 66) ((value.0 + m - value.1 % m) % m) (little bytes)
 
 abbrev pub put : Option ℕ → List ℕ → Option (List ℕ)
 put None _ = None
@@ -130,12 +130,23 @@ skipped (b ∷ bs) limit x size ok =
     let tail = λ (n k : ℕ). skipped bs (limit / 128) n k in
     grind (auto, tail)
 
-pub signed_value : (bytes : List ℕ) → Bytes bytes →
+pub signed_value : (bytes : List ℕ) →
     let v = signed_digits bytes in
     (constant_bits bytes + v.1) % 2 ^ 64 ≡ v.0 % 2 ^ 64
-signed_value [] raw = refl
-signed_value (b ∷ bs) raw =
-    grind (auto, raw 0, signed_value bs (λ i. raw (suc i)))
+signed_value [] = refl
+signed_value (b ∷ bs) = grind (auto, signed_value bs)
+
+-- Initializers store the low 64 bits. Prove the representation equation
+-- before imposing the grammar's byte and length restrictions.
+pub fixed_value : (bytes : List ℕ) → fixed_bits bytes ≡ little bytes % 2 ^ 64
+fixed_value [] = refl
+fixed_value (b ∷ bs) = grind (auto, fixed_value bs)
+
+pub stored_literal : (op : ℕ) (bytes : List ℕ) →
+    literal op bytes % 2 ^ 64 ≡ numeric_constant op bytes
+stored_literal op bytes =
+    let small : constant_bits bytes < 2 ^ 64 = grind auto in
+    grind (auto, signed_value bytes, fixed_value bytes)
 
 pub little_value : (bytes : List ℕ) → Bytes bytes → length bytes ≤ 8 →
     (fixed_bits bytes ≡ little bytes) × (little bytes < 256 ^ length bytes)
@@ -148,9 +159,7 @@ little_value (b ∷ bs) raw fits =
 pub constant : (op : ℕ) (bytes : List ℕ) → 65 ≤ op → Bytes bytes → (leb op 66 ≡ false → length bytes ≤ 8) →
     literal op bytes ≡ numeric_constant op bytes
 constant op bytes low raw fits =
-    let sig = signed_value bytes raw in
-    let small : constant_bits bytes < 2 ^ 64 = grind auto in
-    grind (auto, little_value bytes raw)
+    grind (auto, stored_literal op bytes, little_value bytes raw)
 
 pub snoc : (xs : List ℕ) (x : ℕ) → reverse (xs ++ [ x ]) ≡ x ∷ reverse xs
 snoc xs x = reverse-append xs [ x ]

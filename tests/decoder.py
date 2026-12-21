@@ -627,6 +627,11 @@ check_declarations(
     b"i32 i32.const ff7f\n(mut i64) i64.const 00\n"
     b"f32 f32.const 0b000080\n(mut f64) f64.const 010000000000f87f\n",
 )
+# Check the stored bits as well as the decoded bytes, including a NaN payload.
+exports = small_section(7, bytes.fromhex("04 01610300 01620301 01630302 01640303"))
+run(header + small_section(6, constants) + exports, 0,
+    b"4294967295\n0\n%d\n%d\n" % (0x8000000B, 0x7FF8000000000001),
+    "--get", "a", "--get", "b", "--get", "c", "--get", "d")
 # Ignore non-global imports in the index space. Mutable globals still occupy a slot.
 prefix = header + small_section(2, bytes.fromhex("03 0000037f01 0000020000 0000037e00"))
 check_declarations("--globals", prefix + small_section(6, bytes.fromhex("01 7e01 23 8100 0b")),
@@ -670,7 +675,12 @@ for tag, opcode, size, bound in ((127, 65, 5, 8), (126, 66, 10, 1)):
         instruction = bytes([opcode]) + encoded
         initializer = bytes([1, tag, 0]) + instruction + b"\x0b"
         valid = last < bound or 128 - bound <= last < 128
-        check_integer_constant(header + small_section(6, initializer), instruction, valid)
+        module = header + small_section(6, initializer)
+        check_integer_constant(module, instruction, valid)
+        if valid:
+            bits = last << (7 * (size - 1))
+            width = 32 if tag == 127 else 64
+            run(module + small_section(7, b"\x01\x01g\x03\x00"), 0, b"%d\n" % (bits % (1 << width)), "--get", "g")
 run(header, 2, b"", "--globals", "extra")
 print("Passed global initializers, signed LEB128 boundaries and imported global references")
 
@@ -1457,7 +1467,10 @@ consumer = helper_module("consumer", """(module
   (import "grown" "mem" (memory 2 2))
   (import "grown" "tab" (table 10 20 funcref))
   (data (i32.const 65532) "abcdefgh")
+  (data (i32.const 65535) "ab")
   (data (i32.const 65535) "XY")
+  (data (i32.const 65536) "")
+  (data (i32.const 131072) "")
   (func (export "size") (result i32) memory.size)
   (func (export "read") (result i64) i32.const 65532 i64.load)
   (func (export "signed") (result i64)

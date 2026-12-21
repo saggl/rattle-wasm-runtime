@@ -793,8 +793,12 @@ maximum, including after growth and re-export.
 [`Initialization.exact`](proofs/Initialization.antt) compares allocation
 with a construction of the new store from the old one. It checks all
 element and data ranges using the starting offset as a 32-bit word and
-the end as an unbounded sum. `Initialization.initialized` shows that
-the resulting memory contains the data segments written in order.
+the end as an unbounded sum. `Initialization.constant` uses the reference
+index decoder for imported globals, signed base-128 digits for integers
+and little-endian bit patterns for floats. `Initialization.initialized`
+proves the resulting flat byte sequence and the value at every address.
+The last segment covering an address supplies its byte. Addresses outside
+all segments retain their old values, including in imported memory.
 A failed placement leaves the provider store unchanged. A start
 function that traps can leave earlier writes visible.
 
@@ -839,9 +843,9 @@ function, including calls through re-exports.
 
 Some definitions remain shared between the runtime contract and the
 reference rules. These include the UTF-8 predicate proved above, host
-instance layouts, store representation, byte writer, initializer value
-decoding, resource limits and mathematical integer and floating-point
-operations. Floating-point arithmetic chooses a canonical NaN.
+instance layouts, store representation, byte writer, resource limits
+and mathematical integer and floating-point operations. Floating-point
+arithmetic chooses a canonical NaN.
 The reference rules are handwritten. Their correspondence with the W3C
 specification and the native executable remains an open proof obligation.
 
