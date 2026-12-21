@@ -712,49 +712,55 @@ and writes, and batches of requests. The theorem concerns the shared
 limit supplied to `execute::invoke`. The default per-call budget uses
 a different rule.
 
-### Exact results for request batches
+### Exact results for startup and request batches
 
-[`Reports.public`](proofs/Reports.antt) compares the public invocation
-model with a separate evaluator. Both use the same provider and module
-loader. Once loading succeeds, the theorem compares the full report
-or first error across a batch. It covers invalid requests, global
-reads, host input and output, and Wasm exports whose bodies use the
-following subset of the
-[Core 1.0 execution rules](https://github.com/WebAssembly/spec/blob/977f97014c962f7bd1291fcc6d28b41a924882bf/document/core/exec/instructions.rst).
+[`Reports.public`](proofs/Reports.antt) proves that the public invocation
+model and a separate evaluator produce the same report or the same
+first error. It applies to byte-valued modules and inputs, bounded
+output providers and word-valued arguments. It covers provider and
+main start functions, expected link failures and startup traps,
+invalid requests, global reads and calls across linked instances.
+There is no restriction on the instructions in a validated body.
 
-* All 127 numeric instructions, including constants and conversions.
-* `nop`, `unreachable`, `drop`, `select` and all five local and global instructions.
-* All 25 linear memory instructions, including growth and refusal.
-* `br`, `br_if`, `br_table` and `return` at function scope. Every branch
-  target in this subset denotes the function label.
+[`Machine.exact`](proofs/Machine.antt) compares the outcome, store and
+remaining fuel from any reachable machine state for any budget.
+The proof relates one charged step at a time, then uses induction on
+fuel. It covers loops and recursive calls even when the budget runs
+out. It makes no claim that an arbitrary Wasm program terminates.
 
-The [reference stack rules](proofs/Reduction.antt) put the top value
-first. They choose the operand count from the instruction family.
-Integer literals use unbounded base-128 digits and a sign correction.
-Floating-point literals use a little-endian sum. The evaluator maps
-local indices to values and consumes a list of instructions. It shares
-the project's mathematical integer and floating-point rules, including
-its choice of NaN results.
+The evaluator uses the following rules for
+[Core 1.0 instructions](https://github.com/WebAssembly/spec/blob/977f97014c962f7bd1291fcc6d28b41a924882bf/document/core/exec/instructions.rst).
 
-The [memory comparison](proofs/ArrayMemory.antt) reads a flat byte
-sequence and decodes the offset independently. It uses the runtime's
-page representation to record updates. `ArrayMemory.stored` proves
-that flattening a write replaces the corresponding byte range.
-`ArrayMemory.grown` proves that successful growth appends zeroes.
+* The [operand rules](proofs/Reduction.antt) put the top value first.
+  They decode integer literals with unbounded base-128 digits and a
+  sign correction, and floating-point literals with a little-endian sum.
+  Locals are a function from indices to values.
+* The [control rules](proofs/Continuations.antt) count labels from the
+  innermost construct. They compute the distance to the matching
+  delimiter, select a branch table entry or its default, and retain
+  only the target's stack prefix and any branch result.
+* [Calls](proofs/Machine.antt) remove arguments from the top of the
+  stack and restore their parameter order. Indirect calls search
+  element segments newest first. Returning restores the suspended
+  frame and pushes any result. Host reads and writes also use this rule.
+* The [memory rules](proofs/ArrayMemory.antt) read a flat byte sequence
+  and decode the offset independently. `ArrayMemory.stored` proves that
+  flattening a write replaces the corresponding byte range.
+  `ArrayMemory.grown` proves that successful growth appends zeroes.
 
-[`Evaluation.outcome`](proofs/Evaluation.antt) computes a value or trap
-and the store after each charged step without consulting a budget.
-`Evaluation.unmetered` proves that the default allowance is sufficient.
-`Evaluation.linked` compares the result, store and fuel counter for
-either budget mode. If fuel runs out, only the writes from completed
-steps are visible. The trace exists only in the proof.
+For bodies without calls or nested control, [`Evaluation.outcome`](proofs/Evaluation.antt)
+also computes a value or trap and the store after each charged step
+without consulting a budget. `Evaluation.unmetered` proves that the
+default allowance suffices for those bodies. If fuel runs out, only
+the writes from completed steps are visible. The trace exists only
+in the proof.
 
-`Reports.Covered` checks the body of every resolved Wasm request with
-accepted arguments, including requests after an earlier failure.
-Nested control and calls inside those bodies remain outside this exact
-result theorem. The wider type and store preservation proofs cover
-those instructions. The reference rules are handwritten and still
-require review against the standard.
+The comparison shares decoding, validation, name and import resolution,
+allocation, function signature checks, and the project's mathematical
+integer and floating-point rules, including its choice of NaN results.
+It also uses the same store representation and prototype resource
+limits. Agreement with this handwritten evaluator leaves the connection
+to the W3C specification and the native executable to be proved.
 
 ### Integer operations
 

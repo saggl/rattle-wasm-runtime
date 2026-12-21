@@ -1498,15 +1498,17 @@ for decl in ('"read" (func (param i64) (result i32))', '"length" (global (mut i3
     run(wrong.read_bytes(), 0, b"3\n", *supplied, "--expect-link-failure",
         "--get-from", "payload", "length")
 
-# The start function, table calls and re-exports all share one output budget.
+# The second segment overwrites a function of the wrong type. Both
+# startup and copy must resolve the new entry before calling the sink.
 writer = helper_module("writer", """(module
   (type $put (func (param i32)))
   (import "payload" "read" (func $read (param i32) (result i32)))
   (import "sink" "write" (func $write (type $put)))
   (export "put" (func $write))
   (table 1 funcref)
+  (elem (i32.const 0) $read)
   (elem (i32.const 0) $write)
-  (func $start i32.const 0 call $read call $write)
+  (func $start i32.const 0 call $read i32.const 0 call_indirect (type $put))
   (start $start)
   (func (export "copy") (param i32) (result i32)
     local.get 0 call $read i32.const 0 call_indirect (type $put)
@@ -1529,12 +1531,12 @@ for value in ("256", "4294967295"):
 linked = ["--link", "writer", str(writer)]
 send = ["--invoke-from", "sink", "write", "10"]
 run(header, 0, b"\x00\n\xff", *supplied, *sink, *linked, *send, "--invoke-from", "writer", "put", "255")
-# Six steps per start, eight for copy (including both host calls), one for put.
-check_fuel(binary, 6, b"\x00", *supplied, *sink, "--instantiate")
-check_fuel(binary, 15, b"\x00\x80\xff", *supplied, "--memory-pages", "0", *sink, *copy,
+# Seven steps per start, eight for copy (including both host calls), one for put.
+check_fuel(binary, 7, b"\x00", *supplied, *sink, "--instantiate")
+check_fuel(binary, 16, b"\x00\x80\xff", *supplied, "--memory-pages", "0", *sink, *copy,
            "--get-from", "payload", "length")
-check_fuel(binary, 13, b"\x00\x00\n", *supplied, *sink, *linked, *send)
-run(binary, 4, b"", *supplied, *sink, *linked, "--fuel", "11", "--instantiate")
+check_fuel(binary, 15, b"\x00\x00\n", *supplied, *sink, *linked, *send)
+run(binary, 4, b"", *supplied, *sink, *linked, "--fuel", "13", "--instantiate")
 run(binary, 2, b"", "--fuel", "12", *supplied, "--fuel", "12", *sink, "--instantiate")
 check_fuel(header, 0, b"3\n", *supplied, "--get-from", "payload", "length")
 run(header, 1, b"", *supplied, *linked, *sink, "--instantiate")
@@ -1556,7 +1558,7 @@ copy_wat = callback_wat.replace(
 ).replace("call $bounce i32.add", "call $bounce i32.add local.get 0 i32.const 1 i32.sub call $copy drop")
 copy_back = helper_module("copy_back", copy_wat).read_bytes()
 copies = [*linked, "--invoke", "run", "3"]
-check_fuel(copy_back, 159, b"\x00" + payload.read_bytes(), *provider, *supplied, "--output", "sink", "4", *copies, pages=2)
+check_fuel(copy_back, 160, b"\x00" + payload.read_bytes(), *provider, *supplied, "--output", "sink", "4", *copies, pages=2)
 run(copy_back, 4, b"", *provider, *supplied, *sink, *copies)
 run(copy_back, 3, b"", *provider, *supplied, "--output", "sink", "8", *linked, "--invoke", "run", "4")
 

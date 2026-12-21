@@ -1,0 +1,194 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod Continuations ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.wasm.crate.proofs.CoreMemory use Bytes
+from Rattle.wasm.crate.proofs.Reduction use index, digits, skipped, snoc
+use Rattle.wasm.crate.proofs.Reduction as R
+from Rattle.wasm.crate.proofs.Preservation use split, last, rest
+from Rattle.wasm.crate.proofs.GlobalLinking use resolved
+from Rattle.wasm.specs use
+    Label, Control, Instruction, transfer, unwind, control, open_label, target_label, target_entry,
+    read_u32, skip_items, skip
+from RattleGenerated.Prelude use
+    List, Option, Some, None, ℕ, refl, length, take, drop, cond, eqb, leb, ltb,
+    ◌≡◌, ◌<◌, ◌≤◌, ◌+◌, ◌-◌, ◌^◌, ◌&&◌, ◌||◌
+from std.Bool use Bool, false, true, not
+from std.List use [], ◌∷◌, ◌++◌, reverse, reverse-append
+from native.List use
+    get_or, get_elem?, get_elem?-eq-get_or, get_or-reverse, length-reverse, elements,
+    take-append-drop, drop_left
+from Prim.Native.Nat use zero, suc
+
+-- Core 1.0 control instructions. Both stacks start with the innermost element.
+-- A block continuation executes its closing end. A loop continuation
+-- starts at the first instruction of the body with no loop arguments.
+abbrev pub Position : Type 0
+Position = ℕ × List Label × List ℕ
+
+abbrev pub view : Control → List ℕ → Position
+view c xs = (c.0, reverse c.1, reverse xs)
+
+-- Distance to the matching end, or past the matching else on a false if.
+abbrev distance : List Instruction → ℕ → Bool → ℕ
+distance [] _ _ = 0
+distance ((op, _) ∷ code) d alt =
+    cond (eqb d 0 && eqb op 11) 0
+      (cond (eqb d 0 && alt && eqb op 5) 1
+        (1 + distance code (cond (eqb op 11) (d - 1)
+          (cond (leb 2 op && leb op 4) (d + 1) d)) alt))
+
+abbrev landing : List Instruction → ℕ → ℕ → Bool → ℕ
+landing code pc d alt = pc + distance (drop pc code) d alt
+
+abbrev entry : ℕ → List ℕ → ℕ
+entry zero bs = index bs
+entry (suc n) bs = entry n (R.skip bs)
+
+abbrev table : List ℕ → ℕ → ℕ
+table bs x = entry (cond (ltb x (index bs)) x (index bs)) (R.skip bs)
+
+abbrev payload : Bool → ℕ → List ℕ → List ℕ
+payload keep h stack =
+    let n = cond keep 1 0 in
+    let tail = drop n stack in
+    take n stack ++ drop (length tail - h) tail
+
+abbrev jump : List Instruction → ℕ → List Label → List ℕ → ℕ → Bool → Position
+jump code pc labels stack d returns =
+    let target = get_or labels d (None, 0, false) in
+    cond (eqb d (length labels)) (length code, [], take (cond returns 1 0) stack)
+      (let resume : ℕ = elim target.0 [ Some start ↦ start | None ↦ landing code pc d false ] in
+       (resume, drop d labels, payload target.2 target.1 stack))
+
+abbrev pub advance : List Instruction → ℕ → List Label → List ℕ → Instruction → Bool → Position
+advance code pc labels stack (op, bs) returns =
+    let test = get_or stack 0 0 in
+    let pop = drop 1 stack in
+    let next = pc + 1 in
+    cond (eqb op 15) (length code, [], take (cond returns 1 0) stack)
+    (cond (eqb op 14) (jump code next labels pop (table bs test) returns)
+    (cond (eqb op 13) (cond (eqb test 0) (next, labels, pop)
+        (jump code next labels pop (index bs) returns))
+    (cond (eqb op 12) (jump code next labels stack (index bs) returns)
+    (cond (eqb op 11) (next, drop 1 labels, stack)
+    (cond (eqb op 5) (landing code next 0 false, labels, stack)
+        (let values = cond (eqb op 4) pop stack in
+         let back = cond (eqb op 3) (Some next) None in
+         let label : Label = (back, length values, not (eqb op 3 || eqb (get_or bs 0 64) 64)) in
+         (cond (eqb op 4 && eqb test 0) (landing code next 0 true) next, label ∷ labels, values)))))))
+
+pub offsets : (code : List Instruction) (pc d : ℕ) (alt : Bool) (dest : ℕ) →
+    skip_items code pc d alt ≡ Some dest → pc + distance code d alt ≡ dest
+offsets [] pc d alt dest found = grind auto
+offsets ((op, bs) ∷ code) pc d alt dest found =
+    let tail = λ (n : ℕ). offsets code (pc + 1) n alt dest in
+    grind only (auto, found, tail)
+
+pub position : (code : List Instruction) (pc d : ℕ) (alt : Bool) (dest : ℕ) →
+    skip code pc d alt ≡ Some dest → landing code pc d alt ≡ dest
+position code pc d alt dest found = grind (auto, offsets (drop pc code) pc d alt dest)
+
+pub read : (bs : List ℕ) (x : ℕ) (more : List ℕ) → Bytes bs → read_u32 bs ≡ Some (x, more) →
+    (index bs ≡ x) × (R.skip bs ≡ more) × Bytes more
+read bs x more raw ok =
+    (grind (auto, digits bs (2 ^ 32) x), grind (auto, skipped bs (2 ^ 32) x),
+     λ i. grind (auto, elements, raw))
+
+pub entries : (n : ℕ) (bs : List ℕ) (x : ℕ) → Bytes bs → target_entry n bs ≡ Some x → entry n bs ≡ x
+entries zero bs x raw ok = grind (auto, read bs x)
+entries (suc n) bs x raw ok =
+    resolved (read_u32 bs) (λ fail. grind auto) (λ pair parsed.
+        let r = read bs pair.0 pair.1 raw parsed in
+        grind only (auto, r.1, ok, parsed, entries n pair.1 x r.2))
+
+pub select : (bs : List ℕ) (i x : ℕ) → Bytes bs → target_label bs i ≡ Some x → table bs i ≡ x
+select bs i x raw ok =
+    resolved (read_u32 bs) (λ fail. grind auto) (λ pair parsed.
+        let r = read bs pair.0 pair.1 raw parsed in
+        grind only (auto, r.0, r.1, ok, parsed, entries (cond (ltb i pair.0) i pair.0) pair.1 x r.2))
+
+pub cut : {A : Type 0} (xs : List A) (n : ℕ) →
+    drop (length xs - n) (reverse xs) ≡ reverse (take n xs)
+cut xs n =
+    let left = take n xs in
+    let right = drop n xs in
+    let both = take-append-drop n xs in
+    grind only (auto, both, reverse-append left right, length-reverse right, drop_left (reverse right) (reverse left))
+
+pub top : (xs : List ℕ) → 0 < length xs → reverse xs ≡ last xs ∷ reverse (rest xs)
+top xs h = grind only (split xs h, snoc (rest xs) (last xs))
+
+pub kept : (xs ys : List ℕ) (h : ℕ) (keep : Bool) →
+    unwind xs h keep ≡ Some ys → payload keep h (reverse xs) ≡ reverse ys
+kept xs ys h false ok = grind (auto, cut xs h)
+kept xs ys h true ok =
+    grind (auto, get_elem?-eq-get_or xs 0 {n = length xs - 1}, top xs,
+        cut (rest xs) h, snoc (take h (rest xs)) (last xs))
+
+pub outer : {A : Type 0} (xs : List A) (d : ℕ) → d ≤ length xs →
+    drop d (reverse xs) ≡ reverse (take (length xs - d) xs)
+outer xs d h = grind only (auto, h, cut xs (length xs - d))
+
+pub label_at : (labels : List Label) (d : ℕ) → d < length labels →
+    get_elem? labels (length labels - d - 1) ≡ Some (get_or (reverse labels) d (None, 0, false))
+label_at labels d bound =
+    grind (auto, get_elem?-eq-get_or labels (None, 0, false) {n = length labels - d - 1},
+        get_or-reverse labels d (None, 0, false) bound)
+
+pub returning : (xs ys : List ℕ) (carry : Bool) → unwind xs 0 carry ≡ Some ys →
+    take (cond carry 1 0) (reverse xs) ≡ reverse ys
+returning xs ys false ok = grind auto
+returning xs ys true ok = grind (auto, top xs, get_elem?-eq-get_or xs 0 {n = length xs - 1})
+
+pub transferred : (code : List Instruction) (pc d : ℕ) (labels : List Label)
+    (xs : List ℕ) (returns : Bool) (dest : Control) (ys : List ℕ) →
+    transfer code pc labels xs d returns ≡ Some (dest, ys) →
+    jump code pc (reverse labels) (reverse xs) d returns ≡ view dest ys
+transferred code pc d labels xs returns dest ys ok =
+    let l = get_or (reverse labels) d (None, 0, false) in
+    let inner : d < length labels → jump code pc (reverse labels) (reverse xs) d returns ≡ view dest ys = λ bound.
+        let frame = label_at labels d bound in
+        let prefix = outer labels d (grind auto) in
+        let values = kept xs ys l.1 l.2 in
+        let back : l.0 ≡ Some dest.0 → jump code pc (reverse labels) (reverse xs) d returns ≡ view dest ys =
+            λ hit. grind only (auto, frame, prefix, values, ok, bound, hit, length-reverse labels) in
+        let end = position code pc d false dest.0 in
+        grind only (auto, frame, prefix, values, ok, bound, end, back, length-reverse labels) in
+    grind only (auto, inner, ok, returning xs ys returns, length-reverse labels)
+
+pub entered : (code : List Instruction) (pc op : ℕ) (labels : List Label)
+    (xs bs : List ℕ) (returns : Bool) (dest : Control) (ys : List ℕ) →
+    op ≤ 4 → open_label code (pc + 1) labels xs op bs ≡ Some (dest, ys) →
+    advance code pc (reverse labels) (reverse xs) (op, bs) returns ≡ view dest ys
+entered code pc op labels xs [] returns dest ys bound ok = grind auto
+entered code pc op labels xs (tag ∷ bs) returns dest ys bound ok =
+    let after = position code (pc + 1) 0 true dest.0 in
+    let label : Label = (cond (eqb op 3) (Some (pc + 1)) None, length ys, not (eqb op 3 || eqb tag 64)) in
+    let push = reverse-append labels [ label ] in
+    grind only (auto, push, bound, ok, after, length-reverse ys, top xs,
+        get_elem?-eq-get_or xs 0 {n = length xs - 1})
+
+pub exact : (code : List Instruction) (pc op : ℕ) (labels : List Label)
+    (xs bs : List ℕ) (returns : Bool) (dest : Control) (ys : List ℕ) →
+    (leb 2 op && leb op 5 || leb 11 op && leb op 15) ≡ true → Bytes bs →
+    control code (pc + 1, labels) xs (op, bs) returns ≡ Some (dest, ys) →
+    advance code pc (reverse labels) (reverse xs) (op, bs) returns ≡ view dest ys
+exact code pc op labels xs bs returns dest ys range raw ok =
+    let goal = advance code pc (reverse labels) (reverse xs) (op, bs) returns ≡ view dest ys in
+    let dest_at = λ (d : ℕ) (values : List ℕ). transferred code (pc + 1) d labels values returns dest ys in
+    let direct = λ (d : ℕ) (more : List ℕ) (hit : read_u32 bs ≡ Some (d, more)). (read bs d more raw hit).0 in
+    let test = get_elem?-eq-get_or xs 0 {n = length xs - 1} in
+    let taken : op ≡ 14 → goal = λ is.
+        grind only (auto, is, ok, test, top xs, λ (x : ℕ). select bs (last xs) x raw, dest_at (table bs (last xs)) (rest xs)) in
+    let conditional : op ≡ 13 → goal = λ is.
+        grind only (auto, is, ok, test, top xs, direct, dest_at (index bs) (rest xs)) in
+    let ordinary : op ≡ 12 → goal = λ is. grind only (auto, is, ok, direct, dest_at (index bs) xs) in
+    let done : op ≡ 15 → goal = λ is. grind only (auto, is, ok, returning xs ys returns) in
+    let close : op ≡ 11 → goal = λ is. grind only (auto, is, ok, outer labels 1) in
+    let other : op ≡ 5 → goal = λ is. grind only (auto, is, ok, position code (pc + 1) 0 false dest.0) in
+    let opening : 2 ≤ op → op ≤ 4 → goal = λ lo hi.
+        entered code pc op labels xs bs returns dest ys hi (grind only (auto, ok, lo, hi)) in
+    grind only (auto, range, opening, other, close, ordinary, conditional, taken, done)

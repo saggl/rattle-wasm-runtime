@@ -38,13 +38,13 @@ from Prim.Native.Nat use zero, suc
 abbrev pub Environment : Type 0
 Environment = ℕ → ℕ
 
-abbrev start : List ℕ → Environment
+abbrev pub start : List ℕ → Environment
 start args i = cond (ltb i (length args)) (get_or args i 0) 0
 
 abbrev assign : Environment → ℕ → ℕ → Environment
 assign env i x j = cond (eqb i j) x (env j)
 
-abbrev variable : ℕ → Bool
+abbrev pub variable : ℕ → Bool
 variable op = leb 32 op && leb op 34
 
 abbrev transfer : ℕ → Bool
@@ -63,7 +63,7 @@ access op i env stack =
           | x ∷ xs ↦ Some (cond (eqb op 34) (x ∷ xs) xs, assign env i x)
         ])
 
-abbrev move : Instruction → List ℕ → Environment → Option (List ℕ × Environment)
+abbrev pub move : Instruction → List ℕ → Environment → Option (List ℕ × Environment)
 move (op, bytes) stack env =
     cond (variable op) (access op (index bytes) env stack)
         (elim (R.reduce (op, bytes) stack) [ None ↦ None | Some xs ↦ Some (xs, env) ])
@@ -89,7 +89,7 @@ fall op stack = eqb op 13 && eqb (top stack) 0
 -- a branch also charges for leaving the activation.
 -- Resolve a module-local global index once. Aliases operate on
 -- the same slot in the store, regardless of the importing module.
-abbrev global_step : Bindings → Store → ℕ → List ℕ → List ℕ → Store × List ℕ
+abbrev pub global_step : Bindings → Store → ℕ → List ℕ → List ℕ → Store × List ℕ
 global_step refs store op bytes stack =
     let slot = (get_or refs.globals (index bytes) (0, 0, false)).0 in
     cond (eqb op 35) (store, get_or store.globals slot 0 ∷ stack)
@@ -297,6 +297,18 @@ jump ctx ps groups ret all m bodies addr args store s a xs locals env full tail 
                 stack_rest (P.rest xs) (P.last xs)) in done in
     grind only (auto, exits, same, test, take, skip, inputs.0, charged store store fuel, R.snoc (P.rest xs) (P.last xs))
 
+pub global_exact : (refs : Bindings) (store : Store) (op : ℕ) (bytes xs : List ℕ)
+    (pair : List ℕ × List ℕ) → G.global op ≡ true → Bytes bytes →
+    global_access refs.globals xs store.globals op bytes ≡ Some pair →
+    global_step refs store op bytes (reverse xs) ≡ (G.with_values store pair.1, reverse pair.0)
+global_exact refs store op bytes xs pair kind raw accessed =
+    let i = index bytes in
+    grind only (auto, kind, accessed, λ (k n : ℕ). digits bytes (2 ^ 32) k n raw, R.snoc xs (get_or store.globals (get_or refs.globals i (0, 0, false)).0 0),
+        get_elem?-eq-get_or refs.globals (0, 0, false) {n = i},
+        get_elem?-eq-get_or store.globals 0 {n = (get_or refs.globals i (0, 0, false)).0},
+        R.snoc (P.rest xs) (P.last xs), P.split xs, stack_top (P.rest xs) (P.last xs),
+        stack_rest (P.rest xs) (P.last xs))
+
 pub global_result : (ctx : Context) (ps : List ℕ) (groups : List Local) (ret : ℕ)
     (all : List Instance) (m : Instance) (addr : Address) (args : List ℕ) (store : Store)
     (s a : State) (xs : List ℕ) (locals : LocalState) (env : Environment)
@@ -321,13 +333,7 @@ global_result ctx ps groups ret all m addr args store s a xs locals env full tai
         let changed : G.Changes m.refs store.globals pair.1 = grind only (auto, valid, accessed) in
         let binding = G.binding m.refs store.globals pair.1 ctx changed ready in
         let result = later state pair.0 binding refl (grind only (auto, valid, accessed)) in
-        let i = index bytes in
-        let same : global_step m.refs store op bytes (reverse xs) ≡ (state, reverse pair.0) =
-            grind only (auto, kind, accessed, λ (k n : ℕ). digits bytes (2 ^ 32) k n raw, R.snoc xs (get_or store.globals (get_or m.refs.globals i (0, 0, false)).0 0),
-                get_elem?-eq-get_or m.refs.globals (0, 0, false) {n = i},
-                get_elem?-eq-get_or store.globals 0 {n = (get_or m.refs.globals i (0, 0, false)).0},
-                R.snoc (P.rest xs) (P.last xs), P.split xs, stack_top (P.rest xs) (P.last xs),
-                stack_rest (P.rest xs) (P.last xs)) in
+        let same = global_exact m.refs store op bytes xs pair kind raw accessed in
         grind only (auto, kind, fetched, accessed, same, result, charged store state fuel))
 
 pub memory_result : (ctx : Context) (ps : List ℕ) (groups : List Local) (ret : ℕ)

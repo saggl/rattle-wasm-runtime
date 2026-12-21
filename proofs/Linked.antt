@@ -209,7 +209,7 @@ written all initial s next x live ok = record {
     globals = grind only (auto, ok, live.globals);
 }
 
-abbrev machine : (all : List Instance) (initial : Store) → Members all (length initial.memories) → C.World
+abbrev pub machine : (all : List Instance) (initial : Store) → Members all (length initial.memories) → C.World
 machine all initial members = record {
     all = all; inv = Storage all initial; keep = keep all initial;
     owner = λ id m here. ⊎_elim
@@ -366,7 +366,7 @@ Started w mode (Err Unsupported) = mode ≡ Success → ⊥
 Started _ mode (Err Trap) = mode ≡ Success
 Started _ mode (Err Exhausted) = mode ≡ LinkFailure → ⊥
 
-abbrev startup : List Instance → Expect → W.Outcome × Fuel → Result World W.Fault
+abbrev pub startup : List Instance → Expect → W.Outcome × Fuel → Result World W.Fault
 startup all Success out = elim out.0 [
     Ok (after, _) ↦ Ok (all, after, out.1)
   | Err (fault, _) ↦ Err fault
@@ -432,7 +432,7 @@ startup_result w mode name input m refs left pair live raw checked prepared =
 -- Classify load failures before execution. The caller observes the
 -- original world on an expected import or placement failure. Bad
 -- bytes and a denied page reservation never count as a link failure.
-abbrev failed : World → Expect → Result World W.Fault
+abbrev pub failed : World → Expect → Result World W.Fault
 failed w LinkFailure = Ok w
 failed _ _ = Err Unsupported
 
@@ -524,7 +524,7 @@ output w next name limit live ok =
         (λ id m h code none. grind only (auto, ok, none)) (grind only (auto, ok)) in
     grind only (auto, ok, members, store)
 
-abbrev supplied : Provider → Type 0
+abbrev pub supplied : Provider → Type 0
 supplied (WasmModule input) = Bytes input
 supplied (W.Bytes input) = Bytes input
 supplied (Sink _) = ⊤

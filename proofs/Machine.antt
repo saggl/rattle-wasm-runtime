@@ -1,0 +1,476 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod Machine ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+use Rattle.wasm.crate.proofs.Evaluation as E
+use Rattle.wasm.crate.proofs.Continuations as K
+use Rattle.wasm.crate.proofs.ArrayMemory as A
+use Rattle.wasm.crate.proofs.Reduction as R
+use Rattle.wasm.crate.proofs.MemoryEffects as M
+use Rattle.wasm.crate.proofs.Globals as G
+use Rattle.wasm.crate.proofs.Preservation as P
+use Rattle.wasm.crate.proofs.CoreControl as D
+use Rattle.wasm.crate.proofs.Calls as C
+use Rattle.wasm.crate.proofs.Capabilities as H
+use Rattle.wasm.crate.proofs.Linked as L
+use Rattle.wasm.crate.proofs.LeafCalls as Leaf
+use Rattle.wasm.crate.proofs.Structured as S
+from Rattle.wasm.crate.proofs.CoreMemory use Bytes
+from Rattle.wasm.crate.proofs.CoreLocals use Args
+from Rattle.wasm.crate.proofs.GlobalLinking use resolved
+from Rattle.wasm.crate.proofs.Fuel use cases
+from Rattle.wasm.specs use
+    Address, Store, Entry, Instance, Instruction, Invocation, control, Fuel, Outcome, Transition, Failed, Finished,
+    Next, Trap, Exhausted, Unsupported, Wasm, Input, Output, Bindings, Code, result_type, accepts, shared,
+    at_index, func_addr, table_lookup, indirect, matches_function, read_u32, call_enter, call_instruction, resume,
+    local_read, local_access, apply_memory, execute_step, global_access, tick, step, cycle, execution, run
+from RattleGenerated.Prelude use
+    List, Option, Some, None, Ok, Err, ℕ, refl, length, take, drop, cond, eqb, ltb, leb,
+    ◌≡◌, ◌<◌, ◌≤◌, ◌+◌, ◌-◌, ◌^◌, ◌%◌, ◌&&◌, ◌||◌
+from std.Bool use Bool, false, true, not
+from std.List use [], ◌∷◌, ◌++◌, reverse, reverse-cons, reverse-append, reverse-reverse, map, map-append
+from native.List use get_or, get_elem?, get_elem?-eq-get_or, length-reverse, elements, take-append-drop, take_left, length-map, take-suc, take-length
+from std.Path use fun_ext
+from Prim.Native.Nat use zero, suc
+
+-- Top-first operands, labels and suspended callers. Locals are a total
+-- function, initially arguments followed by zeroes.
+abbrev pub Frame : Type 0
+Frame = Address × List ℕ × Bool × K.Position × E.Environment
+
+pub data Step : Type 0 where
+    More : Frame → List Frame → Store → Step
+    Done : Outcome → Step
+
+abbrev start : Address → List ℕ → List ℕ → Frame
+start addr args results = (addr, args, not (eqb (result_type results) 64), (0, [], []), E.start args)
+
+abbrev update : Frame → List ℕ → Frame
+update f xs = (f.0, f.1, f.2, (f.3.0, f.3.1, xs), f.4)
+
+abbrev leave : List ℕ → List Frame → Store → Step
+leave xs [] s = Done (Ok (s, get_elem? xs 0))
+leave xs (f ∷ rest) s = More (update f (xs ++ f.3.2)) rest s
+
+abbrev host : List Frame → Outcome → Step
+host callers (Err failure) = Done (Err failure)
+host callers (Ok (s, None)) = leave [] callers s
+host callers (Ok (s, Some x)) = leave [ x ] callers s
+
+abbrev read : Store → List ℕ → ℕ → Outcome
+read s bytes i =
+    cond (ltb i (length bytes)) (Ok (s, Some (get_or bytes i 0))) (Err (Trap, s))
+
+abbrev write : Store → ℕ → Outcome
+write s x =
+    elim s.output [
+        None ↦ Err (Unsupported, s)
+      | Some (limit, bytes) ↦
+            cond (ltb 255 x) (Err (Trap, s))
+                (cond (ltb (length bytes) limit)
+                    (Ok (shared s.memories s.pages_left s.globals s.entries (Some (limit, bytes ++ [ x ])), None))
+                    (Err (Exhausted, s)))
+    ]
+
+-- Read the last segment covering this slot. A miss or a signature
+-- mismatch traps before the call consumes any depth.
+abbrev slot : List Entry → ℕ → ℕ → Option Address
+slot [] _ _ = None
+slot (part ∷ rest) table i =
+    cond (eqb table part.0 && leb part.1 i && ltb i (part.1 + length part.2))
+        (get_elem? part.2 (i - part.1)) (slot rest table i)
+
+abbrev resolve : List Instance → Instance → List Entry → ℕ → ℕ → Option Address
+resolve all m entries index i =
+    elim m.refs.table [
+        None ↦ None
+      | Some tab ↦ elim (slot (reverse entries) tab.0 i) [
+            None ↦ None
+          | Some addr ↦ elim (get_elem? m.types index) [
+                None ↦ None
+              | Some sig ↦ cond (matches_function all addr sig) (Some addr) None
+            ]
+        ]
+    ]
+
+abbrev enter : List Instance → Address → Frame → List Frame → Store → Step
+enter all addr f callers s =
+    let invalid = Done (Err (Unsupported, s)) in
+    elim (get_elem? all addr.0) [
+        None ↦ invalid
+      | Some m ↦ elim (get_elem? m.funcs addr.1) [
+            None ↦ invalid
+          | Some (_, (ps, rs)) ↦
+                let args = reverse (take (length ps) f.3.2) in
+                let saved = update f (drop (length ps) f.3.2) in
+                cond (ltb (length callers) 1023) (More (start addr args rs) (saved ∷ callers) s)
+                    (Done (Err (Exhausted, s)))
+        ]
+    ]
+
+abbrev call : List Instance → Instance → Frame → List Frame → Store → ℕ → ℕ → Step
+call all m f callers s op index =
+    cond (eqb op 16)
+        (enter all (get_or m.refs.functions index (f.0.0, index - length m.refs.functions)) f callers s)
+        (elim (resolve all m s.entries index (get_or f.3.2 0 0 % 2 ^ 32)) [
+            None ↦ Done (Err (Trap, s))
+          | Some addr ↦ enter all addr (update f (drop 1 f.3.2)) callers s
+        ])
+
+abbrev ordinary : Bindings → Frame → List Frame → Store → Instruction → Step
+ordinary refs f callers s (op, bs) =
+    let stack = f.3.2 in
+    let trap = Done (Err (Trap, s)) in
+    cond (G.global op)
+        (let pair = E.global_step refs s op bs stack in More (update f pair.1) callers pair.0)
+    (cond (M.memory_op op)
+        (elim (A.reduce refs.memory s op bs stack) [
+            None ↦ trap
+          | Some (state, xs) ↦ More (update f xs) callers state
+        ])
+        (elim (E.move (op, bs) stack f.4) [
+            None ↦ trap
+          | Some (xs, env) ↦ More (f.0, f.1, f.2, (f.3.0, f.3.1, xs), env) callers s
+        ]))
+
+abbrev instruction : List Instance → Instance → List Instruction → Frame → List Frame → Store → Instruction → Step
+instruction all m code f callers s (op, bs) =
+    let pos = f.3 in
+    let next : Frame = (f.0, f.1, f.2, (pos.0 + 1, pos.1, pos.2), f.4) in
+    cond (eqb op 16 || eqb op 17) (call all m next callers s op (R.index bs))
+    (cond (S.structure op)
+        (More (f.0, f.1, f.2, K.advance code pos.0 pos.1 pos.2 (op, bs) f.2, f.4) callers s)
+    (cond (eqb op 0) (Done (Err (Trap, s))) (ordinary m.refs next callers s (op, bs))))
+
+abbrev pub step_once : List Instance → Frame → List Frame → Store → Step
+step_once all f callers s =
+    elim (get_elem? all f.0.0) [
+        None ↦ Done (Err (Unsupported, s))
+      | Some m ↦ elim m.code [
+            Input bytes ↦ host callers (read s bytes (get_or f.1 0 0))
+          | Output ↦ host callers (write s (get_or f.1 0 0))
+          | Wasm bodies ↦ elim (get_elem? bodies f.0.1) [
+                None ↦ Done (Err (Unsupported, s))
+              | Some body ↦ elim (get_elem? body.1 f.3.0) [
+                    None ↦ leave f.3.2 callers s
+                  | Some item ↦ instruction all m body.1 f callers s item
+                ]
+            ]
+        ]
+    ]
+
+abbrev pub evaluate : ℕ → List Instance → Frame → List Frame → Store → Outcome × ℕ
+evaluate zero _ _ _ s = (Err (Exhausted, s), 0)
+evaluate (suc fuel) all f callers s =
+    elim (step_once all f callers s) [
+        Done result ↦ (result, fuel)
+      | More next prev state ↦ evaluate fuel all next prev state
+    ]
+
+-- Translation of a reachable runtime state into reference values.
+abbrev pub frame : Invocation → Frame
+frame a = (a.0, a.1, a.2, K.view a.3 a.4, local_read a.5 a.1)
+
+abbrev pub stack : List Invocation → List Frame
+stack callers = reverse (map frame callers)
+
+abbrev pub project : Transition → Step
+project (Next (a, callers, s)) = More (frame a) (stack callers) s
+project (Failed fault s) = Done (Err (fault, s))
+project (Finished s r) = Done (Ok (s, r))
+
+pub pushed : (xs : List Invocation) (a : Invocation) → stack (xs ++ [ a ]) ≡ frame a ∷ stack xs
+pushed xs a = grind (auto, map-append frame xs [ a ], reverse-append (map frame xs) [ frame a ])
+
+pub count : (xs : List Invocation) → length (stack xs) ≡ length xs
+count xs = grind (auto, length-reverse (map frame xs), length-map xs frame)
+
+pub append_slot : (parts : List Entry) (part : Entry) (tab i : ℕ) →
+    slot (parts ++ [ part ]) tab i ≡
+        elim (slot parts tab i) [ None ↦ slot [ part ] tab i | Some addr ↦ Some addr ]
+append_slot [] part tab i = refl
+append_slot (a ∷ parts) part tab i =
+    grind (auto, append_slot parts part tab i, elements, get_elem?-eq-get_or a.2 (0, 0) {n = i - a.1})
+
+pub lookup_slot : (parts : List Entry) (tab i : ℕ) (prior : Option Address) →
+    table_lookup parts tab i prior ≡
+        elim (slot (reverse parts) tab i) [ None ↦ prior | Some addr ↦ Some addr ]
+lookup_slot [] tab i prior = refl
+lookup_slot (a ∷ parts) tab i prior =
+    let tail = λ (found : Option Address). lookup_slot parts tab i found in
+    grind only (auto, reverse-cons a parts, tail prior, tail (get_elem? a.2 (i - a.1)), append_slot (reverse parts) a tab i,
+        elements, get_elem?-eq-get_or a.2 (0, 0) {n = i - a.1})
+
+pub target : (all : List Instance) (m : Instance) (entries : List Entry) (index i : ℕ) →
+    indirect all m entries index i ≡ resolve all m entries index i
+target all m entries index i = grind (auto, λ (tab : ℕ). lookup_slot entries tab i None)
+
+pub args : (xs : List ℕ) (n : ℕ) → n ≤ length xs →
+    reverse (take n (reverse xs)) ≡ drop (length xs - n) xs
+args xs n bound =
+    let lo = take (length xs - n) xs in
+    let hi = drop (length xs - n) xs in
+    grind only (auto, bound, take-append-drop (length xs - n) xs, reverse-append lo hi,
+        length-reverse hi, take_left (reverse hi) (reverse lo), reverse-reverse hi)
+
+pub init : (xs : List ℕ) → local_read [] xs ≡ E.start xs
+init xs = fun_ext (E.params xs)
+
+pub entered : (all : List Instance) (addr : Address) (a : Invocation) (prev : List Invocation) (s : Store) →
+    (call_enter all a prev s addr ≡ Failed Unsupported s → ⊥) →
+    project (call_enter all a prev s addr) ≡ enter all addr (frame a) (stack prev) s
+entered all addr a prev s valid =
+    resolved (at_index all addr.0) (λ fail. grind auto) (λ m found.
+    resolved (at_index m.funcs addr.1) (λ fail. grind auto) (λ decl hit.
+        let n = length decl.1.0 in
+        let actual = drop (length a.4 - n) a.4 in
+        let bound : n ≤ length a.4 = grind only (auto, found, hit, valid) in
+        let saved : Invocation = (a.0, a.1, a.2, a.3, take (length a.4 - n) a.4, a.5) in
+        grind only (auto, found, hit, valid, args a.4 n bound, K.outer a.4 n bound, count prev,
+            pushed prev saved, init actual)))
+
+pub dispatched : (all : List Instance) (m : Instance) (code : List Instruction)
+    (a : Invocation) (prev : List Invocation) (s : Store) (op : ℕ) (bs : List ℕ) →
+    (eqb op 16 || eqb op 17) ≡ true → Bytes bs →
+    (call_instruction all m code (a, prev, s) (op, bs) ≡ Failed Unsupported s → ⊥) →
+    project (call_instruction all m code (a, prev, s) (op, bs)) ≡
+        call all m (frame a) (stack prev) s op (R.index bs)
+dispatched all m code a prev s op bs kind raw valid =
+    resolved (read_u32 bs) (λ fail. grind auto) (λ pair parsed.
+        let index = (K.read bs pair.0 pair.1 raw parsed).0 in
+        let goal = project (call_instruction all m code (a, prev, s) (op, bs)) ≡
+            call all m (frame a) (stack prev) s op (R.index bs) in
+        let direct : op ≡ 16 → goal = λ is.
+            let addr = get_or m.refs.functions pair.0 (a.0.0, pair.0 - length m.refs.functions) in
+            let same : func_addr a.0.0 m.refs.functions pair.0 ≡ addr =
+                grind (auto, elements, get_elem?-eq-get_or m.refs.functions (a.0.0, pair.0 - length m.refs.functions) {n = pair.0}) in
+            let hit : call_instruction all m code (a, prev, s) (op, bs) ≡ call_enter all a prev s addr =
+                grind only (auto, is, parsed, same, D.direct_call all m code a prev s bs pair.1 pair.0 parsed) in
+            grind only (auto, is, index, hit, entered all addr a prev s (λ fail. valid (grind only (fail, hit)))) in
+        let dynamic : op ≡ 17 → goal = λ is.
+            let present : 0 < length a.4 = grind only (auto, is, parsed, valid) in
+            let last = P.last a.4 in
+            let top = K.top a.4 present in
+            let dest = indirect all m s.entries pair.0 (last % 2 ^ 32) in
+            let lookup = target all m s.entries pair.0 (last % 2 ^ 32) in
+            let caller : Invocation = (a.0, a.1, a.2, a.3, P.rest a.4, a.5) in
+            let result : call_instruction all m code (a, prev, s) (op, bs) ≡
+                    elim dest [ None ↦ Failed Trap s | Some addr ↦ call_enter all caller prev s addr ] =
+                grind only (auto, is, valid, parsed, present, get_elem?-eq-get_or a.4 0 {n = length a.4 - 1}) in
+            cases dest (λ miss. grind only (auto, is, top, miss, lookup, index, result)) (λ addr hit.
+                let ok = entered all addr caller prev s (λ fail. valid (grind only (auto, hit, result, fail))) in
+                grind only (auto, is, top, hit, lookup, index, result, ok)) in
+        grind only (auto, direct, dynamic, kind))
+
+pub returned : (prev : List Invocation) (s : Store) (r : Option ℕ) →
+    project (resume (D.push [] r) prev s) ≡ leave (reverse (D.push [] r)) (stack prev) s
+returned [] s None = refl
+returned [] s (Some x) = refl
+returned (a ∷ prev) s r =
+    let xs = a ∷ prev in
+    let saved = get_or xs (length prev) a in
+    let rest = take (length prev) xs in
+    let exact : xs ≡ rest ++ [ saved ] =
+        grind (auto, take-suc xs (length prev) a, take-length xs) in
+    cases r (λ no. grind only (auto, no, exact, D.resume_call saved rest s None, pushed rest saved))
+        (λ x yes. grind only (auto, yes, exact, D.resume_call saved rest s (Some x),
+            pushed rest saved, R.snoc saved.4 x))
+
+abbrev sim : List Instance → Instance → List Instruction → Invocation → List Invocation → Store → Instruction → Type 0
+sim all m code a prev s item =
+    project (call_instruction all m code (Leaf.pending a a.4, prev, s) item) ≡
+        instruction all m code (frame a) (stack prev) s item
+
+abbrev valid : List Instance → Instance → List Instruction → Invocation → List Invocation → Store → Instruction → Type 0
+valid all m code a prev s item =
+    call_instruction all m code (Leaf.pending a a.4, prev, s) item ≡ Failed Unsupported s → ⊥
+
+pub transfer : (all : List Instance) (m : Instance) (code : List Instruction) (a : Invocation)
+    (prev : List Invocation) (s : Store) (op : ℕ) (bs : List ℕ) →
+    S.structure op ≡ true → Bytes bs → valid all m code a prev s (op, bs) →
+    sim all m code a prev s (op, bs)
+unfolding tick
+transfer all m code a prev s op bs kind raw ok =
+    resolved (control code (a.3.0 + 1, a.3.1) a.4 (op, bs) a.2) (λ fail. grind auto) (λ pair hit.
+        let exact = K.exact code a.3.0 op a.3.1 a.4 bs a.2 pair.0 pair.1 (grind auto) raw hit in
+        grind only (auto, kind, exact, hit))
+
+pub local : (all : List Instance) (m : Instance) (code : List Instruction) (a : Invocation)
+    (prev : List Invocation) (s : Store) (op : ℕ) (bs : List ℕ) →
+    E.variable op ≡ true → Bytes bs → valid all m code a prev s (op, bs) →
+    sim all m code a prev s (op, bs)
+unfolding tick
+local all m code a prev s op bs kind raw ok =
+    resolved (local_access a.4 a.5 a.1 op bs) (λ fail. grind auto) (λ pair hit.
+        let exact = E.local op bs a.4 a.1 a.5 (local_read a.5 a.1) pair.0 pair.1 kind raw (λ i. refl) hit in
+        let env : local_read pair.1 a.1 ≡ exact.1 = fun_ext exact.2.2 in
+        grind only (auto, kind, exact.2.0, exact.2.1, env, hit))
+
+pub global : (all : List Instance) (m : Instance) (code : List Instruction) (a : Invocation)
+    (prev : List Invocation) (s : Store) (op : ℕ) (bs : List ℕ) →
+    G.global op ≡ true → Bytes bs → valid all m code a prev s (op, bs) →
+    sim all m code a prev s (op, bs)
+unfolding tick
+global all m code a prev s op bs kind raw ok =
+    resolved (global_access m.refs.globals a.4 s.globals op bs) (λ fail. grind auto) (λ pair hit.
+        let exact = E.global_exact m.refs s op bs a.4 pair kind raw hit in
+        grind only (auto, kind, exact, hit))
+
+pub memory : (all : List Instance) (m : Instance) (code : List Instruction) (a : Invocation)
+    (prev : List Invocation) (s : Store) (op : ℕ) (bs : List ℕ) →
+    M.memory_op op ≡ true → A.Exact m.refs.memory s a.4 op bs →
+    valid all m code a prev s (op, bs) → sim all m code a prev s (op, bs)
+unfolding tick A.Exact
+memory all m code a prev s op bs kind exact ok =
+    cases (apply_memory m.refs.memory a.4 s.memories s.pages_left op bs)
+        (λ fail. grind only (auto, kind, fail, exact, ok))
+        (λ pair hit. grind only (auto, kind, hit, exact))
+
+pub numeric : (all : List Instance) (m : Instance) (code : List Instruction) (a : Invocation)
+    (prev : List Invocation) (s : Store) (op : ℕ) (bs : List ℕ) →
+    R.pure op ≡ true → R.top_first (execute_step a.4 (op, bs)) ≡ R.reduce (op, bs) (reverse a.4) →
+    valid all m code a prev s (op, bs) → sim all m code a prev s (op, bs)
+unfolding tick
+numeric all m code a prev s op bs kind exact ok =
+    cases (execute_step a.4 (op, bs))
+        (λ fail. grind only (auto, kind, fail, exact, ok))
+        (λ xs hit. grind only (auto, kind, hit, exact))
+
+pub checked : (p : C.World) (ret : ℕ) (a : Invocation) (prev : List Invocation) (s : Store)
+    (b : C.Active p ret a) (op : ℕ) (bs : List ℕ) →
+    p.inv s → a.3.0 < length b.body.1 → get_elem? b.body.1 a.3.0 ≡ Some (op, bs) →
+    valid p.all b.owner.m b.body.1 a prev s (op, bs) →
+    sim p.all b.owner.m b.body.1 a prev s (op, bs)
+unfolding tick
+checked p ret a prev s b op bs inv inside found ok =
+    let f = C.function b.owner.ctx b.params b.body ret in
+    let m = b.owner.m in
+    let code = b.body.1 in
+    let item : Instruction = (op, bs) in
+    let source = b.source in
+    let decoded = P.decoded_expression (suc (length source.bytes)) [] [] source.bytes source.limit code source.raw tt source.parsed in
+    let info = S.selected code a.3.0 item decoded found in
+    let goal = sim p.all m code a prev s item in
+    let read = S.suffix code a.3.0 item found in
+    let state = b.live.state in
+    resolved (step f.ctx f.params f.groups ret state item) (λ fail. grind only (auto, b.live.valid, read, fail))
+        (λ next accepted.
+            let pure : R.pure op ≡ true → goal = λ kind.
+                let exact = P.reduction f.ctx f.params f.groups ret state next a.4 item kind info.1 b.live.typed accepted in
+                numeric p.all m code a prev s op bs kind exact.1 ok in
+            let mem : M.memory_op op ≡ true → goal = λ kind.
+                let ready = b.owner.ready s inv a.0.1 b.body b.found in
+                let region = ready.0 (info.3 kind) in
+                let proof = A.exact f.ctx f.params f.groups ret m.refs.memory s region state next a.4 op bs kind
+                    info.1 b.live.typed accepted in
+                memory p.all m code a prev s op bs kind proof ok in
+            let call_step : (eqb op 16 || eqb op 17) ≡ true → goal = λ kind.
+                let exact = dispatched p.all m code (Leaf.pending a a.4) prev s op bs kind info.1.5 ok in
+                grind only (auto, exact, kind) in
+            let jump = λ (kind : S.structure op ≡ true). transfer p.all m code a prev s op bs kind info.1.5 ok in
+            let var = λ (kind : E.variable op ≡ true). local p.all m code a prev s op bs kind info.1.5 ok in
+            let shared = λ (kind : G.global op ≡ true). global p.all m code a prev s op bs kind info.1.5 ok in
+            let trap : op ≡ 0 → goal = λ is.
+                grind only (auto, is, ok, info.1.0, D.simple_control p.all m code (Leaf.pending a a.4) prev s) in
+            grind only (auto, info.1.4, pure, mem, call_step, jump, var, shared, trap))
+
+pub supported : (p : C.World) (root : ℕ) (s : Store) (n : ℕ) (out : Transition) →
+    C.Progress p root s n out → out ≡ Failed Unsupported s → ⊥
+unfolding C.Progress
+supported p root s n (Failed Unsupported state) h eq = h
+supported p root s n (Failed Exhausted state) h eq = grind auto
+supported p root s n (Failed Trap state) h eq = grind auto
+supported p root s n (Next state) h eq = grind auto
+supported p root s n (Finished state r) h eq = grind auto
+
+pub one : (p : C.World) (root : ℕ) (a : Invocation) (prev : List Invocation) (s : Store) →
+    C.LiveMachine p root a prev s →
+    project (cycle p.all (a, prev, s)) ≡ step_once p.all (frame a) (stack prev) s
+one p root a prev s (ret, (C.Guest b, chain, inv)) =
+    let code = b.body.1 in
+    let m = b.owner.m in
+    let pc = a.3.0 in
+    let f = C.function b.owner.ctx b.params b.body ret in
+    let here : at_index p.all a.0.0 ≡ Some m = grind only (auto, b.here, b.owner.here) in
+    let fetch = D.fetch p.all m b.owner.bodies b.body.0 code a prev s here b.owner.wasm b.found in
+    let goal = project (cycle p.all (a, prev, s)) ≡ step_once p.all (frame a) (stack prev) s in
+    let end : length code ≤ pc → goal = λ past.
+        let result = S.results f code a b.live (grind only (auto, past, b.live.limit)) in
+        let r = get_elem? a.4 (length a.4 - 1) in
+        let shape : a.4 ≡ D.push [] r = grind only (auto, result) in
+        grind only (auto, fetch.0 past, shape, here, b.owner.wasm, b.found, past,
+            elements, returned prev s r) in
+    let next : pc < length code → goal = λ inside.
+        let item = get_or code pc (1, []) in
+        let found = get_elem?-eq-get_or code (1, []) {n = pc} inside in
+        let progress = C.instruction p root ret a prev s b item chain inv inside found in
+        let out = call_instruction p.all m code (Leaf.pending a a.4, prev, s) item in
+        let exact = checked p ret a prev s b item.0 item.1 inv inside found
+            (supported p root s (length prev) out progress) in
+        grind only (auto, fetch.1 item inside found, here, b.owner.wasm, b.found, found, exact) in
+    grind only (auto, end, next)
+one p root a prev s (ret, (C.Read m bytes i here code raw id arg result, chain, inv)) =
+    let step = H.read p.all m bytes a prev s i here code id arg in
+    grind only (auto, step, here, code, arg, get_elem?-eq-get_or a.1 0 {n = 0},
+        returned prev s (Some (get_or bytes i 0)))
+one p root a prev s (ret, (C.Write m x here code id arg result, chain, inv)) =
+    resolved s.output (p.write a.0.0 m here code s inv).0 (λ channel found.
+        let step = H.write p.all m a prev s x channel.0 channel.1 here code id arg found in
+        let next = shared s.memories s.pages_left s.globals s.entries (Some (channel.0, channel.1 ++ [ x ])) in
+        grind only (auto, step, found, here, code, arg, get_elem?-eq-get_or a.1 0 {n = 0},
+            returned prev next None))
+
+abbrev Match : List Instance → ℕ → Invocation → List Invocation → Store → Type 0
+Match all n a prev s =
+    execution n all (a, prev, s) ≡ evaluate n all (frame a) (stack prev) s
+
+pub continue : (p : C.World) (root fuel : ℕ) (a : Invocation) (prev : List Invocation) (s : Store)
+    (out : Transition) → C.Progress p root s (length prev) out →
+    cycle p.all (a, prev, s) ≡ out → project out ≡ step_once p.all (frame a) (stack prev) s →
+    ((b : Invocation) (xs : List Invocation) (state : Store) →
+        C.LiveMachine p root b xs state → Match p.all fuel b xs state) →
+    Match p.all (suc fuel) a prev s
+unfolding C.Progress
+continue p root fuel a prev s (Next (b, xs, state)) live moved exact tail =
+    grind only (auto, moved, exact, tail b xs state live.0)
+continue p root fuel a prev s (Finished state r) live moved exact tail = grind only (auto, moved, exact)
+continue p root fuel a prev s (Failed fault state) live moved exact tail = grind only (auto, moved, exact)
+
+pub exact : (p : C.World) (root fuel : ℕ) (a : Invocation) (prev : List Invocation) (s : Store) →
+    C.LiveMachine p root a prev s → Match p.all fuel a prev s
+exact p root zero a prev s live = refl
+exact p root (suc fuel) a prev s live =
+    continue p root fuel a prev s (cycle p.all (a, prev, s)) (C.cycle_progress p root a prev s live)
+        refl (one p root a prev s live) (exact p root fuel)
+
+abbrev pub expected : List Instance → Instance → Address → List ℕ → List ℕ → Store → Fuel → Outcome × Fuel
+expected all m addr args rs s (limit, spent) =
+    let size : ℕ = elim m.code [
+        Wasm bodies ↦ length (get_or bodies addr.1 ([], [])).1
+      | Input _ ↦ 0
+      | Output ↦ 0
+    ] in
+    let fuel : ℕ = elim limit [
+        None ↦ cond (ltb 1500000 size) (size + 1) 1500001
+      | Some n ↦ n - spent
+    ] in
+    let out = evaluate fuel all (start addr args rs) [] s in
+    let used = spent + (fuel - out.1) in
+    (out.0, (limit, cond (ltb used (2 ^ 64)) used (2 ^ 64 - 1)))
+
+pub linked : (all : List Instance) (m : Instance) (addr : Address) (ps rs args : List ℕ) (id : ℕ)
+    (s : Store) (budget : Fuel) → L.Live all s → at_index all addr.0 ≡ Some m →
+    at_index m.funcs addr.1 ≡ Some (id, (ps, rs)) → Args args → accepts ps args ≡ true →
+    run all addr args s budget ≡ expected all m addr args rs s budget
+linked all m addr ps rs args id s budget live here found raw ok =
+    let p = L.machine all s live.0 in
+    let entry = C.entry p addr m id ps rs here found (p.owner addr.0 m here) in
+    let ret = result_type rs in
+    let a = P.current addr args ret 0 [] [] in
+    let live_start : C.LiveMachine p ret a [] s =
+        (ret, (entry.enter args raw ok, (refl, refl), live.1)) in
+    let result = λ (n : ℕ). exact p ret n a [] s live_start in
+    grind only (auto, here, found, ok, entry.sized, result, init args, elements,
+        λ (bodies : List Code). get_elem?-eq-get_or bodies ([], []) {n = addr.1})

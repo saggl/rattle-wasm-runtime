@@ -138,7 +138,7 @@ pub record World : Type 1 where
     pub keep : (o : Owner all inv) (store state : Store) →
         inv store → Effect o.m.refs store state true true → inv state
 
-abbrev function : Context → List ℕ → Code → ℕ → Function
+abbrev pub function : Context → List ℕ → Code → ℕ → Function
 function ctx params b ret = record { ctx = ctx; params = params; groups = b.0; ret = ret; }
 
 -- Suspended frames mention no particular store. A callee may change
@@ -226,7 +226,7 @@ Stack p (suc n) root ret callers =
     ((callers ≡ prev ++ [ saved ]) × ((r : Option ℕ) → Returns ret r → Active p t (resumed saved r)) ×
         Stack p n root t prev)
 
-abbrev LiveMachine : World → ℕ → Invocation → List Invocation → Store → Type 0
+abbrev pub LiveMachine : World → ℕ → Invocation → List Invocation → Store → Type 0
 LiveMachine p root a callers store =
     (ret : ℕ) × (Frame p ret a × Stack p (length callers) root ret callers × p.inv store)
 
