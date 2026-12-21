@@ -1198,7 +1198,7 @@ run(mem, 0, b"1\n0\n1\n1\n", *provider, "--invoke-from", "counter", "count", "--
     "--invoke", "count", "--get-from", "counter", "current")
 # The consumer installs a callback in its provider's table. Each suspended
 # frame resumes in its own module after the innermost callback grows memory.
-callback = helper_module("callback", """(module
+callback_wat = """(module
   (import "counter" "current" (global $count (mut i32)))
   (import "counter" "bounce" (func $bounce (param i32) (result i32)))
   (import "counter" "mem" (memory 1))
@@ -1214,12 +1214,22 @@ callback = helper_module("callback", """(module
       i32.const 1 memory.grow drop
       i32.const 65536 global.get $count i32.store
       i32.const 10
-    end))""").read_bytes()
+    end))"""
+callback = helper_module("callback", callback_wat).read_bytes()
 check_fuel(callback, 117, b"336\n5\n5\n", *provider, "--invoke", "run", "3",
            "--get-from", "counter", "current", "--invoke-from", "counter", "load", "65536", pages=2)
 run(callback, 3, b"", *provider, "--memory-pages", "1", "--invoke", "run", "3")
 run(callback, 3, b"", *provider, "--invoke-from", "counter", "share", "1")
 run(callback, 4, b"", *provider, "--invoke", "run", "512")
+
+# A start trap hides the consumer's exports. Its callback is still reachable
+# through the provider, with the start function's global update intact.
+failed_callback = helper_module("failed_callback", callback_wat.replace(
+    "(start $start)", "(func $fail call $start unreachable) (start $fail)")).read_bytes()
+after_trap = [*provider, "--expect-start-trap"]
+check_fuel(failed_callback, 116, b"336\n5\n", *after_trap, "--invoke-from", "counter",
+           "bounce", "3", "--get-from", "counter", "current", pages=2)
+run(failed_callback, 1, b"", *after_trap, "--get-from", "counter", "current", "--invoke", "run", "3")
 
 run(mem, 1, b"", *provider, *provider, "--instantiate")
 run(mem, 1, b"", *provider, "--get-from", "missing", "current")

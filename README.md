@@ -545,20 +545,32 @@ module has no imports.
   read or non-void call with the declared widths in request order.
   Failures return no partial vector of replies.
 
-The [linked execution proof](proofs/Linked.antt) extends the request
-guarantee to any number of Wasm providers. `Linked.providers` starts
-with an empty store and follows each successful load. `Linked.load`
-checks the new module alongside earlier instances, including the effects
-of its start function. A start function can itself be imported.
+The [linked execution proof](proofs/Linked.antt) extends this guarantee
+to any number of Wasm providers. `Linked.providers` follows each
+successful load from the empty store. `Linked.load` checks the new
+module alongside earlier instances, including the effects of its start
+function. A start function can itself be imported.
 
-[`Requests.linked_call`](proofs/Requests.antt) assumes the providers
-and main module loaded successfully in normal mode. A batch can read
-globals and call functions in the main module or a named provider.
-The proof follows re-exports to the defining instance. A well-typed
-batch returns numbers of the declared widths in order, traps or exhausts
-a resource. A bad request precludes success. The theorem leaves open
-the classification of linked load failures and batches with host input
-or output providers.
+[`Requests.linked`](proofs/Requests.antt) covers the public invocation
+model in all three modes. Provider load errors propagate before the
+main module runs. `Linked.classify` distinguishes failed validation,
+unresolved imports, page reservation failure, failed allocation and
+startup. It uses the model's resolution and allocation results.
+
+* In normal mode, a batch can read globals and call functions in the
+  main module or a named provider. The proof follows re-exports to
+  the defining instance.
+* An expected link failure returns the original instances, store and
+  fuel. Invalid bytes and a denied page reservation still fail.
+* After an expected startup trap, `Linked.observed_trap` identifies the
+  exact store and fuel left by the trapping function. Requests can
+  name only providers. A provider can still reach a callback installed
+  in its table by the module whose start function trapped.
+
+In all three modes, well-typed requests after an accepted load return
+numbers of the declared widths in order, trap or exhaust a resource.
+A bad request precludes success. Host input and output providers
+have separate capability proofs and remain outside this batch theorem.
 
 These are theorems about the AnTT model used in the Rattle contracts.
 They do not prove that the decoder accepts exactly the standard's valid

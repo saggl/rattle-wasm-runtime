@@ -17,13 +17,13 @@ from Rattle.wasm.crate.proofs.Fuel use cases
 from Rattle.wasm.crate.proofs.Capabilities use loaded_world
 from Rattle.wasm.crate.proofs.GlobalLinking use resolved
 from Rattle.wasm.specs use
-    Address, Bindings, Instance, Store, MemoryRef, GlobalRef, Module, World, Fuel, Memory, Signatures,
-    LinearMemory, Counts, Import, Wasm, Success, at_index, checked_module, func_addr, matches_function,
+    Address, Bindings, Instance, Store, MemoryRef, GlobalRef, Module, World, Fuel, Signatures,
+    LinearMemory, Counts, Import, Wasm, Expect, Success, LinkFailure, StartTrap, Trap, Exhausted, Unsupported, at_index, checked_module, func_addr, matches_function,
     function_type, global_type, import_counts, resolve_imports, bind_import, allocate,
     instantiate, empty_store, run, accepts, reserve, exported, read_global, Provider, WasmModule, Sink,
     Providers, load_providers
 from RattleGenerated.Prelude use
-    List, Option, Some, None, Ok, Err, ℕ, refl, length, eqb, ltb, ◌-◌, ◌≡◌, ◌<◌, ◌≤◌, ◌+◌
+    List, Option, Some, None, Ok, Err, Result, ℕ, refl, length, eqb, ltb, ◌-◌, ◌≡◌, ◌<◌, ◌≤◌, ◌+◌
 from std.Bool use Bool, false, true
 from std.List use [], ◌∷◌, ◌++◌
 from native.List use elements, get_or, get_elem?-eq-get_or
@@ -250,51 +250,134 @@ allocated name m all store refs final state left live h imports ok =
         (grind only (auto, ok, live.1.output))),
      λ i begin. member.direct i [] [] (h.start i begin))
 
-abbrev startup : List Instance → W.Outcome × Fuel → W.World → Type 0
-startup all out next = (elim out.0 [
+-- A failed link publishes no instance or writes, including reservations.
+-- A trapped start does publish its writes. The main instance is then
+-- inaccessible by name, but a provider's table can still call into it.
+abbrev pub Ready : World → Expect → World → Type 0
+Ready w expect next = Live next.0 next.1 × (expect ≡ LinkFailure → next ≡ w)
+
+abbrev pub Prepared : World → Module → Bindings → ℕ → Bindings × Store → Type 0
+Prepared w m refs left pair =
+    (resolve_imports w.0 w.1.memories m.types D.empty m.imports ≡ Some refs) ×
+    (reserve m.memory w.1.pages_left ≡ Some left) ×
+    (allocate (length w.0) refs w.1 m.table m.memory m.globals m.elements m.data_segments ≡ Some pair)
+
+-- After successful allocation, the start function cannot cause an
+-- internal rejection. A mismatched expectation can still be rejected.
+abbrev pub Started : World → Expect → Result World W.Fault → Type 0
+Started w mode (Ok next) = Live next.0 next.1 × (mode ≡ LinkFailure → ⊥) ×
+    (length next.0 ≡ length w.0 + 1)
+Started w mode (Err Unsupported) = mode ≡ Success → ⊥
+Started _ mode (Err Trap) = mode ≡ Success
+Started _ mode (Err Exhausted) = mode ≡ LinkFailure → ⊥
+
+abbrev startup : List Instance → Expect → W.Outcome × Fuel → Result World W.Fault
+startup all Success out = elim out.0 [
     Ok (after, _) ↦ Ok (all, after, out.1)
   | Err (fault, _) ↦ Err fault
-]) ≡ Ok next
+]
+startup all StartTrap out = elim out.0 [
+    Err (Trap, after) ↦ Ok (all, after, out.1)
+  | Err (fault, _) ↦ Err fault
+  | Ok _ ↦ Err Unsupported
+]
+startup all LinkFailure out = Err Unsupported
 
-pub completed : (all : List Instance) (out : W.Outcome × Fuel) (next : World) →
-    C.Post (Live all) [] out.0 → startup all out next → Live next.0 next.1
+pub completed : (w : World) (mode : Expect) (all : List Instance) (out : W.Outcome × Fuel) →
+    length all ≡ length w.0 + 1 → C.Post (Live all) [] out.0 → Started w mode (startup all mode out)
 unfolding C.Post
-completed all out next result ok = grind auto
+completed w Success all out count result = grind auto
+completed w StartTrap all out count result = grind auto
+completed w LinkFailure all out count result = grind auto
 
-pub started : (w next : World) (name input : List ℕ) (m : Module) (refs : Bindings)
+-- A successful observation of a startup trap carries the actual
+-- post-trap store and remaining fuel from that run.
+pub observed_trap : (w next : World) (name input : List ℕ) (m : Module)
+    (refs : Bindings) (left : ℕ) (pair : Bindings × Store) →
+    checked_module input ≡ Some m → Prepared w m refs left pair →
+    instantiate w name input StartTrap ≡ Ok next →
+    let all = w.0 ++ [ D.instance name m pair.0 ] in
+    let before = M.update pair.1 pair.1.memories left in
+    (i : ℕ) × ((m.start ≡ Some i) × (next.0 ≡ all) ×
+        (run all (func_addr (length w.0) pair.0.functions i) [] before w.2 ≡
+            (Err (Trap, next.1), next.2)))
+observed_trap w next name input m refs left pair checked ready ok =
+    resolved m.start (λ absent. grind only (auto, checked, ready, ok, absent)) (λ i begin.
+        (i, (begin, grind only (auto, checked, ready, ok, begin),
+            grind only (auto, checked, ready, ok, begin))))
+
+pub started : (w : World) (mode : Expect) (name input : List ℕ) (m : Module) (refs : Bindings)
     (left : ℕ) (pair : Bindings × Store) (i : ℕ) →
-    instantiate w name input Success ≡ Ok next → checked_module input ≡ Some m →
-    resolve_imports w.0 w.1.memories m.types D.empty m.imports ≡ Some refs →
-    reserve m.memory w.1.pages_left ≡ Some left →
-    allocate (length w.0) refs w.1 m.table m.memory m.globals m.elements m.data_segments ≡ Some pair →
-    m.start ≡ Some i →
+    checked_module input ≡ Some m → Prepared w m refs left pair → m.start ≡ Some i →
     let all = w.0 ++ [ D.instance name m pair.0 ] in
     let before = M.update pair.1 pair.1.memories left in
     C.Post (Live all) [] (run all (func_addr (length w.0) pair.0.functions i) [] before w.2).0 →
-    Live next.0 next.1
-started w next name input m refs left pair i ok checked imports fits alloc begin result =
+    Started w mode (instantiate w name input mode)
+started w mode name input m refs left pair i checked ready begin result =
     let all = w.0 ++ [ D.instance name m pair.0 ] in
     let before = M.update pair.1 pair.1.memories left in
     let out = run all (func_addr (length w.0) pair.0.functions i) [] before w.2 in
-    completed all out next result (grind only (auto, ok, checked, imports, fits, alloc, begin))
+    let same : instantiate w name input mode ≡ startup all mode out =
+        grind only (auto, checked, ready, begin) in
+    grind only (same, completed w mode all out (grind auto) result)
 
-pub load : (w next : World) (name input : List ℕ) →
-    Live w.0 w.1 → Bytes input → instantiate w name input Success ≡ Ok next → Live next.0 next.1
-load w next name input live raw ok =
-    resolved (checked_module input) (λ fail. grind only (auto, ok, fail)) (λ m checked.
-    resolved (resolve_imports w.0 w.1.memories m.types D.empty m.imports)
-        (λ fail. grind only (auto, ok, checked, fail)) (λ refs imports.
-    resolved (reserve m.memory w.1.pages_left) (λ fail. grind only (auto, ok, checked, imports, fail)) (λ left fits.
-    resolved (allocate (length w.0) refs w.1 m.table m.memory m.globals m.elements m.data_segments)
-        (λ fail. grind only (auto, ok, checked, imports, fits, fail)) (λ pair alloc.
-        let h = D.validated input m raw checked in
-        let ready = allocated name m w.0 w.1 refs pair.0 pair.1 left live h imports alloc in
-        let before = M.update pair.1 pair.1.memories left in
-        let proof = λ (i : ℕ) (begin : m.start ≡ Some i).
-            started w next name input m refs left pair i ok checked imports fits alloc begin
-                (invocation (w.0 ++ [ D.instance name m pair.0 ]) (func_addr (length w.0) pair.0.functions i)
-                    [] [] [] before w.2 ready.0 (ready.1 i begin) (λ j. grind auto) refl) in
-        cases m.start (λ none. grind only (auto, ok, checked, imports, fits, alloc, ready.0, none)) proof))))
+pub startup_result : (w : World) (mode : Expect) (name input : List ℕ) (m : Module)
+    (refs : Bindings) (left : ℕ) (pair : Bindings × Store) →
+    Live w.0 w.1 → Bytes input → checked_module input ≡ Some m → Prepared w m refs left pair →
+    Started w mode (instantiate w name input mode)
+startup_result w mode name input m refs left pair live raw checked prepared =
+    let h = D.validated input m raw checked in
+    let ready = allocated name m w.0 w.1 refs pair.0 pair.1 left live h prepared.0 prepared.2 in
+    let before = M.update pair.1 pair.1.memories left in
+    cases m.start (λ none. grind only (auto, checked, prepared, ready.0, none)) (λ i begin.
+        started w mode name input m refs left pair i checked prepared begin
+            (invocation (w.0 ++ [ D.instance name m pair.0 ]) (func_addr (length w.0) pair.0.functions i)
+                [] [] [] before w.2 ready.0 (ready.1 i begin) (λ j. grind auto) refl))
+
+-- Classify load failures before execution. The caller observes the
+-- original world on an expected import or placement failure. Bad
+-- bytes and a denied page reservation never count as a link failure.
+abbrev failed : World → Expect → Result World W.Fault
+failed w LinkFailure = Ok w
+failed _ _ = Err Unsupported
+
+abbrev pub loading : World → List ℕ → Expect → Result World W.Fault → Type 0
+loading w input mode out =
+    elim (checked_module input) [
+        None ↦ out ≡ Err Unsupported
+      | Some m ↦ elim (resolve_imports w.0 w.1.memories m.types D.empty m.imports) [
+            None ↦ out ≡ failed w mode
+          | Some refs ↦ elim (reserve m.memory w.1.pages_left) [
+                None ↦ out ≡ Err Exhausted
+              | Some _ ↦ elim (allocate (length w.0) refs w.1 m.table m.memory m.globals m.elements m.data_segments) [
+                    None ↦ out ≡ failed w mode
+                  | Some _ ↦ Started w mode out
+                ]
+            ]
+        ]
+    ]
+
+pub classify : (w : World) (mode : Expect) (name input : List ℕ) →
+    Live w.0 w.1 → Bytes input → loading w input mode (instantiate w name input mode)
+classify w mode name input live raw =
+    cases (checked_module input) (λ fail. grind only (auto, fail)) (λ m checked.
+    cases (resolve_imports w.0 w.1.memories m.types D.empty m.imports)
+        (λ fail. grind only (auto, checked, fail)) (λ refs imports.
+    cases (reserve m.memory w.1.pages_left) (λ fail. grind only (auto, checked, imports, fail)) (λ left fits.
+    cases (allocate (length w.0) refs w.1 m.table m.memory m.globals m.elements m.data_segments)
+        (λ fail. grind only (auto, checked, imports, fits, fail)) (λ pair alloc.
+        let result = startup_result w mode name input m refs left pair live raw checked (imports, fits, alloc) in
+        grind only (auto, checked, imports, fits, alloc, result)))))
+
+pub load : (w next : World) (mode : Expect) (name input : List ℕ) →
+    Live w.0 w.1 → Bytes input → instantiate w name input mode ≡ Ok next → Ready w mode next
+load w next mode name input live raw ok =
+    let result : loading w input mode (Ok next) =
+        grind only (ok, classify w mode name input live raw) in
+    cases (checked_module input) (λ bad. grind only (auto, result, bad)) (λ m checked.
+        cases (resolve_imports w.0 w.1.memories m.types D.empty m.imports)
+            (λ bad. grind only (auto, checked, result, bad, live))
+            (λ refs imports. grind only (auto, checked, imports, result, live)))
 
 abbrev module_bytes : Provider → Type 0
 module_bytes (WasmModule input) = Bytes input
@@ -310,7 +393,7 @@ providers [] w next bytes live ok = grind auto
 providers ((name, WasmModule input) ∷ sources) w next bytes live ok =
     loaded_world (instantiate w name.now input Success) (λ fault fail. grind only (auto, ok, fail))
         (λ state loaded.
-            providers sources state next bytes.1 (load w state name.now input live bytes.0 loaded)
+            providers sources state next bytes.1 (load w state Success name.now input live bytes.0 loaded).0
                 (grind only (auto, ok, loaded)))
 providers ((_, W.Bytes _) ∷ _) w next bytes live ok = elim bytes.0 [ ]
 providers ((_, Sink _) ∷ _) w next bytes live ok = elim bytes.0 [ ]

@@ -8,19 +8,20 @@ use Rattle.wasm.crate.proofs.Placement as P
 from Rattle.wasm.crate.proofs.GlobalLinking use resolved
 use Rattle.wasm.crate.proofs.Calls as C
 use Rattle.wasm.crate.proofs.Linked as L
+from Rattle.wasm.crate.proofs.Capabilities use loaded_world
 from Rattle.wasm.crate.proofs.CoreMemory use Bytes
 from Rattle.wasm.crate.proofs.CoreLocals use Word, Args
 from Rattle.wasm.crate.proofs.Module use
     instance, empty, startup_supported, no_imports
 from Rattle.wasm.specs use
-    Request, Report, Fuel, Instance, Store, Address, World, Providers, load_providers, request_id, at_index,
+    Expect, Request, Report, Fuel, Instance, Store, Address, World, Providers, load_providers, request_id, at_index,
     result_type, exported, accepts, func_addr, run, Outcome,
     requests, invoke, Module, Bindings, allocate, reserve, resolve_imports, checked_module, empty_store, instantiate,
     Success, Fault, Trap, Exhausted, Unsupported, Numbers, Written
 from RattleGenerated.Prelude use
     List, Option, Some, None, Result, Ok, Err, ℕ, refl, length, eqb, leb, cond, ◌≡◌, ◌-◌, ◌≤◌
 from std.List use [], ◌∷◌, ◌++◌, append_assoc, append-nil
-from std.Bool use true, false
+from std.Bool use Bool, true, false
 from native.List use get_or, get_elem?-eq-get_or, length-eq-zero_iff
 
 abbrev Reply : Type 0
@@ -42,16 +43,16 @@ extend ts (Some rest) = Some (ts ++ rest)
 
 -- Determine request types from the export declarations, independently
 -- of execution. A missing export or signature mismatch yields None.
-abbrev selected : List Instance → ℕ → Request → Option (ℕ × Instance)
-selected all main q =
-    elim (request_id all main false q.2) [
+abbrev selected : List Instance → ℕ → Bool → Request → Option (ℕ × Instance)
+selected all main hidden q =
+    elim (request_id all main hidden q.2) [
         None ↦ None
       | Some id ↦ elim (at_index all id) [ None ↦ None | Some m ↦ Some (id, m) ]
     ]
 
-abbrev answer : List Instance → ℕ → Request → Types → Types
-answer all main q more =
-    elim (selected all main q) [
+abbrev answer : List Instance → ℕ → Bool → Request → Types → Types
+answer all main hidden q more =
+    elim (selected all main hidden q) [
         None ↦ None
       | Some (id, inst) ↦ elim q.1 [
             None ↦ elim (exported inst.exports q.0.now 3) [
@@ -65,12 +66,12 @@ answer all main q more =
         ]
     ]
 
-abbrev pub linked_outputs : List Instance → ℕ → List Request → Types
-linked_outputs all main [] = Some []
-linked_outputs all main (q ∷ qs) = answer all main q (linked_outputs all main qs)
+abbrev pub linked_outputs : List Instance → ℕ → Bool → List Request → Types
+linked_outputs all main hidden [] = Some []
+linked_outputs all main hidden (q ∷ qs) = answer all main hidden q (linked_outputs all main hidden qs)
 
 abbrev pub outputs : Instance → List Request → Types
-outputs inst items = linked_outputs [ inst ] 0 items
+outputs inst items = linked_outputs [ inst ] 0 false items
 
 abbrev Words : List ℕ → List ℕ → Type 0
 Words [] xs = xs ≡ []
@@ -100,29 +101,29 @@ pub nothing : (ts : Types) → extend [] ts ≡ ts
 nothing None = refl
 nothing (Some ts) = refl
 
-abbrev reply : List Instance → ℕ → List Request → ℕ → List ℕ → Outcome × Fuel → Reply
-reply all main qs pages prev (Ok (state, None), left) =
-    requests all main false state left pages prev qs
-reply all main qs pages prev (Ok (state, Some x), left) =
-    requests all main false state left pages (prev ++ [ x ]) qs
-reply all main qs pages prev (Err (fault, _), _) = Err fault
+abbrev reply : List Instance → ℕ → Bool → List Request → ℕ → List ℕ → Outcome × Fuel → Reply
+reply all main hidden qs pages prev (Ok (state, None), left) =
+    requests all main hidden state left pages prev qs
+reply all main hidden qs pages prev (Ok (state, Some x), left) =
+    requests all main hidden state left pages (prev ++ [ x ]) qs
+reply all main hidden qs pages prev (Err (fault, _), _) = Err fault
 
-pub finish : (all : List Instance) (main : ℕ) (qs : List Request) (pages : ℕ) (prev ts : List ℕ)
+pub finish : (all : List Instance) (main : ℕ) (hidden : Bool) (qs : List Request) (pages : ℕ) (prev ts : List ℕ)
     (more : Types) (out : Outcome × Fuel) → C.Post (L.Live all) ts out.0 →
     ((next : Store) (left : Fuel) (ys : List ℕ) → L.Live all next →
-        Answers ys more (requests all main false next left pages ys qs)) →
-    Answers prev (extend ts more) (reply all main qs pages prev out)
+        Answers ys more (requests all main hidden next left pages ys qs)) →
+    Answers prev (extend ts more) (reply all main hidden qs pages prev out)
 unfolding C.Post
-finish all main qs pages prev ts more (Ok (next, None), left) safe tail =
+finish all main hidden qs pages prev ts more (Ok (next, None), left) safe tail =
     let result = tail next left prev safe.0 in
     grind only (auto, result, safe.1, nothing more)
-finish all main qs pages prev ts more (Ok (next, Some x), left) safe tail =
+finish all main hidden qs pages prev ts more (Ok (next, Some x), left) safe tail =
     let result = tail next left (prev ++ [ x ]) safe.0 in
     let h = prepend prev more (result_type ts) x _ safe.2 result in
     grind only (auto, h, safe.1)
-finish all main qs pages prev ts more (Err (Trap, _), _) safe tail = tt
-finish all main qs pages prev ts more (Err (Exhausted, _), _) safe tail = tt
-finish all main qs pages prev ts more (Err (Unsupported, _), _) safe tail = elim safe [ ]
+finish all main hidden qs pages prev ts more (Err (Trap, _), _) safe tail = tt
+finish all main hidden qs pages prev ts more (Err (Exhausted, _), _) safe tail = tt
+finish all main hidden qs pages prev ts more (Err (Unsupported, _), _) safe tail = elim safe [ ]
 
 pub rejected : (all : List Instance) (addr : Address) (args : List ℕ) (state : Store) (budget : Fuel) →
     accepts (L.signature all addr).0 args ≡ false →
@@ -131,25 +132,25 @@ rejected all addr args state budget bad =
     let missing = λ (m : Instance). get_elem?-eq-get_or m.funcs (0, ([], [])) {n = addr.1} in
     grind only (auto, bad, missing)
 
-pub batch : (all : List Instance) (main : ℕ) (items : List Request) (pages : ℕ) (h : Inputs items)
+pub batch : (all : List Instance) (main : ℕ) (hidden : Bool) (items : List Request) (pages : ℕ) (h : Inputs items)
     (state : Store) (budget : Fuel) (prev : List ℕ) → L.Live all state →
-    Answers prev (linked_outputs all main items) (requests all main false state budget pages prev items)
-batch all main [] pages h state budget prev ready =
+    Answers prev (linked_outputs all main hidden items) (requests all main hidden state budget pages prev items)
+batch all main hidden [] pages h state budget prev ready =
     let result : Answers prev (Some []) (Ok (Numbers prev, budget.1, pages - state.pages_left)) =
         ([], (grind (append-nil prev), refl)) in
     grind only (auto, result, ready.1.output)
-batch all main ((name, None, source) ∷ qs) pages h state budget prev ready =
-    let valid = λ (id : ℕ) (pick : request_id all main false source ≡ Some id)
+batch all main hidden ((name, None, source) ∷ qs) pages h state budget prev ready =
+    let valid = λ (id : ℕ) (pick : request_id all main hidden source ≡ Some id)
             (inst : Instance) (here : at_index all id ≡ Some inst)
             (i : ℕ) (found : exported inst.exports name.now 3 ≡ Some i).
         let read = L.global_export all state id inst name.now i ready here found in
-        let tail = batch all main qs pages h state budget (prev ++ [ read.0 ]) ready in
-        let result = prepend prev (linked_outputs all main qs) (L.tag inst i) read.0 _ read.1.1 tail in
-        let ok : Answers prev (extend [ L.tag inst i ] (linked_outputs all main qs))
-                (requests all main false state budget pages prev ((name, None, source) ∷ qs)) =
+        let tail = batch all main hidden qs pages h state budget (prev ++ [ read.0 ]) ready in
+        let result = prepend prev (linked_outputs all main hidden qs) (L.tag inst i) read.0 _ read.1.1 tail in
+        let ok : Answers prev (extend [ L.tag inst i ] (linked_outputs all main hidden qs))
+                (requests all main hidden state budget pages prev ((name, None, source) ∷ qs)) =
             grind only (auto, result, read.1.0, pick, here, found) in ok in
     grind only (auto, valid)
-batch all main ((name, Some args, source) ∷ qs) pages h state budget prev ready =
+batch all main hidden ((name, Some args, source) ∷ qs) pages h state budget prev ready =
     let matching = λ (id : ℕ) (inst : Instance) (here : at_index all id ≡ Some inst)
             (i : ℕ) (found : exported inst.exports name.now 0 ≡ Some i)
             (valid : accepts (L.signature all (func_addr id inst.refs.functions i)).0 args ≡ true).
@@ -157,26 +158,57 @@ batch all main ((name, Some args, source) ∷ qs) pages h state budget prev read
         let sig = L.signature all addr in
         let target = L.function_export all state id inst name.now i ready here found in
         let step = L.invocation all addr sig.0 sig.1 args state budget ready target h.0 valid in
-        finish all main qs pages prev sig.1 (linked_outputs all main qs) (run all addr args state budget)
-            step (batch all main qs pages h.1) in
+        finish all main hidden qs pages prev sig.1 (linked_outputs all main hidden qs) (run all addr args state budget)
+            step (batch all main hidden qs pages h.1) in
     grind only (auto, matching, λ (addr : Address). rejected all addr args state budget)
 
--- This theorem starts at the actual public entry point and derives
--- the live store from the two successful loads. The request list may
--- refer to the main module or to any named provider.
-pub linked_call : (sources : Providers) (bytes : List ℕ) (budget : Option ℕ) (pages : ℕ)
+abbrev hidden_main : Expect → Bool
+hidden_main Success = false
+hidden_main _ = true
+
+pub linked_call : (sources : Providers) (mode : Expect) (bytes : List ℕ) (budget : Option ℕ) (pages : ℕ)
     (providers loaded : World) (items : List Request) →
     L.Modules sources → Bytes bytes → Inputs items →
     load_providers ([], empty_store pages, (budget, 0)) sources ≡ Ok providers →
-    instantiate providers [] bytes Success ≡ Ok loaded →
-    Answers [] (linked_outputs loaded.0 (length providers.0) items)
-        (invoke sources bytes Success items budget pages)
-linked_call sources bytes budget pages providers loaded items modules raw inputs imports ok =
+    instantiate providers [] bytes mode ≡ Ok loaded →
+    Answers [] (linked_outputs loaded.0 (length providers.0) (hidden_main mode) items)
+        (invoke sources bytes mode items budget pages)
+linked_call sources mode bytes budget pages providers loaded items modules raw inputs imports ok =
     let w : World = ([], empty_store pages, (budget, 0)) in
     let live = L.providers sources w providers modules (L.empty pages) imports in
-    let ready = L.load providers loaded [] bytes live raw ok in
-    let result = batch loaded.0 (length providers.0) items pages inputs loaded.1 loaded.2 [] ready in
+    let ready = (L.load providers loaded mode [] bytes live raw ok).0 in
+    let result = batch loaded.0 (length providers.0) (hidden_main mode) items pages inputs loaded.1 loaded.2 [] ready in
     grind only (auto, result, imports, ok)
+
+-- An error while loading any provider or the main module takes
+-- precedence over requests. No successful load is assumed here.
+abbrev response : ℕ → Expect → List Request → Result World Fault → Reply → Type 0
+response _ _ _ (Err fault) out = out ≡ Err fault
+response main mode items (Ok loaded) out =
+    Answers [] (linked_outputs loaded.0 main (hidden_main mode) items) out
+
+abbrev pub linked_result : List ℕ → Expect → List Request → Result World Fault → Reply → Type 0
+linked_result _ _ _ (Err fault) out = out ≡ Err fault
+linked_result bytes mode items (Ok w) out =
+    let load = instantiate w [] bytes mode in
+    L.loading w bytes mode load × response (length w.0) mode items load out
+
+pub linked : (sources : Providers) (mode : Expect) (bytes : List ℕ) (budget : Option ℕ)
+    (pages : ℕ) (items : List Request) → L.Modules sources → Bytes bytes → Inputs items →
+    let providers = load_providers ([], empty_store pages, (budget, 0)) sources in
+    linked_result bytes mode items providers (invoke sources bytes mode items budget pages)
+linked sources mode bytes budget pages items modules raw inputs =
+    let initial : World = ([], empty_store pages, (budget, 0)) in
+    loaded_world (load_providers initial sources) (λ fault fail. grind only (auto, fail))
+        (λ w imports.
+            let live = L.providers sources initial w modules (L.empty pages) imports in
+            let load = instantiate w [] bytes mode in
+            let classified = L.classify w mode [] bytes live raw in
+            let replies : response (length w.0) mode items load (invoke sources bytes mode items budget pages) =
+                loaded_world load (λ fault fail. grind only (auto, imports, fail)) (λ next ok.
+                    let result = linked_call sources mode bytes budget pages w next items modules raw inputs imports ok in
+                    grind only (auto, result, ok)) in
+            grind only (auto, imports, classified, replies))
 
 -- Match the public execute::invoke contract with no host providers.
 pub invocation : (bytes : List ℕ) (budget : Option ℕ) (pages : ℕ) (inst : Instance)
@@ -185,7 +217,7 @@ pub invocation : (bytes : List ℕ) (budget : Option ℕ) (pages : ℕ) (inst : 
     instantiate ([], empty_store pages, (budget, 0)) [] bytes Success ≡ Ok ([ inst ], state, remaining) →
     Answers [] (outputs inst items) (invoke [] bytes Success items budget pages)
 invocation bytes budget pages inst state remaining items h raw ok =
-    linked_call [] bytes budget pages ([], empty_store pages, (budget, 0)) ([ inst ], state, remaining)
+    linked_call [] Success bytes budget pages ([], empty_store pages, (budget, 0)) ([ inst ], state, remaining)
         items tt raw h refl ok
 
 pub on_load : {P : Type 0} (result : Result (List Instance × Store × Fuel) Fault) →
