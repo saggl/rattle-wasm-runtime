@@ -22,6 +22,7 @@ from Rattle.wasm.crate.proofs.CoreMemory use Bytes
 from Rattle.wasm.crate.proofs.CoreLocals use Args
 from Rattle.wasm.crate.proofs.GlobalLinking use resolved
 from Rattle.wasm.crate.proofs.Fuel use cases
+from std.Logic use ◌⊎◌, inl, inr
 from Rattle.wasm.specs use
     Address, Store, Entry, Instance, Instruction, Invocation, control, Fuel, Outcome, Transition, Failed, Finished,
     Next, Trap, Exhausted, Unsupported, Wasm, Input, Output, Bindings, Code, result_type, accepts, shared,
@@ -45,7 +46,7 @@ pub data Step : Type 0 where
     More : Frame → List Frame → Store → Step
     Done : Outcome → Step
 
-abbrev start : Address → List ℕ → List ℕ → Frame
+abbrev pub start : Address → List ℕ → List ℕ → Frame
 start addr args results = (addr, args, not (eqb (result_type results) 64), (0, [], []), E.start args)
 
 abbrev update : Frame → List ℕ → Frame
@@ -169,6 +170,75 @@ evaluate (suc fuel) all f callers s =
         Done result ↦ (result, fuel)
       | More next prev state ↦ evaluate fuel all next prev state
     ]
+
+-- A complete derivation never inspects fuel. Each step records the
+-- resulting store, including the final return, trap or resource failure.
+abbrev final_store : Outcome → Store
+final_store (Ok (state, _)) = state
+final_store (Err (_, state)) = state
+
+abbrev pub Derives : List Instance → Frame → List Frame → Store → Outcome → List Store → Type 0
+Derives all f prev s result [] = ⊥
+Derives all f prev s result (state ∷ xs) =
+    elim (step_once all f prev s) [
+        Done out ↦ (result ≡ out) × (state ≡ final_store out) × (xs ≡ [])
+      | More next callers after ↦ (state ≡ after) × Derives all next callers after result xs
+    ]
+
+-- A complete run has a unique result and a unique sequence of stores.
+pub unique : (all : List Instance) (f : Frame) (prev : List Frame) (s : Store)
+    (r : Outcome) (xs : List Store) (t : Outcome) (ys : List Store) →
+    Derives all f prev s r xs → Derives all f prev s t ys → (r ≡ t) × (xs ≡ ys)
+unique all f prev s r [] t ys left right = grind auto
+unique all f prev s r (x ∷ xs) t [] left right = grind auto
+unique all f prev s r (x ∷ xs) t (y ∷ ys) left right =
+    let step = λ (next : Frame) (callers : List Frame) (after : Store).
+        unique all next callers after r xs t ys in
+    grind only (auto, left, right, step)
+
+pub replay : (all : List Instance) (f : Frame) (prev : List Frame) (s : Store)
+    (result : Outcome) (states : List Store) (fuel : ℕ) →
+    Derives all f prev s result states → evaluate fuel all f prev s ≡ E.meter s fuel (result, states)
+replay all f prev s result [] fuel h = grind auto
+replay all f prev s result (state ∷ xs) zero h = grind auto
+replay all f prev s result (state ∷ xs) (suc fuel) h =
+    let step = λ (next : Frame) (callers : List Frame) (after : Store).
+        replay all next callers after result xs fuel in
+    grind only (auto, h, step, E.charged s state fuel (result, xs))
+
+-- If the budget runs out before a terminal step, the remaining
+-- computation is still live. The store is exactly the one at that cut.
+abbrev pub Prefix : List Instance → Frame → List Frame → Store → ℕ → Store → Type 0
+Prefix all f prev s zero stop = s ≡ stop
+Prefix all f prev s (suc n) stop =
+    elim (step_once all f prev s) [
+        Done _ ↦ ⊥
+      | More next callers after ↦ Prefix all next callers after n stop
+    ]
+
+abbrev Witness : List Instance → Frame → List Frame → Store → ℕ → Outcome × ℕ → Type 0
+Witness all f prev s fuel out =
+    ((states : List Store) × Derives all f prev s out.0 states × (length states + out.1 ≡ fuel)) ⊎
+    ((stop : Store) × (out ≡ (Err (Exhausted, stop), 0)) × Prefix all f prev s fuel stop)
+
+trace_step : (all : List Instance) (f : Frame) (prev : List Frame) (s : Store)
+    (fuel : ℕ) (step : Step) → step_once all f prev s ≡ step →
+    ((next : Frame) (callers : List Frame) (after : Store) →
+        Witness all next callers after fuel (evaluate fuel all next callers after)) →
+    Witness all f prev s (suc fuel) (evaluate (suc fuel) all f prev s)
+trace_step all f prev s fuel (Done result) took rest =
+    inl ([ final_store result ], grind only (auto, took), grind only (auto, took))
+trace_step all f prev s fuel (More next callers after) took rest =
+    elim (rest next callers after) [
+      | inl tail ↦ inl (after ∷ tail.0, grind only (auto, took, tail.1), grind only (auto, took, tail.2))
+      | inr cut ↦ inr (cut.0, grind only (auto, took, cut.1), grind only (auto, took, cut.2))
+    ]
+
+trace_of : (all : List Instance) (fuel : ℕ) (f : Frame) (prev : List Frame) (s : Store) →
+    Witness all f prev s fuel (evaluate fuel all f prev s)
+trace_of all zero f prev s = inr (s, refl, refl)
+trace_of all (suc fuel) f prev s =
+    trace_step all f prev s fuel (step_once all f prev s) refl (trace_of all fuel)
 
 -- Translation of a reachable runtime state into reference values.
 abbrev pub frame : Invocation → Frame
@@ -445,17 +515,25 @@ exact p root (suc fuel) a prev s live =
     continue p root fuel a prev s (cycle p.all (a, prev, s)) (C.cycle_progress p root a prev s live)
         refl (one p root a prev s live) (exact p root fuel)
 
-abbrev pub expected : List Instance → Instance → Address → List ℕ → List ℕ → Store → Fuel → Outcome × Fuel
-expected all m addr args rs s (limit, spent) =
-    let size : ℕ = elim m.code [
+abbrev pub size_of : Instance → Address → ℕ
+size_of m addr =
+    elim m.code [
         Wasm bodies ↦ length (get_or bodies addr.1 ([], [])).1
       | Input _ ↦ 0
       | Output ↦ 0
-    ] in
-    let fuel : ℕ = elim limit [
+    ]
+
+abbrev pub allowance : Instance → Address → Fuel → ℕ
+allowance m addr (limit, spent) =
+    let size = size_of m addr in
+    elim limit [
         None ↦ cond (ltb 1500000 size) (size + 1) 1500001
       | Some n ↦ n - spent
-    ] in
+    ]
+
+abbrev pub expected : List Instance → Instance → Address → List ℕ → List ℕ → Store → Fuel → Outcome × Fuel
+expected all m addr args rs s (limit, spent) =
+    let fuel = allowance m addr (limit, spent) in
     let out = evaluate fuel all (start addr args rs) [] s in
     let used = spent + (fuel - out.1) in
     (out.0, (limit, cond (ltb used (2 ^ 64)) used (2 ^ 64 - 1)))
@@ -474,3 +552,38 @@ linked all m addr ps rs args id s budget live here found raw ok =
     let result = λ (n : ℕ). exact p ret n a [] s live_start in
     grind only (auto, here, found, ok, entry.sized, result, init args, elements,
         λ (bodies : List Code). get_elem?-eq-get_or bodies ([], []) {n = addr.1})
+
+-- Complete finite executions, including nested control, recursion and
+-- host calls, have the same prefix semantics under every fuel policy.
+pub metered_call : (all : List Instance) (m : Instance) (addr : Address) (ps rs args : List ℕ) (id : ℕ)
+    (s : Store) (budget : Fuel) (trace : E.Trace) → L.Live all s → at_index all addr.0 ≡ Some m →
+    at_index m.funcs addr.1 ≡ Some (id, (ps, rs)) → Args args → accepts ps args ≡ true →
+    Derives all (start addr args rs) [] s trace.0 trace.1 →
+    run all addr args s budget ≡ E.metered s budget (size_of m addr) trace
+metered_call all m addr ps rs args id s budget trace live here found raw ok h =
+    let agrees = linked all m addr ps rs args id s budget live here found raw ok in
+    let steps = λ (fuel : ℕ). replay all (start addr args rs) [] s trace.0 trace.1 fuel h in
+    grind only (auto, agrees, steps)
+
+-- For any budget the call either finished at a terminal step, including
+-- a host or call-depth limit, or used every step of a live prefix.
+abbrev pub Accounted : List Instance → Frame → Store → ℕ → Fuel → Outcome × Fuel → Type 0
+Accounted all f s fuel budget out =
+    ((states : List Store) × Derives all f [] s out.0 states × (length states ≤ fuel) ×
+        (let total = budget.1 + length states in
+            out.1 ≡ (budget.0, cond (ltb total (2 ^ 64)) total (2 ^ 64 - 1)))) ⊎
+    ((stop : Store) × Prefix all f [] s fuel stop ×
+        (let total = budget.1 + fuel in
+            out ≡ (Err (Exhausted, stop), (budget.0, cond (ltb total (2 ^ 64)) total (2 ^ 64 - 1)))))
+
+pub accounted : (all : List Instance) (m : Instance) (addr : Address) (ps rs args : List ℕ) (id : ℕ)
+    (s : Store) (budget : Fuel) → L.Live all s → at_index all addr.0 ≡ Some m →
+    at_index m.funcs addr.1 ≡ Some (id, (ps, rs)) → Args args → accepts ps args ≡ true →
+    Accounted all (start addr args rs) s (allowance m addr budget) budget (run all addr args s budget)
+accounted all m addr ps rs args id s budget live here found raw ok =
+    let agrees = linked all m addr ps rs args id s budget live here found raw ok in
+    elim (trace_of all (allowance m addr budget) (start addr args rs) [] s) [
+      | inl proof ↦ inl (proof.0, grind only (auto, agrees, proof.1), grind only (auto, proof.2),
+            grind only (auto, agrees, proof.2))
+      | inr cut ↦ inr (cut.0, cut.2, grind only (auto, agrees, cut.1))
+    ]

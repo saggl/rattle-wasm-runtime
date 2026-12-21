@@ -984,6 +984,11 @@ for name in ("i32", "i64", "f32", "f64", "f32_bitwise", "f64_bitwise", "f32_cmp"
             run(data, 1, b"", "--invoke", "add", "4294967296", "0")
     elif name in ("f32", "f64"):
         case, data = script_modules(name, invoke=(2500, 0))[0]
+        # Check canonical and noncanonical inputs, including signaling NaNs.
+        canonical, sign = (0x7FC00000, 1 << 31) if name == "f32" else (0x7FF8000000000000, 1 << 63)
+        for bits in (canonical, sign | canonical, canonical + 1, canonical - 1):
+            run(data, 0, b"%d\n%d\n" % (canonical, canonical),
+                "--invoke", "sqrt", str(bits), "--invoke", "add", "0", str(bits))
     elif name.endswith(("_cmp", "_bitwise")):
         returns = 2400 if name.endswith("_cmp") else 360
         case, data = script_modules(name, invoke=(returns, 0))[0]
@@ -1128,6 +1133,8 @@ check_fuel(composition, 15, b"18\n", "--invoke", "resume", "0")
 # The base case costs five steps. Each suspended frame adds thirteen,
 # preserving a 64-bit argument and the operand below both arguments.
 check_fuel(composition, 5 + 2 * 13 + 5, b"4294967298\n", "--invoke", "dispatch", "0")
+# The indirect recursive call starts with three steps already spent.
+check_fuel(composition, 3 + 5 + 2 * 13 + 5, b"7\n4294967298\n", "--invoke", "early", "--invoke", "dispatch", "0")
 check_fuel(composition, 1023 * 13 + 5, b"4294968319\n", "--invoke", "walk", "4294967296", "1023")
 run(composition, 4, b"", "--fuel", "20000", "--invoke", "walk", "0", "1024")
 for slot in ("1", "2", "3"):  # Wrong signature, empty entry, outside the table.

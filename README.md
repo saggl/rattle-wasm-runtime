@@ -828,12 +828,23 @@ The evaluator uses the following rules for
   flattening a write replaces the corresponding byte range.
   `ArrayMemory.grown` proves that successful growth appends zeroes.
 
+[`Machine.Derives`](proofs/Machine.antt) describes a finite run without
+consulting a fuel budget. Each charged step records its resulting store.
+`Machine.unique` proves that both result and store sequence are unique.
+`Machine.accounted` recovers this sequence for every return, trap or
+terminal resource failure from a well-typed linked call. If fuel runs
+out first, the proof gives the exact number of steps and the resulting
+store, even for an infinite loop. This covers recursion and host calls.
+`Machine.metered_call` proves that replay under any budget agrees with
+the runtime. A shorter budget stops at the corresponding store and
+reports exhaustion. The usage counter saturates at the maximum `u64`.
+The trace exists only in the proof. A loop can run forever without fuel
+limits, and the proof makes no general termination claim.
+
 For bodies without calls or nested control, [`Evaluation.outcome`](proofs/Evaluation.antt)
 also computes a value or trap and the store after each charged step
 without consulting a budget. `Evaluation.unmetered` proves that the
-default allowance suffices for those bodies. If fuel runs out, only
-the writes from completed steps are visible. The trace exists only
-in the proof.
+default allowance suffices for those bodies.
 
 The reference validator and decoder use the same integer field rules
 and function index spaces. Public argument checking allows the full
@@ -891,7 +902,10 @@ are handwritten in AnTT and rely on Rattle's IEEE 754 model. The proofs
 check ties to even, comparisons with NaNs, signed zeroes in `min` and
 `max`, and the bits preserved by sign operations and reinterpretation.
 For arithmetic results, encoding and decoding recovers the same IEEE value,
-including the chosen canonical NaN.
+including the chosen canonical NaN. `CoreFloat.permitted_nan` describes
+the [permitted NaN bit patterns](https://github.com/WebAssembly/spec/blob/977f97014c962f7bd1291fcc6d28b41a924882bf/document/core/exec/numerics.rst#L721-L744)
+for either width. The positive canonical result belongs to both the
+canonical and arithmetic sets, for any input signs and payloads.
 
 For [float-to-integer conversions](https://github.com/WebAssembly/spec/blob/977f97014c962f7bd1291fcc6d28b41a924882bf/document/core/exec/numerics.rst#L1415-L1465),
 the proofs compare the runtime's range check with the exact truncated

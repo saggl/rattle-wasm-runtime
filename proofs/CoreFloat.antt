@@ -407,17 +407,43 @@ convert_step stack f k x j p =
     (grind auto, conversion_dispatch stack op x (grind auto) ∙
       ap (push_result stack) (convert_value f k x j p))
 
--- Check that encoding the result retains the IEEE value, with the
--- positive canonical pattern for every arithmetic NaN.
--- The two encodings are 0x7fc00000 and 0x7ff8000000000000.
+-- Core 1.0, NaN propagation. A canonical input has its quiet
+-- bit set and all lower payload bits clear. Non-NaNs impose no condition.
+abbrev canonical_inputs : List Float → Bool
+canonical_inputs [] = true
+canonical_inputs (nan _ q p ∷ rest) = q && eqb p 0 && canonical_inputs rest
+canonical_inputs (inf _ ∷ rest) = canonical_inputs rest
+canonical_inputs (fin _ _ _ ∷ rest) = canonical_inputs rest
+
+-- Describe the allowed *output bits* without using the IEEE encoder.
+-- Either sign is permitted. With any noncanonical NaN operand the
+-- low payload bits may be arbitrary, but the quiet bit is still set.
+abbrev pub permitted_nan : Format → List Float → ℕ → Bool
+permitted_nan f args bits =
+    let magnitude = bits % top f in
+    let canonical = select f 2143289344 9221120237041090560 in
+    ltb bits (2 * top f) && cond (canonical_inputs args)
+        (eqb magnitude canonical) (leb canonical magnitude)
+
+pub canonical_choice : (f : Format) (args : List Float) (bits : ℕ) →
+    bits ≡ select f 2143289344 9221120237041090560 →
+    permitted_nan f args bits ≡ true
+canonical_choice binary32 args bits h = grind auto
+canonical_choice binary64 args bits h = grind auto
+
+-- A result round-trips through its representation. The implementation
+-- chooses the positive canonical member of both permitted NaN sets.
 abbrev pub Result : Format → Float → Type 0
 Result f v = (to_bits f v < 2 * top f) × (of_bits f (to_bits f v) ≡ v) ×
-    (is_nan v ≡ true → to_bits f v ≡ select f 2143289344 9221120237041090560)
+    (is_nan v ≡ true → (to_bits f v ≡ select f 2143289344 9221120237041090560) ×
+        ((args : List Float) → permitted_nan f args (to_bits f v) ≡ true))
 
 pub encoded : (f : Format) (v : Float) → T (fits f v) → Canonical v → Result f v
 encoded f v p h =
     (to_bits-lt f v p, of_bits-to_bits f v p, λ is.
-      ap (to_bits f) (h (rw is tt)) ∙ (grind auto))
+      let chosen : to_bits f v ≡ select f 2143289344 9221120237041090560 =
+          ap (to_bits f) (h (rw is tt)) ∙ (grind auto) in
+      (chosen, λ args. canonical_choice f args _ chosen))
 
 pub whole_result : (r : Rounding) (f : Format) (a : Float) → Result f (to_whole r f a)
 whole_result r f a = encoded f _ (to_whole-fits r f a) (to_whole_canonical r f a)
