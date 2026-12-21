@@ -551,8 +551,8 @@ direct or indirect call with the required arguments, `call` applies
 the [function body proof](#structured-control-flow)
 below. After charging for the call, the callee runs with the remaining
 fuel. If it returns, the caller resumes at its next instruction with its
-own locals, labels and earlier operands, plus any result. Memory changes
-and remaining fuel pass back to the caller. A trap or fuel exhaustion
+own locals, labels and earlier operands, plus any result. The caller
+inherits the updated store and remaining fuel. A trap or fuel exhaustion
 stops execution without resuming the caller.
 
 The proof allows an arbitrary stack of suspended callers. It assumes
@@ -626,9 +626,9 @@ checks the untruncated input and traps for this case.
 ### Structured control flow
 
 The [function proof](proofs/Structured.antt) connects decoding, validation
-and execution for Core 1.0 functions without calls or global accesses.
+and execution for Core 1.0 functions without calls.
 It covers all 123 numeric operators, the four constants, all 25 memory
-instructions, local variables, stack operations and nested control flow.
+instructions, locals, globals, stack operations and nested control flow.
 
 Three results explain how validation predicts the next runtime stack.
 
@@ -649,12 +649,25 @@ start with the supplied arguments and other locals start at zero. A write
 changes what a read at that index returns and leaves all other indices
 unchanged. The interpreter stores only the slots written so far.
 
+The [global linking proof](proofs/GlobalLinking.antt) starts with
+byte-valued global section contents and a consistent type and mutability
+for each existing provider slot. Given successful checking, import resolution
+and allocation, `linked` shows that every declared global resolves to
+a slot of the right type, mutability and value width. A global initializer
+can read only an immutable import.
+
+The [global access proof](proofs/Globals.antt) uses that binding for
+bodies that access globals. A write preserves the binding and leaves
+unrelated slots unchanged. `read_after_write` checks that another import
+of the same slot sees the new value. The proof assumes the existing
+providers are consistent when linking each module.
+
 `Structured.body_result` checks the interpreter loop for every fuel
 budget. The proof follows the remaining fuel because a branch can
 revisit earlier instructions. A successful return has the declared
 result width. A trap requires a potentially trapping instruction in
 the body. Exhaustion leaves no fuel. All three outcomes exclude
-`Unsupported` and preserve the memory guarantees below. A validated
+`Unsupported` and preserve the global and memory guarantees. A validated
 loop can still exhaust any finite budget.
 
 `Structured.invocation` assumes the resolved function and signature
@@ -735,11 +748,12 @@ allocation with a valid initial page count. `imported_region` preserves
 it when applying segments to an imported memory that already satisfies
 the representation.
 
-Only the bound memory can change. Imports that share its slot see the
+Memory operations can change only the bound memory and page budget.
+Imports that share its slot see the
 same writes. Other memory slots, globals, table entries and host output
 stay unchanged. The declared maximum stays fixed, and each new page
 consumes exactly one page of budget. Without a completed store or
-`memory.grow`, the entire store stays unchanged.
+`memory.grow`, memory and its budget stay unchanged.
 
 The rules are a handwritten reading of the standard. Reviewing that
 translation remains part of the trust boundary.

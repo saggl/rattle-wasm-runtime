@@ -1,0 +1,306 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod GlobalLinking ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.wasm.crate.proofs.CoreLocals use Word
+from Rattle.wasm.crate.proofs.CoreMemory use Bytes
+from Rattle.wasm.crate.proofs.Preservation use constant
+from Rattle.wasm.crate.proofs.MemoryEffects use keep_unsigned
+from Rattle.wasm.crate.proofs.Globals use Binding, value
+from Rattle.wasm.specs use
+    Context, Import, Global, Definition, Bindings, GlobalRef, bindings, Store, global_type,
+    Instance, LinearMemory, Signatures, at_index, bind_import, resolve_imports, allocate,
+    Descriptor, Element, DataSegment, initial_globals, const_value, read_u32, numeric_effect,
+    sources, checked_globals, global_entry, global_entries
+from RattleGenerated.Prelude use
+    List, Option, Some, None, ℕ, refl, length, drop, cond, eqb,
+    ◌≡◌, ◌<◌, ◌≤◌, ◌+◌, ◌^◌, ◌-◌
+from std.Bool use Bool, false
+from std.List use append_assoc, [], ◌∷◌, ◌++◌
+from native.List use get_or, get_elem?, get_elem?-eq-get_or, elements, get_elem?-eq-none
+from Prim.Native.Nat use zero, suc
+
+-- Imported slots can alias each other. A common type assignment for
+-- the existing store makes this agreement independent of module names.
+abbrev pub Layout : Type 0
+Layout = ℕ → ℕ × Bool
+
+abbrev slot : List GlobalRef → ℕ → GlobalRef
+slot refs i = get_or refs i (0, 0, false)
+
+abbrev public_slot : Layout → List ℕ → GlobalRef → Type 0
+public_slot layout values g =
+    (layout g.0 ≡ (g.1, g.2)) × (g.0 < length values) × Word g.1 (value values g.0)
+
+abbrev pub Providers : Layout → List ℕ → List Instance → Type 0
+Providers layout values instances =
+    (id : ℕ) (m : Instance) (i : ℕ) (g : GlobalRef) → at_index instances id ≡ Some m →
+    at_index m.refs.globals i ≡ Some g → public_slot layout values g
+
+abbrev Consistent : Layout → List ℕ → List GlobalRef → Type 0
+Consistent layout values refs =
+    (i : ℕ) (g : GlobalRef) → at_index refs i ≡ Some g → public_slot layout values g
+
+pub append_import : (layout : Layout) (values : List ℕ) (refs : List GlobalRef) (g : GlobalRef) →
+    Consistent layout values refs → public_slot layout values g →
+    Consistent layout values (refs ++ [ g ])
+append_import layout values refs g prev good i x found =
+    grind (auto, elements, prev i x, get_elem?-eq-get_or refs x {n = i},
+           get_elem?-eq-get_or (refs ++ [ g ]) x {n = i})
+
+pub bound : (layout : Layout) (values : List ℕ) (instances : List Instance)
+    (memories : List LinearMemory) (types : Signatures) (refs next : Bindings) (item : Import) →
+    Providers layout values instances → Consistent layout values refs.globals →
+    bind_import instances memories types refs item ≡ Some next →
+    Consistent layout values next.globals
+bound layout values instances memories types refs next item providers prev ok =
+    grind (auto, providers, append_import layout values refs.globals)
+
+pub imports_valid : (layout : Layout) (values : List ℕ) (instances : List Instance)
+    (memories : List LinearMemory) (types : Signatures) (refs final : Bindings) (items : List Import) →
+    Providers layout values instances → Consistent layout values refs.globals →
+    resolve_imports instances memories types refs items ≡ Some final →
+    Consistent layout values final.globals
+imports_valid layout values instances memories types refs final [] providers prev ok = grind auto
+imports_valid layout values instances memories types refs final (item ∷ items) providers prev ok =
+    let next = λ (a : Bindings) (step : bind_import instances memories types refs item ≡ Some a).
+        imports_valid layout values instances memories types a final items providers
+           (bound layout values instances memories types refs a item providers prev step) in
+    grind (auto, next)
+
+abbrev Maps : List GlobalRef → ℕ → ℕ → Bool → Type 0
+Maps refs i t mut = (i < length refs) × ((slot refs i).1 ≡ t) × ((slot refs i).2 ≡ mut)
+
+-- Only global imports advance the global index. The prefix of a
+-- partially resolved list survives every subsequent import.
+pub appended : (instances : List Instance) (memories : List LinearMemory) (types : Signatures)
+    (refs next : Bindings) (item : Import) →
+    bind_import instances memories types refs item ≡ Some next →
+    ((i t : ℕ) (mut : Bool) → Maps refs.globals i t mut → Maps next.globals i t mut) ×
+    (elim item.2 [
+        Global t mut ↦ (length next.globals ≡ length refs.globals + 1) ×
+            Maps next.globals (length refs.globals) t mut
+      | _ ↦ length next.globals ≡ length refs.globals
+    ])
+appended instances memories types refs next item ok =
+    (λ i t mut h. grind (auto, elements), grind (auto, elements))
+
+pub source_length : (tags : List ℕ) (items : List Import) →
+    length (sources tags items) ≡ length tags + length (sources [] items)
+source_length tags [] = grind auto
+source_length tags (item ∷ rest) = grind (auto, λ (xs : List ℕ). source_length xs rest)
+
+abbrev imported : List GlobalRef → List GlobalRef → List Import → Type 0
+imported refs final items =
+    ((i t : ℕ) (mut : Bool) → Maps refs i t mut → Maps final i t mut) ×
+    ((i t : ℕ) (mut : Bool) → global_type items [] i ≡ Some (t, mut) →
+        Maps final (length refs + i) t mut) ×
+    (length final ≡ length refs + length (sources [] items))
+
+pub resolved : {A P : Type 0} (x : Option A) → (x ≡ None → ⊥) →
+    ((a : A) → x ≡ Some a → P) → P
+resolved None fail ok = elim (fail refl) [ ]
+resolved (Some a) fail ok = ok a refl
+
+pub imports_map : (instances : List Instance) (memories : List LinearMemory) (types : Signatures)
+    (refs final : Bindings) (items : List Import) →
+    resolve_imports instances memories types refs items ≡ Some final →
+    imported refs.globals final.globals items
+imports_map instances memories types refs final [] ok =
+    (λ i t mut h. grind auto, λ i t mut h. grind auto, grind auto)
+imports_map instances memories types refs final (item ∷ items) ok =
+    let next : (a : Bindings) → bind_import instances memories types refs item ≡ Some a →
+        imported refs.globals final.globals (item ∷ items) = λ a h.
+        let tail = imports_map instances memories types a final items (grind auto) in
+        let shape = appended instances memories types refs a item h in
+        (λ i t mut mapped. tail.0 i t mut (shape.0 i t mut mapped),
+         λ i t mut mapped. grind only (auto, shape.1, mapped, tail.0 (length refs.globals) t mut,
+             tail.1 i t mut, tail.1 (i - 1) t mut),
+         grind only (auto, shape.1, tail.2, λ (tags : List ℕ). source_length tags items)) in
+    resolved (bind_import instances memories types refs item) (λ fail. grind auto) next
+
+-- A decoder result either names an immutable imported slot of the
+-- declared type or has a numeric immediate of the declared width.
+abbrev Initial : List ℕ → Definition → Type 0
+Initial tags d =
+    (d.2 ≡ 35 → (i : ℕ) (rest : List ℕ) → read_u32 d.3 ≡ Some (i, rest) →
+        (0 < d.0) × (get_elem? tags i ≡ Some d.0)) ×
+    (eqb d.2 35 ≡ false → (65 ≤ d.2) × (d.2 ≤ 68) × (d.0 ≡ (numeric_effect d.2).2) ×
+        (d.2 ≡ 67 → (length d.3 ≡ 4) × Bytes d.3))
+
+abbrev Initials : List ℕ → List Definition → Type 0
+Initials tags [] = Unit {0}
+Initials tags (d ∷ rest) = Initial tags d × Initials tags rest
+
+pub add : (tags : List ℕ) (items : List Definition) (d : Definition) →
+    Initials tags items → Initial tags d → Initials tags (items ++ [ d ])
+add tags [] d prev ok = (ok, tt)
+add tags (x ∷ xs) d prev ok = (prev.0, add tags xs d prev.1 ok)
+
+pub source_prefix : (tags : List ℕ) (items : List Import) (i : ℕ) →
+    i < length tags → get_or (sources tags items) i 0 ≡ get_or tags i 0
+source_prefix tags [] i valid = refl
+source_prefix tags (x ∷ items) i valid =
+    grind (auto, elements, λ (ys : List ℕ). source_prefix ys items i)
+
+pub source_type : (prefix : List ℕ) (items : List Import) (i t : ℕ) →
+    0 < t → length prefix + i < length (sources prefix items) →
+    get_or (sources prefix items) (length prefix + i) 0 ≡ t →
+    global_type items [] i ≡ Some (t, false)
+source_type prefix [] i t positive live found = grind auto
+source_type prefix (x ∷ items) i t positive live found =
+    let head = λ (v : ℕ). source_prefix (prefix ++ [ v ]) items (length prefix) (grind auto) in
+    let tail = λ (v : ℕ). source_type (prefix ++ [ v ]) items (i - 1) t positive in
+    grind (auto, elements, head, tail, source_type prefix items i t positive)
+
+pub after_end : (bytes tail : List ℕ) (i n : ℕ) →
+    Bytes bytes → drop n bytes ≡ (11 ∷ tail) → get_or tail i 0 < 256
+after_end bytes tail i n raw h =
+    let good : get_or (drop n bytes) (suc i) 0 < 256 =
+        grind (auto, elements, raw (n + 1 + i)) in
+    grind auto
+
+pub entry : (bytes tags : List ℕ) (d : Definition) (tail : List ℕ) →
+    Bytes bytes → global_entry bytes tags ≡ Some (d, tail) → Initial tags d × Bytes tail
+entry [] tags d tail raw ok = grind auto
+entry (t ∷ []) tags d tail raw ok = grind auto
+entry (t ∷ flag ∷ []) tags d tail raw ok = grind auto
+entry (t ∷ flag ∷ op ∷ bytes) tags d tail raw ok =
+    let good = λ (i : ℕ). raw (i + 3) in
+    ((λ get i rest read. grind (auto, keep_unsigned bytes (2 ^ 32)),
+      λ num. (grind auto, grind auto, grind auto,
+              λ f32. (grind auto, λ i. grind (auto, elements, good i)))),
+     λ i. grind (auto, λ (n : ℕ). after_end bytes tail i n (λ j. raw (suc (suc (suc j))))))
+
+pub entries : (n : ℕ) (tags : List ℕ) (items : List Definition) (bytes : List ℕ)
+    (defs : List Definition) → Initials tags items → Bytes bytes →
+    global_entries n items bytes tags ≡ Some defs → Initials tags defs
+entries zero tags items bytes defs prev raw ok = grind auto
+entries (suc n) tags items bytes defs prev raw ok =
+    resolved (global_entry bytes tags) (λ fail. grind auto) (λ found step.
+        let h = entry bytes tags found.0 found.1 raw step in
+        entries n tags (items ++ [ found.0 ]) found.1 defs (add tags items found.0 prev h.0)
+            h.1 (grind auto))
+
+pub decoded : (input : Option (List ℕ)) (items : List Import) (defs : List Definition) →
+    ((bytes : List ℕ) → input ≡ Some bytes → Bytes bytes) →
+    checked_globals input items ≡ Some defs → Initials (sources [] items) defs
+decoded None items defs raw ok = grind auto
+decoded (Some bytes) items defs raw ok =
+    resolved (read_u32 bytes) (λ fail. grind auto) (λ read step.
+        entries read.0 (sources [] items) [] read.1 defs tt
+            (λ i. grind (auto, elements, raw bytes refl)) (grind auto))
+
+-- A fresh slot extends the layout without changing any imported slot.
+abbrev extend : Layout → ℕ → Definition → Layout
+extend layout n d i = cond (eqb i n) (d.0, d.1) (layout i)
+
+pub fresh : (layout : Layout) (refs : List GlobalRef) (values : List ℕ) (d : Definition) (x : ℕ) →
+    Consistent layout values refs → Word d.0 x →
+    Consistent (extend layout (length values) d) (values ++ [ x ])
+        (refs ++ [ (length values, d.0, d.1) ])
+fresh layout refs values d x prev word =
+    append_import (extend layout (length values) d) (values ++ [ x ]) refs
+        (length values, d.0, d.1) (λ i g h. grind (auto, elements, prev i g h))
+        (grind (auto, elements))
+
+abbrev Imports : List Import → List GlobalRef → Type 0
+Imports items refs = (i t : ℕ) (mut : Bool) → global_type items [] i ≡ Some (t, mut) →
+    Maps refs i t mut
+
+pub init_word : (layout : Layout) (items : List Import) (refs : List GlobalRef)
+    (values pending : List ℕ) (d : Definition) (x : ℕ) →
+    Consistent layout (values ++ pending) refs → Imports items refs →
+    Initial (sources [] items) d → const_value refs values d.2 d.3 ≡ Some x → Word d.0 x
+init_word layout items refs values pending d x live imports valid ok =
+    let read = λ (i : ℕ) (tail : List ℕ) (get : d.2 ≡ 35) (parsed : read_u32 d.3 ≡ Some (i, tail)).
+        let h = valid.0 get i tail parsed in
+        let actual = source_type [] items i d.0 h.0 (grind (auto, h.1, get_elem?-eq-none (sources [] items) {n = i}))
+            (grind (auto, h.1, elements, get_elem?-eq-get_or (sources [] items) 0 {n = i})) in
+        let mapped = imports i d.0 false actual in
+        let g = slot refs i in
+        let found = get_elem?-eq-get_or refs (0, 0, false) {n = i} mapped.0 in
+        let good = live i g (grind only (auto, mapped.0, found)) in
+        let result : Word d.0 x = grind (auto, elements, get_elem?-eq-get_or values 0 {n = g.0}) in
+        result in
+    let num = λ (no : eqb d.2 35 ≡ false).
+        let n = valid.1 no in constant d.2 d.3 n.0 n.1 n.3 in
+    grind (auto, read, num, valid.1)
+
+abbrev Declared : List GlobalRef → List GlobalRef → List Definition → Type 0
+Declared refs final defs =
+    ((i t : ℕ) (mut : Bool) → Maps refs i t mut → Maps final i t mut) ×
+    ((i t : ℕ) (mut : Bool) → global_type [] defs i ≡ Some (t, mut) →
+        Maps final (length refs + i) t mut)
+
+pub initialized : (layout : Layout) (items : List Import) (refs : List GlobalRef)
+    (values pending : List ℕ) (defs : List Definition) (final : List GlobalRef) (all : List ℕ) →
+    Consistent layout (values ++ pending) refs → Imports items refs →
+    Initials (sources [] items) defs → initial_globals refs values pending defs ≡ Some (final, all) →
+    Declared refs final defs × ((l : Layout) × Consistent l (values ++ all) final)
+initialized layout items refs values pending [] final all live imports valid ok =
+    ((λ i t mut h. grind auto, λ i t mut h. grind auto),
+     (layout, λ i g h. grind (auto, live i g)))
+initialized layout items refs values pending (d ∷ rest) final all live imports valid ok =
+    resolved (const_value refs values d.2 d.3) (λ fail. grind auto) (λ x step.
+        let word = init_word layout items refs values pending d x live imports valid.0 step in
+        let n = length (values ++ pending) in
+        let next = refs ++ [ (n, d.0, d.1) ] in
+        let new = fresh layout refs (values ++ pending) d x live word in
+        let more = λ (i t : ℕ) (mut : Bool) (h : Maps refs i t mut).
+            let result : Maps next i t mut = grind (auto, elements) in result in
+        let tail = initialized (extend layout n d) items next values (pending ++ [ x ]) rest final all
+            (λ i g h. grind (auto, append_assoc values pending [ x ], new i g h))
+            (λ i t mut h. more i t mut (imports i t mut h)) valid.1 (grind auto) in
+        ((λ i t mut h. tail.0.0 i t mut (more i t mut h),
+          λ i t mut h. grind (auto, elements, tail.0.0 (length refs) t mut, tail.0.1 (i - 1) t mut)),
+         tail.1))
+
+-- Imported and locally declared globals share one index space.
+pub partition : (items : List Import) (defs : List Definition) (i t : ℕ) (mut : Bool) →
+    global_type items defs i ≡ Some (t, mut) →
+    ((i < length (sources [] items)) → global_type items [] i ≡ Some (t, mut)) ×
+    ((length (sources [] items) ≤ i) →
+        global_type [] defs (i - length (sources [] items)) ≡ Some (t, mut))
+partition [] defs i t mut h = grind auto
+partition (item ∷ rest) defs i t mut h =
+    grind (auto, λ (tags : List ℕ). source_length tags rest,
+        partition rest defs i t mut, partition rest defs (i - 1) t mut)
+
+pub linked : (layout : Layout) (ctx : Context) (instances : List Instance) (store : Store)
+    (refs final : Bindings) (state : Store) (table memory : Option Descriptor) (elems : List Element)
+    (segments : List DataSegment) (input : Option (List ℕ)) →
+    Providers layout store.globals instances →
+    ((bytes : List ℕ) → input ≡ Some bytes → Bytes bytes) →
+    checked_globals input ctx.imports ≡ Some ctx.globals →
+    resolve_imports instances store.memories ctx.types (bindings [] [] None None) ctx.imports ≡ Some refs →
+    allocate (length instances) refs store table memory ctx.globals elems segments ≡ Some (final, state) →
+    Binding ctx final state.globals
+linked layout ctx instances store refs final state table memory elems segments input providers raw checked ok alloc =
+    let empty = bindings [] [] None None in
+    let shape = imports_map instances store.memories ctx.types empty refs ctx.imports ok in
+    let live = imports_valid layout store.globals instances store.memories ctx.types
+        empty refs ctx.imports providers (λ i g h. grind auto) ok in
+    let valid = decoded input ctx.imports ctx.globals raw checked in
+    resolved (initial_globals refs.globals store.globals [] ctx.globals) (λ fail. grind auto)
+        (λ result step.
+            let good = initialized layout ctx.imports refs.globals store.globals [] ctx.globals
+                result.0 result.1 (λ i g h. grind only (auto, elements, live i g h))
+                (λ i t mut h. grind (auto, shape.1 i t mut h)) valid step in
+            let same : final.globals ≡ result.0 = grind auto in
+            let vals : state.globals ≡ store.globals ++ result.1 = grind auto in
+            let typed : Consistent good.1.0 state.globals final.globals =
+                λ i g h. grind only (auto, same, vals, h, good.1.1 i g) in
+            record {
+                resolve = λ i t mut h.
+                    let parts = partition ctx.imports ctx.globals i t mut h in
+                    let mapped : Maps final.globals i t mut =
+                        grind only (auto, same, shape.2, parts, shape.1 i t mut, good.0.0 i t mut,
+                            good.0.1 (i - length (sources [] ctx.imports)) t mut) in
+                    let found = get_elem?-eq-get_or final.globals (0, 0, false) {n = i} mapped.0 in
+                    grind only (auto, mapped, found);
+                agree = λ i j x y a b eq. grind only (auto, eq, typed i x a, typed j y b);
+                typed = λ i x h. grind only (auto, typed i x h);
+            })

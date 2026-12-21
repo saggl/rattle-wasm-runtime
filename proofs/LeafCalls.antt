@@ -7,7 +7,7 @@ from Rattle.core.specs.Lemmas.Auto use auto
 from Rattle.wasm.crate.proofs.CoreControl use enter_call, resume_call, push, fetch, direct_call, indirect_call
 from Rattle.wasm.crate.proofs.CoreLocals use Args, Groups, parameters
 from Rattle.wasm.crate.proofs.CoreMemory use Bytes
-from Rattle.wasm.crate.proofs.MemoryEffects use Ready
+from Rattle.wasm.crate.proofs.Globals use Ready
 from Rattle.wasm.crate.proofs.Preservation use current
 from Rattle.wasm.crate.proofs.Structured use fragment, Safe, body_result
 from Rattle.wasm.specs use
@@ -125,7 +125,7 @@ nested instances m bodies groups code active saved callers store (suc fuel) foun
     grind (auto, done, read, get_elem?-eq-get_or code (1, []) {n = pc})
 
 pub supported : (m : Instance) (ret : ℕ) (store : Store) (code : List Instruction) (fuel : ℕ)
-    (out : Outcome × ℕ) → Safe m.refs.memory ret store code fuel out → Supported out
+    (out : Outcome × ℕ) → Safe m.refs ret store code fuel out → Supported out
 unfolding Safe
 supported m ret store code fuel (Ok _, _) h = tt
 supported m ret store code fuel (Err (Unsupported, _), _) h = h
@@ -182,13 +182,13 @@ pub call : (ctx : Context) (params results : List ℕ) (groups : List Local)
     value_types params ≡ true → Groups groups → Args args → accepts params args ≡ true →
     value_types results ≡ true → length results ≤ 1 →
     Bytes bytes → expression bytes limit ≡ Some code → fragment code ≡ true →
-    Ready m.refs.memory store code → valid_body ctx (params, results) groups code ≡ true →
+    Ready ctx m.refs store code → valid_body ctx (params, results) groups code ≡ true →
     caller.4 ≡ base ++ args →
     cycle instances (active, callers, store) ≡ call_enter instances caller callers store addr →
     let ret = result_type results in
     let standalone = execution fuel instances (current addr args ret 0 [] [], [], store) in
     let saved : Invocation = (caller.0, caller.1, caller.2, caller.3, base, caller.5) in
-    Safe m.refs.memory ret store code fuel standalone ×
+    Safe m.refs ret store code fuel standalone ×
     (execution (suc fuel) instances (active, callers, store) ≡
       cond (ltb (length callers) 1023) (continued instances saved callers standalone)
           (Err (Exhausted, store), fuel))

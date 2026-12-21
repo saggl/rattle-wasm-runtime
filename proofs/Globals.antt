@@ -1,0 +1,178 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod Globals ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.wasm.crate.proofs.CoreLocals use Word
+from Rattle.wasm.crate.proofs.Preservation use Typed, append, consumed, last, rest
+use Rattle.wasm.crate.proofs.MemoryEffects as M
+from Rattle.wasm.specs use
+    Context, Local, Instruction, State, Bindings, GlobalRef, Store, shared, global_access,
+    global_type, step, read_u32, at_index
+from RattleGenerated.Prelude use
+    List, Option, Some, None, ℕ, refl, length, eqb, cond,
+    ◌≡◌, ◌<◌, ◌-◌, ◌||◌
+from std.Bool use Bool, false, true
+from std.List use [], ◌∷◌, ◌++◌
+from native.List use get_or, get_elem?-eq-get_or, set, elements
+
+abbrev pub global : ℕ → Bool
+global op = eqb op 35 || eqb op 36
+
+abbrev pub value : List ℕ → ℕ → ℕ
+value values i = get_or values i 0
+
+-- The binding supplies a physical slot for every index that can type
+-- check. Two imports of the same slot must agree on type and mutability.
+pub record Binding (ctx : Context) (refs : Bindings) (values : List ℕ) : Type 0 where
+    pub resolve : (i t : ℕ) (mut : Bool) →
+        global_type ctx.imports ctx.globals i ≡ Some (t, mut) →
+        at_index refs.globals i ≡ Some ((get_or refs.globals i (0, 0, false)).0, t, mut)
+    pub agree : (i j : ℕ) (x y : GlobalRef) →
+        at_index refs.globals i ≡ Some x → at_index refs.globals j ≡ Some y →
+        x.0 ≡ y.0 → x ≡ y
+    pub typed : (i : ℕ) (x : GlobalRef) → at_index refs.globals i ≡ Some x →
+        (x.0 < length values) × Word x.1 (value values x.0)
+
+abbrev pub protected : Bindings → ℕ → Type 0
+protected refs slot = (i t : ℕ) → at_index refs.globals i ≡ Some (slot, t, true) → ⊥
+
+pub record Changes (refs : Bindings) (old new : List ℕ) : Type 0 where
+    pub count : length new ≡ length old
+    pub fixed : (slot : ℕ) → protected refs slot → value new slot ≡ value old slot
+    pub binding : (ctx : Context) → Binding ctx refs old → Binding ctx refs new
+
+pub unchanged : (refs : Bindings) (xs : List ℕ) → Changes refs xs xs
+unchanged refs xs = record { count = refl; fixed = λ i h. refl; binding = λ ctx h. h; }
+
+-- Resolve a write and a later read separately. The comparison is on
+-- physical slots, so distinct import indices may observe the same write.
+pub read_after_write : (ctx : Context) (refs : Bindings) (values xs : List ℕ)
+    (i j slot t : ℕ) (g : GlobalRef) (put get p q : List ℕ) →
+    Binding ctx refs values → at_index refs.globals i ≡ Some (slot, t, true) →
+    at_index refs.globals j ≡ Some g → read_u32 put ≡ Some (i, p) →
+    read_u32 get ≡ Some (j, q) → 0 < length xs →
+    (global_access refs.globals xs values 36 put ≡ Some (rest xs, set values slot (last xs))) ×
+    (global_access refs.globals (rest xs) (set values slot (last xs)) 35 get ≡
+        Some (rest xs ++ [ cond (eqb g.0 slot) (last xs) (value values g.0) ],
+              set values slot (last xs)))
+read_after_write ctx refs values xs i j slot t g put get p q h write read a b nonempty =
+    let live = h.typed i (slot, t, true) write in
+    let other = h.typed j g read in
+    (grind (auto, get_elem?-eq-get_or xs 0 {n = length xs - 1}),
+     grind (auto, elements, get_elem?-eq-get_or (set values slot (last xs)) 0 {n = g.0}))
+
+pub written : (ctx : Context) (refs : Bindings) (values : List ℕ) (i slot t x : ℕ) →
+    Binding ctx refs values → at_index refs.globals i ≡ Some (slot, t, true) →
+    Word t x → Changes refs values (set values slot x)
+written ctx refs values i slot t x h bound word =
+    let live = h.typed i (slot, t, true) bound in
+    record {
+        count = grind auto;
+        fixed = λ j guard. grind (auto, elements, guard i t);
+        binding = λ c ready. record {
+            resolve = ready.resolve; agree = ready.agree;
+            typed = λ j y found. grind (auto, elements, ready.typed j y found,
+                ready.agree i j (slot, t, true) y bound found);
+        };
+    }
+
+-- Keep the memory proof independent of the global store. The projection
+-- retains the memory slots, page budget, table and host output.
+abbrev pub project : Store → Store
+project s = shared s.memories s.pages_left [] s.entries s.output
+
+abbrev pub assigns : List Instruction → Bool
+assigns [] = false
+assigns (item ∷ code) = eqb item.0 36 || assigns code
+
+abbrev pub Effect : Bindings → Store → Store → Bool → Bool → Type 0
+Effect refs a b mem write =
+    M.Effect refs.memory (project a) (project b) mem ×
+    (write ≡ false → b.globals ≡ a.globals) × Changes refs a.globals b.globals
+
+pub lift : (refs : Bindings) (a b : Store) (mem write : Bool) →
+    M.Effect refs.memory a b mem → Effect refs a b mem write
+unfolding M.Effect
+lift refs a b mem write h =
+    let prev = h.1 in
+    ((λ no. grind auto, record {
+        globals = refl; table = prev.table; output = prev.output; count = prev.count;
+        budget = prev.budget; other = prev.other; accounting = prev.accounting;
+        region = λ r.
+            let fresh = prev.region (record { target = r.target; memory = r.memory; flat = r.flat;
+                bound = r.bound; found = r.found; valid = r.valid; }) in
+            record { target = fresh.target; memory = fresh.memory; flat = fresh.flat;
+                bound = fresh.bound; found = fresh.found; valid = fresh.valid; };
+    }), λ no. prev.globals, grind (auto, unchanged refs a.globals))
+
+pub idle : (refs : Bindings) (a : Store) (mem write : Bool) → Effect refs a a mem write
+idle refs a mem write = lift refs a a mem write (M.unchanged refs.memory a mem)
+
+pub compose : (refs : Bindings) (a b c : Store) (mem write m w : Bool) →
+    (m ≡ true → mem ≡ true) → (w ≡ true → write ≡ true) →
+    Effect refs a b m w → Effect refs b c mem write → Effect refs a c mem write
+compose refs a b c mem write m w may_store may_assign first tail =
+    let memory = M.combine refs.memory (project a) (project b) (project c) m mem first.0 tail.0 in
+    (grind only (auto, may_store, memory), λ no. grind auto, record {
+        count = grind auto;
+        fixed = λ j h. grind only (first.2.fixed j h, tail.2.fixed j h);
+        binding = λ ctx h. tail.2.binding ctx (first.2.binding ctx h);
+    })
+
+abbrev pub with_values : Store → List ℕ → Store
+with_values s xs = shared s.memories s.pages_left xs s.entries s.output
+
+unfoldable pub Access : Bindings → Store → ℕ → State → Option (List ℕ × List ℕ) → Type 0
+Access _ _ _ _ None = ⊥
+Access refs s op next (Some (xs, values)) =
+    Typed next xs × Effect refs s (with_values s values) false (eqb op 36)
+
+pub variable : (ctx : Context) (params : List ℕ) (groups : List Local) (ret : ℕ)
+    (refs : Bindings) (store : Store) (s next : State) (xs bytes : List ℕ) (op : ℕ) →
+    Binding ctx refs store.globals → Typed s xs → global op ≡ true →
+    step ctx params groups ret s (op, bytes) ≡ Some next →
+    Access refs store op next (global_access refs.globals xs store.globals op bytes)
+unfolding step Access
+variable ctx params groups ret refs store s next xs bytes op ready h kind checked =
+    let read = λ (i t : ℕ) (mut : Bool) (tail : List ℕ)
+        (parsed : read_u32 bytes ≡ Some (i, tail))
+        (typed : global_type ctx.imports ctx.globals i ≡ Some (t, mut)).
+        let slot = (get_or refs.globals i (0, 0, false)).0 in
+        let actual = ready.resolve i t mut typed in
+        let live = ready.typed i (slot, t, mut) actual in
+        let found = get_elem?-eq-get_or store.globals 0 {n = slot} live.0 in
+        let get : op ≡ 35 → Access refs store op next (global_access refs.globals xs store.globals op bytes) =
+            λ is_get. grind (auto, idle refs store false false,
+                append s xs t (value store.globals slot) h live.1) in
+        let set_value : op ≡ 36 → Access refs store op next (global_access refs.globals xs store.globals op bytes) =
+            λ is_set.
+            let top = consumed s xs t h (grind auto) (λ fail. grind auto) in
+            let change = written ctx refs store.globals i slot t (last xs) ready (grind auto) (grind auto) in
+            grind (auto, M.unchanged refs.memory (project store) false,
+                   get_elem?-eq-get_or xs 0 {n = length xs - 1}) in
+        let ok : Access refs store op next (global_access refs.globals xs store.globals op bytes) =
+            grind only (auto, kind, get, set_value) in ok in
+    grind (auto, read)
+
+abbrev pub uses_globals : List Instruction → Bool
+uses_globals [] = false
+uses_globals (item ∷ code) = global item.0 || uses_globals code
+
+abbrev pub Ready : Context → Bindings → Store → List Instruction → Type 0
+Ready ctx refs store code = M.Ready refs.memory store code ×
+    (uses_globals code ≡ true → Binding ctx refs store.globals)
+
+pub preserved : (ctx : Context) (refs : Bindings) (store state : Store) (code : List Instruction)
+    (mem write : Bool) → Ready ctx refs store code → Effect refs store state mem write →
+    Ready ctx refs state code
+unfolding M.Effect
+preserved ctx refs store state code mem write ready change =
+    (λ uses.
+        let prev = ready.0 uses in
+        let fresh = change.0.1.region (record { target = prev.target; memory = prev.memory;
+            flat = prev.flat; bound = prev.bound; found = prev.found; valid = prev.valid; }) in
+        record { target = fresh.target; memory = fresh.memory; flat = fresh.flat;
+            bound = fresh.bound; found = fresh.found; valid = fresh.valid; },
+     λ used. change.2.binding ctx (ready.1 used))

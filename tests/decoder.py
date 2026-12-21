@@ -1311,6 +1311,24 @@ run(consumer, 0, b"2\n%d\n%d\n" % ((1 << 64) - 32768, int.from_bytes(b"abc\x00\x
 payload = output / "payload.bin"
 payload.write_bytes(b"\x00\x80\xff")
 supplied = ["--input", "payload", str(payload)]
+# Two imports share one slot. The imported length and its local copy stay
+# independent of that slot, even with a memory in the import list.
+shared_globals = helper_module("shared_globals", """(module
+  (import "counter" "current" (global $write (mut i32)))
+  (import "counter" "mem" (memory 1))
+  (import "payload" "length" (global $length i32))
+  (import "counter" "current" (global $read (mut i32)))
+  (global (export "copy") i32 (global.get $length))
+  (func (export "update") (result i32)
+    (block $done (result i32)
+      (loop
+        i32.const 42 global.set $write
+        global.get $read br $done)
+      unreachable)))""").read_bytes()
+check_fuel(shared_globals, 13, b"42\n42\n3\n3\n", *provider, *supplied, "--invoke", "update",
+           "--get-from", "counter", "current", "--get-from", "payload", "length",
+           "--get", "copy", pages=1)
+
 relay = helper_module("relay", """(module
   (import "payload" "length" (global i32))
   (import "payload" "read" (func (param i32) (result i32)))
