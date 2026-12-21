@@ -6,6 +6,10 @@ custom section names and decodes all WebAssembly 1.0 instruction families.
 The [validator](src/validation.rt) checks the types of decoded function
 bodies. The [interpreter](src/execute.rt) runs standalone and linked modules
 with calls, structured control flow, globals, tables and linear memory.
+
+The [single-module proof](#from-module-bytes-to-exported-functions)
+connects successful instantiation to repeated function calls. It checks
+type preservation across all Core 1.0 opcodes, including recursion.
 Do not rely on it for security isolation.
 
 ## Build and test
@@ -482,6 +486,32 @@ default. Branches to loops take no values in WebAssembly 1.0.
 For example, a function containing just `drop` and `end` decodes with
 `--module` but fails `--validate` because its operand stack starts empty.
 Successful validation leaves import linking and instantiation unchecked.
+
+### From module bytes to exported functions
+
+The [module proof](proofs/Module.antt) connects the decoder, validator,
+allocator and interpreter for one Wasm module loaded into an empty list
+of instances. Successful instantiation in this setting implies that the
+module has no imports.
+
+* `Module.load` starts with bytes and a successful `instantiate` result.
+  The section scan supplies the actual function bodies, local types,
+  global initializers and data bytes. Successful validation and placement
+  establish the conditions needed for execution, including a memory
+  binding for every body with a memory instruction.
+* `Module.startup_supported` rules out `Unsupported` during startup once
+  a module without imports has passed validation, reservation and
+  allocation. The start function can still trap or exhaust a resource.
+* `Module.invoke_export` takes the function index found by a successful
+  name lookup. It proves that the declaration exists. Given arguments
+  that fit the signature, execution returns the declared result shape
+  and width, traps or exhausts a resource. In all three cases the store
+  remains usable by subsequent calls.
+
+These are theorems about the AnTT model used in the Rattle contracts.
+They do not prove that the decoder accepts exactly the standard's valid
+modules, that each return value and trap agrees with the written
+standard, or that the compiled executable isolates untrusted guests.
 
 ### Linking and execution
 

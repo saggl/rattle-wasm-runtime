@@ -19,7 +19,7 @@ use Rattle.wasm.crate.proofs.CoreControl as C
 use Rattle.wasm.crate.proofs.LeafCalls as L
 from Rattle.wasm.specs use
     Context, Local, Instruction, State, step, expression, valid_body, valid_bodies, value_types, result_type,
-    run, arguments, accepts, Address, Instance, Wasm, Store, Invocation, Transition, push,
+    run, arguments, accepts, Address, Instance, Wasm, Bindings, Store, Invocation, Transition, push,
     Next, Finished, Failed, call_instruction, at_index, cycle, execution, Outcome, call_enter, func_addr,
     Trap, Exhausted, Unsupported, resume, function_type, read_u32, indirect, matches_function, lookup
 from RattleGenerated.Prelude use
@@ -127,7 +127,7 @@ Stack p (suc n) root ret callers =
     ((callers ≡ prev ++ [ saved ]) × ((r : Option ℕ) → Returns ret r → Active p t (resumed saved r)) ×
         Stack p n root t prev)
 
-abbrev Available : Program → Store → Type 0
+abbrev pub Available : Program → Store → Type 0
 Available p store = (i : ℕ) (b : Code) → at_index p.bodies i ≡ Some b → Ready p.ctx p.m.refs store b.1
 
 abbrev LiveMachine : Program → ℕ → Invocation → List Invocation → Store → Type 0
@@ -421,19 +421,19 @@ execution_result p i id params outputs args store fuel found words ok ready =
     loop p ret fuel (current (0, i) args ret 0 [] []) [] store
         (ret, (a, (refl, refl), ready))
 
-unfoldable pub Result : Program → List ℕ → Store → Outcome → Type 0
-Result p outputs store (Ok (state, None)) =
-    Effect p.m.refs store state true true × (outputs ≡ [])
-Result p outputs store (Ok (state, Some x)) =
-    Effect p.m.refs store state true true ×
+unfoldable pub Result : Bindings → List ℕ → Store → Outcome → Type 0
+Result refs outputs store (Ok (state, None)) =
+    Effect refs store state true true × (outputs ≡ [])
+Result refs outputs store (Ok (state, Some x)) =
+    Effect refs store state true true ×
     (outputs ≡ [ result_type outputs ]) × Word (result_type outputs) x
-Result p _ store (Err (Trap, state)) = Effect p.m.refs store state true true
-Result p _ store (Err (Exhausted, state)) = Effect p.m.refs store state true true
+Result refs _ store (Err (Trap, state)) = Effect refs store state true true
+Result refs _ store (Err (Exhausted, state)) = Effect refs store state true true
 Result _ _ _ (Err (Unsupported, _)) = ⊥
 
 pub result : (p : Program) (outputs : List ℕ) (store : Store) (fuel : ℕ) (out : Outcome × ℕ) →
     value_types outputs ≡ true → length outputs ≤ 1 →
-    Safe p (result_type outputs) store 0 fuel out → Result p outputs store out.0
+    Safe p (result_type outputs) store 0 fuel out → Result p.m.refs outputs store out.0
 unfolding Safe Result
 result p [] store fuel (Ok (state, value), left) types arity h = grind auto
 result p (t ∷ ts) store fuel (Ok (state, value), left) types arity h = grind (auto, empty_list ts)
@@ -445,7 +445,7 @@ pub invocation : (p : Program) (i id : ℕ) (params outputs args : List ℕ)
     (store : Store) (budget : Option ℕ) (spent : ℕ) →
     at_index p.m.funcs i ≡ Some (id, (params, outputs)) →
     Args args → accepts params args ≡ true → Available p store →
-    Result p outputs store (run [ p.m ] (0, i) args store (budget, spent)).0
+    Result p.m.refs outputs store (run [ p.m ] (0, i) args store (budget, spent)).0
 invocation p i id params outputs args store budget spent found words ok ready =
     let t = target p.ctx p.m.funcs p.bodies i id params outputs p.checked p.valid found in
     let answer = λ (fuel : ℕ). result p outputs store fuel _ t.types t.arity

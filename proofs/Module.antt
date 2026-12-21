@@ -1,0 +1,530 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod Module ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+use Rattle.wasm.crate.proofs.Calls as C
+use Rattle.wasm.crate.proofs.MemoryEffects as M
+use Rattle.wasm.crate.proofs.Globals as G
+use Rattle.wasm.crate.proofs.GlobalLinking as L
+from Rattle.wasm.crate.proofs.Calls use Declaration, Code, Source, Checked, Program
+from Rattle.wasm.crate.proofs.GlobalLinking use resolved, after_end
+from Rattle.wasm.crate.proofs.Preservation use empty_list
+from Rattle.wasm.crate.proofs.CoreMemory use Bytes, Payloads
+from Rattle.wasm.crate.proofs.CoreLocals use Groups, Args
+use Rattle.wasm.specs as W
+from Rattle.wasm.specs use
+    Signatures, value_type, value_types, function, functions, checked_types, single_results, read_u32, lookup,
+    local_functions, definitions, Local, local_groups, locals, byte_vector, code_entry, code_entries,
+    code_section, Context, valid_bodies, Sections, sections_with, section, scan, data_entry, data_entries, data_payload,
+    DataSegment, segment_header, constant, checked_globals, checked_definition, Memories, Descriptor, Memory,
+    checked_module, decode_module, context, step, Instruction, State, validate_steps,
+    Store, Bindings, bindings, allocate, at_index, Wasm, linked, Instance, run, accepts,
+    checked_start, function_type, instantiate, Success, reserve, func_addr, exported, export_entries,
+    export_entry, export_payload, Counts, resolve_imports, Import, Outcome, Trap, Exhausted, Unsupported
+from RattleGenerated.Prelude use
+    List, Option, Some, None, Ok, Err, ℕ, refl, length, eqb, cond, drop, ◌≡◌, ◌<◌, ◌≤◌, ◌+◌
+from std.List use [], ◌∷◌, ◌++◌
+from std.Bool use Bool, true, false
+from native.List use elements, get_or, get_elem?-eq-get_or
+from Prim.Native.Nat use zero, suc
+
+-- All three sections use left-to-right accumulators.
+abbrev All : {A : Type 0} → (A → Type 0) → List A → Type 0
+All good [] = Unit {0}
+All good (x ∷ xs) = good x × All good xs
+
+pub add : {A : Type 0} (good : A → Type 0) (xs : List A) (x : A) →
+    All good xs → good x → All good (xs ++ [ x ])
+add good [] x prior h = (h, tt)
+add good (a ∷ xs) x prior h = (prior.0, add good xs x prior.1 h)
+
+abbrev Signature : Type 0
+Signature = List ℕ × List ℕ
+
+abbrev Types : Signature → Type 0
+Types sig = (value_types sig.0 ≡ true) × (value_types sig.1 ≡ true)
+
+abbrev Decl : Declaration → Type 0
+Decl d = Types d.1 × (length d.1.1 ≤ 1)
+
+pub signature : (bytes params outputs tail : List ℕ) →
+    function bytes ≡ Some (params, outputs, tail) → Types (params, outputs)
+signature [] params outputs tail h = grind auto
+signature (_ ∷ _) params outputs tail h = grind auto
+
+pub signatures : (n : ℕ) (acc : Signatures) (bytes : List ℕ) (types : Signatures) →
+    All Types acc → functions n acc bytes ≡ Some types → All Types types
+signatures zero acc bytes types good ok = grind auto
+signatures (suc n) acc bytes types good ok =
+    resolved (function bytes) (λ fail. grind auto) (λ item step.
+        signatures n (acc ++ [ (item.0, item.1) ]) item.2 types
+            (add Types acc (item.0, item.1) good (signature bytes item.0 item.1 item.2 step)) (grind auto))
+
+pub types_ok : (input : Option (List ℕ)) (types : Signatures) →
+    checked_types input ≡ Some types → All Types types × (single_results types ≡ true)
+types_ok None types ok = grind auto
+types_ok (Some bytes) types ok =
+    resolved (read_u32 bytes) (λ fail. grind auto) (λ h step.
+        (signatures h.0 [] h.1 types tt (grind auto), grind auto))
+
+pub select : (types : Signatures) (i : ℕ) (sig : Signature) →
+    All Types types → single_results types ≡ true → lookup types i ≡ Some sig → Decl (i, sig)
+select [] i sig good single ok = grind auto
+select (s ∷ ss) zero sig good single ok = (grind auto, grind auto)
+select (s ∷ ss) (suc i) sig good single ok = select ss i sig good.1 (grind auto) ok
+
+pub declarations : (types : Signatures) (n : ℕ) (acc : List Declaration)
+    (bytes : List ℕ) (ds : List Declaration) →
+    All Types types → single_results types ≡ true → All Decl acc →
+    local_functions types n acc bytes ≡ Some ds → All Decl ds
+declarations types zero acc bytes ds good single prev ok = grind auto
+declarations types (suc n) acc bytes ds good single prev ok =
+    resolved (read_u32 bytes) (λ fail. grind auto) (λ d step.
+        resolved (lookup types d.0) (λ fail. grind auto) (λ sig found.
+            declarations types n (acc ++ [ (d.0, sig) ]) d.1 ds good single
+                (add Decl acc (d.0, sig) prev (select types d.0 sig good single found)) (grind auto)))
+
+pub declared : (types : Signatures) (input : Option (List ℕ)) (ds : List Declaration) →
+    All Types types → single_results types ≡ true → definitions types input ≡ Some ds → All Decl ds
+declared types None ds good single ok = grind auto
+declared types (Some bytes) ds good single ok =
+    resolved (read_u32 bytes) (λ fail. grind auto) (λ h step.
+        declarations types h.0 [] h.1 ds good single tt (grind auto))
+
+pub append_group : (groups : List Local) (g : Local) → Groups groups →
+    value_type g.1 ≡ true → Groups (groups ++ [ g ])
+append_group [] g h t = (t, tt)
+append_group (a ∷ gs) g h t = (h.0, append_group gs g h.1 t)
+
+pub groups : (n : ℕ) (acc : List Local) (total : ℕ) (bytes : List ℕ) (gs : List Local)
+    (count : ℕ) (tail : List ℕ) → Bytes bytes → Groups acc →
+    local_groups n acc total bytes ≡ Some (gs, count, tail) → Groups gs × Bytes tail
+groups zero acc total bytes gs count tail raw good ok = (grind auto, λ i. grind (auto, raw i))
+groups (suc n) acc total bytes gs count tail raw good ok =
+    resolved (read_u32 bytes) (λ fail. grind auto) (λ h step.
+        let more : Bytes h.1 = λ i. grind (auto, elements, raw) in
+        let go = λ (t : ℕ) (rest : List ℕ) (read : h.1 ≡ t ∷ rest).
+            groups n (acc ++ [ (h.0, t) ]) (total + h.0) rest gs count tail
+                (λ i. grind (auto, more (suc i)))
+                (append_group acc (h.0, t) good (grind auto)) (grind auto) in
+        grind only (auto, step, go, ok))
+
+abbrev Body : Code → Type 0
+Body b = Source b.0 b.1
+
+pub vector : (bytes body tail : List ℕ) → Bytes bytes → byte_vector bytes ≡ Some (body, tail) →
+    Bytes body × Bytes tail
+vector bytes body tail raw ok = (λ i. grind (auto, elements, raw), λ i. grind (auto, elements, raw))
+
+pub body : (bytes : List ℕ) (n : ℕ) (b : Code) (tail : List ℕ) → Bytes bytes →
+    code_entry bytes n ≡ Some (b, tail) → Body b × Bytes tail
+body bytes n b tail raw ok =
+    resolved (byte_vector bytes) (λ fail. grind auto) (λ pair step.
+        let block = vector bytes pair.0 pair.1 raw step in
+        resolved (locals pair.0) (λ fail. grind auto) (λ parts parsed.
+            resolved (read_u32 pair.0) (λ fail. grind auto) (λ count read.
+                let h = groups count.0 [] 0 count.1 parts.0 parts.1 parts.2
+                    (λ i. grind (auto, elements, block.0)) tt (grind auto) in
+                (record {
+                    bytes = parts.2; limit = n + parts.1; raw = h.1;
+                    parsed = grind auto; locals = grind (auto, h.0);
+                }, λ i. grind (auto, block.1 i)))))
+
+pub bodies : (ds : List Declaration) (acc : List Code) (bytes : List ℕ) (bs : List Code) →
+    All Body acc → Bytes bytes → code_entries ds acc bytes ≡ Some bs → All Body bs
+bodies [] acc bytes bs prev raw ok = grind auto
+bodies (d ∷ ds) acc bytes bs prev raw ok =
+    resolved (code_entry bytes (length d.1.0)) (λ fail. grind auto) (λ pair step.
+        let h = body bytes (length d.1.0) pair.0 pair.1 raw step in
+        bodies ds (acc ++ [ pair.0 ]) pair.1 bs (add Body acc pair.0 prev h.0) h.1 (grind auto))
+
+abbrev Raw : Option (List ℕ) → Type 0
+Raw payload = (bytes : List ℕ) → payload ≡ Some bytes → Bytes bytes
+
+pub parsed : (input : Option (List ℕ)) (ds : List Declaration) (bs : List Code) →
+    Raw input → code_section input ds ≡ Some bs → All Body bs
+parsed None ds bs raw ok = grind auto
+parsed (Some bytes) ds bs raw ok =
+    resolved (read_u32 bytes) (λ fail. grind auto) (λ h step.
+        bodies ds [] h.1 bs tt (λ i. grind (auto, elements, raw bytes refl)) (grind auto))
+
+pub pair : (ctx : Context) (ds : List Declaration) (bs : List Code) → All Decl ds →
+    All Body bs → valid_bodies ctx ds bs ≡ true → Checked ds bs
+pair ctx [] [] types raw ok = tt
+pair ctx [] (_ ∷ _) types raw ok = grind auto
+pair ctx (_ ∷ _) [] types raw ok = grind auto
+pair ctx (d ∷ ds) (b ∷ bs) types raw ok =
+    (types.0.0.0, types.0.0.1, types.0.1, raw.0, pair ctx ds bs types.1 raw.1 (grind auto))
+
+pub payload : (prev : ℕ) (bytes : List ℕ) (id : ℕ) (part tail : List ℕ) →
+    Bytes bytes → section true prev bytes ≡ Some (id, part, tail) → Bytes part × Bytes tail
+payload prev [] id part tail raw ok = grind auto
+payload prev (x ∷ xs) id part tail raw ok =
+    vector xs part tail (λ i. raw (suc i)) (grind auto)
+
+-- Locate the bytes used by expression decoding and global initialization.
+pub scan_bytes : (fuel count prev : ℕ) (types imports funcs tables memories globals exports start
+    elems code segments : Option (List ℕ)) (bytes : List ℕ) (found : Sections) →
+    Raw globals → Raw code → Raw segments → Bytes bytes →
+    scan fuel true count prev types imports funcs tables memories globals exports start elems code
+        segments bytes ≡ Some found → Raw found.globals × Raw found.code × Raw found.data_segments
+scan_bytes zero count prev types imports funcs tables memories globals exports start elems code segments
+    bytes found g c d raw ok = grind auto
+scan_bytes (suc fuel) count prev types imports funcs tables memories globals exports start elems code segments
+    bytes found g c d raw ok =
+    let next = λ (id : ℕ) (part tail : List ℕ) (more : 0 < length bytes)
+            (step : section true prev bytes ≡ Some (id, part, tail)).
+        let h = payload prev bytes id part tail raw step in
+        let update = λ (i : ℕ) (old : Option (List ℕ)). cond (eqb id i) (Some part) old in
+        scan_bytes fuel (count + 1) (cond (eqb id 0) prev id)
+            (update 1 types) (update 2 imports) (update 3 funcs) (update 4 tables) (update 5 memories)
+            (update 6 globals) (update 7 exports) (update 8 start) (update 9 elems) (update 10 code)
+            (update 11 segments) tail found
+            (λ xs eq i. grind only (auto, eq, h.0 i, g xs))
+            (λ xs eq i. grind only (auto, eq, h.0 i, c xs))
+            (λ xs eq i. grind only (auto, eq, h.0 i, d xs)) h.1
+            (grind only (auto, step, more, ok)) in
+    grind only (auto, next, ok, c, g, d)
+
+pub raw_sections : (bytes : List ℕ) (found : Sections) →
+    Bytes bytes → sections_with true bytes ≡ Some found → Raw found.globals × Raw found.code × Raw found.data_segments
+raw_sections bytes found raw ok =
+    scan_bytes (suc (length bytes)) 0 0 None None None None None None None None None None None
+        (drop 8 bytes) found (λ xs eq. grind auto) (λ xs eq. grind auto) (λ xs eq. grind auto)
+        (λ i. grind (auto, elements, raw (i + 8))) (grind auto)
+
+pub offset : (input tags : List ℕ) (op : ℕ) (args tail : List ℕ) →
+    Bytes input → constant 127 input tags ≡ Some (op, args, tail) → Bytes tail
+offset [] tags op args tail raw ok i = grind auto
+offset (x ∷ xs) tags op args tail raw ok i =
+    grind (auto, λ (n : ℕ). after_end xs tail i n (λ j. raw (suc j)))
+
+pub segment : (input tags : List ℕ) (has : Bool) (d : DataSegment) (tail : List ℕ) →
+    Bytes input → data_entry input tags has ≡ Some (d, tail) → Bytes d.3 × Bytes tail
+segment input tags has d tail raw ok =
+    resolved (segment_header input tags has) (λ fail. grind auto) (λ hdr step.
+        resolved (read_u32 input) (λ fail. grind auto) (λ h read.
+            let more = offset h.1 tags hdr.1 hdr.2 hdr.3
+                (λ i. grind (auto, elements, raw)) (grind auto) in
+            vector hdr.3 d.3 tail more (grind auto)))
+
+pub append_segment : (ds : List DataSegment) (d : DataSegment) →
+    Payloads ds → Bytes d.3 → Payloads (ds ++ [ d ])
+append_segment [] d h raw = (raw, tt)
+append_segment (x ∷ xs) d h raw = (h.0, append_segment xs d h.1 raw)
+
+pub segments : (n : ℕ) (acc : List DataSegment) (bytes tags : List ℕ) (has : Bool)
+    (ds : List DataSegment) → Payloads acc → Bytes bytes →
+    data_entries n acc bytes tags has ≡ Some ds → Payloads ds
+segments zero acc bytes tags has ds prev raw ok = grind auto
+segments (suc n) acc bytes tags has ds prev raw ok =
+    resolved (data_entry bytes tags has) (λ fail. grind auto) (λ pair step.
+        let h = segment bytes tags has pair.0 pair.1 raw step in
+        segments n (acc ++ [ pair.0 ]) pair.1 tags has ds (append_segment acc pair.0 prev h.0)
+            h.1 (grind auto))
+
+pub data_ok : (input : Option (List ℕ)) (tags : List ℕ) (has : Bool) (ds : List DataSegment) →
+    Raw input → data_payload input tags has ≡ Some ds → Payloads ds
+data_ok None tags has ds raw ok = grind auto
+data_ok (Some bytes) tags has ds raw ok =
+    resolved (read_u32 bytes) (λ fail. grind auto) (λ h step.
+        segments h.0 [] h.1 tags has ds tt (λ i. grind (auto, elements, raw bytes refl)) (grind auto))
+
+abbrev present : Option Descriptor → Bool
+present None = false
+present (Some _) = true
+
+abbrev pub ctx : W.Module → Context
+ctx m = context m.types m.imports m.functions m.globals (present m.table) (present m.memory)
+
+abbrev Limits : Option Descriptor → Type 0
+Limits None = Unit {0}
+Limits (Some (Memory pages _)) = pages ≤ 65536
+Limits (Some _) = ⊥
+
+pub limits : (input : Option (List ℕ)) (mem : Option Descriptor) →
+    checked_definition Memories input [] ≡ Some mem → Limits mem
+limits None mem h = grind auto
+limits (Some bytes) mem h = grind auto
+
+pub start_type : (input : Option (List ℕ)) (m : W.Module) →
+    checked_start m.types m.imports m.functions input ≡ Some m.start →
+    (i : ℕ) → m.start ≡ Some i → function_type m.types m.imports m.functions i ≡ Some ([], [])
+start_type None m checked i start = grind auto
+start_type (Some bytes) m checked i start = grind (auto, empty_list)
+
+abbrev Export : Type 0
+Export = List ℕ × ℕ × ℕ
+
+abbrev Bound : ℕ → Export → Type 0
+Bound n item = item.1 ≡ 0 → item.2 < n
+
+pub exports : (n : ℕ) (acc : List Export) (bytes : List ℕ) (counts : Counts) (items : List Export) →
+    All (Bound counts.0) acc → export_entries n acc bytes (0, 0, 0, 0) counts ≡ Some items →
+    All (Bound counts.0) items
+exports zero acc bytes counts items prev ok = grind auto
+exports (suc n) acc bytes counts items prev ok =
+    resolved (export_entry bytes) (λ fail. grind auto) (λ pair step.
+        exports n (acc ++ [ pair.0 ]) pair.1 counts items
+            (add (Bound counts.0) acc pair.0 prev (λ func. grind auto)) (grind auto))
+
+pub export_bounds : (input : Option (List ℕ)) (counts : Counts) (items : List Export) →
+    export_payload input (0, 0, 0, 0) counts ≡ Some items → All (Bound counts.0) items
+export_bounds None counts items ok = grind auto
+export_bounds (Some bytes) counts items ok =
+    resolved (read_u32 bytes) (λ fail. grind auto) (λ h step.
+        exports h.0 [] h.1 counts items tt (grind auto))
+
+pub exported_index : (n : ℕ) (items : List Export) (name : List ℕ) (i : ℕ) →
+    All (Bound n) items → exported items name 0 ≡ Some i → i < n
+exported_index n [] name i good found = grind auto
+exported_index n (x ∷ xs) name i good found =
+    grind (auto, good.0, exported_index n xs name i good.1)
+
+pub record Evidence (m : W.Module) : Type 0 where
+    pub globals : Option (List ℕ)
+    pub raw : Raw globals
+    pub initialized : checked_globals globals m.imports ≡ Some m.globals
+    pub start : (i : ℕ) → m.start ≡ Some i →
+        function_type m.types m.imports m.functions i ≡ Some ([], [])
+    pub bounds : All (Bound (length m.functions)) m.exports
+    pub limits : Limits m.memory
+    pub small : Payloads m.data_segments
+    pub checked : Checked m.functions m.code
+    pub valid : valid_bodies (ctx m) m.functions m.code ≡ true
+
+pub decode : (bytes : List ℕ) (m : W.Module) →
+    Bytes bytes → checked_module bytes ≡ Some m → m.imports ≡ [] → Evidence m
+decode bytes m raw ok closed =
+    let parsed_module : decode_module bytes ≡ Some m = grind auto in
+    let valid : valid_bodies (ctx m) m.functions m.code ≡ true =
+        grind only (auto, parsed_module, ok, closed) in
+    resolved (sections_with true bytes) (λ fail. grind auto) (λ found scan_ok.
+        let parts = raw_sections bytes found raw scan_ok in
+        let types = types_ok found.types m.types (grind only (auto, parsed_module, scan_ok)) in
+        let ds = declared m.types found.functions m.functions types.0 types.1
+            (grind only (auto, parsed_module, scan_ok)) in
+        let bs = parsed found.code m.functions m.code parts.1 (grind only (auto, parsed_module, scan_ok)) in
+        record {
+            globals = found.globals; raw = parts.0;
+            initialized = grind only (auto, parsed_module, scan_ok);
+            start = start_type found.start m (grind only (auto, parsed_module, scan_ok));
+            bounds = export_bounds found.exports (length m.functions, cond (present m.table) 1 0,
+                cond (present m.memory) 1 0, length m.globals) m.exports
+                (grind only (auto, parsed_module, scan_ok, closed));
+            limits = limits found.memories m.memory (grind only (auto, parsed_module, scan_ok, closed));
+            small = data_ok found.data_segments [] (present m.memory) m.data_segments parts.2
+                (grind only (auto, parsed_module, scan_ok, closed));
+            checked = pair (ctx m) m.functions m.code ds bs valid; valid = valid;
+        })
+
+-- Even unreachable instructions must validate against a defined memory.
+pub needs_memory : (c : Context) (params : List ℕ) (gs : List Local) (ret : ℕ) (s : State)
+    (code : List Instruction) → validate_steps c params gs ret s code ≡ true →
+    M.uses_memory code ≡ true → c.memory ≡ true
+unfolding step
+needs_memory c params gs ret s [] ok uses = grind auto
+needs_memory c params gs ret s (item ∷ code) ok uses =
+    resolved (step c params gs ret s item) (λ fail. grind auto) (λ next checked.
+        grind (auto, needs_memory c params gs ret next code))
+
+pub required : (c : Context) (ds : List Declaration) (bs : List Code) (i : ℕ) (b : Code) →
+    valid_bodies c ds bs ≡ true → at_index bs i ≡ Some b → M.uses_memory b.1 ≡ true → c.memory ≡ true
+required c [] bs i b valid found uses = grind auto
+required c (_ ∷ _) [] i b valid found uses = grind auto
+required c (d ∷ ds) (item ∷ bs) zero b valid found uses =
+    let ret = W.result_type d.1.1 in
+    needs_memory c d.1.0 b.0 ret ([], (0, ret, 0, false), []) b.1 (grind auto) uses
+required c (d ∷ ds) (item ∷ bs) (suc i) b valid found uses =
+    required c ds bs i b (grind auto) (grind auto) uses
+
+abbrev empty : Bindings
+empty = bindings [] [] None None
+
+pub region : (m : W.Module) (store : Store) (refs : Bindings) (state : Store) (left : ℕ)
+    (memory : Option Descriptor) → Limits memory → Payloads m.data_segments → present memory ≡ true →
+    allocate 0 empty store m.table memory m.globals m.elements m.data_segments ≡ Some (refs, state) →
+    M.Region refs.memory (M.update state state.memories left)
+region m store refs state left None limits small present ok = grind auto
+region m store refs state left (Some (Memory pages limit)) limits small present ok =
+    M.local_region 0 empty store m.table pages limit m.globals m.elements m.data_segments
+        refs state left refl limits small ok
+region m store refs state left (Some (W.Table _ _)) limits small present ok = elim limits [ ]
+region m store refs state left (Some (W.Func _)) limits small present ok = elim limits [ ]
+region m store refs state left (Some (W.Global _ _)) limits small present ok = elim limits [ ]
+
+abbrev instance : List ℕ → W.Module → Bindings → Instance
+instance name m refs = linked name m.types m.functions (Wasm m.code) m.exports refs
+
+abbrev pub program : (name : List ℕ) (m : W.Module) (refs : Bindings) →
+    Evidence m → m.imports ≡ [] → refs.functions ≡ [] → Program
+program name m refs h closed local = record {
+    m = instance name m refs; ctx = ctx m; bodies = m.code; wasm = refl; imports = closed;
+    local = local; types = refl; funcs = refl; checked = h.checked; valid = h.valid;
+}
+
+pub allocated : (name : List ℕ) (m : W.Module) (store : Store) (refs : Bindings) (state : Store)
+    (left : ℕ) (h : Evidence m) (closed : m.imports ≡ []) (local : refs.functions ≡ []) →
+    allocate 0 empty store m.table m.memory m.globals m.elements m.data_segments ≡ Some (refs, state) →
+    C.Available (program name m refs h closed local) (M.update state state.memories left)
+allocated name m store refs state left h closed local ok i b found =
+    let g = L.linked (λ _. (0, false)) (ctx m) [] store empty refs state m.table m.memory m.elements
+        m.data_segments h.globals (λ id provider j slot exists live. grind auto)
+        h.raw h.initialized (grind only (auto, closed)) ok in
+    (λ uses. region m store refs state left m.memory h.limits h.small
+        (required (ctx m) m.functions m.code i b h.valid found uses) ok,
+     λ uses. g)
+
+-- A validated start function has no parameters or results. The
+-- execution guarantee applies even if it traps or runs out of fuel.
+pub start_result : (p : Program) (i : ℕ) (before : Store) (budget : Option ℕ × ℕ) →
+    function_type p.ctx.types p.ctx.imports p.ctx.functions i ≡ Some ([], []) →
+    C.Available p before → C.Result p.m.refs [] before (run [ p.m ] (0, i) [] before budget).0
+start_result p i before budget valid ready =
+    let d = C.direct_target p i [] [] valid in
+    C.invocation p i d.0 [] [] [] before budget.0 budget.1 d.1 (λ j. grind auto) refl ready
+
+-- Startup may have written globals and grown or changed memory.
+pub startup : (p : Program) (i : ℕ) (before after : Store) (budget : Option ℕ × ℕ)
+    (value : Option ℕ) →
+    function_type p.ctx.types p.ctx.imports p.ctx.functions i ≡ Some ([], []) →
+    C.Available p before → (run [ p.m ] (0, i) [] before budget).0 ≡ Ok (after, value) →
+    C.Available p after
+unfolding C.Result
+startup p i before after budget value valid ready ok =
+    let start = start_result p i before budget valid ready in
+    let effect : G.Effect p.m.refs before after true true = grind only (auto, start, ok) in
+    λ j b found. G.preserved p.ctx p.m.refs before after b.1 true true (ready j b found) effect
+
+abbrev Fuel : Type 0
+Fuel = Option ℕ × ℕ
+
+-- Once validation, reservation and placement have succeeded, the
+-- remaining start step cannot cause an unsupported-instruction error.
+pub startup_supported : (name bytes : List ℕ) (m : W.Module) (store state : Store)
+    (budget : Fuel) (pages : ℕ) (refs : Bindings) →
+    Bytes bytes → checked_module bytes ≡ Some m → m.imports ≡ [] →
+    reserve m.memory store.pages_left ≡ Some pages →
+    allocate 0 empty store m.table m.memory m.globals m.elements m.data_segments ≡ Some (refs, state) →
+    instantiate ([], store, budget) name bytes Success ≡ Err Unsupported → ⊥
+unfolding C.Result
+startup_supported name bytes m store state budget pages refs raw checked closed fits ok fail =
+    let h = decode bytes m raw checked closed in
+    let local : refs.functions ≡ [] = grind only (auto, ok) in
+    let p = program name m refs h closed local in
+    let before = M.update state state.memories pages in
+    let ready = allocated name m store refs state pages h closed local ok in
+    let starts = λ (i : ℕ) (start : m.start ≡ Some i).
+        let result = start_result p i before budget (h.start i start) ready in
+        let bad : ⊥ = grind only (auto, checked, closed, fits, ok, fail, local, start, result) in bad in
+    grind only (auto, checked, closed, fits, ok, fail, starts)
+
+abbrev Ready : W.Module → Instance → Store → Type 0
+Ready m inst state =
+    (inst.types ≡ m.types) × (inst.funcs ≡ m.functions) × (inst.code ≡ Wasm m.code) ×
+    (inst.refs.functions ≡ []) × (inst.exports ≡ m.exports) ×
+    ((i : ℕ) (b : Code) → at_index m.code i ≡ Some b → G.Ready (ctx m) inst.refs state b.1)
+
+pub instantiate_ready : (name bytes : List ℕ) (m : W.Module) (store state : Store)
+    (budget remaining : Fuel) (inst : Instance) →
+    checked_module bytes ≡ Some m → m.imports ≡ [] → Evidence m →
+    instantiate ([], store, budget) name bytes Success ≡ Ok ([ inst ], state, remaining) →
+    Ready m inst state
+instantiate_ready name bytes m store state budget remaining inst checked closed h ok =
+    resolved (reserve m.memory store.pages_left) (λ fail. grind only (auto, checked, closed, ok, fail))
+        (λ pages fits.
+        resolved (allocate 0 empty store m.table m.memory m.globals m.elements m.data_segments)
+            (λ fail. grind only (auto, checked, closed, ok, fits, fail)) (λ pair alloc.
+                let local : pair.0.functions ≡ [] = grind only (auto, alloc) in
+                let p = program name m pair.0 h closed local in
+                let before = M.update pair.1 pair.1.memories pages in
+                let ready = allocated name m store pair.0 pair.1 pages h closed local alloc in
+                let started = λ (i : ℕ) (start : m.start ≡ Some i) (value : Option ℕ)
+                        (done : (run [ p.m ] (0, i) [] before budget).0 ≡ Ok (state, value)).
+                    startup p i before state budget value (h.start i start) ready done in
+                let same : inst ≡ p.m = grind only (auto, checked, closed, ok, fits, alloc, local) in
+                let skipped : m.start ≡ None → before ≡ state =
+                    grind only (auto, checked, closed, ok, fits, alloc) in
+                let ran : (i : ℕ) → m.start ≡ Some i →
+                        (value : Option ℕ) × ((run [ p.m ] (0, i) [] before budget).0 ≡ Ok (state, value)) =
+                    λ i start.
+                        let value : Option ℕ = elim (run [ p.m ] (0, i) [] before budget).0 [
+                            Ok x ↦ x.1 | Err _ ↦ None ] in
+                        (value, grind only (auto, checked, closed, ok, fits, alloc, local, start)) in
+                let more = λ (i : ℕ) (start : m.start ≡ Some i).
+                    started i start (ran i start).0 (ran i start).1 in
+                let result : C.Available p state = grind only (auto, skipped, ready, more) in
+                grind only (auto, same, local, result)))
+
+pub no_imports : (store : Store) (types : Signatures) (items : List Import) (refs : Bindings) →
+    resolve_imports [] store.memories types empty items ≡ Some refs → items ≡ []
+no_imports store types [] refs ok = refl
+no_imports store types (_ ∷ _) refs ok = grind auto
+
+-- Carry one validated module and its matching store across calls. An
+-- export lookup is against the actual instance returned by instantiate.
+pub record Runnable (inst : Instance) (state : Store) : Type 0 where
+    pub p : Program
+    pub same : p.m ≡ inst
+    pub ready : C.Available p state
+    pub exports : All (Bound (length inst.funcs)) inst.exports
+
+pub load : (name bytes : List ℕ) (store state : Store) (budget remaining : Fuel) (inst : Instance) →
+    Bytes bytes → instantiate ([], store, budget) name bytes Success ≡ Ok ([ inst ], state, remaining) →
+    Runnable inst state
+load name bytes store state budget remaining inst raw ok =
+    resolved (checked_module bytes) (λ fail. grind only (auto, fail, ok)) (λ m checked.
+        resolved (resolve_imports [] store.memories m.types empty m.imports)
+            (λ fail. grind only (auto, fail, ok, checked)) (λ refs imports.
+            let closed = no_imports store m.types m.imports refs imports in
+            let h = decode bytes m raw checked closed in
+            let ready = instantiate_ready name bytes m store state budget remaining inst checked closed h ok in
+            let p : Program = record {
+                m = inst; ctx = ctx m; bodies = m.code; wasm = ready.2; imports = closed;
+                local = ready.3; types = grind auto; funcs = grind auto;
+                checked = grind only (auto, h.checked, ready.1);
+                valid = grind only (auto, h.valid, ready.1);
+            } in
+            record { p = p; same = refl; ready = ready.5;
+                exports = grind only (auto, ready.1, ready.4, h.bounds); }))
+
+abbrev after : Outcome → Store
+after (Ok (state, _)) = state
+after (Err (_, state)) = state
+
+pub effects : (refs : Bindings) (outputs : List ℕ) (state : Store) (out : Outcome) →
+    C.Result refs outputs state out → G.Effect refs state (after out) true true
+unfolding C.Result
+effects refs outputs state (Ok (next, None)) h = h.0
+effects refs outputs state (Ok (next, Some x)) h = h.0
+effects refs outputs state (Err (Trap, next)) h = h
+effects refs outputs state (Err (Exhausted, next)) h = h
+effects refs outputs state (Err (Unsupported, next)) h = elim h [ ]
+
+-- The host supplies the argument list. A trap or resource limit retains
+-- all earlier effects, so the resulting store must be usable in every case.
+pub invoke_export : (inst : Instance) (state : Store) (entry : List ℕ) (i : ℕ) →
+    Runnable inst state → exported inst.exports entry 0 ≡ Some i →
+    (d : Declaration) × ((at_index inst.funcs i ≡ Some d) ×
+        ((args : List ℕ) (budget : Fuel) → Args args → accepts d.1.0 args ≡ true →
+            let out = (run [ inst ] (func_addr 0 inst.refs.functions i) args state budget).0 in
+            C.Result inst.refs d.1.1 state out × Runnable inst (after out)))
+invoke_export inst state entry i h found =
+    let bound = exported_index (length inst.funcs) inst.exports entry i h.exports found in
+    let d = get_or inst.funcs i (0, ([], [])) in
+    let decl : at_index inst.funcs i ≡ Some d =
+        grind only (auto, bound, get_elem?-eq-get_or inst.funcs (0, ([], [])) {n = i} bound) in
+    let p = h.p in
+    (d, (decl, λ args budget words accepted.
+        let result = C.invocation p i d.0 d.1.0 d.1.1 args state budget.0 budget.1
+            (grind only (auto, h.same, decl)) words accepted h.ready in
+        let out = (run [ inst ] (func_addr 0 inst.refs.functions i) args state budget).0 in
+        let safe : C.Result inst.refs d.1.1 state out =
+            grind only (auto, h.same, p.local, result) in
+        let effect : G.Effect p.m.refs state (after out) true true =
+            grind only (auto, h.same, effects inst.refs d.1.1 state out safe) in
+        (safe, record { p = p; same = h.same; exports = h.exports;
+            ready = λ j b live. G.preserved p.ctx p.m.refs state (after out) b.1 true true
+                (h.ready j b live) effect; })))

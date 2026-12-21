@@ -1206,6 +1206,17 @@ run(mem, 0, b"%d\n" % 0x04123401, "--invoke", "overwrite")
 run(mem, 0, b"", "--invoke", "store")
 run(mem, 3, b"", "--invoke", "cross")
 check_fuel(mem, 19, b"9\n", "--invoke", "share", "0", pages=1)
+# Startup grows memory, calls through the initialized table and writes a
+# global. Later exports must see all three effects in the same instance.
+started = linear.replace("(start $bump)", """
+  (func $init
+    i32.const 1 memory.grow global.set $count
+    i32.const 42 i32.const 0 call_indirect (type $write)
+    i32.const 65536 global.get $count i32.store)
+  (start $init)""")
+initialized = helper_module("started", started).read_bytes()
+check_fuel(initialized, 30, b"42\n1\n2\n", "--invoke", "initial", "--invoke", "load", "65536",
+           "--invoke", "count", pages=2)
 for slot in ("1", "2", "4294967295"):
     run(mem, 3, b"", "--invoke", "share", slot)
 run(mem, 4, b"", "--fuel", "7", "--invoke", "propagate")
