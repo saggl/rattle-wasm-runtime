@@ -5,6 +5,7 @@ mod Preservation ⦃this_target : ThisTarget⦄ where
 
 from Rattle.core.specs.Lemmas.Auto use auto
 use Rattle.wasm.crate.proofs.CoreInteger as I
+use Rattle.wasm.crate.proofs.Reduction as R
 use Rattle.wasm.crate.proofs.CoreFloat as F
 from Rattle.wasm.crate.proofs.CoreMemory use Bytes, width
 from Rattle.wasm.crate.proofs.Delimiters use kept
@@ -22,7 +23,7 @@ from Rattle.wasm.specs use
     Label, MemoryRef, apply_memory, memarg, access, local_access, LocalState, local_type, read_u32,
     value_type, value_types, State, pop, push, apply, select, finish, Context, Local, Instruction,
     step, validate_steps, valid_body, execute_step, numeric_effect, numeric_constant,
-    fixed_bits, failed_step, Trap, Exhausted, Unsupported, result_type,
+    failed_step, Trap, Exhausted, Unsupported, result_type,
     Instance, Wasm, Address, Store, Invocation, Outcome, Transition, Next, Failed, Finished,
     resume, label, same_labels, table_label, target_label, target_entry, branch, control,
     at_index, tick, call_instruction, cycle, execution, immediate, expression_steps, expression, accepts, run
@@ -30,10 +31,9 @@ from RattleGenerated.Prelude use
     List, Option, Some, None, Ok, Err, ℕ, refl, length, drop, take, cond, eqb, leb, ltb,
     ◌≡◌, ◌<◌, ◌≤◌, ◌+◌, ◌-◌, ◌^◌, ◌%◌, ◌*◌, ◌&&◌, ◌||◌
 from std.Bool use Bool, false, true
-from std.List use append_assoc, [], ◌∷◌, ◌++◌
+from std.List use reverse, append_assoc, [], ◌∷◌, ◌++◌
 from native.List use get_or, get_elem?-eq-get_or, take-suc, take-length, lengths, elements
 from Prim.Native.Nat use zero, suc
-from native.Nat use pow-suc, mod-le
 
 -- The runtime carries raw bit patterns. The validator distinguishes
 -- integers and floats even when their representations have the same size.
@@ -107,11 +107,20 @@ unfolding Produces Safe
 extend op a base t None h p = p
 extend op a base t (Some ys) h p = grind (auto, append a base t (last ys) h p.1)
 
+-- Compare the exact reduction in addition to the validation type.
+-- The interpreter stores the top value at the end of the list.
+abbrev pub Exact : Instruction → State → List ℕ → Type 0
+Exact item s xs =
+    Safe item.0 s (execute_step xs item) ×
+    (R.top_first (execute_step xs item) ≡ R.reduce item (reverse xs))
+
 unfoldable pub Unary : ℕ → Type 0
 Unary op =
     let e = numeric_effect op in
     (eqb e.0 64 ≡ false) × (e.1 ≡ 64) ×
     ((xs : List ℕ) (x : ℕ) → Word e.0 x →
+      (R.binary op ≡ false) ×
+      (execute_step (xs ++ [ x ]) (op, []) ≡ push_result xs (R.one op x)) ×
       Produces op xs e.2 (execute_step (xs ++ [ x ]) (op, [])))
 
 unfoldable pub Binary : ℕ → Type 0
@@ -119,6 +128,8 @@ Binary op =
     let e = numeric_effect op in
     (eqb e.0 64 ≡ false) × (eqb e.1 64 ≡ false) ×
     ((xs : List ℕ) (x y : ℕ) → Word e.1 x → Word e.0 y →
+      (R.binary op ≡ true) ×
+      (execute_step ((xs ++ [ x ]) ++ [ y ]) (op, []) ≡ push_result xs (R.two op x y)) ×
       Produces op xs e.2 (execute_step ((xs ++ [ x ]) ++ [ y ]) (op, [])))
 
 abbrev pub under : State → State
@@ -141,35 +152,38 @@ consumed s xs t h real ok =
 pub unary : (op : ℕ) (s next : State) (xs : List ℕ) →
     let e = numeric_effect op in
     Unary op → Typed s xs → apply s e.0 e.1 e.2 ≡ Some next →
-    Safe op next (execute_step xs (op, []))
-unfolding Unary
-unary op s next xs rule h accepted =
+    69 ≤ op → Exact (op, []) next xs
+unfolding Unary R.reduce
+unary op s next xs rule h accepted low =
     let e = numeric_effect op in
     let top = consumed s xs e.0 h rule.0 (λ fail. grind auto) in
     let result = rule.2 (rest xs) (last xs) (grind auto) in
-    let safe = extend op (under s) (rest xs) e.2 _ top.4 result in
-    grind auto
+    let safe = extend op (under s) (rest xs) e.2 _ top.4 result.2 in
+    (grind auto, grind only (auto, low, top.1, result.0, result.1, R.snoc (rest xs) (last xs),
+        R.pushed (rest xs) (R.one op (last xs))))
 
 pub binary : (op : ℕ) (s next : State) (xs : List ℕ) →
     let e = numeric_effect op in
     Binary op → Typed s xs → apply s e.0 e.1 e.2 ≡ Some next →
-    Safe op next (execute_step xs (op, []))
-unfolding Binary
-binary op s next xs rule h accepted =
+    69 ≤ op → Exact (op, []) next xs
+unfolding Binary R.reduce
+binary op s next xs rule h accepted low =
     let base = rest (rest xs) in
     let e = numeric_effect op in
     let right = consumed s xs e.0 h rule.0 (λ fail. grind auto) in
     let left = consumed (under s) (rest xs) e.1 right.4 rule.1 (λ fail. grind auto) in
     let result = rule.2 base (last (rest xs)) (last xs) (grind auto) (grind auto) in
-    let safe = extend op (under (under s)) base e.2 _ left.4 result in
-    grind auto
+    let safe = extend op (under (under s)) base e.2 _ left.4 result.2 in
+    (grind auto, grind only (auto, low, right.1, left.1, result.0, result.1, R.snoc (rest xs) (last xs),
+        R.snoc base (last (rest xs)), R.pushed base (R.two op (last (rest xs)) (last xs))))
 
 pub drop_step : (s next : State) (xs : List ℕ) →
     Typed s xs → apply s 0 64 64 ≡ Some next →
-    Safe 26 next (execute_step xs (26, []))
-unfolding Safe
+    Exact (26, []) next xs
+unfolding Safe R.reduce
 drop_step s next xs h accepted =
-    grind (auto, remove, execute_eq, stack_top (rest xs) (last xs), stack_rest (rest xs) (last xs))
+    grind (auto, remove, execute_eq, R.snoc (rest xs) (last xs),
+        stack_top (rest xs) (last xs), stack_rest (rest xs) (last xs))
 
 pub pick : (xs : List ℕ) (x y test : ℕ) →
     execute_step (((xs ++ [ x ]) ++ [ y ]) ++ [ test ]) (27, []) ≡
@@ -180,8 +194,8 @@ pick xs x y test =
            stack_top ((xs ++ [ x ]) ++ [ y ]) test, stack_rest ((xs ++ [ x ]) ++ [ y ]) test)
 
 pub select_step : (s next : State) (xs : List ℕ) →
-    Typed s xs → select s ≡ Some next → Safe 27 next (execute_step xs (27, []))
-unfolding Safe
+    Typed s xs → select s ≡ Some next → Exact (27, []) next xs
+unfolding Safe R.reduce
 select_step s next xs h accepted =
     let base = rest (rest (rest xs)) in
     let x = last (rest (rest xs)) in
@@ -192,39 +206,38 @@ select_step s next xs h accepted =
     let t = last (under s).0 in
     let first = consumed b (rest (rest xs)) t second.4 (grind auto) (λ fail. grind auto) in
     let typed = append (under b) base t (cond (eqb (last xs) 0) y x) first.4 (grind auto) in
-    grind (auto, pick base x y (last xs))
-
--- The decoder supplies bytes for the four-byte f32 immediate.
-pub fixed_bound : (bytes : List ℕ) → Bytes bytes → fixed_bits bytes < 256 ^ length bytes
-fixed_bound [] h = grind auto
-fixed_bound (b ∷ bytes) h =
-    let sub = fixed_bound bytes (λ i. h (suc i)) in
-    grind (auto, h 0, pow-suc 256 (length bytes), mod-le)
+    grind (auto, pick base x y (last xs), R.snoc (rest xs) (last xs),
+        R.snoc (rest (rest xs)) y, R.snoc base x, R.snoc base (cond (eqb (last xs) 0) y x))
 
 pub constant : (op : ℕ) (bytes : List ℕ) → 65 ≤ op → op ≤ 68 →
     (op ≡ 67 → (length bytes ≡ 4) × Bytes bytes) →
     Word (numeric_effect op).2 (numeric_constant op bytes)
 constant op [] low high size = grind auto
-constant op (b ∷ bs) low high size = grind (auto, fixed_bound (b ∷ bs))
+constant op (b ∷ bs) low high size =
+    let f32 = λ (h : op ≡ 67). R.little_value (b ∷ bs) (size h).1 (grind auto) in
+    grind (auto, f32)
 
 pub constant_step : (op : ℕ) (bytes : List ℕ) (s next : State) (xs : List ℕ) →
-    65 ≤ op → op ≤ 68 → (op ≡ 67 → (length bytes ≡ 4) × Bytes bytes) →
+    65 ≤ op → op ≤ 68 → (op ≡ 67 → length bytes ≡ 4) →
     Typed s xs → apply s (numeric_effect op).0 (numeric_effect op).1 (numeric_effect op).2 ≡ Some next →
-    Safe op next (execute_step xs (op, bytes))
-unfolding Safe
-constant_step op bytes s next xs low high size h accepted =
-    grind (auto, execute_eq, append s xs (numeric_effect op).2 (numeric_constant op bytes) h (constant op bytes low high size))
+    Bytes bytes → (op ≡ 68 → length bytes ≡ 8) → Exact (op, bytes) next xs
+unfolding Safe R.reduce
+constant_step op bytes s next xs low high size h accepted raw f64 =
+    let lit = R.constant op bytes low raw (λ floating. grind auto) in
+    let word = constant op bytes low high (λ f32. (size f32, raw)) in
+    grind (auto, execute_eq, append s xs (numeric_effect op).2 (numeric_constant op bytes) h word,
+        R.snoc xs (numeric_constant op bytes))
 
 -- Connect the existing operator proofs to the widths required by the
 -- validator. Keep opcode offsets in the same order as the binary grammar.
 pub int_test : (n : ℕ) → I.Width n → Unary (I.by_width n 69 80)
-unfolding Unary
+unfolding Unary R.one
 int_test n h = (grind auto, grind auto, λ xs x p.
     let rule = I.is_zero_step xs n x h (grind auto) in
     grind (auto, single (I.by_width n 69 80) xs 127 (cond (eqb x 0) 1 0)))
 
 pub int_count : (n k : ℕ) → I.Width n → k < 3 → Unary (I.by_width n 103 121 + k)
-unfolding Unary
+unfolding Unary R.one
 int_count n k h j = (grind auto, grind auto, λ xs x p.
     let rule = I.count_step xs n k x h j (grind auto) in
     let value = single (I.by_width n 103 121 + k) xs (I.type_code n) (I.count n k x)
@@ -232,14 +245,14 @@ int_count n k h j = (grind auto, grind auto, λ xs x p.
     grind auto)
 
 pub int_compare : (n k : ℕ) → I.Width n → k < 10 → Binary (I.by_width n 70 81 + k)
-unfolding Binary
+unfolding Binary R.two
 int_compare n k h j = (grind auto, grind auto, λ xs x y p q.
     let rule = I.comparison_step xs n k x y h j (grind auto) (grind auto) in
     let value = single (I.by_width n 70 81 + k) xs 127 (cond (I.relation n k x y) 1 0) (grind auto) in
     grind auto)
 
 pub int_math : (n k : ℕ) → I.Width n → k < 15 → Binary (I.by_width n 106 124 + k)
-unfolding Binary
+unfolding Binary R.two
 int_math n k h j = (grind auto, grind auto, λ xs x y p q.
     let op = I.by_width n 106 124 + k in
     let px : x < 2 ^ n = grind auto in
@@ -251,7 +264,7 @@ int_math n k h j = (grind auto, grind auto, λ xs x y p q.
     grind auto)
 
 pub int_convert : (op : ℕ) → (eqb op 167 || eqb op 172 || eqb op 173) ≡ true → Unary op
-unfolding Unary
+unfolding Unary R.one
 int_convert op h = (grind auto, grind auto, λ xs x p.
     let rule = I.conversion_step xs op x h (grind auto) in
     let y = cond (eqb op 167) (x % 2 ^ 32) (cond (eqb op 172) (unsigned 64 (signed 32 x)) x) in
@@ -266,7 +279,7 @@ int_ops op h = grind (auto, int_test 32, int_test 64, int_count 32 (op - 103), i
     int_compare 32 (op - 70), int_compare 64 (op - 81), int_math 32 (op - 106), int_math 64 (op - 124), int_convert op)
 
 pub float_sign : (f : Format) (k : ℕ) → k < 2 → Unary (F.select f 139 153 + k)
-unfolding Unary
+unfolding Unary R.one
 float_sign f k j = (grind auto, grind auto, λ xs x p.
     let rule = F.sign_step xs f k x j (grind auto) in
     let y = x % top f + cond (eqb k 1 && ltb x (top f)) (top f) 0 in
@@ -274,7 +287,7 @@ float_sign f k j = (grind auto, grind auto, λ xs x p.
     grind auto)
 
 pub float_copy : (f : Format) → Binary (F.select f 152 166)
-unfolding Binary
+unfolding Binary R.two
 float_copy f = (grind auto, grind auto, λ xs x y p q.
     let rule = F.copy_step xs f x y (grind auto) (grind auto) in
     let z = x % top f + cond (leb (top f) y) (top f) 0 in
@@ -282,7 +295,7 @@ float_copy f = (grind auto, grind auto, λ xs x y p q.
     grind auto)
 
 pub float_compare : (f : Format) (k : ℕ) → k < 6 → Binary (F.select f 91 97 + k)
-unfolding Binary
+unfolding Binary R.two
 float_compare f k j = (grind auto, grind auto, λ xs x y p q.
     let rule = F.compare_step xs f k x y j (grind auto) (grind auto) in
     let z = cond (F.relation k (of_bits f x) (of_bits f y)) 1 0 in
@@ -290,7 +303,7 @@ float_compare f k j = (grind auto, grind auto, λ xs x y p q.
     grind auto)
 
 pub float_round : (f : Format) (k : ℕ) → k < 5 → Unary (F.select f 141 155 + k)
-unfolding Unary
+unfolding Unary R.one
 float_round f k j = (grind auto, grind auto, λ xs x p.
     let rule = F.round_step xs f k x j (grind auto) in
     let fit = (F.round_result f k (of_bits f x)).0 in
@@ -299,7 +312,7 @@ float_round f k j = (grind auto, grind auto, λ xs x p.
     grind auto)
 
 pub float_math : (f : Format) (k : ℕ) → k < 6 → Binary (F.select f 146 160 + k)
-unfolding Binary
+unfolding Binary R.two
 float_math f k j = (grind auto, grind auto, λ xs x y p q.
     let rule = F.arithmetic_step xs f k x y j (grind auto) (grind auto) in
     let a = of_bits f x in
@@ -310,7 +323,7 @@ float_math f k j = (grind auto, grind auto, λ xs x y p q.
     grind auto)
 
 pub float_convert : (f : Format) (k : ℕ) → k < 5 → Unary (F.select f 178 183 + k)
-unfolding Unary
+unfolding Unary R.one
 float_convert f k j = (grind auto, grind auto, λ xs x p.
     let rule = F.convert_step xs f k x j (grind auto) in
     let fit = (F.convert_result f k x).0 in
@@ -319,7 +332,7 @@ float_convert f k j = (grind auto, grind auto, λ xs x p.
     grind auto)
 
 pub float_trunc : (op : ℕ) → F.TruncOp op → Unary op
-unfolding Unary
+unfolding Unary R.one
 float_trunc op h = (grind auto, grind auto, λ xs x p.
     let rule = F.trunc_step xs op x h (grind auto) in
     let a = of_bits (F.source op) x in
@@ -329,7 +342,7 @@ float_trunc op h = (grind auto, grind auto, λ xs x p.
     grind auto)
 
 pub reinterpret : (op : ℕ) → 188 ≤ op → op ≤ 191 → Unary op
-unfolding Unary
+unfolding Unary R.one
 reinterpret op low high = (grind auto, grind auto, λ xs x p.
     let rule = F.reinterpret_step xs op x low high in
     let value = single op xs (numeric_effect op).2 x (grind auto) in
@@ -352,13 +365,13 @@ float_ops op h =
 pub numeric : (op : ℕ) (s next : State) (xs : List ℕ) →
     69 ≤ op → op ≤ 191 → Typed s xs →
     apply s (numeric_effect op).0 (numeric_effect op).1 (numeric_effect op).2 ≡ Some next →
-    Safe op next (execute_step xs (op, []))
+    Exact (op, []) next xs
 numeric op s next xs low high h validated =
     let rule : Rule op = grind (auto, int_ops op, float_ops op) in
     grind (auto, unary op s next xs, binary op s next xs)
 
-pub nop_step : (s : State) (xs : List ℕ) → Typed s xs → Safe 1 s (execute_step xs (1, []))
-unfolding Safe
+pub nop_step : (s : State) (xs : List ℕ) → Typed s xs → Exact (1, []) s xs
+unfolding Safe R.reduce
 nop_step s xs h = grind (auto, execute_eq)
 
 -- Only the opcode selects the fragment. The remaining conditions on
@@ -381,10 +394,10 @@ opcode op = leb op 5 || (leb 11 op && leb op 17) || eqb op 26 || eqb op 27 ||
 
 abbrev pub Immediate : Instruction → Type 0
 Immediate (op, bytes) =
-    ((eqb op 0 || simple op) ≡ true → bytes ≡ []) × (op ≡ 67 → (length bytes ≡ 4) × Bytes bytes) ×
+    ((eqb op 0 || simple op) ≡ true → bytes ≡ []) × (op ≡ 67 → length bytes ≡ 4) ×
     (40 ≤ op → op ≤ 62 → memarg bytes ≡ None → ⊥) ×
     (2 ≤ op → op ≤ 4 → (eqb (get_or bytes 0 0) 64 || value_type (get_or bytes 0 0)) ≡ true) ×
-    (opcode op ≡ true)
+    (opcode op ≡ true) × Bytes bytes × (op ≡ 68 → length bytes ≡ 8)
 
 abbrev pub Decoded : List Instruction → Type 0
 Decoded [] = Unit {0}
@@ -400,8 +413,9 @@ pub decoded_immediate : (op : ℕ) (xs : List ℕ) (limit size : ℕ) →
     Immediate (op, take size xs)
 unfolding immediate
 decoded_immediate op xs limit size bytes width fits =
-    (λ easy. grind auto, λ f32. (grind auto, λ i. grind (auto, elements, bytes i)),
-     λ lo hi missing. grind (auto, M.keep_memarg xs), λ lo hi. grind (auto, elements), grind auto)
+    (λ easy. grind auto, λ f32. grind auto,
+     λ lo hi missing. grind (auto, M.keep_memarg xs), λ lo hi. grind (auto, elements), grind auto,
+     λ i. grind (auto, elements, bytes i), λ f64. grind auto)
 
 pub decoded_expression : (fuel : ℕ) (items : List Instruction) (frames : List Bool)
     (bytes : List ℕ) (limit : ℕ) (code : List Instruction) →
@@ -421,15 +435,21 @@ decoded_expression (suc fuel) items frames (op ∷ xs) limit code small prev h =
 abbrev Plain : Instruction → Type 0
 Plain item = (memory_op item.0 ≡ false) × (local_op item.0 ≡ false) × (straight [ item ] ≡ true) × Immediate item
 
+pub reduction : (ctx : Context) (params : List ℕ) (groups : List Local) (ret : ℕ)
+    (s next : State) (xs : List ℕ) (item : Instruction) →
+    R.pure item.0 ≡ true → Immediate item → Typed s xs →
+    step ctx params groups ret s item ≡ Some next → Exact item next xs
+unfolding step
+reduction ctx params groups ret s next xs (op, bytes) pure plain h checked =
+    grind (auto, numeric op s next xs, constant_step op bytes s next xs,
+        drop_step s next xs h, select_step s next xs h, nop_step s xs h)
+
 pub preservation : (ctx : Context) (params : List ℕ) (groups : List Local) (ret : ℕ)
     (s next : State) (xs : List ℕ) (item : Instruction) →
     Plain item → Typed s xs → step ctx params groups ret s item ≡ Some next →
     Safe item.0 next (execute_step xs item)
-unfolding step
-preservation ctx params groups ret s next xs (op, bytes) plain h checked =
-    let nop : Safe 1 s (execute_step xs (1, [])) = nop_step s xs h in
-    grind (auto, numeric op s next xs, constant_step op bytes s next xs,
-           drop_step s next xs h, select_step s next xs h)
+preservation ctx params groups ret s next xs item plain h checked =
+    (reduction ctx params groups ret s next xs item (grind auto) plain.3 h checked).0
 
 abbrev pub Body : State → ℕ → Type 0
 Body s ret = (s.1.0 ≡ 0) × (s.1.1 ≡ ret) × (s.1.2 ≡ 0) × (s.2 ≡ [])
@@ -470,13 +490,13 @@ table_target s ret t selector bytes active parsed =
 abbrev exits : ℕ → Bool
 exits op = leb 12 op && leb op 15
 
-abbrev jumps : ℕ → List ℕ → Bool
+abbrev pub jumps : ℕ → List ℕ → Bool
 jumps op xs = exits op && cond (eqb op 13) (ltb 0 (last xs)) true
 
-abbrev operands : ℕ → List ℕ → List ℕ
+abbrev pub operands : ℕ → List ℕ → List ℕ
 operands op xs = cond (eqb op 13 || eqb op 14) (rest xs) xs
 
-abbrev returned : ℕ → List ℕ → List ℕ
+abbrev pub returned : ℕ → List ℕ → List ℕ
 returned ret xs = cond (eqb ret 64) [] [ last xs ]
 
 -- The zero case of br_if pops the condition and keeps the branch

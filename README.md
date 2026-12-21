@@ -712,6 +712,41 @@ and writes, and batches of requests. The theorem concerns the shared
 limit supplied to `execute::invoke`. The default per-call budget uses
 a different rule.
 
+### Exact results for numeric functions
+
+[`Evaluation.public_call`](proofs/Evaluation.antt) compares the public
+invocation model with a separate evaluator for a single exported
+function after successful loading. The export can resolve through
+imports and re-exports. The theorem requires accepted arguments and a
+validated body in the following subset of the
+[Core 1.0 execution rules](https://github.com/WebAssembly/spec/blob/977f97014c962f7bd1291fcc6d28b41a924882bf/document/core/exec/instructions.rst).
+
+* All 127 numeric instructions, including constants and conversions.
+* `nop`, `unreachable`, `drop`, `select` and all three local instructions.
+* `br`, `br_if`, `br_table` and `return` at function scope. Every branch
+  target in this subset denotes the function label.
+
+The [reference stack rules](proofs/Reduction.antt) put the top value
+first. They choose the operand count from the instruction family.
+Integer literals use unbounded base-128 digits and a sign correction.
+Floating-point literals use a little-endian sum. The evaluator maps
+local indices to values and consumes a list of instructions. It shares
+the project's mathematical integer and floating-point rules, including
+its choice of NaN results.
+
+`Evaluation.outcome` computes a value or trap and the cost without a
+fuel budget. `Evaluation.unmetered` proves that the default allowance is
+sufficient and the interpreter agrees with that result. With an explicit
+budget, `Evaluation.linked` also compares exhaustion, the unchanged store
+and the updated fuel counter. The public theorem compares the complete
+report or error, including any bytes already written during startup.
+
+This comparison starts from the loaded function. It leaves nested
+control, calls inside the body, globals and linear memory outside the
+exact result theorem. The wider type and store preservation proofs
+cover those instructions. The reference rules are handwritten and
+still require review against the standard.
+
 ### Integer operations
 
 The [integer operations](src/integer.rt) use bit patterns for both signed

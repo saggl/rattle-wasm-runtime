@@ -1,0 +1,142 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod Reduction ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+use Rattle.wasm.crate.proofs.CoreInteger as I
+use Rattle.wasm.crate.proofs.CoreFloat as F
+from Rattle.wasm.crate.proofs.CoreMemory use Bytes
+from Rattle.core.specs.Numbers.Int use signed, unsigned
+from RattleIeee.Float use binary32, binary64
+from RattleIeee.Bits use top, of_bits, to_bits
+from RattleGenerated.Prelude use
+    List, Option, Some, None, ℕ, refl, length, cond, eqb, leb, ltb,
+    ◌≡◌, ◌<◌, ◌≤◌, ◌+◌, ◌-◌, ◌^◌, ◌%◌, ◌*◌, ◌&&◌, ◌||◌
+from std.Bool use Bool, false, true
+from std.List use [], ◌∷◌, ◌++◌, reverse, reverse-append
+from Prim.Native.Nat use suc
+from Rattle.wasm.specs use constant_bits, fixed_bits, numeric_constant
+from native.Nat use pow-suc, pow-le-pow_right
+
+-- Core 1.0 §4.3.1–2. The first element is the top of the stack.
+-- The opcode determines the number of operands before any are read.
+abbrev pub binary : ℕ → Bool
+binary op = (leb 70 op && leb op 79) || (leb 81 op && leb op 102) ||
+    (leb 106 op && leb op 120) || (leb 124 op && leb op 138) ||
+    (leb 146 op && leb op 152) || (leb 160 op && leb op 166)
+
+abbrev truth : Bool → Option ℕ
+truth b = Some (cond b 1 0)
+
+unfoldable pub one : ℕ → ℕ → Option ℕ
+one op x =
+    cond (eqb op 69 || eqb op 80) (truth (eqb x 0))
+    (cond (leb op 123)
+        (let n = cond (ltb op 121) 32 64 in
+         Some (I.count n (op - I.by_width n 103 121) x))
+    (cond (ltb op 167)
+        (let f = cond (ltb op 153) binary32 binary64 in
+         let k = op - F.select f 139 153 in
+         cond (ltb k 2)
+            (Some (x % top f + cond (eqb k 1 && ltb x (top f)) (top f) 0))
+            (Some (to_bits f (F.whole f (k - 2) (of_bits f x)))))
+    (cond (eqb op 167) (Some (x % 2 ^ 32))
+    (cond (eqb op 172) (Some (unsigned 64 (signed 32 x)))
+    (cond (eqb op 173 || leb 188 op) (Some x)
+    (cond (ltb op 178) (F.integer (F.target op) (eqb (op % 2) 0) (of_bits (F.source op) x))
+        (let f = cond (ltb op 183) binary32 binary64 in
+         Some (to_bits f (F.converted f (op - F.select f 178 183) x)))))))))
+
+unfoldable pub two : ℕ → ℕ → ℕ → Option ℕ
+two op x y =
+    cond (ltb op 91)
+        (let n = cond (ltb op 81) 32 64 in
+         truth (I.relation n (op - I.by_width n 70 81) x y))
+    (cond (ltb op 103)
+        (let f = cond (ltb op 97) binary32 binary64 in
+         truth (F.relation (op - F.select f 91 97) (of_bits f x) (of_bits f y)))
+    (cond (ltb op 139)
+        (let n = cond (ltb op 124) 32 64 in
+         I.calculate n (op - I.by_width n 106 124) x y)
+        (let f = cond (ltb op 160) binary32 binary64 in
+         let k = op - F.select f 146 160 in
+         cond (eqb k 6) (Some (x % top f + cond (leb (top f) y) (top f) 0))
+            (Some (to_bits f (F.calculate f k (of_bits f x) (of_bits f y)))))))
+
+-- The signed LEB128 value is the sum of its base-128 digits minus
+-- the place above the final digit when its sign bit is set. Use
+-- unbounded naturals for both terms, then take the target bit pattern.
+abbrev pub signed_digits : List ℕ → ℕ × ℕ
+signed_digits [] = (0, 0)
+signed_digits (b ∷ bs) =
+    let tail = signed_digits bs in
+    cond (ltb b 128) (b, cond (ltb b 64) 0 128)
+        (b % 128 + 128 * tail.0, 128 * tail.1)
+
+abbrev pub little : List ℕ → ℕ
+little [] = 0
+little (b ∷ bs) = b + 256 * little bs
+
+abbrev pub literal : ℕ → List ℕ → ℕ
+literal op bytes =
+    let value = signed_digits bytes in
+    let m = cond (eqb op 65) (2 ^ 32) (2 ^ 64) in
+    cond (leb op 66) ((value.0 + m - value.1 % m) % m) (little bytes)
+
+abbrev pub put : Option ℕ → List ℕ → Option (List ℕ)
+put None _ = None
+put (Some x) tail = Some (x ∷ tail)
+
+abbrev pop : ℕ → List ℕ → Option (List ℕ)
+pop _ [] = None
+pop op (y ∷ tail) =
+    cond (eqb op 26) (Some tail)
+    (cond (eqb op 27)
+        (elim tail [ z ∷ x ∷ rest ↦ Some (cond (eqb y 0) z x ∷ rest) | _ ↦ None ])
+    (cond (binary op) (elim tail [ x ∷ rest ↦ put (two op x y) rest | [] ↦ None ])
+        (put (one op y) tail)))
+
+abbrev pub pure : ℕ → Bool
+pure op = eqb op 1 || eqb op 26 || eqb op 27 || (leb 65 op && leb op 191)
+
+unfoldable pub reduce : ℕ × List ℕ → List ℕ → Option (List ℕ)
+reduce (op, bytes) stack =
+    cond (eqb op 1) (Some stack)
+    (cond (leb 65 op && leb op 68) (Some (literal op bytes ∷ stack)) (pop op stack))
+
+-- The following bridge is the first place that uses interpreter definitions.
+
+pub signed_value : (bytes : List ℕ) → Bytes bytes →
+    let v = signed_digits bytes in
+    (constant_bits bytes + v.1) % 2 ^ 64 ≡ v.0 % 2 ^ 64
+signed_value [] raw = refl
+signed_value (b ∷ bs) raw =
+    grind (auto, raw 0, signed_value bs (λ i. raw (suc i)))
+
+pub little_value : (bytes : List ℕ) → Bytes bytes → length bytes ≤ 8 →
+    (fixed_bits bytes ≡ little bytes) × (little bytes < 256 ^ length bytes)
+little_value [] raw fits = (refl, grind auto)
+little_value (b ∷ bs) raw fits =
+    let tail = little_value bs (λ i. raw (suc i)) (grind auto) in
+    let bound = pow-le-pow_right {n = 256} (grind auto) {i = length bs} {j = 7} (grind auto) in
+    grind (auto, raw 0, pow-suc 256 (length bs))
+
+pub constant : (op : ℕ) (bytes : List ℕ) → 65 ≤ op → Bytes bytes → (leb op 66 ≡ false → length bytes ≤ 8) →
+    literal op bytes ≡ numeric_constant op bytes
+constant op bytes low raw fits =
+    let sig = signed_value bytes raw in
+    let small : constant_bits bytes < 2 ^ 64 = grind auto in
+    grind (auto, little_value bytes raw)
+
+pub snoc : (xs : List ℕ) (x : ℕ) → reverse (xs ++ [ x ]) ≡ x ∷ reverse xs
+snoc xs x = reverse-append xs [ x ]
+
+abbrev pub top_first : Option (List ℕ) → Option (List ℕ)
+top_first None = None
+top_first (Some xs) = Some (reverse xs)
+
+pub pushed : (base : List ℕ) (v : Option ℕ) →
+    top_first (elim v [ None ↦ None | Some x ↦ Some (base ++ [ x ]) ]) ≡ put v (reverse base)
+pushed base None = refl
+pushed base (Some x) = grind (auto, snoc base x)

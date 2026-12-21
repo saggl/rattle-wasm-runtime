@@ -202,7 +202,7 @@ written all initial s next x live ok = record {
     globals = grind only (auto, ok, live.globals);
 }
 
-abbrev machine : (all : List Instance) (initial : Store) → Members all (length initial.memories) → C.World
+abbrev pub machine : (all : List Instance) (initial : Store) → Members all (length initial.memories) → C.World
 machine all initial members = record {
     all = all; inv = Storage all initial; keep = keep all initial;
     owner = λ id m here. ⊎_elim

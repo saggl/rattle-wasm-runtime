@@ -1,0 +1,449 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod Evaluation ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+use Rattle.wasm.crate.proofs.Reduction as R
+use Rattle.wasm.crate.proofs.Preservation as P
+from Rattle.wasm.crate.proofs.Calls use Target, target, Reader, Writer
+from Rattle.wasm.crate.proofs.FunctionLinking use declaration
+from RattleOwnership.References use RefValue
+use Rattle.wasm.crate.proofs.Linked as L
+from std.Logic use inl, inr
+from Rattle.wasm.crate.proofs.CoreMemory use Bytes
+from Rattle.wasm.crate.proofs.CoreLocals use Args, Locals, initial, read_write
+from Rattle.wasm.crate.proofs.CoreControl use fetch, at_split, simple_control
+from Rattle.wasm.crate.proofs.Operands use stack_rest, stack_top
+from Rattle.wasm.crate.proofs.Delimiters use kept
+from Rattle.wasm.crate.proofs.GlobalLinking use resolved
+from Rattle.wasm.crate.proofs.Fuel use cases
+from Rattle.wasm.specs use
+    Instruction, State, Code, Context, Local, LocalState, Store, Instance, Wasm, Invocation, Address, Fuel,
+    Outcome, Trap, Exhausted, Transition, Failed, Next, at_index, value_type, result_type, accepts,
+    validate_steps, branch, step, read_u32, unsigned, local_access, local_write, local_read, execute_step, tick,
+    call_instruction, cycle, execution, run,
+    Providers, World, request_id, func_addr, exported, empty_store, instantiate, load_providers,
+    invoke, Report, Fault, Response, Numbers, Written, Success
+from RattleGenerated.Prelude use
+    List, Result, Option, Some, None, Ok, Err, ℕ, refl, length, cond, eqb, ltb, leb,
+    ◌≡◌, ◌<◌, ◌≤◌, ◌+◌, ◌-◌, ◌^◌, ◌%◌, ◌*◌, ◌&&◌, ◌||◌
+from std.Bool use Bool, false, true
+from std.List use [], ◌∷◌, ◌++◌, reverse, append_assoc
+from native.List use get_or, get_elem?-eq-get_or
+from Prim.Native.Nat use zero, suc, ◌/◌
+
+-- Core 1.0 §4.3.3. Model locals by a total function on indices.
+-- Only validated indices are observed. Parameters precede zeroes.
+abbrev pub Environment : Type 0
+Environment = ℕ → ℕ
+
+abbrev start : List ℕ → Environment
+start args i = cond (ltb i (length args)) (get_or args i 0) 0
+
+abbrev assign : Environment → ℕ → ℕ → Environment
+assign env i x j = cond (eqb i j) x (env j)
+
+abbrev index : List ℕ → ℕ
+index [] = 0
+index (b ∷ bs) = cond (ltb b 128) b (b % 128 + 128 * index bs)
+
+abbrev variable : ℕ → Bool
+variable op = leb 32 op && leb op 34
+
+abbrev transfer : ℕ → Bool
+transfer op = leb 12 op && leb op 15
+
+abbrev pub supported : List Instruction → Bool
+supported [] = true
+supported ((op, _) ∷ code) =
+    (eqb op 0 || R.pure op || variable op || transfer op) && supported code
+
+abbrev access : ℕ → ℕ → Environment → List ℕ → Option (List ℕ × Environment)
+access op i env stack =
+    cond (eqb op 32) (Some (env i ∷ stack, env))
+        (elim stack [
+            [] ↦ None
+          | x ∷ xs ↦ Some (cond (eqb op 34) (x ∷ xs) xs, assign env i x)
+        ])
+
+abbrev move : Instruction → List ℕ → Environment → Option (List ℕ × Environment)
+move (op, bytes) stack env =
+    cond (variable op) (access op (index bytes) env stack)
+        (elim (R.reduce (op, bytes) stack) [ None ↦ None | Some xs ↦ Some (xs, env) ])
+
+-- Core 1.0 §4.3.5. At function scope all valid branch targets,
+-- including the default of br_table, denote the function label.
+abbrev top : List ℕ → ℕ
+top [] = 0
+top (x ∷ _) = x
+
+abbrev pop : List ℕ → List ℕ
+pop [] = []
+pop (_ ∷ xs) = xs
+
+abbrev selected : ℕ → List ℕ → List ℕ
+selected op stack = cond (eqb op 13 || eqb op 14) (pop stack) stack
+
+abbrev fall : ℕ → List ℕ → Bool
+fall op stack = eqb op 13 && eqb (top stack) 0
+
+-- Compute a Core result and a cost without consulting a budget.
+-- A trap costs the failing instruction. Reaching the end or taking
+-- a branch also charges for leaving the activation.
+abbrev returned : Store → ℕ → List ℕ → Outcome
+returned store ret stack = Ok (store, cond (eqb ret 64) None (Some (top stack)))
+
+abbrev charge : Outcome × ℕ → Outcome × ℕ
+charge out = (out.0, suc out.1)
+
+abbrev pub outcome : Store → ℕ → List Instruction → List ℕ → Environment → Outcome × ℕ
+outcome store ret [] stack _ = (returned store ret stack, 1)
+outcome store ret ((op, bytes) ∷ code) stack env =
+    let trap : Outcome × ℕ = (Err (Trap, store), 1) in
+    cond (eqb op 0) trap
+    (cond (transfer op)
+        (let values = selected op stack in
+         cond (fall op stack) (charge (outcome store ret code values env))
+             (returned store ret values, 2))
+        (elim (move (op, bytes) stack env) [
+            None ↦ trap
+          | Some pair ↦ charge (outcome store ret code pair.0 pair.1)
+        ]))
+
+abbrev meter : Store → ℕ → Outcome × ℕ → Outcome × ℕ
+meter store fuel out =
+    cond (ltb fuel out.1) (Err (Exhausted, store), 0) (out.0, fuel - out.1)
+
+abbrev leave : Store → ℕ → ℕ → List ℕ → Outcome × ℕ
+leave store ret fuel stack = meter store fuel (returned store ret stack, 1)
+
+abbrev pub evaluate : Store → ℕ → ℕ → List Instruction → List ℕ → Environment → Outcome × ℕ
+evaluate store ret fuel code stack env = meter store fuel (outcome store ret code stack env)
+
+pub cost : (store : Store) (ret : ℕ) (code : List Instruction) (stack : List ℕ)
+    (env : Environment) →
+    let n = (outcome store ret code stack env).1 in
+    (0 < n) × (n ≤ length code + 1)
+cost store ret [] stack env = grind auto
+cost store ret (item ∷ code) stack env =
+    let tail = λ (xs : List ℕ) (locals : Environment). cost store ret code xs locals in
+    grind only (auto, tail)
+
+-- Relate the two representations only after defining the evaluator.
+abbrev agrees : List ℕ → LocalState → Environment → Type 0
+agrees args locals env = (i : ℕ) → local_read locals args i ≡ env i
+
+pub params : (args : List ℕ) → agrees args [] (start args)
+params args i = grind (auto, get_elem?-eq-get_or args 0 {n = i})
+
+pub digits : (bs : List ℕ) (limit x size : ℕ) → Bytes bs →
+    unsigned limit bs ≡ Some (x, size) → index bs ≡ x
+digits [] limit x size raw ok = grind auto
+digits (b ∷ bs) limit x size raw ok =
+    let tail = λ (n k : ℕ). digits bs (limit / 128) n k (λ i. raw (suc i)) in
+    grind (auto, tail, raw 0)
+
+pub local : (op : ℕ) (bytes xs args : List ℕ) (locals : LocalState) (env : Environment)
+    (ys : List ℕ) (dest : LocalState) →
+    variable op ≡ true → Bytes bytes → agrees args locals env →
+    local_access xs locals args op bytes ≡ Some (ys, dest) →
+    (stack : List ℕ) × (updated : Environment) ×
+        ((access op (index bytes) env (reverse xs) ≡ Some (stack, updated)) ×
+         (stack ≡ reverse ys) × agrees args dest updated)
+local op bytes xs args locals env ys dest is_var raw related ok =
+    resolved (read_u32 bytes) (λ fail. grind auto) (λ pair parsed.
+        let i = index bytes in
+        let actual : i ≡ pair.0 = grind (auto, digits bytes (2 ^ 32) pair.0) in
+        let read = related i in
+        let change = λ (j : ℕ). read_write locals args i (P.last xs) j in
+        let split = λ (h : 0 < length xs). P.split xs h in
+        let stack = cond (eqb op 32) (env i ∷ reverse xs)
+            (cond (eqb op 34) (reverse xs) (reverse (P.rest xs))) in
+        let updated = cond (eqb op 32) env (assign env i (P.last xs)) in
+        (stack, updated,
+            (grind (auto, split, R.snoc (P.rest xs) (P.last xs), stack_top (P.rest xs) (P.last xs)),
+             grind (auto, split, R.snoc xs (env i), stack_top (P.rest xs) (P.last xs)),
+             λ j. grind (auto, change j, related j, split, stack_top (P.rest xs) (P.last xs)))))
+
+abbrev Continued : List Instance → Address → List ℕ → Store → ℕ → ℕ → ℕ →
+    List Instruction → Option (List ℕ × Environment) → Transition → Type 0
+Continued _ _ _ store _ _ _ _ None out = out ≡ Failed Trap store
+Continued all addr args store ret pc fuel tail (Some (stack, env)) out =
+    (xs : List ℕ) × (locals : LocalState) ×
+        ((out ≡ Next (P.current addr args ret pc xs locals, [], store)) ×
+         (execution fuel all (P.current addr args ret pc xs locals, [], store) ≡
+             evaluate store ret fuel tail stack env))
+
+pub next : (all : List Instance) (addr : Address) (args : List ℕ) (store : Store) (ret pc fuel : ℕ)
+    (tail : List Instruction) (xs : List ℕ) (locals : LocalState) (env : Environment)
+    (out : Transition) (ctx : Context) (ps : List ℕ) (groups : List Local) (s a : State)
+    (op : ℕ) (bytes : List ℕ) (m : Instance) (full : List Instruction) →
+    (R.pure op || variable op) ≡ true → P.Immediate (op, bytes) → P.Typed s xs →
+    Locals ps groups args locals → agrees args locals env →
+    step ctx ps groups ret s (op, bytes) ≡ Some a →
+    out ≡ call_instruction all m full (P.current addr args ret pc xs locals, [], store) (op, bytes) →
+    ((ys : List ℕ) (dest : LocalState) (updated : Environment) →
+        P.Typed a ys → Locals ps groups args dest → agrees args dest updated →
+        execution fuel all (P.current addr args ret pc ys dest, [], store) ≡
+            evaluate store ret fuel tail (reverse ys) updated) →
+    Continued all addr args store ret pc fuel tail (move (op, bytes) (reverse xs) env) out
+unfolding P.Safe P.LocalResult tick
+next all addr args store ret pc fuel tail xs locals env out ctx ps groups s a op bytes m full
+    kind decoded typed slots related checked dispatch later =
+    let goal = Continued all addr args store ret pc fuel tail (move (op, bytes) (reverse xs) env) out in
+    let var : variable op ≡ true → goal = λ yes_var.
+        let valid = P.local_step ctx ps groups ret s a xs args locals op bytes yes_var typed slots checked in
+        resolved (local_access xs locals args op bytes) (λ fail. grind only (auto, valid, fail)) (λ pair accessed.
+            let h = local op bytes xs args locals env pair.0 pair.1 yes_var decoded.5 related accessed in
+            let ready : P.Typed a pair.0 × Locals ps groups args pair.1 =
+                grind only (auto, valid, accessed) in
+            let result = later pair.0 pair.1 h.1 ready.0 ready.1 h.2.2 in
+            let ok : Continued all addr args store ret pc fuel tail (Some (h.0, h.1)) out =
+                (pair.0, pair.1, (grind only (auto, yes_var, dispatch, accessed), grind only (auto, result, h.2.1))) in
+            grind only (auto, ok, yes_var, h.2.0)) in
+    let pure : R.pure op ≡ true → goal = λ numeric.
+        let exact = P.reduction ctx ps groups ret s a xs (op, bytes) numeric decoded typed checked in
+        cases (execute_step xs (op, bytes))
+            (λ fail. grind only (auto, numeric, exact, fail, dispatch))
+            (λ ys hit.
+                let result = later ys locals env (grind only (auto, exact.0, hit)) slots related in
+                let ok : Continued all addr args store ret pc fuel tail (Some (reverse ys, env)) out =
+                    (ys, locals, (grind only (auto, numeric, dispatch, hit), result)) in
+                grind only (auto, numeric, exact.1, hit, ok)) in
+    grind only (auto, kind, var, pure)
+
+pub continue_step : (all : List Instance) (addr : Address) (args : List ℕ) (store : Store)
+    (ret pc fuel : ℕ) (tail : List Instruction) (result : Option (List ℕ × Environment)) (active : Invocation) →
+    Continued all addr args store ret pc fuel tail result (cycle all (active, [], store)) →
+    execution (suc fuel) all (active, [], store) ≡
+        elim result [
+            None ↦ (Err (Trap, store), fuel)
+          | Some pair ↦ evaluate store ret fuel tail pair.0 pair.1
+        ]
+continue_step all addr args store ret pc fuel tail None active step = grind auto
+continue_step all addr args store ret pc fuel tail (Some (xs, env)) active step =
+    grind only (auto, step.2.0, step.2.1)
+
+pub closing : (all : List Instance) (m : Instance) (bodies : List Code)
+    (addr : Address) (args : List ℕ) (store : Store) (ret fuel : ℕ) (locals : LocalState)
+    (groups : List Local) (full : List Instruction) (values : List ℕ) →
+    at_index all addr.0 ≡ Some m → m.code ≡ Wasm bodies →
+    at_index bodies addr.1 ≡ Some (groups, full) →
+    execution fuel all (P.current addr args ret (length full) (P.returned ret values) locals, [], store) ≡
+        leave store ret fuel (reverse values)
+closing all m bodies addr args store ret zero locals groups full values here wasm body = refl
+closing all m bodies addr args store ret (suc fuel) locals groups full values here wasm body =
+    let dest = P.current addr args ret (length full) (P.returned ret values) locals in
+    let done = (fetch all m bodies groups full dest [] store here wasm body).0 (grind auto) in
+    grind only (auto, done, R.snoc (P.rest values) (P.last values), P.split values)
+
+pub jump : (ctx : Context) (ps : List ℕ) (groups : List Local) (ret : ℕ)
+    (all : List Instance) (m : Instance) (bodies : List Code) (addr : Address)
+    (args : List ℕ) (store : Store) (s a : State) (xs : List ℕ) (locals : LocalState)
+    (env : Environment) (full tail : List Instruction) (pc op fuel : ℕ) (bytes : List ℕ) →
+    at_index all addr.0 ≡ Some m → m.code ≡ Wasm bodies → at_index bodies addr.1 ≡ Some (groups, full) →
+    transfer op ≡ true → P.Body s ret → (eqb ret 64 || value_type ret) ≡ true →
+    P.Typed s xs → step ctx ps groups ret s (op, bytes) ≡ Some a →
+    let now = P.current addr args ret pc xs locals in
+    cycle all (now, [], store) ≡
+        call_instruction all m full (P.current addr args ret (pc + 1) xs locals, [], store) (op, bytes) →
+    (P.Body a ret → P.Typed a (P.rest xs) →
+        execution fuel all (P.current addr args ret (pc + 1) (P.rest xs) locals, [], store) ≡
+            evaluate store ret fuel tail (reverse (P.rest xs)) env) →
+    execution (suc fuel) all (now, [], store) ≡
+        evaluate store ret (suc fuel) ((op, bytes) ∷ tail) (reverse xs) env
+unfolding step tick
+jump ctx ps groups ret all m bodies addr args store s a xs locals env full tail pc op fuel bytes
+    here wasm body exits active valid h checked fetched later =
+    let accepted : branch s op bytes ret ≡ Some a = grind auto in
+    let values = P.operands op xs in
+    let inputs = P.branch_args s a ret op bytes xs active valid h exits accepted in
+    let same : selected op (reverse xs) ≡ reverse values =
+        grind only (auto, inputs.0, R.snoc (P.rest xs) (P.last xs)) in
+    let test : fall op (reverse xs) ≡ true → P.jumps op xs ≡ false =
+        λ is_zero. grind only (auto, is_zero, inputs.0, R.snoc (P.rest xs) (P.last xs)) in
+    let take = λ (go : P.jumps op xs ≡ true).
+        let moved = P.jumped ctx ps groups ret all m full addr args pc store s a xs locals (op, bytes)
+            active h valid go checked in
+        let result = closing all m bodies addr args store ret fuel locals groups full values here wasm body in
+        let done : execution (suc fuel) all (P.current addr args ret pc xs locals, [], store) ≡
+                leave store ret fuel (reverse values) =
+            grind only (auto, fetched, moved.0, result) in done in
+    let skip = λ (stay : P.jumps op xs ≡ false).
+        let post = inputs.2 stay in
+        let result = later post.0 (grind only (auto, post.1, exits, stay)) in
+        let done : execution (suc fuel) all (P.current addr args ret pc xs locals, [], store) ≡
+                evaluate store ret fuel tail (reverse (P.rest xs)) env =
+            grind only (auto, fetched, result, inputs.0, stay, exits, stack_top (P.rest xs) (P.last xs),
+                stack_rest (P.rest xs) (P.last xs)) in done in
+    grind only (auto, exits, same, test, take, skip, inputs.0, R.snoc (P.rest xs) (P.last xs))
+
+pub sequence : (ctx : Context) (ps : List ℕ) (groups : List Local) (ret : ℕ)
+    (all : List Instance) (m : Instance) (bodies : List Code) (addr : Address)
+    (args : List ℕ) (store : Store) (s : State) (xs : List ℕ) (locals : LocalState)
+    (env : Environment) (before code : List Instruction) (fuel : ℕ) →
+    at_index all addr.0 ≡ Some m → m.code ≡ Wasm bodies →
+    at_index bodies addr.1 ≡ Some (groups, before ++ code) →
+    supported code ≡ true → P.Decoded code → P.Body s ret →
+    (eqb ret 64 || value_type ret) ≡ true → P.Typed s xs → Locals ps groups args locals →
+    agrees args locals env → validate_steps ctx ps groups ret s code ≡ true →
+    execution fuel all (P.current addr args ret (length before) xs locals, [], store) ≡
+        evaluate store ret fuel code (reverse xs) env
+sequence ctx ps groups ret all m bodies addr args store s xs locals env before code zero
+    here wasm body easy decoded active valid typed slots related checked =
+    grind only (auto, (cost store ret code (reverse xs) env).0)
+sequence ctx ps groups ret all m bodies addr args store s xs locals env before [] (suc fuel)
+    here wasm body easy decoded active valid typed slots related checked =
+    let end = P.complete s xs ret active valid typed checked in
+    let done = (fetch all m bodies groups (before ++ []) (P.current addr args ret (length before) xs locals)
+        [] store here wasm body).0 (grind auto) in
+    grind only (auto, end, done)
+sequence ctx ps groups ret all m bodies addr args store s xs locals env before ((op, bytes) ∷ code) (suc fuel)
+    here wasm body easy decoded active valid typed slots related checked =
+    let item : Instruction = (op, bytes) in
+    let full = before ++ (item ∷ code) in
+    let now = P.current addr args ret (length before) xs locals in
+    let fetched = (fetch all m bodies groups full now [] store here wasm body).1 item (grind auto)
+        (grind (auto, append_assoc before [ item ] code, at_split before item code)) in
+    let trap = (simple_control all m full (P.current addr args ret (length before + 1) xs locals) [] store).0 in
+    let branch_case = λ (exits : transfer op ≡ true) (a : State)
+        (ok : step ctx ps groups ret s item ≡ Some a) (rest : validate_steps ctx ps groups ret a code ≡ true).
+        jump ctx ps groups ret all m bodies addr args store s a xs locals env full code (length before) op fuel bytes
+            here wasm body exits active valid typed ok fetched (λ post values.
+                let continued = sequence ctx ps groups ret all m bodies addr args store a (P.rest xs) locals env
+                    (before ++ [ item ]) code fuel here wasm (grind (auto, append_assoc before [ item ] code))
+                    (grind auto) decoded.1 post valid values slots related rest in
+                grind only (auto, continued)) in
+    let proof = λ (normal : (R.pure op || variable op) ≡ true) (a : State)
+        (ok : step ctx ps groups ret s item ≡ Some a) (rest : validate_steps ctx ps groups ret a code ≡ true).
+        let retained = kept ctx ps groups ret s a item (grind auto) (grind auto) ok in
+        let post : P.Body a ret = grind only (auto, retained, active) in
+        let later = λ (ys : List ℕ) (dest : LocalState) (updated : Environment)
+            (h : P.Typed a ys) (live : Locals ps groups args dest) (agree : agrees args dest updated).
+            let result = sequence ctx ps groups ret all m bodies addr args store a ys dest updated
+                (before ++ [ item ]) code fuel here wasm (grind (auto, append_assoc before [ item ] code))
+                (grind auto) decoded.1 post valid h live agree rest in
+            let same : execution fuel all (P.current addr args ret (length before + 1) ys dest, [], store) ≡
+                    evaluate store ret fuel code (reverse ys) updated = grind only (auto, result) in same in
+        let next_step = next all addr args store ret (length before + 1) fuel code xs locals env
+            (cycle all (now, [], store)) ctx ps groups s a op bytes m full normal decoded.0 typed slots
+            related ok fetched later in
+        continue_step all addr args store ret (length before + 1) fuel code _ now next_step in
+    grind only (auto, proof, branch_case, easy, checked, trap, fetched, decoded.0.0)
+
+pub body_result : (ctx : Context) (ps rs : List ℕ) (all : List Instance) (m : Instance)
+    (bodies : List Code) (addr : Address) (args : List ℕ) (store : Store) (fuel : ℕ)
+    (t : Target ctx bodies addr.1 ps rs) →
+    at_index all addr.0 ≡ Some m → m.code ≡ Wasm bodies →
+    supported t.body.1 ≡ true → Args args → accepts ps args ≡ true →
+    execution fuel all (P.current addr args (result_type rs) 0 [] [], [], store) ≡
+        evaluate store (result_type rs) fuel t.body.1 [] (start args)
+body_result ctx ps rs all m bodies addr args store fuel t here wasm easy words accepted =
+    let ret = result_type rs in
+    let raw = t.source in
+    let code = t.body.1 in
+    let decoded = P.decoded_expression (suc (length raw.bytes)) [] [] raw.bytes raw.limit code
+        raw.raw tt raw.parsed in
+    sequence ctx ps t.body.0 ret all m bodies addr args store ([], (0, ret, 0, false), [])
+        [] [] (start args) [] code fuel here wasm t.found easy decoded (refl, refl, refl, refl)
+        (grind only (auto, t.types, t.arity)) (P.empty ret)
+        (initial ps t.body.0 args t.params_ok raw.locals words accepted) (params args) t.valid
+
+-- The runtime meters calls against a cumulative budget. Without
+-- an explicit limit the per-call allowance has a 1,500,001 step floor.
+abbrev pub expected : Store → ℕ → Fuel → List Instruction → List ℕ → Outcome × Fuel
+expected store ret (limit, spent) code args =
+    let budget : ℕ = elim limit [
+        None ↦ cond (ltb (length code) 1500000) 1500001 (length code + 1)
+      | Some n ↦ n - spent
+    ] in
+    let out = evaluate store ret budget code [] (start args) in
+    let used = spent + (budget - out.1) in
+    (out.0, (limit, cond (ltb used (2 ^ 64)) used (2 ^ 64 - 1)))
+
+pub invocation : (ctx : Context) (ps rs : List ℕ) (all : List Instance) (m : Instance)
+    (bodies : List Code) (addr : Address) (id : ℕ) (args : List ℕ) (store : Store) (budget : Fuel)
+    (t : Target ctx bodies addr.1 ps rs) →
+    at_index all addr.0 ≡ Some m → m.code ≡ Wasm bodies →
+    at_index m.funcs addr.1 ≡ Some (id, (ps, rs)) →
+    supported t.body.1 ≡ true → Args args → accepts ps args ≡ true →
+    run all addr args store budget ≡ expected store (result_type rs) budget t.body.1 args
+invocation ctx ps rs all m bodies addr id args store budget t here wasm found easy words ok =
+    let result = λ (fuel : ℕ).
+        body_result ctx ps rs all m bodies addr args store fuel t here wasm easy words ok in
+    grind only (auto, here, wasm, found, result, t.found, ok)
+
+-- A linked, validated instance supplies the source bytes and typing
+-- derivation. No condition on the initial memory or global values is
+-- required beyond the invariant established by the loader.
+pub linked : (all : List Instance) (addr : Address) (m : Instance) (id : ℕ) (ps rs args : List ℕ)
+    (bodies : List Code) (body : Code) (store : Store) (budget : Fuel) →
+    L.Live all store → at_index all addr.0 ≡ Some m → m.code ≡ Wasm bodies →
+    at_index m.funcs addr.1 ≡ Some (id, (ps, rs)) → at_index bodies addr.1 ≡ Some body →
+    supported body.1 ≡ true → Args args → accepts ps args ≡ true →
+    run all addr args store budget ≡ expected store (result_type rs) budget body.1 args
+linked all addr m id ps rs args bodies body store budget live here wasm found code easy words ok =
+    let entry = L.machine all store live.0 in
+    let implementation = entry.owner addr.0 m here in
+    elim implementation [
+        inl pair ↦
+            let o = pair.0 in
+            let t = target o.ctx o.m.funcs o.bodies addr.1 id ps rs o.checked o.valid
+                (grind only (found, pair.1.1)) in
+            let same : m.code ≡ Wasm o.bodies = grind only (o.wasm, pair.1.1) in
+            let result = invocation o.ctx ps rs all m o.bodies addr id args store budget t here same found
+                (grind only (auto, t.found, code, easy, same, wasm)) words ok in
+            grind only (auto, t.found, code, result, same, wasm)
+      | inr host ↦ elim host [
+            Reader _ input _ _ ↦ grind only (auto, input, wasm)
+          | Writer output _ ↦ grind only (auto, output, wasm)
+        ]
+    ]
+
+pub unmetered : (all : List Instance) (addr : Address) (m : Instance) (id : ℕ)
+    (ps rs args : List ℕ) (bodies : List Code) (body : Code) (store : Store) (spent : ℕ) →
+    L.Live all store → at_index all addr.0 ≡ Some m → m.code ≡ Wasm bodies →
+    at_index m.funcs addr.1 ≡ Some (id, (ps, rs)) → at_index bodies addr.1 ≡ Some body →
+    supported body.1 ≡ true → Args args → accepts ps args ≡ true →
+    (run all addr args store (None, spent)).0 ≡ (outcome store (result_type rs) body.1 [] (start args)).0
+unmetered all addr m id ps rs args bodies body store spent live here wasm found code easy words ok =
+    let result = linked all addr m id ps rs args bodies body store (None, spent) live here wasm found code easy words ok in
+    let agrees = cost store (result_type rs) body.1 [] (start args) in
+    grind only (auto, result, agrees)
+
+-- Lift the comparison through the public entry point, including
+-- imported and re-exported functions. An output channel, if present,
+-- reports the bytes already written during startup.
+abbrev report : ℕ → Outcome × Fuel → Result Report Fault
+report pages (Err (fault, _), _) = Err fault
+report pages (Ok (state, value), remaining) =
+    let numbers : List ℕ = elim value [ None ↦ [] | Some x ↦ [ x ] ] in
+    let response : Response = elim state.output [ None ↦ Numbers numbers | Some sink ↦ Written sink.1 ] in
+    Ok (response, remaining.1, pages - state.pages_left)
+
+pub public_call : (sources : Providers) (bytes : List ℕ) (budget : Option ℕ) (pages : ℕ)
+    (w loaded : World) (name : RefValue (List ℕ)) (args : List ℕ) (source : Option (RefValue (List ℕ)))
+    (id i : ℕ) (inst m : Instance) (bodies : List Code) (body : Code) →
+    L.Sources sources → Bytes bytes → Args args →
+    load_providers ([], empty_store pages, (budget, 0)) sources ≡ Ok w →
+    instantiate w [] bytes Success ≡ Ok loaded →
+    request_id loaded.0 (length w.0) false source ≡ Some id → at_index loaded.0 id ≡ Some inst →
+    exported inst.exports name.now 0 ≡ Some i →
+    let addr = func_addr id inst.refs.functions i in
+    let sig = L.signature loaded.0 addr in
+    at_index loaded.0 addr.0 ≡ Some m → m.code ≡ Wasm bodies → at_index bodies addr.1 ≡ Some body →
+    accepts sig.0 args ≡ true → supported body.1 ≡ true →
+    invoke sources bytes Success [ (name, Some args, source) ] budget pages ≡
+        report pages (expected loaded.1 (result_type sig.1) loaded.2 body.1 args)
+public_call sources bytes budget pages w loaded name args source id i inst m bodies body
+    modules raw words imports ok pick here found owner wasm code fits easy =
+    let valid = L.providers sources ([], empty_store pages, (budget, 0)) w modules (L.empty pages) imports in
+    let live = (L.load w loaded Success [] bytes valid raw ok).0 in
+    let addr = func_addr id inst.refs.functions i in
+    let sig = L.signature loaded.0 addr in
+    let matched = L.function_export loaded.0 loaded.1 id inst name.now i live here found in
+    let d = declaration loaded.0 addr sig.0 sig.1 matched in
+    let result = linked loaded.0 addr m d.1 sig.0 sig.1 args bodies body loaded.1 loaded.2
+        live owner wasm (grind only (auto, owner, d.2.0, d.2.1)) code easy words fits in
+    grind only (auto, imports, ok, pick, here, found, result)

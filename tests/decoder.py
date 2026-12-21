@@ -987,6 +987,11 @@ program = """(module
   (func $choose (export "choose") (param i32) (result i32)
     i32.const 99 i32.const 7 local.get 0 br_if 0
     i32.const 1 i32.add br 0 unreachable)
+  (func (export "choose64") (param i32) (result i64) (local $saved i64)
+    i32.const 99
+    i64.const -9223372036854775808 local.tee $saved
+    i64.const 3 local.get 0 select local.get $saved i64.sub
+    local.get 0 br_table 0 0 unreachable)
   (func (export "resume") (param i32) (result i32)
     i32.const 10 local.get 0 call $choose i32.add local.get 0 i32.add)
   (type $walk (func (param i64 i32) (result i64)))
@@ -1065,6 +1070,10 @@ check_fuel(composition, 3, b"7\n", "--invoke", "early")
 # A taken branch drops the extra operand and still charges the implicit end.
 check_fuel(composition, 5, b"7\n", "--invoke", "choose", "1")
 check_fuel(composition, 8, b"8\n", "--invoke", "choose", "0")
+# Both branch targets discard the lower i32. Selecting 3 exercises
+# wraparound when subtracting the minimum signed i64.
+check_fuel(composition, 11, b"9223372036854775811\n", "--invoke", "choose64", "0")
+check_fuel(composition, 11, b"0\n", "--invoke", "choose64", "4294967295")
 # The caller resumes with 10 below the result and its parameter intact.
 check_fuel(composition, 12, b"19\n", "--invoke", "resume", "2")
 check_fuel(composition, 15, b"18\n", "--invoke", "resume", "0")

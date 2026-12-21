@@ -7,6 +7,7 @@ pub mod CoreMemory
 pub mod MemoryEffects
 pub mod CoreInteger
 pub mod CoreFloat
+pub mod Reduction
 pub mod CoreControl
 pub mod Delimiters
 pub mod CoreLocals
@@ -22,6 +23,7 @@ pub mod Arguments
 pub mod Calls
 pub mod Module
 pub mod Linked
+pub mod Evaluation
 pub mod Placement
 pub mod Requests
 pub mod Fuel
