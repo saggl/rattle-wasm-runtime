@@ -439,6 +439,17 @@ def code_module(*bodies, type_index=0):
 underflow = code_module(bytes.fromhex("00 1a 0b"))
 check_declarations("--code", underflow, b"(code (drop) (end))\n")
 run(underflow, 1, b"", "--validate")
+# Unreachable code can pop an unknown type at the current block's base.
+# It still checks concrete operands and cannot see through a fresh block.
+for ops, status in (
+    ("00 1b 50 1a", 0),             # select with three unknown inputs, then i64.eqz
+    ("00 41 00 50 1a", 1),          # a known i32 cannot satisfy i64.eqz
+    ("00 02 40 1a 0b", 1),          # the inner block starts reachable
+    ("00 02 40 00 1a 0b", 0),       # unreachable in the inner block permits drop
+    ("00 02 7f 00 0b 50 1a", 1),    # end restores the declared i32 result
+    ("00 02 7f 00 0b 45 1a", 0),
+):
+    run(code_module(bytes.fromhex(f"00 {ops} 0b")), status, b"", "--validate")
 # Parameter 0 and a compressed group of 2^32-1 locals. Index 2^32-1 is i64.
 for opcode, status in (("50", 0), ("45", 1)):  # i64.eqz, i32.eqz
     huge = bytes.fromhex(f"01 ffffffff0f 7e 20 ffffffff0f {opcode} 1a 0b")

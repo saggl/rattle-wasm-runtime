@@ -518,6 +518,14 @@ default. Branches to loops take no values in WebAssembly 1.0.
 
 For example, a function containing just `drop` and `end` decodes with
 `--module` but fails `--validate` because its operand stack starts empty.
+[`Validation.exact`](proofs/Validation.antt) proves agreement on acceptance
+and rejection of complete function bodies. The comparison puts the
+innermost frame and top operand first. It expands local groups and
+builds the function and global index spaces as lists in the proof.
+It assigns numeric instruction types by family and derives the largest
+allowed alignment from the number of bytes each load or store accesses.
+The runtime keeps locals compressed even for a group of 2³² − 1 locals.
+
 Successful validation leaves import linking and instantiation unchecked.
 
 ### From module bytes to exported functions
@@ -786,9 +794,9 @@ the writes from completed steps are visible. The trace exists only
 in the proof.
 
 The comparison shares UTF-8 checking, section decoders after the type
-section, function body validation, host provider setup, public argument
-checks and the project's
-mathematical integer and floating-point rules, including its choice of
+section, immediate reading during validation, host provider setup,
+public argument checks and the project's mathematical integer and
+floating-point rules, including its choice of
 NaN results. It uses the same store representation, byte writer and
 prototype resource limits. Agreement with this handwritten evaluator
 leaves the connection to the W3C specification and the native executable

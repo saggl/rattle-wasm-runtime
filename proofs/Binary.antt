@@ -425,13 +425,3 @@ decoded bytes raw =
     cases (W.sections_with true bytes) (λ fail. grind only (auto, parsed, fail)) (λ s hit.
         let types = typed s.types (D.raw_sections bytes s raw hit).3 in
         grind only (auto, parsed, types, hit))
-
-abbrev pub checked_module : List ℕ → Option W.Module
-checked_module bytes =
-    elim (decode bytes) [
-        None ↦ None
-      | Some m ↦ cond (W.valid_bodies (D.ctx m) m.functions m.code) (Some m) None
-    ]
-
-pub accepted : (bytes : List ℕ) → Bytes bytes → W.checked_module bytes ≡ checked_module bytes
-accepted bytes raw = grind only (auto, decoded bytes raw)

@@ -9,7 +9,7 @@ use Rattle.wasm.specs as W
 use Rattle.wasm.crate.proofs.Linked as L
 use Rattle.wasm.crate.proofs.Machine as M
 use Rattle.wasm.crate.proofs.Imports as I
-use Rattle.wasm.crate.proofs.Binary as B
+use Rattle.wasm.crate.proofs.Validation as V
 use Rattle.wasm.crate.proofs.Initialization as Init
 use Rattle.wasm.crate.proofs.Module as D
 use Rattle.wasm.crate.proofs.MemoryEffects as Memory
@@ -145,7 +145,7 @@ exact all main hidden ((name, Some args, source) ∷ qs) s budget pages prev liv
 abbrev launch : World → List ℕ → List ℕ → Expect → Result World Fault
 launch (all, s, budget) name bytes mode =
     let w : World = (all, s, budget) in
-    elim (B.checked_module bytes) [
+    elim (V.checked_module bytes) [
         None ↦ Err Unsupported
       | Some m ↦ elim (I.imports all s.memories m.types D.empty m.imports) [
             None ↦ L.failed w mode
@@ -185,7 +185,7 @@ providers w ((name, item) ∷ rest) =
 pub start : (w : World) (name bytes : List ℕ) (mode : Expect) → L.Live w.0 w.1 → Bytes bytes →
     instantiate w name bytes mode ≡ launch w name bytes mode
 start w name bytes mode live raw =
-    let decoded = B.accepted bytes raw in
+    let decoded = V.accepted bytes raw in
     cases (checked_module bytes) (λ fail. grind only (auto, decoded, fail)) (λ m checked.
     let same_imports = I.exact w.0 w.1.memories m.types D.empty m.imports in
     cases (resolve_imports w.0 w.1.memories m.types D.empty m.imports)

@@ -1,0 +1,485 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod Validation ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+use Rattle.wasm.specs as W
+use Rattle.wasm.crate.proofs.Continuations as K
+use Rattle.wasm.crate.proofs.CoreMemory as Memory
+use Rattle.wasm.crate.proofs.Binary as B
+use Rattle.wasm.crate.proofs.Module as D
+use Rattle.wasm.crate.proofs.Reduction as R
+from Rattle.wasm.crate.proofs.Fuel use cases
+from Rattle.wasm.crate.proofs.CoreMemory use Bytes
+from Rattle.wasm.specs.Stack use Frame
+from Rattle.wasm.specs use State, Instruction, Local, Context, Declaration, Code
+from RattleGenerated.Prelude use
+    List, Option, Some, None, ℕ, refl, length, take, drop, cond, eqb, leb, ltb,
+    ◌≡◌, ◌<◌, ◌≤◌, ◌+◌, ◌-◌, ◌&&◌, ◌||◌
+from std.List use [], ◌∷◌, ◌++◌, map, reverse, reverse-append
+from native.List use replicate, get_elem?, get_or, get_elem?-eq-get_or, get_or-reverse, length-reverse, elements, take-suc, take-length, length-eq-zero_iff
+from std.Bool use Bool, false, true, not
+from Prim.Native.Nat use zero, suc
+
+-- Top-first validation stacks. Type 64 denotes the empty sequence.
+-- Type 0 is an unknown operand in polymorphic unreachable code.
+abbrev view : State → State
+view s = (reverse s.0, s.1, reverse s.2)
+
+abbrev lift : Option State → Option State
+lift None = None
+lift (Some s) = Some (view s)
+
+abbrev typed : Option (State × ℕ) → Option (State × ℕ)
+typed None = None
+typed (Some (s, t)) = Some (view s, t)
+
+abbrev produce : State → ℕ → State
+produce s out = cond (eqb out 64) s (out ∷ s.0, s.1, s.2)
+
+abbrev consume : State → ℕ → Option (State × ℕ)
+consume s want =
+    let count = length s.0 in
+    let base = s.1.2 in
+    let top = get_or s.0 0 0 in
+    cond (eqb want 64) (Some (s, want))
+    (cond (ltb base count)
+        (cond (eqb top 0 || eqb want 0 || eqb want top)
+            (Some ((drop 1 s.0, s.1, s.2), cond (eqb top 0) want top)) None)
+        (cond (eqb count base && s.1.3) (Some (s, want)) None))
+
+abbrev dead : State → State
+dead s = (drop (length s.0 - s.1.2) s.0, (s.1.0, s.1.1, s.1.2, true), s.2)
+
+pub push : (s : State) (t : ℕ) → view (W.push s t) ≡ produce (view s) t
+push s t = grind (auto, reverse-append s.0 [ t ])
+
+pub pop : (s : State) (t : ℕ) → typed (W.pop s t) ≡ consume (view s) t
+pop s t = grind (auto, K.top s.0, length-reverse s.0, get_elem?-eq-get_or s.0 0 {n = length s.0 - 1})
+
+pub unreachable : (s : State) → view (W.unreachable s) ≡ dead (view s)
+unreachable s = grind (auto, K.cut s.0 s.1.2, length-reverse s.0)
+
+abbrev effect : State → ℕ → ℕ → ℕ → Option State
+effect s top next out =
+    elim (consume s top) [
+        None ↦ None
+      | Some (a, _) ↦ elim (consume a next) [ None ↦ None | Some (b, _) ↦ Some (produce b out) ]
+    ]
+
+pub apply : (s : State) (a b out : ℕ) → lift (W.apply s a b out) ≡ effect (view s) a b out
+apply s a b out = grind (auto, pop s a, λ (x : State). pop x b, λ (x : State). push x out)
+
+abbrev choose : State → Option State
+choose s =
+    elim (consume s 127) [
+        None ↦ None
+      | Some (a, _) ↦ elim (consume a 0) [
+            None ↦ None
+          | Some (b, t) ↦ elim (consume b t) [
+                None ↦ None
+              | Some (c, u) ↦ Some (produce c u)
+            ]
+        ]
+    ]
+
+pub select : (s : State) → lift (W.select s) ≡ choose (view s)
+select s =
+    let first = pop s 127 in
+    cases (W.pop s 127) (λ miss. grind only (auto, first, miss)) (λ a x.
+        let second = pop a.0 0 in
+        cases (W.pop a.0 0) (λ miss. grind only (auto, first, x, second, miss)) (λ b y.
+            let third = pop b.0 b.1 in
+            cases (W.pop b.0 b.1) (λ miss. grind only (auto, first, x, second, y, third, miss)) (λ c z.
+                grind only (auto, first, x, second, y, third, z, push c.0 c.1))))
+
+abbrev enter_block : State → ℕ → ℕ → Option State
+enter_block s op result =
+    elim (consume s (cond (eqb op 4) 127 64)) [
+        None ↦ None
+      | Some (a, _) ↦ Some (a.0, (op, result, length a.0, false), a.1 ∷ a.2)
+    ]
+
+pub enter : (s : State) (op t : ℕ) → lift (W.enter s op t) ≡ enter_block (view s) op t
+enter s op t =
+    grind (auto, pop s (cond (eqb op 4) 127 64), reverse-append s.2 [ s.1 ], length-reverse)
+
+abbrev close : State → Option State
+close s =
+    elim (consume s s.1.1) [
+        None ↦ None
+      | Some (a, _) ↦ cond (eqb (length a.0) a.1.2) (Some a) None
+    ]
+
+pub closed : (s : State) → lift (W.close s) ≡ close (view s)
+closed s = grind (auto, pop s s.1.1, length-reverse)
+
+abbrev end : State → Bool → Option State
+end s alternative =
+    elim (close s) [
+        None ↦ None
+      | Some a ↦
+            let t = a.1.1 in
+            cond alternative
+                (cond (eqb a.1.0 4) (Some (a.0, (5, t, length a.0, false), a.2)) None)
+                (elim a.2 [
+                    [] ↦ None
+                  | outer ∷ rest ↦ cond (eqb a.1.0 4 && not (eqb t 64)) None
+                        (Some (produce (a.0, outer, rest) t))
+                ])
+    ]
+
+pub parent : (xs : List Frame) (f : Frame) →
+    get_elem? xs (length xs - 1) ≡ Some f →
+    reverse xs ≡ f ∷ reverse (take (length xs - 1) xs)
+parent xs f hit =
+    let tail = take (length xs - 1) xs in
+    let same : xs ≡ tail ++ [ f ] = grind (auto, take-suc xs (length xs - 1) f, take-length xs, elements, get_elem?-eq-get_or xs f {n = length xs - 1}) in
+    grind only (auto, same, reverse-append tail [ f ])
+
+pub leave : (s : State) (alt : Bool) → lift (W.leave s alt) ≡ end (view s) alt
+leave s alt =
+    cases (W.close s) (λ fail. grind only (auto, fail, closed s)) (λ a hit.
+    cases (get_elem? a.2 (length a.2 - 1))
+        (λ miss. grind only (auto, hit, miss, closed s, elements, length-eq-zero_iff a.2, get_elem?-eq-get_or a.2 a.1 {n = length a.2 - 1}, length-reverse a.2, length-reverse a.0))
+        (λ f found.
+            let old : State = (a.0, f, take (length a.2 - 1) a.2) in
+            grind only (auto, hit, found, closed s, parent a.2 f found, length-reverse a.0, push old a.1.1)))
+
+-- The label of a loop has no arguments in Core 1.0.
+abbrev label : State → ℕ → Option ℕ
+label s depth =
+    elim (get_elem? (s.1 ∷ s.2) depth) [
+        None ↦ None
+      | Some f ↦ Some (cond (eqb f.0 3) 64 f.1)
+    ]
+
+pub target : (s : State) (depth : ℕ) → W.label s depth ≡ label (view s) depth
+target s zero = grind auto
+target s (suc d) =
+    let in_range : d < length s.2 → W.label s (suc d) ≡ label (view s) (suc d) = λ h.
+        grind (auto, get_or-reverse s.2 d s.1 h, length-reverse s.2,
+            get_elem?-eq-get_or s.2 s.1 {n = length s.2 - d - 1},
+            get_elem?-eq-get_or (reverse s.2) s.1 {n = d}) in
+    grind only (auto, in_range, length-reverse s.2, elements)
+
+abbrev uniform : ℕ → State → ℕ → List ℕ → Bool
+uniform zero _ _ xs = eqb (length xs) 0
+uniform (suc n) s t xs =
+    elim (W.read_u32 xs) [
+        None ↦ false
+      | Some (i, rest) ↦ elim (label s i) [
+            None ↦ false
+          | Some u ↦ eqb t u && uniform n s t rest
+        ]
+    ]
+
+abbrev table : State → List ℕ → Option ℕ
+table s xs =
+    elim (W.read_u32 xs) [
+        None ↦ None
+      | Some (count, rest) ↦ elim (W.read_u32 rest) [
+            None ↦ None
+          | Some (depth, tail) ↦ elim (label s depth) [
+                None ↦ None
+              | Some t ↦ cond (uniform count s t tail) (Some t) None
+            ]
+        ]
+    ]
+
+pub consistent : (n : ℕ) (s : State) (t : ℕ) (bs : List ℕ) →
+    W.same_labels n s t bs ≡ uniform n (view s) t bs
+consistent zero s t bs = refl
+consistent (suc n) s t bs = grind (auto, target s, consistent n s t)
+
+abbrev exit_type : State → ℕ → List ℕ → ℕ → Option ℕ
+exit_type s op bs ret =
+    cond (eqb op 15) (Some ret)
+    (cond (eqb op 14) (table s bs)
+        (elim (W.read_u32 bs) [ None ↦ None | Some (i, _) ↦ label s i ]))
+
+pub exits : (s : State) (op : ℕ) (bs : List ℕ) (ret : ℕ) →
+    W.branch_label s op bs ret ≡ exit_type (view s) op bs ret
+exits s op bs ret = grind (auto, target s, λ (n : ℕ). consistent n s)
+
+abbrev jump : State → ℕ → List ℕ → ℕ → Option State
+jump s op bs ret =
+    let selector = cond (eqb op 13 || eqb op 14) 127 64 in
+    elim (exit_type s op bs ret) [
+        None ↦ None
+      | Some t ↦ cond (eqb op 13) (effect s selector t t)
+            (elim (effect s selector t 64) [ None ↦ None | Some a ↦ Some (dead a) ])
+    ]
+
+pub branch : (s : State) (op : ℕ) (bs : List ℕ) (ret : ℕ) →
+    lift (W.branch s op bs ret) ≡ jump (view s) op bs ret
+branch s op bs ret =
+    let selector = cond (eqb op 13 || eqb op 14) 127 64 in
+    let exit = exits s op bs ret in
+    cases (W.branch_label s op bs ret) (λ miss. grind only (auto, exit, miss)) (λ t hit.
+        grind only (auto, exit, hit, apply s selector t t, apply s selector t 64, unreachable))
+
+-- Reverse the parameter vector once and consume arguments in stack order.
+abbrev inputs : State → List ℕ → Option State
+inputs s [] = Some s
+inputs s (t ∷ ts) =
+    elim (consume s t) [ None ↦ None | Some (a, _) ↦ inputs a ts ]
+
+pub arguments : (params : List ℕ) (n : ℕ) (s : State) → n ≤ length params →
+    lift (W.arguments n s params) ≡ inputs (view s) (reverse (take n params))
+arguments params zero s bound = refl
+arguments params (suc n) s bound =
+    let t = get_or params n 0 in
+    let tail = λ (a : State). arguments params n a (grind auto) in
+    cases (W.pop s t) (λ miss.
+        grind only (auto, bound, miss, pop s t, take-suc params n 0, R.snoc (take n params) t,
+            get_elem?-eq-get_or params 0 {n = n})) (λ a hit.
+        grind only (auto, bound, hit, pop s t, take-suc params n 0, R.snoc (take n params) t,
+            get_elem?-eq-get_or params 0 {n = n}, tail a.0))
+
+-- Expand the specification's index spaces. These lists exist only in
+-- the proof. Runtime local lookup stays proportional to the group count.
+abbrev expand : List Local → List ℕ
+expand [] = []
+expand ((count, t) ∷ groups) = replicate count t ++ expand groups
+
+pub repeated : (n t i : ℕ) (xs : List ℕ) →
+    get_elem? (replicate n t ++ xs) i ≡ cond (ltb i n) (Some t) (get_elem? xs (i - n))
+unfolding replicate
+repeated zero t i xs = grind auto
+repeated (suc n) t zero xs = grind auto
+repeated (suc n) t (suc i) xs = grind (auto, repeated n t i xs)
+
+pub group : (groups : List Local) (i : ℕ) → W.group_type groups i ≡ get_elem? (expand groups) i
+group [] i = grind auto
+group ((n, t) ∷ groups) i = grind (auto, repeated n t i (expand groups), group groups (i - n))
+
+pub local : (ps : List ℕ) (groups : List Local) (i : ℕ) →
+    W.local_type ps groups i ≡ get_elem? (ps ++ expand groups) i
+local [] groups i = grind (auto, group groups i)
+local (t ∷ ps) groups zero = grind auto
+local (t ∷ ps) groups (suc i) = grind (auto, local ps groups i)
+
+abbrev vars : List W.Import → List W.Definition → List (ℕ × Bool)
+vars [] gs = map (λ (d : W.Definition). (d.0, d.1)) gs
+vars (item ∷ rest) gs =
+    elim item.2 [
+        W.Global tag mutable ↦ (tag, mutable) ∷ vars rest gs
+      | _ ↦ vars rest gs
+    ]
+
+pub global : (items : List W.Import) (gs : List W.Definition) (i : ℕ) →
+    W.global_type items gs i ≡ get_elem? (vars items gs) i
+global [] [] i = grind auto
+global [] (g ∷ gs) zero = refl
+global [] (g ∷ gs) (suc i) = global [] gs i
+global (item ∷ rest) gs zero = grind (auto, global rest gs 0)
+global (item ∷ rest) gs (suc i) = grind (auto, global rest gs i, global rest gs (suc i))
+
+abbrev functions : W.Signatures → List W.Import → List Declaration → List (Option (List ℕ × List ℕ))
+functions _ [] ds = map (λ (d : Declaration). Some d.1) ds
+functions types (item ∷ rest) ds =
+    elim item.2 [
+        W.Func n ↦ get_elem? types n ∷ functions types rest ds
+      | _ ↦ functions types rest ds
+    ]
+
+abbrev index : W.Signatures → List W.Import → List Declaration → ℕ → Option (List ℕ × List ℕ)
+index types items ds i =
+    elim (get_elem? (functions types items ds) i) [ None ↦ None | Some sig ↦ sig ]
+
+pub lookup : (types : W.Signatures) (items : List W.Import) (ds : List Declaration) (i : ℕ) →
+    W.function_type types items ds i ≡ index types items ds i
+lookup types [] [] i = grind auto
+lookup types [] (d ∷ ds) zero = refl
+lookup types [] (d ∷ ds) (suc i) = lookup types [] ds i
+lookup types (item ∷ rest) ds zero = grind (auto, lookup types rest ds 0)
+lookup types (item ∷ rest) ds (suc i) =
+    grind (auto, lookup types rest ds i, lookup types rest ds (suc i))
+
+abbrev invoke : State → Bool → List ℕ → List ℕ → Option State
+invoke s indirect ps rs =
+    elim (consume s (cond indirect 127 64)) [
+        None ↦ None
+      | Some (a, _) ↦ elim (inputs a (reverse ps)) [
+            None ↦ None
+          | Some b ↦ Some (produce b (get_or rs 0 64))
+        ]
+    ]
+
+abbrev call : Context → State → Bool → List ℕ → Option State
+call ctx s indirect bytes =
+    elim (W.read_u32 bytes) [
+        None ↦ None
+      | Some (i, _) ↦
+            let sig = cond indirect (cond ctx.table (get_elem? ctx.types i) None)
+                (index ctx.types ctx.imports ctx.functions i) in
+            elim sig [ None ↦ None | Some (ps, rs) ↦ invoke s indirect ps rs ]
+    ]
+
+pub result : (rs : List ℕ) → W.result_type rs ≡ get_or rs 0 64
+result [] = refl
+result (x ∷ xs) = refl
+
+pub function : (ctx : Context) (s : State) (indirect : Bool) (bs : List ℕ) →
+    lift (W.check_call s indirect bs ctx.types ctx.imports ctx.functions ctx.table) ≡ call ctx (view s) indirect bs
+function ctx s indirect bs =
+    let args : (ps : List ℕ) (a : State) →
+            lift (W.arguments (length ps) a ps) ≡ inputs (view a) (reverse ps) =
+        λ ps a. grind only (auto, arguments ps (length ps) a (grind auto), take-length ps) in
+    grind only (auto, pop s (cond indirect 127 64), args, result, push, lookup ctx.types ctx.imports ctx.functions)
+
+abbrev variable : Context → List ℕ → List Local → State → ℕ → List ℕ → Option State
+variable ctx ps groups s op bs =
+    elim (W.read_u32 bs) [
+        None ↦ None
+      | Some (i, _) ↦
+            let info : Option (ℕ × Bool) = cond (leb op 34)
+                (elim (get_elem? (ps ++ expand groups) i) [ None ↦ None | Some t ↦ Some (t, true) ])
+                (get_elem? (vars ctx.imports ctx.globals) i) in
+            elim info [
+                None ↦ None
+              | Some (t, writable) ↦
+                    cond (eqb op 32 || eqb op 35) (Some (produce s t))
+                        (cond writable (effect s t 64 (cond (eqb op 34) t 64)) None)
+            ]
+    ]
+
+pub variable_type : (ctx : Context) (ps : List ℕ) (groups : List Local) (s : State) (op : ℕ) (bs : List ℕ) →
+    lift (W.variable s op bs ps groups ctx.imports ctx.globals) ≡ variable ctx ps groups (view s) op bs
+variable_type ctx ps groups s op bs = grind (auto, apply s, push s, local ps groups, global ctx.imports ctx.globals)
+
+-- Core 1.0 §3.3.1. Determine the operand and result types by family.
+-- Arity is shared with the reference evaluator, including both eqz tests.
+abbrev numeric : ℕ → ℕ × ℕ × ℕ
+numeric op =
+    let comparison = ltb op 103 in
+    let arithmetic = ltb op 167 in
+    let i32 = (comparison && ltb op 80) || (not comparison && ltb op 121) in
+    let i64 = (comparison && ltb op 91) || (not comparison && ltb op 139) in
+    let f32 = (comparison && ltb op 97) || (not comparison && ltb op 153) in
+    let t = cond i32 127 (cond i64 126 (cond f32 125 124)) in
+    let src = cond (eqb op 172 || eqb op 173 || eqb op 178 || eqb op 179 || eqb op 183 || eqb op 184 || eqb op 190) 127
+              (cond (eqb op 167 || eqb op 180 || eqb op 181 || eqb op 185 || eqb op 186 || leb 191 op) 126
+              (cond (eqb op 168 || eqb op 169 || eqb op 174 || eqb op 175 || eqb op 187 || eqb op 188) 125 124)) in
+    let dst = cond (ltb op 172 || eqb op 188) 127
+            (cond (ltb op 178 || eqb op 189) 126
+            (cond (ltb op 183 || eqb op 190) 125 124)) in
+    cond (ltb op 69) (64, 64, 192 - op)
+        (cond arithmetic (t, cond (R.binary op) t 64, cond comparison 127 t) (src, 64, dst))
+
+pub signature : (op : ℕ) → 65 ≤ op → W.numeric_effect op ≡ numeric op
+signature op lo = grind auto
+
+-- The module decoder rejects reserved opcodes, including 37 through 39.
+-- The comparison also agrees on raw states outside the decoder's image.
+-- A validation hint encodes log2(bytes). Derive its upper bound from
+-- the number of bytes read or written by the reference memory rule.
+abbrev aligned : ℕ → ℕ → Bool
+aligned op n =
+    let width = cond (ltb op 40) 4 (Memory.width op) in
+    eqb n 0 || (eqb n 1 && leb 2 width) || (eqb n 2 && leb 4 width) || (eqb n 3 && leb 8 width)
+
+abbrev access_type : ℕ → ℕ → Option (ℕ × ℕ × ℕ)
+access_type op align =
+    let t = cond (eqb op 42 || eqb op 56) 125 (cond (eqb op 43 || eqb op 57) 124
+        (cond (leb op 40 || (leb 44 op && ltb op 48) || eqb op 54 || eqb op 58 || eqb op 59) 127 126)) in
+    cond (aligned op align) (Some (cond (ltb op 54) (127, 64, t) (t, 127, 64))) None
+
+pub alignment : (op n : ℕ) → 37 ≤ op → op ≤ 62 → W.access op n ≡ access_type op n
+alignment op n lo hi = grind auto
+
+abbrev memory : Bool → State → ℕ → List ℕ → Option State
+memory false _ _ _ = None
+memory true s op bytes =
+    cond (eqb op 63) (Some (produce s 127))
+    (cond (eqb op 64) (effect s 127 64 127)
+        (elim (W.read_u32 bytes) [
+            None ↦ None
+          | Some (align, _) ↦ elim (access_type op align) [
+                None ↦ None
+              | Some (a, b, t) ↦ effect s a b t
+            ]
+        ]))
+
+pub access : (s : State) (op : ℕ) (bs : List ℕ) (available : Bool) →
+    37 ≤ op → op ≤ 64 → lift (W.memory_step s op bs available) ≡ memory available (view s) op bs
+access s op bs available lo hi = grind (auto, push s 127, apply s, alignment op)
+
+abbrev pub check : Context → List ℕ → List Local → ℕ → State → Instruction → Option State
+check ctx ps groups ret s (op, bs) =
+    cond (leb 65 op) (let e = numeric op in effect s e.0 e.1 e.2)
+    (cond (leb 37 op) (memory ctx.memory s op bs)
+    (cond (eqb op 27) (choose s)
+    (cond (eqb op 26) (effect s 0 64 64)
+    (cond (leb 18 op) (variable ctx ps groups s op bs)
+    (cond (leb 16 op) (call ctx s (eqb op 17) bs)
+    (cond (eqb op 5 || eqb op 11) (end s (eqb op 5))
+    (cond (leb 6 op) (jump s op bs ret)
+    (cond (leb 2 op) (elim bs [ [] ↦ None | t ∷ _ ↦ enter_block s op t ])
+    (cond (eqb op 1) (Some s) (Some (dead s)))))))))))
+
+pub instruction : (ctx : Context) (ps : List ℕ) (groups : List Local) (ret : ℕ)
+    (s : State) (op : ℕ) (bs : List ℕ) →
+    lift (W.step ctx ps groups ret s (op, bs)) ≡ check ctx ps groups ret (view s) (op, bs)
+unfolding W.step
+instruction ctx ps groups ret s op bs =
+    let e = W.numeric_effect op in
+    grind only (auto, signature op, apply s e.0 e.1 e.2, access s op bs ctx.memory, variable_type ctx ps groups s op bs,
+        select s, apply s 0 64 64, function ctx s (eqb op 17) bs, leave s (eqb op 5), branch s op bs ret,
+        enter s op, unreachable s)
+
+abbrev done : State → Bool
+done s = eqb (length s.2) 0 && elim (close s) [ None ↦ false | Some _ ↦ true ]
+
+pub finish : (s : State) → W.finish s ≡ done (view s)
+finish s = grind (auto, closed s, length-reverse s.2)
+
+abbrev pub sequence : Context → List ℕ → List Local → ℕ → State → List Instruction → Bool
+sequence _ _ _ _ s [] = done s
+sequence ctx ps groups ret s (item ∷ code) =
+    elim (check ctx ps groups ret s item) [
+        None ↦ false
+      | Some next ↦ sequence ctx ps groups ret next code
+    ]
+
+pub steps : (ctx : Context) (ps : List ℕ) (groups : List Local) (ret : ℕ)
+    (s : State) (code : List Instruction) →
+    W.validate_steps ctx ps groups ret s code ≡ sequence ctx ps groups ret (view s) code
+steps ctx ps groups ret s [] = finish s
+steps ctx ps groups ret s (item ∷ code) =
+    let step = instruction ctx ps groups ret s item.0 item.1 in
+    cases (W.step ctx ps groups ret s item) (λ fail. grind only (auto, fail, step)) (λ a hit.
+        grind only (auto, step, hit, steps ctx ps groups ret a code))
+
+abbrev pub bodies : Context → List Declaration → List Code → Bool
+bodies _ [] [] = true
+bodies _ (_ ∷ _) [] = false
+bodies _ [] (_ ∷ _) = false
+bodies ctx ((_, (ps, rs)) ∷ funcs) ((groups, code) ∷ rest) =
+    let ret = get_or rs 0 64 in
+    sequence ctx ps groups ret ([], (0, ret, 0, false), []) code && bodies ctx funcs rest
+
+pub exact : (ctx : Context) (funcs : List Declaration) (code : List Code) →
+    W.valid_bodies ctx funcs code ≡ bodies ctx funcs code
+exact ctx [] [] = refl
+exact ctx (d ∷ ds) [] = grind auto
+exact ctx [] (b ∷ bs) = refl
+exact ctx ((id, (ps, rs)) ∷ ds) ((groups, code) ∷ rest) =
+    let ret = W.result_type rs in
+    let body = steps ctx ps groups ret ([], (0, ret, 0, false), []) code in
+    grind only (auto, body, result rs, exact ctx ds rest)
+
+abbrev pub checked_module : List ℕ → Option W.Module
+checked_module bytes =
+    elim (B.decode bytes) [
+        None ↦ None
+      | Some m ↦ cond (bodies (D.ctx m) m.functions m.code) (Some m) None
+    ]
+
+pub accepted : (bytes : List ℕ) → Bytes bytes → W.checked_module bytes ≡ checked_module bytes
+accepted bytes raw =
+    let parsed = B.decoded bytes raw in
+    cases (B.decode bytes) (λ fail. grind only (auto, parsed, fail)) (λ m hit.
+        grind only (auto, parsed, hit, exact (D.ctx m) m.functions m.code))

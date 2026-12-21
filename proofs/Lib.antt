@@ -28,6 +28,7 @@ pub mod Evaluation
 pub mod Continuations
 pub mod Imports
 pub mod Binary
+pub mod Validation
 pub mod Initialization
 pub mod Machine
 pub mod Placement
