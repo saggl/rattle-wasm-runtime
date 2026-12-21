@@ -39,7 +39,7 @@ Providers layout values instances =
     (id : ℕ) (m : Instance) (i : ℕ) (g : GlobalRef) → at_index instances id ≡ Some m →
     at_index m.refs.globals i ≡ Some g → public_slot layout values g
 
-abbrev Consistent : Layout → List ℕ → List GlobalRef → Type 0
+abbrev pub Consistent : Layout → List ℕ → List GlobalRef → Type 0
 Consistent layout values refs =
     (i : ℕ) (g : GlobalRef) → at_index refs i ≡ Some g → public_slot layout values g
 
@@ -241,10 +241,11 @@ pub initialized : (layout : Layout) (items : List Import) (refs : List GlobalRef
     (values pending : List ℕ) (defs : List Definition) (final : List GlobalRef) (all : List ℕ) →
     Consistent layout (values ++ pending) refs → Imports items refs →
     Initials (sources [] items) defs → initial_globals refs values pending defs ≡ Some (final, all) →
-    Declared refs final defs × ((l : Layout) × Consistent l (values ++ all) final)
+    Declared refs final defs × ((l : Layout) × (Consistent l (values ++ all) final ×
+        ((i : ℕ) → i < length (values ++ pending) → l i ≡ layout i)))
 initialized layout items refs values pending [] final all live imports valid ok =
     ((λ i t mut h. grind auto, λ i t mut h. grind auto),
-     (layout, λ i g h. grind (auto, live i g)))
+     (layout, (λ i g h. grind (auto, live i g), λ i h. refl)))
 initialized layout items refs values pending (d ∷ rest) final all live imports valid ok =
     resolved (const_value refs values d.2 d.3) (λ fail. grind auto) (λ x step.
         let word = init_word layout items refs values pending d x live imports valid.0 step in
@@ -258,7 +259,7 @@ initialized layout items refs values pending (d ∷ rest) final all live imports
             (λ i t mut h. more i t mut (imports i t mut h)) valid.1 (grind auto) in
         ((λ i t mut h. tail.0.0 i t mut (more i t mut h),
           λ i t mut h. grind (auto, elements, tail.0.0 (length refs) t mut, tail.0.1 (i - 1) t mut)),
-         tail.1))
+         (tail.1.0, (tail.1.1.0, λ i h. grind (auto, tail.1.1.1 i)))))
 
 -- Imported and locally declared globals share one index space.
 pub partition : (items : List Import) (defs : List Definition) (i t : ℕ) (mut : Bool) →
@@ -279,7 +280,8 @@ pub linked : (layout : Layout) (ctx : Context) (instances : List Instance) (stor
     checked_globals input ctx.imports ≡ Some ctx.globals →
     resolve_imports instances store.memories ctx.types (bindings [] [] None None) ctx.imports ≡ Some refs →
     allocate (length instances) refs store table memory ctx.globals elems segments ≡ Some (final, state) →
-    Binding ctx final state.globals
+    Binding ctx final state.globals × ((l : Layout) ×
+        (Providers l state.globals instances × Consistent l state.globals final.globals))
 linked layout ctx instances store refs final state table memory elems segments input providers raw checked ok alloc =
     let empty = bindings [] [] None None in
     let shape = imports_map instances store.memories ctx.types empty refs ctx.imports ok in
@@ -294,8 +296,11 @@ linked layout ctx instances store refs final state table memory elems segments i
             let same : final.globals ≡ result.0 = grind auto in
             let vals : state.globals ≡ store.globals ++ result.1 = grind auto in
             let typed : Consistent good.1.0 state.globals final.globals =
-                λ i g h. grind only (auto, same, vals, h, good.1.1 i g) in
-            record {
+                λ i g h. grind only (auto, same, vals, h, good.1.1.0 i g) in
+            let previous : Providers good.1.0 state.globals instances = λ id m i g loc found.
+                let old = providers id m i g loc found in
+                grind only (auto, elements, old, vals, good.1.1.1 g.0) in
+            (record {
                 resolve = λ i t mut h.
                     let parts = partition ctx.imports ctx.globals i t mut h in
                     let mapped : Maps final.globals i t mut =
@@ -305,4 +310,4 @@ linked layout ctx instances store refs final state table memory elems segments i
                     grind only (auto, mapped, found);
                 agree = λ i j x y a b eq. grind only (auto, eq, typed i x a, typed j y b);
                 typed = λ i x h. grind only (auto, typed i x h);
-            })
+            }, (good.1.0, (previous, typed))))

@@ -7,7 +7,7 @@ from Rattle.core.specs.Lemmas.Auto use auto
 from Rattle.wasm.crate.proofs.CoreMemory use Bytes
 from Rattle.wasm.crate.proofs.GlobalLinking use Initials, decoded
 from Rattle.wasm.crate.proofs.Module use
-    All, Data, Target, Limits, TableType, decode, empty, present
+    All, Data, Target, Limits, TableType, validated, empty, present
 from Rattle.wasm.specs use
     Module, Fuel, Descriptor, Table, Memory, Global, Func, Element, DataSegment, Definition,
     Entry, Placements, MemoryRef, empty_store, GlobalRef, Bindings, bindings, Store, checked_module, constant_bits,
@@ -98,10 +98,10 @@ pub allocation : (input : List ℕ) (m : Module) (id : ℕ) (store : Store) →
     Bytes input → checked_module input ≡ Some m → m.imports ≡ [] →
     succeeds (allocate id empty store m.table m.memory m.globals m.elements m.data_segments) ≡ within m
 allocation input m id store raw checked closed =
-    let h = decode input m raw checked closed in
+    let h = validated input m raw checked in
     let valid = decoded h.globals [] m.globals h.raw (grind only (auto, h.initialized, closed)) in
     placement id store m.table m.memory m.globals m.elements m.data_segments
-        h.table h.limits valid h.elems h.segments
+        (h.table closed) h.limits valid (h.elems closed) (h.segments closed)
 
 -- The instance's bindings can be read off the declarations, independently
 -- of start execution, initial values or the host's page allowance.

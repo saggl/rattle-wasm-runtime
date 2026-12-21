@@ -15,11 +15,13 @@ pub mod Frames
 pub mod Branches
 pub mod Globals
 pub mod GlobalLinking
+pub mod FunctionLinking
 pub mod Structured
 pub mod LeafCalls
 pub mod Arguments
 pub mod Calls
 pub mod Module
+pub mod Linked
 pub mod Placement
 pub mod Requests
 pub mod Fuel

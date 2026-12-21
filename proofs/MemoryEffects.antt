@@ -298,3 +298,75 @@ imported_region id refs store table memory globals elements segments linked stat
         found = grind only (written, installed store.memories r.target.0 r.memory next found);
         valid = valid;
     }
+
+-- A slot can be named through different import descriptors. Its byte
+-- representation depends on the physical slot, independently of the
+-- maximum that a particular importing module specified.
+abbrev pub Regions : Store → Type 0
+Regions store = (t : MemoryRef) → t.0 < length store.memories → Region (Some t) store
+
+pub reuse : (a b : Store) (ref : Option MemoryRef) (t : MemoryRef) (r : Region ref a) →
+    r.target.0 ≡ t.0 → at_index b.memories t.0 ≡ at_index a.memories t.0 → Region (Some t) b
+reuse a b ref t r eq same = record {
+    target = t; memory = r.memory; flat = r.flat; bound = refl;
+    found = grind only (eq, same, r.found); valid = r.valid;
+}
+
+pub same_slot : (a b : Store) (t : MemoryRef) →
+    Regions a → t.0 < length a.memories → at_index b.memories t.0 ≡ at_index a.memories t.0 →
+    Region (Some t) b
+same_slot a b t live fits same =
+    let r = live t fits in
+    reuse a b (Some t) t r (grind only (auto, r.bound)) same
+
+pub decide : {P : Type 0} (b : Bool) → (b ≡ true → P) → (b ≡ false → P) → P
+decide true good bad = good refl
+decide false good bad = bad refl
+
+pub choose : {P : Type 0} (t : MemoryRef) (ref : Option MemoryRef) →
+    ((u : MemoryRef) → ref ≡ Some u → u.0 ≡ t.0 → P) →
+    (((u : MemoryRef) → ref ≡ Some u → eqb u.0 t.0 ≡ false) → P) →
+    P
+choose t None hit miss = miss (λ u h. grind auto)
+choose t (Some u) hit miss =
+    decide (eqb u.0 t.0) (λ eq. hit u refl (grind auto)) (λ ne. miss (λ v h. grind auto))
+
+pub preserved_regions : (a b : Store) (ref : Option MemoryRef) →
+    Regions a → Preserved ref a b → Regions b
+preserved_regions a b ref live change t fits =
+    let old : t.0 < length a.memories = grind only (auto, fits, change.count) in
+    choose t ref (λ u bound eq.
+        let prior = live u (grind only (auto, eq, old)) in
+        let r = change.region (record { target = u; memory = prior.memory; flat = prior.flat;
+            bound = bound; found = grind only (auto, prior.bound, prior.found); valid = prior.valid; }) in
+        reuse b b ref t r (grind only (auto, r.bound, eq, bound)) refl)
+        (λ other. same_slot a b t live old (change.other t.0 other))
+
+-- Allocation either appends a local memory, installs the data segments
+-- in an imported slot, or leaves all memories unchanged.
+pub allocation : (id : ℕ) (refs : Bindings) (store : Store) (table memory : Option Descriptor)
+    (globals : List Definition) (elems : List Element) (segments : List DataSegment)
+    (linked : Bindings) (state : Store) (left : ℕ) →
+    Regions store → Payloads segments →
+    ((n : ℕ) (limit : Option ℕ) → memory ≡ Some (Memory n limit) → n ≤ 65536) →
+    allocate id refs store table memory globals elems segments ≡ Some (linked, state) →
+    Regions (update state state.memories left)
+allocation id refs store table memory globals elems segments linked state left live small fits ok t bound =
+    let after = update state state.memories left in
+    let fresh = λ (n : ℕ) (limit : Option ℕ) (local : memory ≡ Some (Memory n limit))
+            (absent : refs.memory ≡ None) (new : t.0 ≡ length store.memories).
+        let r = local_region id refs store table n limit globals elems segments linked state left
+            absent (fits n limit local) small (grind only (local, ok)) in
+        reuse after after linked.memory t r (grind only (auto, ok, absent, local, new, r.bound)) refl in
+    choose t linked.memory (λ u at eq.
+        let via = λ (v : MemoryRef) (imported : refs.memory ≡ Some v).
+            let prev = live v (grind only (auto, ok, imported)) in
+            let r = imported_region id refs store table memory globals elems segments linked state left
+                (record { target = v; memory = prev.memory; flat = prev.flat; bound = imported;
+                    found = grind only (auto, prev.found, prev.bound); valid = prev.valid; }) small ok in
+            reuse after after linked.memory t r (grind only (auto, eq, at, r.bound)) refl in
+        grind only (auto, ok, eq, at, fresh, via))
+        (λ other. same_slot store after t live (grind only (auto, ok, bound, other))
+            (grind only (auto, elements, ok, other, bound,
+                get_elem?-eq-get_or store.memories (0, 0, []) {n = t.0},
+                get_elem?-eq-get_or state.memories (0, 0, []) {n = t.0})))

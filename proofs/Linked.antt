@@ -1,0 +1,364 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod Linked ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+use Rattle.wasm.crate.proofs.Calls as C
+use Rattle.wasm.crate.proofs.FunctionLinking as F
+use Rattle.wasm.crate.proofs.Globals as G
+use Rattle.wasm.crate.proofs.GlobalLinking as L
+use Rattle.wasm.crate.proofs.MemoryEffects as M
+use Rattle.wasm.crate.proofs.Module as D
+use Rattle.wasm.specs as W
+from Rattle.wasm.crate.proofs.CoreMemory use Bytes
+from Rattle.wasm.crate.proofs.CoreLocals use Args, Word
+from Rattle.wasm.crate.proofs.Fuel use cases
+from Rattle.wasm.crate.proofs.Capabilities use loaded_world
+from Rattle.wasm.crate.proofs.GlobalLinking use resolved
+from Rattle.wasm.specs use
+    Address, Bindings, Instance, Store, MemoryRef, GlobalRef, Module, World, Fuel, Memory, Signatures,
+    LinearMemory, Counts, Import, Wasm, Success, at_index, checked_module, func_addr, matches_function,
+    function_type, global_type, import_counts, resolve_imports, bind_import, allocate,
+    instantiate, empty_store, run, accepts, reserve, exported, read_global, Provider, WasmModule, Sink,
+    Providers, load_providers
+from RattleGenerated.Prelude use
+    List, Option, Some, None, Ok, Err, ℕ, refl, length, eqb, ltb, ◌-◌, ◌≡◌, ◌<◌, ◌≤◌, ◌+◌
+from std.Bool use Bool, false, true
+from std.List use [], ◌∷◌, ◌++◌
+from native.List use elements, get_or, get_elem?-eq-get_or
+
+-- Instructions can update slots, but cannot change a module's index
+-- spaces. Appending a module preserves these facts for older modules.
+pub record Member (all : List Instance) (n id : ℕ) (m : Instance) : Type 0 where
+    pub source : Module
+    pub evidence : D.Evidence source
+    pub code : m.code ≡ Wasm source.code
+    pub exports : m.exports ≡ source.exports
+    pub types : source.types ≡ m.types
+    pub funcs : source.functions ≡ m.funcs
+    pub direct : (i : ℕ) (ps rs : List ℕ) →
+        function_type source.types source.imports source.functions i ≡ Some (ps, rs) →
+        matches_function all (func_addr id m.refs.functions i) (ps, rs) ≡ true
+    pub resolve : (i t : ℕ) (mut : Bool) →
+        global_type source.imports source.globals i ≡ Some (t, mut) →
+        at_index m.refs.globals i ≡ Some ((get_or m.refs.globals i (0, 0, false)).0, t, mut)
+    pub function : (i : ℕ) → i < (D.counts source).0 →
+        function_type source.types source.imports source.functions i ≡ None → ⊥
+    pub global : (i : ℕ) → i < (D.counts source).3 →
+        global_type source.imports source.globals i ≡ None → ⊥
+    pub memory : (D.ctx source).memory ≡ true →
+        (t : MemoryRef) × ((m.refs.memory ≡ Some t) × (t.0 < n))
+
+abbrev Members : List Instance → ℕ → Type 0
+Members all n = (i : ℕ) (m : Instance) → at_index all i ≡ Some m → Member all n i m
+
+-- One physical layout for all aliases, including transitive re-exports.
+pub record Storage (all : List Instance) (initial s : Store) : Type 0 where
+    pub memories : length s.memories ≡ length initial.memories
+    pub regions : M.Regions s
+    pub layout : L.Layout
+    pub providers : L.Providers layout s.globals all
+    pub output : s.output ≡ None
+    pub table : s.entries ≡ initial.entries
+    pub budget : s.pages_left ≤ initial.pages_left
+    pub globals : length s.globals ≡ length initial.globals
+
+abbrev pub Live : List Instance → Store → Type 0
+Live all s = Members all (length s.memories) × Storage all s s
+
+abbrev current : (all : List Instance) (s : Store) (layout : L.Layout) →
+    M.Regions s → L.Providers layout s.globals all → s.output ≡ None → Storage all s s
+current all s layout regions providers output = record {
+    memories = refl; regions = regions; layout = layout; providers = providers;
+    output = output; table = refl; budget = grind auto; globals = refl;
+}
+
+pub empty : (allowance : ℕ) → Live [] (empty_store allowance)
+empty allowance =
+    (λ i m h. grind auto, current [] (empty_store allowance) (λ _. (0, false))
+        (λ t h. grind auto) (λ id m i g loc h. grind auto) refl)
+
+abbrev owner : (all : List Instance) (initial : Store) (id : ℕ) (m : Instance) → at_index all id ≡ Some m →
+    Member all (length initial.memories) id m → C.Owner all (Storage all initial)
+owner all initial id m here member = record {
+    index = id; m = m; here = here; ctx = D.ctx member.source; bodies = member.source.code;
+    wasm = member.code; types = member.types; direct = member.direct;
+    checked = grind only (member.funcs, member.evidence.checked);
+    valid = grind only (member.funcs, member.evidence.valid);
+    ready = λ s live i b found.
+        let h = member.evidence in
+        let typed = live.providers id m in
+        (λ used.
+            let mem = member.memory (D.required (D.ctx member.source) member.source.functions
+                member.source.code i b h.valid found used) in
+            let r = live.regions mem.0 (grind only (auto, live.memories, mem.1.1)) in
+            record { target = mem.0; memory = r.memory; flat = r.flat;
+                bound = mem.1.0; found = grind only (auto, r.found, r.bound); valid = r.valid; },
+         λ used. record {
+            resolve = member.resolve;
+            agree = λ i j x y a b same. grind only (auto, same, typed i x here a, typed j y here b);
+            typed = λ j g known.
+                let slot = typed j g here known in (slot.1, slot.2);
+         });
+}
+
+pub transfer : (a b : Store) → a.memories ≡ b.memories → M.Regions a → M.Regions b
+transfer a b eq live t fit = M.same_slot a b t live (grind auto) (grind auto)
+
+pub keep : (all : List Instance) (initial : Store) (o : C.Owner all (Storage all initial)) (a b : Store) →
+    Storage all initial a → G.Effect o.m.refs a b true true → Storage all initial b
+unfolding M.Effect
+keep all initial o a b live change =
+    let regions = M.preserved_regions (G.project a) (G.project b) o.m.refs.memory
+        (transfer a (G.project a) refl live.regions) change.0.1 in
+    let providers : L.Providers live.layout b.globals all = λ id m i g here found.
+        let old = live.providers id m i g here found in
+        let same = λ (j : ℕ) (x : GlobalRef) (loc : at_index o.m.refs.globals j ≡ Some x)
+            (eq : x.0 ≡ g.0).
+            let hit = live.providers o.index o.m j x o.here loc in
+            let identical : x ≡ g = grind only (auto, eq, old.0, hit.0) in identical in
+        (old.0, grind only (auto, change.2.count, old.1), change.2.typed g same old.2) in
+    record {
+        memories = grind only (auto, live.memories, change.0.1.count);
+        regions = transfer (G.project b) b refl regions;
+        layout = live.layout; providers = providers;
+        output = grind only (auto, change.0.1.output, live.output);
+        table = grind only (auto, change.0.1.table, live.table);
+        budget = grind only (auto, change.0.1.budget, live.budget);
+        globals = grind only (auto, change.2.count, live.globals);
+    }
+
+abbrev machine : (all : List Instance) (initial : Store) → Members all (length initial.memories) → C.World
+machine all initial members = record {
+    all = all; inv = Storage all initial; keep = keep all initial;
+    owner = λ id m here. (owner all initial id m here (members id m here), (refl, refl));
+}
+
+pub execution : (all : List Instance) (addr : Address) (ps rs args : List ℕ) (store : Store)
+    (budget : Fuel) → Live all store → matches_function all addr (ps, rs) ≡ true →
+    Args args → accepts ps args ≡ true →
+    C.Post (Storage all store) rs (run all addr args store budget).0
+execution all addr ps rs args store budget live matches words ok =
+    let d = F.declaration all addr ps rs matches in
+    C.run_result (machine all store live.0) addr d.0 d.1 ps rs args
+        store budget.0 budget.1 d.2.0 d.2.1 words ok live.1
+
+pub restore : (all : List Instance) (initial s : Store) →
+    Members all (length initial.memories) → Storage all initial s → Live all s
+restore all initial s members state =
+    (grind only (members, state.memories),
+     current all s state.layout state.regions state.providers state.output)
+
+pub invocation : (all : List Instance) (addr : Address) (ps rs args : List ℕ) (store : Store)
+    (budget : Fuel) → Live all store → matches_function all addr (ps, rs) ≡ true →
+    Args args → accepts ps args ≡ true →
+    C.Post (Live all) rs (run all addr args store budget).0
+unfolding C.Post
+invocation all addr ps rs args store budget live matches words ok =
+    let safe = execution all addr ps rs args store budget live matches words ok in
+    grind only (auto, safe, λ (s : Store). restore all store s live.0)
+
+-- Recover the existence of signatures and global types from the
+-- export bounds. Each kind of import advances just its own index.
+abbrev Indices : Module → Counts → List Import → Bindings → Bindings → Type 0
+Indices m counts items refs final =
+    let total = import_counts counts items in
+    (final.memory ≡ None → (refs.memory ≡ None) × (total.2 ≡ counts.2)) ×
+    ((i : ℕ) → counts.0 + i < total.0 + length m.functions →
+        function_type m.types items m.functions i ≡ None → ⊥) ×
+    ((i : ℕ) → counts.3 + i < total.3 + length m.globals →
+        global_type items m.globals i ≡ None → ⊥)
+
+pub indices : (m : Module) (items : List Import) (counts : Counts) (all : List Instance)
+    (ms : List LinearMemory) (refs final : Bindings) →
+    resolve_imports all ms m.types refs items ≡ Some final → Indices m counts items refs final
+indices m [] counts all ms refs final ok =
+    (λ h. grind auto, λ i bound h. grind (auto, get_elem?-eq-get_or m.functions (0, ([], [])) {n = i}),
+     λ i bound h. grind (auto, get_elem?-eq-get_or m.globals (0, false, 0, []) {n = i}))
+indices m (item ∷ items) counts all ms refs final ok =
+    resolved (bind_import all ms m.types refs item) (λ fail. grind auto) (λ next step.
+        let tail = λ (c : Counts). indices m items c all ms next final (grind auto) in
+        let f = tail (counts.0 + 1, counts.1, counts.2, counts.3) in
+        let t = tail (counts.0, counts.1 + 1, counts.2, counts.3) in
+        let r = tail (counts.0, counts.1, counts.2 + 1, counts.3) in
+        let g = tail (counts.0, counts.1, counts.2, counts.3 + 1) in
+        (λ none. grind only (auto, none, step, f.0 none, t.0 none, g.0 none),
+         λ i bound h. grind only (auto, step, h, bound, f.1 (i - 1), t.1 i, r.1 i, g.1 i),
+         λ i bound h. grind only (auto, h, bound, f.2 i, t.2 i, r.2 i, g.2 (i - 1))))
+
+pub extend : (all : List Instance) (old n : ℕ) (inst : Instance) →
+    Members all old → old ≤ n → Member (all ++ [ inst ]) n (length all) inst →
+    Members (all ++ [ inst ]) n
+extend all old n inst members grows last id m here =
+    M.decide (ltb id (length all)) (λ prev.
+        let before = members id m (grind (auto, elements, get_elem?-eq-get_or all m {n = id},
+            get_elem?-eq-get_or (all ++ [ inst ]) m {n = id})) in
+        record {
+            source = before.source; evidence = before.evidence; code = before.code;
+            exports = before.exports; function = before.function; global = before.global;
+            types = before.types; funcs = before.funcs; resolve = before.resolve;
+            direct = λ i ps rs h. F.stable all (all ++ [ inst ]) _ ps rs (F.appended all [ inst ])
+                (before.direct i ps rs h);
+            memory = λ used.
+                let r = before.memory used in
+                (r.0, (r.1.0, grind only (auto, grows, r.1.1)));
+        })
+        (λ newer. grind (auto, elements, get_elem?-eq-get_or (all ++ [ inst ]) m {n = id}))
+
+pub append_provider : (layout : L.Layout) (values : List ℕ) (all : List Instance) (inst : Instance) →
+    L.Providers layout values all → L.Consistent layout values inst.refs.globals →
+    L.Providers layout values (all ++ [ inst ])
+append_provider layout values all inst old new id m i g loc h =
+    grind (auto, elements, old id m i g, new i g, get_elem?-eq-get_or all m {n = id},
+        get_elem?-eq-get_or (all ++ [ inst ]) m {n = id})
+
+pub allocated : (name : List ℕ) (m : Module) (all : List Instance)
+    (store : Store) (refs final : Bindings) (state : Store) (left : ℕ) →
+    Live all store → D.Evidence m →
+    resolve_imports all store.memories m.types D.empty m.imports ≡ Some refs →
+    allocate (length all) refs store m.table m.memory m.globals m.elements m.data_segments ≡ Some (final, state) →
+    let next = all ++ [ D.instance name m final ] in
+    Live next (M.update state state.memories left) ×
+        ((i : ℕ) → m.start ≡ Some i →
+            matches_function next (func_addr (length all) final.functions i) ([], []) ≡ true)
+allocated name m all store refs final state left live h imports ok =
+    let inst = D.instance name m final in
+    let next = all ++ [ inst ] in
+    let end : at_index next (length all) ≡ Some inst =
+        grind (auto, elements, get_elem?-eq-get_or next inst {n = length all}) in
+    let globals = L.linked live.1.layout (D.ctx m) all store refs final state m.table m.memory m.elements
+        m.data_segments h.globals live.1.providers h.raw h.initialized imports ok in
+    let providers = append_provider globals.1.0 state.globals all inst globals.1.1.0 globals.1.1.1 in
+    let regions = M.allocation (length all) refs store m.table m.memory m.globals m.elements
+        m.data_segments final state left live.1.regions h.payload (λ n limit local. grind (auto, h.limits)) ok in
+    let targets = F.targets all next (length all) inst store.memories m.types D.empty refs m.imports
+        (F.appended all [ inst ]) end imports in
+    let index = indices m m.imports (0, 0, 0, 0) all store.memories D.empty refs imports in
+    let member : Member next (length state.memories) (length all) inst = record {
+        source = m; evidence = h; code = refl; exports = refl;
+        function = λ i bound. index.1 i (grind auto); global = λ i bound. index.2 i (grind auto);
+        types = refl; funcs = refl; resolve = globals.0.resolve;
+        direct = λ i ps rs sig. grind only (auto, ok, targets.1 i ps rs sig);
+        memory = λ used. resolved final.memory (λ none. grind only (auto, used, ok, index.0, none, h.limits))
+            (λ t hit. (t, (hit, grind only (auto, hit, ok))));
+    } in
+    -- A start function may itself be imported. Resolve its signature
+    -- before hiding the correspondence between this source and instance.
+    ((extend all (length store.memories) (length state.memories) inst live.0 (grind only (auto, ok)) member,
+      current next (M.update state state.memories left) globals.1.0 regions providers
+        (grind only (auto, ok, live.1.output))),
+     λ i begin. member.direct i [] [] (h.start i begin))
+
+abbrev startup : List Instance → W.Outcome × Fuel → W.World → Type 0
+startup all out next = (elim out.0 [
+    Ok (after, _) ↦ Ok (all, after, out.1)
+  | Err (fault, _) ↦ Err fault
+]) ≡ Ok next
+
+pub completed : (all : List Instance) (out : W.Outcome × Fuel) (next : World) →
+    C.Post (Live all) [] out.0 → startup all out next → Live next.0 next.1
+unfolding C.Post
+completed all out next result ok = grind auto
+
+pub started : (w next : World) (name input : List ℕ) (m : Module) (refs : Bindings)
+    (left : ℕ) (pair : Bindings × Store) (i : ℕ) →
+    instantiate w name input Success ≡ Ok next → checked_module input ≡ Some m →
+    resolve_imports w.0 w.1.memories m.types D.empty m.imports ≡ Some refs →
+    reserve m.memory w.1.pages_left ≡ Some left →
+    allocate (length w.0) refs w.1 m.table m.memory m.globals m.elements m.data_segments ≡ Some pair →
+    m.start ≡ Some i →
+    let all = w.0 ++ [ D.instance name m pair.0 ] in
+    let before = M.update pair.1 pair.1.memories left in
+    C.Post (Live all) [] (run all (func_addr (length w.0) pair.0.functions i) [] before w.2).0 →
+    Live next.0 next.1
+started w next name input m refs left pair i ok checked imports fits alloc begin result =
+    let all = w.0 ++ [ D.instance name m pair.0 ] in
+    let before = M.update pair.1 pair.1.memories left in
+    let out = run all (func_addr (length w.0) pair.0.functions i) [] before w.2 in
+    completed all out next result (grind only (auto, ok, checked, imports, fits, alloc, begin))
+
+pub load : (w next : World) (name input : List ℕ) →
+    Live w.0 w.1 → Bytes input → instantiate w name input Success ≡ Ok next → Live next.0 next.1
+load w next name input live raw ok =
+    resolved (checked_module input) (λ fail. grind only (auto, ok, fail)) (λ m checked.
+    resolved (resolve_imports w.0 w.1.memories m.types D.empty m.imports)
+        (λ fail. grind only (auto, ok, checked, fail)) (λ refs imports.
+    resolved (reserve m.memory w.1.pages_left) (λ fail. grind only (auto, ok, checked, imports, fail)) (λ left fits.
+    resolved (allocate (length w.0) refs w.1 m.table m.memory m.globals m.elements m.data_segments)
+        (λ fail. grind only (auto, ok, checked, imports, fits, fail)) (λ pair alloc.
+        let h = D.validated input m raw checked in
+        let ready = allocated name m w.0 w.1 refs pair.0 pair.1 left live h imports alloc in
+        let before = M.update pair.1 pair.1.memories left in
+        let proof = λ (i : ℕ) (begin : m.start ≡ Some i).
+            started w next name input m refs left pair i ok checked imports fits alloc begin
+                (invocation (w.0 ++ [ D.instance name m pair.0 ]) (func_addr (length w.0) pair.0.functions i)
+                    [] [] [] before w.2 ready.0 (ready.1 i begin) (λ j. grind auto) refl) in
+        cases m.start (λ none. grind only (auto, ok, checked, imports, fits, alloc, ready.0, none)) proof))))
+
+abbrev module_bytes : Provider → Type 0
+module_bytes (WasmModule input) = Bytes input
+module_bytes (W.Bytes _) = ⊥
+module_bytes (Sink _) = ⊥
+
+abbrev pub Modules : Providers → Type 0
+Modules sources = D.All (λ item. module_bytes item.1) sources
+
+pub providers : (sources : Providers) (w next : World) → Modules sources → Live w.0 w.1 →
+    load_providers w sources ≡ Ok next → Live next.0 next.1
+providers [] w next bytes live ok = grind auto
+providers ((name, WasmModule input) ∷ sources) w next bytes live ok =
+    loaded_world (instantiate w name.now input Success) (λ fault fail. grind only (auto, ok, fail))
+        (λ state loaded.
+            providers sources state next bytes.1 (load w state name.now input live bytes.0 loaded)
+                (grind only (auto, ok, loaded)))
+providers ((_, W.Bytes _) ∷ _) w next bytes live ok = elim bytes.0 [ ]
+providers ((_, Sink _) ∷ _) w next bytes live ok = elim bytes.0 [ ]
+
+-- Read the type at the resolved address. A re-export may name a
+-- different instance, including through several intermediate modules.
+abbrev pub signature : List Instance → Address → List ℕ × List ℕ
+signature all addr =
+    elim (at_index all addr.0) [
+        None ↦ ([], [])
+      | Some m ↦ (get_or m.funcs addr.1 (0, ([], []))).1
+    ]
+
+pub function_export : (all : List Instance) (s : Store) (id : ℕ) (inst : Instance)
+    (name : List ℕ) (i : ℕ) → Live all s → at_index all id ≡ Some inst →
+    exported inst.exports name 0 ≡ Some i →
+    let addr = func_addr id inst.refs.functions i in
+    matches_function all addr (signature all addr) ≡ true
+function_export all s id inst name i live here found =
+    let h = live.0 id inst here in
+    let m = h.source in
+    let counts = D.counts m in
+    let bound = (D.exported_index counts.0 counts.3 m.exports name 0 i h.evidence.bounds
+        (grind only (found, h.exports))).0 refl in
+    let addr = func_addr id inst.refs.functions i in
+    resolved (function_type m.types m.imports m.functions i) (h.function i bound) (λ sig ok.
+        let matched = h.direct i sig.0 sig.1 ok in
+        let actual = F.declaration all addr sig.0 sig.1 matched in
+        grind only (auto, actual.2.0, actual.2.1, matched,
+            get_elem?-eq-get_or actual.0.funcs (0, ([], [])) {n = addr.1}))
+
+abbrev pub tag : Instance → ℕ → ℕ
+tag inst i = (get_or inst.refs.globals i (0, 0, false)).1
+
+pub global_export : (all : List Instance) (s : Store) (id : ℕ) (inst : Instance)
+    (name : List ℕ) (i : ℕ) → Live all s → at_index all id ≡ Some inst →
+    exported inst.exports name 3 ≡ Some i →
+    (x : ℕ) × ((read_global inst.refs.globals s.globals i ≡ Some x) × Word (tag inst i) x)
+global_export all s id inst name i live here found =
+    let h = live.0 id inst here in
+    let m = h.source in
+    let counts = D.counts m in
+    let bound = (D.exported_index counts.0 counts.3 m.exports name 3 i h.evidence.bounds
+        (grind only (found, h.exports))).1 refl in
+    resolved (global_type m.imports m.globals i) (h.global i bound) (λ ty ok.
+        let slot = (get_or inst.refs.globals i (0, 0, false)).0 in
+        let ref = h.resolve i ty.0 ty.1 ok in
+        let typed = live.1.providers id inst i (slot, ty.0, ty.1) here ref in
+        (get_or s.globals slot 0,
+            (grind only (auto, ref, typed.1, get_elem?-eq-get_or s.globals 0 {n = slot}),
+             grind only (auto, ref, typed.2, get_elem?-eq-get_or inst.refs.globals (0, 0, false) {n = i}))))

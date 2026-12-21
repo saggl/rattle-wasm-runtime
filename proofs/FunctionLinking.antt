@@ -1,0 +1,95 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod FunctionLinking ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.wasm.crate.proofs.CoreControl use signature_match
+from Rattle.wasm.crate.proofs.GlobalLinking use resolved
+from Rattle.wasm.specs use
+    Address, Bindings, Instance, LinearMemory, Signatures, Declaration, Import, Func, at_index,
+    func_addr, matches_function, function_type, lookup, bind_import, resolve_imports
+from RattleGenerated.Prelude use
+    List, Some, None, ℕ, refl, length, ◌≡◌, ◌<◌, ◌+◌, ◌-◌
+from std.Bool use true
+from std.List use [], ◌∷◌, ◌++◌
+from native.List use get_elem?, get_elem?-eq-none, get_elem?-eq-get_or, get_or, elements
+
+-- Both a checked import and a successful table lookup name a declaration
+-- in the target instance. Type indices themselves are local to each module.
+pub declaration : (all : List Instance) (addr : Address) (params results : List ℕ) →
+    matches_function all addr (params, results) ≡ true →
+    (m : Instance) × (id : ℕ) × ((at_index all addr.0 ≡ Some m) ×
+        (at_index m.funcs addr.1 ≡ Some (id, (params, results))))
+declaration all addr params results ok =
+    resolved (at_index all addr.0) (λ fail. grind auto) (λ m here.
+        resolved (at_index m.funcs addr.1) (λ fail. grind auto) (λ d found.
+            let sig = signature_match all m addr d.0 d.1.0 d.1.1 params results here found in
+            (m, d.0, (here, grind auto))))
+
+abbrev pub Extends : List Instance → List Instance → Type 0
+Extends old all = (i : ℕ) (m : Instance) → at_index old i ≡ Some m → at_index all i ≡ Some m
+
+pub appended : (old more : List Instance) → Extends old (old ++ more)
+appended old more i m found =
+    grind (auto, elements, get_elem?-eq-get_or old m {n = i}, get_elem?-eq-get_or (old ++ more) m {n = i})
+
+pub stable : (old all : List Instance) (addr : Address) (params results : List ℕ) →
+    Extends old all → matches_function old addr (params, results) ≡ true →
+    matches_function all addr (params, results) ≡ true
+stable old all addr params results extends ok =
+    let d = declaration old addr params results ok in
+    (signature_match all d.0 addr d.1 params results params results
+        (extends addr.0 d.0 d.2.0) d.2.1).1 refl refl
+
+-- Each function import appends one checked address. Other imports
+-- leave the function index space unchanged.
+pub bound : (old : List Instance) (memories : List LinearMemory) (types : Signatures)
+    (refs next : Bindings) (item : Import) →
+    bind_import old memories types refs item ≡ Some next →
+    ((i : ℕ) (a : Address) → at_index refs.functions i ≡ Some a → at_index next.functions i ≡ Some a) ×
+    (elim item.2 [
+        Func _ ↦ length next.functions ≡ length refs.functions + 1
+      | _ ↦ length next.functions ≡ length refs.functions
+    ]) ×
+    ((t : ℕ) (ps rs : List ℕ) → item.2 ≡ Func t → lookup types t ≡ Some (ps, rs) →
+        let a = get_or next.functions (length refs.functions) (0, 0) in
+        (at_index next.functions (length refs.functions) ≡ Some a) ×
+        (matches_function old a (ps, rs) ≡ true))
+bound old memories types refs next item ok =
+    (λ i a found. grind (auto, elements, get_elem?-eq-get_or refs.functions a {n = i},
+            get_elem?-eq-get_or next.functions a {n = i}),
+     grind auto, λ t ps rs is_func sig. grind (auto, elements,
+        get_elem?-eq-get_or next.functions (0, 0) {n = length refs.functions}))
+
+abbrev Targets : List Instance → ℕ → Signatures → List Declaration → Bindings → Bindings →
+    List Import → Type 0
+Targets all id types ds refs final items =
+    ((i : ℕ) (a : Address) → at_index refs.functions i ≡ Some a → at_index final.functions i ≡ Some a) ×
+    ((i : ℕ) (ps rs : List ℕ) → function_type types items ds i ≡ Some (ps, rs) →
+        matches_function all (func_addr id final.functions (length refs.functions + i)) (ps, rs) ≡ true)
+
+pub targets : (old all : List Instance) (id : ℕ) (m : Instance) (memories : List LinearMemory)
+    (types : Signatures) (refs final : Bindings) (items : List Import) →
+    Extends old all → at_index all id ≡ Some m →
+    resolve_imports old memories types refs items ≡ Some final →
+    Targets all id types m.funcs refs final items
+targets old all id m memories types refs final [] extends here ok =
+    (λ i a found. grind auto, λ i ps rs h.
+        resolved (get_elem? m.funcs i) (λ fail. grind auto) (λ d found.
+            let local = signature_match all m (id, i) d.0 ps rs ps rs here
+                (grind (auto, get_elem?-eq-none m.funcs {n = i})) in
+            grind only (auto, ok, local.1 refl refl)))
+targets old all id m memories types refs final (item ∷ items) extends here ok =
+    resolved (bind_import old memories types refs item) (λ fail. grind auto) (λ next step.
+        let tail = targets old all id m memories types next final items extends here (grind auto) in
+        let shape = bound old memories types refs next item step in
+        (λ i a found. tail.0 i a (shape.0 i a found), λ i ps rs h.
+            let head = λ (a : Address) (found : at_index next.functions (length refs.functions) ≡ Some a)
+                (same : matches_function old a (ps, rs) ≡ true).
+                let kept = tail.0 (length refs.functions) a found in
+                let direct : matches_function all (func_addr id final.functions (length refs.functions)) (ps, rs) ≡ true =
+                    grind only (auto, kept, stable old all a ps rs extends same) in direct in
+            grind only (auto, h, shape.1, λ (t : ℕ). shape.2 t ps rs,
+                head (get_or next.functions (length refs.functions) (0, 0)),
+                tail.1 i ps rs, tail.1 (i - 1) ps rs)))

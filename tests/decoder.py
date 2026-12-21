@@ -1132,7 +1132,8 @@ script_modules("memory", invoke=(45, 0))
 # overlapping writes inside a single invocation, including the last byte of 4 GiB.
 linear = """(module
   (type $write (func (param i32)))
-  (table 2 funcref)
+  (type $callback (func (param i32) (result i32)))
+  (table (export "table") 2 funcref)
   (elem (i32.const 0) $old)
   (elem (i32.const 0) $new)
   (memory (export "mem") 1 65536)
@@ -1140,7 +1141,7 @@ linear = """(module
   (data (i32.const 1) "\\02\\03\\04")
   (data (i32.const 1) "\\ff")
   (global $count (export "current") (mut i32) (i32.const -1))
-  (func $bump global.get $count i32.const 1 i32.add global.set $count)
+  (func $bump (export "bump") global.get $count i32.const 1 i32.add global.set $count)
   (start $bump)
   (func (export "count") (result i32) call $bump global.get $count)
   (func (export "initial") (result i32) i32.const 0 i32.load)
@@ -1168,6 +1169,10 @@ linear = """(module
     i32.const 0 i32.const 0 i32.store)
   (func $old (param i32) unreachable)
   (func $new (param i32) i32.const 0 local.get 0 i32.store i32.const 37 local.set 0)
+  (func (export "bounce") (type $callback)
+    call $bump
+    local.get 0 i32.const 1 call_indirect (type $callback)
+    local.get 0 i32.add i32.const 65536 i32.load i32.add)
   (func (export "share") (param i32) (result i32)
     i32.const 9 local.get 0 call_indirect (type $write)
     i32.const 0 i32.load local.get 0 i32.add)
@@ -1191,6 +1196,31 @@ run(mem, 2, b"", "--instantiate", "extra")
 provider = ["--link", "counter", str(output / "linear.0.wasm")]
 run(mem, 0, b"1\n0\n1\n1\n", *provider, "--invoke-from", "counter", "count", "--get", "current",
     "--invoke", "count", "--get-from", "counter", "current")
+# The consumer installs a callback in its provider's table. Each suspended
+# frame resumes in its own module after the innermost callback grows memory.
+callback = helper_module("callback", """(module
+  (import "counter" "current" (global $count (mut i32)))
+  (import "counter" "bounce" (func $bounce (param i32) (result i32)))
+  (import "counter" "mem" (memory 1))
+  (import "counter" "bump" (func $start))
+  (import "counter" "table" (table 2 funcref))
+  (start $start)
+  (export "run" (func $bounce))
+  (elem (i32.const 1) $back)
+  (func $back (param i32) (result i32)
+    local.get 0 if (result i32)
+      i32.const 100 local.get 0 i32.const 1 i32.sub call $bounce i32.add
+    else
+      i32.const 1 memory.grow drop
+      i32.const 65536 global.get $count i32.store
+      i32.const 10
+    end))""").read_bytes()
+check_fuel(callback, 117, b"336\n5\n5\n", *provider, "--invoke", "run", "3",
+           "--get-from", "counter", "current", "--invoke-from", "counter", "load", "65536", pages=2)
+run(callback, 3, b"", *provider, "--memory-pages", "1", "--invoke", "run", "3")
+run(callback, 3, b"", *provider, "--invoke-from", "counter", "share", "1")
+run(callback, 4, b"", *provider, "--invoke", "run", "512")
+
 run(mem, 1, b"", *provider, *provider, "--instantiate")
 run(mem, 1, b"", *provider, "--get-from", "missing", "current")
 run(mem, 2, b"", *provider, "--validate")

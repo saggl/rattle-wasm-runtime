@@ -545,6 +545,21 @@ module has no imports.
   read or non-void call with the declared widths in request order.
   Failures return no partial vector of replies.
 
+The [linked execution proof](proofs/Linked.antt) extends the request
+guarantee to any number of Wasm providers. `Linked.providers` starts
+with an empty store and follows each successful load. `Linked.load`
+checks the new module alongside earlier instances, including the effects
+of its start function. A start function can itself be imported.
+
+[`Requests.linked_call`](proofs/Requests.antt) assumes the providers
+and main module loaded successfully in normal mode. A batch can read
+globals and call functions in the main module or a named provider.
+The proof follows re-exports to the defining instance. A well-typed
+batch returns numbers of the declared widths in order, traps or exhausts
+a resource. A bad request precludes success. The theorem leaves open
+the classification of linked load failures and batches with host input
+or output providers.
+
 These are theorems about the AnTT model used in the Rattle contracts.
 They do not prove that the decoder accepts exactly the standard's valid
 modules, that each return value and trap agrees with the written
@@ -611,24 +626,29 @@ caller. Indirect calls check parameter and result types at the resolved
 address.
 
 The [recursive call proof](proofs/Calls.antt) covers all Core 1.0 opcodes
-in a single Wasm instance with no imports. It assumes decoded function
-bodies, well-formed signatures and locals, successful body validation,
-and consistent memory and global bindings for the bodies that use them.
-The [argument proof](proofs/Arguments.antt) shows that the validator's
-reverse pops select exactly the arguments the interpreter passes in
-declaration order. For an indirect call, a failed table lookup or
-signature check traps before entering the callee.
+across linked Wasm instances. Each suspended frame retains the caller's
+module, locals, remaining operands and validation state. The callee
+uses its own code and bindings. The [argument proof](proofs/Arguments.antt)
+shows that the validator's reverse pops select the arguments passed
+in declaration order.
 
-`Calls.invocation` starts with a resolved entry function and accepted
-arguments. At each call the proof saves the caller's validation state
-and shows how a typed return resumes it, including across recursion.
-For every fuel budget, execution returns a value of the declared width
-or no value as declared, traps, or exhausts a resource. It preserves
-the store guarantees below and rules out `Unsupported`.
-`Calls.execution_result` also shows that exhausting the call stack with
-fuel left requires at least 1,024 charged steps from the root.
-This proves type preservation. Full equivalence to the written standard
-and the same guarantee across modules and host calls remain open.
+The [function linking proof](proofs/FunctionLinking.antt) follows
+function indices through mixed imports and local declarations.
+Appending another instance preserves each resolved signature. For an
+indirect call, a failed table lookup or signature check traps before
+entering the callee. A provider can call back into a later module through
+a shared table.
+
+`Linked.execution` starts with a resolved function and accepted arguments.
+For every fuel budget it rules out `Unsupported`. A successful return has
+the declared shape and width. On return, trap or exhaustion, every
+memory still has a flat byte representation and aliases of each global
+still agree on type, mutability and value width. Table entries and the
+numbers of memories and globals stay fixed. Remaining page allowance
+cannot increase. `Calls.invocation` retains the more specific effects for
+a standalone instance. `Calls.execution_result` shows that exhausting
+the call stack with fuel left requires at least 1,024 charged steps from
+the root.
 
 The [leaf call proof](proofs/LeafCalls.antt) connects call entry, execution
 and return for a callee that makes no further calls. Given a resolved
@@ -754,8 +774,8 @@ can read only an immutable import.
 The [global access proof](proofs/Globals.antt) uses that binding for
 bodies that access globals. A write preserves the binding and leaves
 unrelated slots unchanged. `read_after_write` checks that another import
-of the same slot sees the new value. The proof assumes the existing
-providers are consistent when linking each module.
+of the same slot sees the new value. `Linked.allocated` extends the
+shared layout with fresh slots and keeps earlier bindings valid.
 
 `Structured.body_result` checks the interpreter loop for every fuel
 budget. The proof follows the remaining fuel because a branch can

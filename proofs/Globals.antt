@@ -41,10 +41,22 @@ protected refs slot = (i t : ℕ) → at_index refs.globals i ≡ Some (slot, t,
 pub record Changes (refs : Bindings) (old new : List ℕ) : Type 0 where
     pub count : length new ≡ length old
     pub fixed : (slot : ℕ) → protected refs slot → value new slot ≡ value old slot
-    pub binding : (ctx : Context) → Binding ctx refs old → Binding ctx refs new
+    pub typed : (g : GlobalRef) →
+        ((i : ℕ) (x : GlobalRef) → at_index refs.globals i ≡ Some x → x.0 ≡ g.0 → x ≡ g) →
+        Word g.1 (value old g.0) → Word g.1 (value new g.0)
+
+pub binding : (refs : Bindings) (old new : List ℕ) (ctx : Context) →
+    Changes refs old new → Binding ctx refs old → Binding ctx refs new
+binding refs old new ctx change h = record {
+    resolve = h.resolve; agree = h.agree;
+    typed = λ j g found.
+        let prior = h.typed j g found in
+        (grind only (auto, change.count, prior.0),
+         change.typed g (λ i x a eq. h.agree i j x g a found eq) prior.1);
+}
 
 pub unchanged : (refs : Bindings) (xs : List ℕ) → Changes refs xs xs
-unchanged refs xs = record { count = refl; fixed = λ i h. refl; binding = λ ctx h. h; }
+unchanged refs xs = record { count = refl; fixed = λ i h. refl; typed = λ g agree word. word; }
 
 -- Resolve a write and a later read separately. The comparison is on
 -- physical slots, so distinct import indices may observe the same write.
@@ -71,11 +83,7 @@ written ctx refs values i slot t x h bound word =
     record {
         count = grind auto;
         fixed = λ j guard. grind (auto, elements, guard i t);
-        binding = λ c ready. record {
-            resolve = ready.resolve; agree = ready.agree;
-            typed = λ j y found. grind (auto, elements, ready.typed j y found,
-                ready.agree i j (slot, t, true) y bound found);
-        };
+        typed = λ g agree prior. grind (auto, elements, agree i (slot, t, true) bound);
     }
 
 -- Keep the memory proof independent of the global store. The projection
@@ -118,7 +126,7 @@ compose refs a b c mem write m w may_store may_assign first tail =
     (grind only (auto, may_store, memory), λ no. grind auto, record {
         count = grind auto;
         fixed = λ j h. grind only (first.2.fixed j h, tail.2.fixed j h);
-        binding = λ ctx h. tail.2.binding ctx (first.2.binding ctx h);
+        typed = λ g agree word. tail.2.typed g agree (first.2.typed g agree word);
     })
 
 abbrev pub with_values : Store → List ℕ → Store
@@ -175,4 +183,4 @@ preserved ctx refs store state code mem write ready change =
             flat = prev.flat; bound = prev.bound; found = prev.found; valid = prev.valid; }) in
         record { target = fresh.target; memory = fresh.memory; flat = fresh.flat;
             bound = fresh.bound; found = fresh.found; valid = fresh.valid; },
-     λ used. change.2.binding ctx (ready.1 used))
+     λ used. binding refs store.globals state.globals ctx change.2 (ready.1 used))
