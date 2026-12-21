@@ -4,13 +4,14 @@ from RattleGenerated.Prelude use ThisTarget
 mod Fuel ⦃this_target : ThisTarget⦄ where
 
 from Rattle.core.specs.Lemmas.Auto use auto
-from Rattle.wasm.crate.proofs.Requests use Request
+use Rattle.wasm.specs as W
 from Rattle.wasm.specs use
-    Store, Instance, Address, Invocation, Outcome, Transition, Next, Failed, Finished,
+    Request, Report, World, Machine, Providers,
+    Store, Instance, Address, Outcome, Transition, Next, Failed, Finished,
     Fault, Trap, Exhausted, Unsupported, cycle, execution, run, Expect, Success, LinkFailure,
     StartTrap, instantiate, Provider, WasmModule, Sink, Bytes, input_provider, output_provider,
     checked_module, resolve_imports, reserve, bindings, allocate, shared, linked, Wasm,
-    load_providers, Response, requests, invoke, empty_store, request_id, at_index, exported, func_addr
+    load_providers, requests, invoke, empty_store, request_id, at_index, exported, func_addr
 from RattleOwnership.References use RefValue
 from RattleGenerated.Prelude use
     List, Option, Some, None, Result, Ok, Err, ℕ, refl, length, leb, cond,
@@ -18,21 +19,6 @@ from RattleGenerated.Prelude use
 from std.List use [], ◌∷◌, ◌++◌
 from std.Bool use Bool, true, false
 from Prim.Native.Nat use zero, suc
-
-abbrev Machine : Type 0
-Machine = Invocation × List Invocation × Store
-
-abbrev Budget : Type 0
-Budget = Option ℕ × ℕ
-
-abbrev World : Type 0
-World = List Instance × Store × Budget
-
-abbrev Providers : Type 0
-Providers = List (RefValue (List ℕ) × Provider)
-
-abbrev Report : Type 0
-Report = Response × ℕ × ℕ
 
 -- A completed call or an expected startup trap can be followed by
 -- another call. Both must consume exactly the steps actually executed.
@@ -69,7 +55,7 @@ execution_cost (suc limit) zero instances active =
 execution_cost (suc limit) (suc other) instances active =
     step limit other instances active _ refl (execution_cost limit other instances)
 
-abbrev pub Replay : ℕ → ℕ → ℕ → Outcome × Budget → Outcome × Budget → Type 0
+abbrev pub Replay : ℕ → ℕ → ℕ → Outcome × W.Fuel → Outcome × W.Fuel → Type 0
 Replay limit spent other a b = done a.0 →
     (a.1.0 ≡ Some limit) × (spent < a.1.1) × (a.1.1 ≤ limit) ×
     ((a.1.1 ≤ other) → b ≡ (a.0, (Some other, a.1.1))) ×
@@ -80,7 +66,7 @@ pub charge : (limit spent other : ℕ) (a b : Outcome × ℕ) →
     Steps (limit - spent) (other - spent) a b →
     let bill = λ (n : ℕ) (x : Outcome × ℕ).
         let used = spent + ((n - spent) - x.1) in
-        let result : Outcome × Budget = (x.0, (Some n, cond (leb (2 ^ 64) used) (2 ^ 64 - 1) used)) in
+        let result : Outcome × W.Fuel = (x.0, (Some n, cond (leb (2 ^ 64) used) (2 ^ 64 - 1) used)) in
         result in
     Replay limit spent other (bill limit a) (bill other b)
 charge limit spent other a b valid fits enough h completed =
@@ -102,7 +88,7 @@ call limit spent other instances addr args store valid fits enough =
 -- limit on to the next phase. Only the limit changes on replay.
 abbrev Loaded : ℕ → ℕ → ℕ → Result World Fault → Result World Fault → Type 0
 Loaded limit spent other a b =
-    (instances : List Instance) (store : Store) (budget : Budget) → a ≡ Ok (instances, store, budget) →
+    (instances : List Instance) (store : Store) (budget : W.Fuel) → a ≡ Ok (instances, store, budget) →
     (budget.0 ≡ Some limit) × (spent ≤ budget.1) × (budget.1 ≤ limit) ×
     ((budget.1 ≤ other) → b ≡ Ok (instances, store, (Some other, budget.1))) ×
     ((other < budget.1) → b ≡ Err Exhausted)
@@ -112,7 +98,7 @@ Limits limit spent other = (spent ≤ limit) × (limit < 2 ^ 64) × (spent ≤ o
 
 -- Only success (or the explicitly expected startup trap) continues
 -- with the new store. A short budget must still report Exhausted.
-abbrev started : List Instance → Bool → Outcome × Budget → Result World Fault
+abbrev started : List Instance → Bool → Outcome × W.Fuel → Result World Fault
 started instances false (Ok (state, _), budget) = Ok (instances, state, budget)
 started instances true (Ok _, _) = Err Unsupported
 started instances true (Err (Trap, state), budget) = Ok (instances, state, budget)
@@ -120,7 +106,7 @@ started instances false (Err (Trap, _), _) = Err Trap
 started _ _ (Err (fault, _), _) = Err fault
 
 pub start_step : (limit spent other : ℕ) (instances : List Instance)
-    (expect_trap : Bool) (x y : Outcome × Budget) →
+    (expect_trap : Bool) (x y : Outcome × W.Fuel) →
     Replay limit spent other x y →
     Loaded limit spent other (started instances expect_trap x) (started instances expect_trap y)
 start_step limit spent other instances false (Ok (state, value), left) y h = grind (auto, h tt)
@@ -165,7 +151,7 @@ begin limit spent other instances name input store expect valid =
             let cost = λ (trap : Bool). start limit spent other valid trap next addr state in
             grind only (auto, checked, resolved, enough, alloc, found, cost false, cost true))))))
 
-abbrev supply : World → RefValue (List ℕ) → Provider → Result World Fault
+abbrev pub supply : World → RefValue (List ℕ) → Provider → Result World Fault
 supply w name (WasmModule input) = instantiate w name.now input Success
 supply w name (Bytes input) = input_provider w name.now input
 supply w name (Sink size) = output_provider w name.now size
@@ -196,7 +182,7 @@ Exact limit spent other a b =
     (spent ≤ r.1) × (r.1 ≤ limit) × ((r.1 ≤ other) → b ≡ Ok r) × ((other < r.1) → b ≡ Err Exhausted)
 
 abbrev reply : List Instance → ℕ → Bool → ℕ → List ℕ → List Request →
-    Outcome × Budget → Result Report Fault
+    Outcome × W.Fuel → Result Report Fault
 reply instances main trapped pages prev items (Ok (store, None), left) =
     requests instances main trapped store left pages prev items
 reply instances main trapped pages prev items (Ok (store, Some x), left) =
@@ -211,7 +197,7 @@ Tail instances main trapped pages items limit other =
         (requests instances main trapped store (Some other, n) pages prev items)
 
 pub resume : (instances : List Instance) (main : ℕ) (trapped : Bool) (pages : ℕ) (prev : List ℕ)
-    (items : List Request) (limit spent other : ℕ) (x y : Outcome × Budget) →
+    (items : List Request) (limit spent other : ℕ) (x y : Outcome × W.Fuel) →
     Limits limit spent other → Replay limit spent other x y →
     ((budget : ℕ) → Tail instances main trapped pages items limit budget) →
     Exact limit spent other (reply instances main trapped pages prev items x)

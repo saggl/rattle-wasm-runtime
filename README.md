@@ -229,6 +229,24 @@ functions back through shared memory, globals or tables. A provider can
 also re-export a capability. Treat the whole linked command as one trust
 domain.
 
+The [capability proofs](proofs/Capabilities.antt) cover linked providers,
+startup and request batches in the AnTT model.
+
+* `origin` and `authority` relate the final instance list to the host's
+  provider list in both directions. Host functions occur only at the
+  supplied indices and retain their names and input bytes.
+* `read` returns the supplied byte at the given index and traps outside
+  the input. `write` checks the value before capacity. An invalid byte
+  traps even if the buffer is full. Neither failure changes the store.
+* `call` preserves the output capacity and existing byte prefix even on
+  a trap or resource limit. `invocation` shows that a successful command
+  returns numbers without an output provider, or a byte vector within
+  the supplied limit with one. Two output providers preclude success.
+
+These guarantees apply to the runtime's in-memory interface. They do
+not cover the CLI's file handling or prevent data sharing between linked
+modules.
+
 Use `--imports` on each module to inspect what it requests without running
 its start function. The linker resolves names only against supplied
 providers. There is no implicit WASI, filesystem, network or environment

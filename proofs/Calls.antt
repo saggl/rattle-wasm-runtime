@@ -18,7 +18,7 @@ from Rattle.wasm.crate.proofs.GlobalLinking use resolved
 use Rattle.wasm.crate.proofs.CoreControl as C
 use Rattle.wasm.crate.proofs.LeafCalls as L
 from Rattle.wasm.specs use
-    Context, Local, Instruction, State, step, expression, valid_body, valid_bodies, value_types, result_type,
+    Declaration, Code, Context, Local, Instruction, State, step, expression, valid_body, valid_bodies, value_types, result_type,
     run, arguments, accepts, Address, Instance, Wasm, Bindings, Store, Invocation, Transition, push,
     Next, Finished, Failed, call_instruction, at_index, cycle, execution, Outcome, call_enter, func_addr,
     Trap, Exhausted, Unsupported, resume, function_type, read_u32, indirect, matches_function, lookup
@@ -29,12 +29,6 @@ from std.Bool use Bool, false, true, not
 from std.List use [], ◌∷◌, ◌++◌
 from native.List use get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or
 from Prim.Native.Nat use zero, suc
-
-abbrev pub Declaration : Type 0
-Declaration = ℕ × (List ℕ × List ℕ)
-
-abbrev pub Code : Type 0
-Code = List Local × List Instruction
 
 pub record Source (groups : List Local) (code : List Instruction) : Type 0 where
     pub bytes : List ℕ

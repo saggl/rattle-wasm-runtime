@@ -352,7 +352,7 @@ module_imports input =
 
 -- Section 3 is a vector of type indices. Preserve the index even when
 -- two entries in the type section have identical signatures.
-abbrev Declaration : Type 0
+abbrev pub Declaration : Type 0
 Declaration = ℕ × (List ℕ × List ℕ)
 
 abbrev pub declaration : ℕ × BorrowedSignature → Declaration
@@ -1046,7 +1046,7 @@ expression_steps (suc fuel) items frames (opcode ∷ rest) limit =
 abbrev pub expression : List ℕ → ℕ → Option (List Instruction)
 expression input limit = expression_steps (suc (length input)) [] [] input limit
 
-abbrev Code : Type 0
+abbrev pub Code : Type 0
 Code = List Local × List Instruction
 
 abbrev pub BorrowedCode : Type 0
@@ -1934,7 +1934,7 @@ tick = tick_rule
 abbrev pub Invocation : Type 0
 Invocation = Address × List ℕ × Bool × Control × List ℕ × LocalState
 
-abbrev Machine : Type 0
+abbrev pub Machine : Type 0
 Machine = Invocation × List Invocation × Store
 
 pub data Transition : Type 0 where
@@ -2110,7 +2110,7 @@ code_size (Wasm bodies) index = elim (at_index bodies index) [
   ]
 
 -- Shared limit if present, and cumulative steps across all entries.
-abbrev Fuel : Type 0
+abbrev pub Fuel : Type 0
 Fuel = Option ℕ × ℕ
 
 abbrev pub run : List Instance → Address → List ℕ → Store → Fuel → Outcome × Fuel
@@ -2138,8 +2138,11 @@ run instances index args store budget =
         ]
     ]
 
+abbrev pub Request : Type 0
+Request = RefValue (List ℕ) × Option (List ℕ) × Option (RefValue (List ℕ))
+
 abbrev Requests : Type 0
-Requests = List (RefValue (List ℕ) × Option (List ℕ) × Option (RefValue (List ℕ)))
+Requests = List Request
 
 abbrev pub request_id : List Instance → ℕ → Bool → Option (RefValue (List ℕ)) → Option ℕ
 request_id _ main trapped None = cond trapped None (Some main)
@@ -2153,7 +2156,7 @@ pub data Response : Type 0 where
     Numbers : List ℕ → Response
     Written : List ℕ → Response
 
-abbrev Report : Type 0
+abbrev pub Report : Type 0
 Report = Response × ℕ × ℕ
 
 abbrev pub requests :
@@ -2239,7 +2242,7 @@ pub data Expect : Type 0 where
     StartTrap : Expect
     LinkFailure : Expect
 
-abbrev World : Type 0
+abbrev pub World : Type 0
 World = List Instance × Store × Fuel
 
 abbrev pub instantiate : World → List ℕ → List ℕ → Expect → Result World Fault
@@ -2306,7 +2309,7 @@ output_provider (instances, store, budget) name limit =
       | None ↦ Ok (instances ++ [ m ], shared store.memories store.pages_left store.globals store.entries (Some (limit, [])), budget)
     ]
 
-abbrev Providers : Type 0
+abbrev pub Providers : Type 0
 Providers = List (RefValue (List ℕ) × Provider)
 
 abbrev pub load_providers : World → Providers → Result World Fault

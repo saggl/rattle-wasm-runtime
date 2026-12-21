@@ -13,24 +13,17 @@ from Rattle.wasm.crate.proofs.CoreLocals use Word, Args
 from Rattle.wasm.crate.proofs.Module use
     Runnable, exported_index, invoke_export, after, load, instance, empty, startup_supported, no_imports
 from Rattle.wasm.specs use
-    Instance, Store, GlobalRef, result_type, exported, accepts, func_addr, run, read_global, Outcome,
+    Request, Report, Fuel, Instance, Store, GlobalRef, result_type, exported, accepts, func_addr, run, read_global, Outcome,
     requests, invoke, Module, Bindings, allocate, reserve, resolve_imports, checked_module, empty_store, instantiate,
-    Success, Fault, Trap, Exhausted, Unsupported, Response, Numbers, Written
-from RattleOwnership.References use RefValue
+    Success, Fault, Trap, Exhausted, Unsupported, Numbers, Written
 from RattleGenerated.Prelude use
     List, Option, Some, None, Result, Ok, Err, ℕ, refl, length, eqb, leb, cond, ◌≡◌, ◌-◌, ◌≤◌
 from std.List use [], ◌∷◌, ◌++◌, append_assoc, append-nil
 from std.Bool use true, false
 from native.List use get_or, get_elem?-eq-get_or, length-eq-zero_iff
 
-abbrev pub Request : Type 0
-Request = RefValue (List ℕ) × Option (List ℕ) × Option (RefValue (List ℕ))
-
-abbrev Fuel : Type 0
-Fuel = Option ℕ × ℕ
-
-abbrev Report : Type 0
-Report = Result (Response × ℕ × ℕ) Fault
+abbrev Reply : Type 0
+Reply = Result Report Fault
 
 -- Determine request types from the export declarations, independently
 -- of execution. A missing export or signature mismatch yields None.
@@ -76,7 +69,7 @@ Words (t ∷ ts) (x ∷ xs) = Word t x × Words ts xs
 
 -- A bad request prevents success, but an earlier call can still trap
 -- or run out of fuel before the runtime reaches the offending request.
-abbrev pub Answers : List ℕ → Types → Report → Type 0
+abbrev pub Answers : List ℕ → Types → Reply → Type 0
 Answers prev (Some ts) (Ok (Numbers xs, _, _)) =
     (suffix : List ℕ) × ((xs ≡ prev ++ suffix) × Words ts suffix)
 Answers _ None (Ok _) = ⊥
@@ -85,7 +78,7 @@ Answers _ _ (Err Trap) = Unit {0}
 Answers _ _ (Err Exhausted) = Unit {0}
 Answers _ ts (Err Unsupported) = ts ≡ None
 
-pub prepend : (prev : List ℕ) (ts : Types) (t x : ℕ) (out : Report) →
+pub prepend : (prev : List ℕ) (ts : Types) (t x : ℕ) (out : Reply) →
     Word t x → Answers (prev ++ [ x ]) ts out → Answers prev (extend [ t ] ts) out
 prepend prev (Some ts) t x (Ok (Numbers xs, _, _)) good h =
     (x ∷ h.0, (grind only (h.1.0, append_assoc prev [ x ] h.0), (good, h.1.1)))
@@ -115,7 +108,7 @@ global inst state name i h found =
     (get_or state.globals slot 0, (grind only (auto, h.same, read, live.0, actual),
         grind only (auto, h.same, read, live.1, index)))
 
-abbrev reply : Instance → List Request → ℕ → List ℕ → Outcome × Fuel → Report
+abbrev reply : Instance → List Request → ℕ → List ℕ → Outcome × Fuel → Reply
 reply inst qs pages prev (Ok (state, None), left) =
     requests [ inst ] 0 false state left pages prev qs
 reply inst qs pages prev (Ok (state, Some x), left) =
@@ -229,7 +222,7 @@ allocated bytes m refs state budget pages items h raw checked closed ok =
 
 -- Both the request types and the range checks now use the decoded
 -- declarations. No successful allocation or startup is assumed.
-abbrev pub expected : Module → ℕ → Types → Report → Type 0
+abbrev pub expected : Module → ℕ → Types → Reply → Type 0
 expected m pages ts out =
     cond (leb (P.pages m.memory) pages)
         (cond (P.within m) (Answers [] ts out) (out ≡ Err Unsupported))
@@ -265,14 +258,14 @@ pub missing : (store : Store) (m : Module) →
     resolve_imports [] store.memories m.types empty m.imports ≡ None
 missing store m imports = grind (auto, λ (refs : Bindings). no_imports store m.types m.imports refs)
 
-abbrev pub specification : Option Module → ℕ → List Request → Report → Type 0
+abbrev pub specification : Option Module → ℕ → List Request → Reply → Type 0
 specification None pages items out = out ≡ Err Unsupported
 specification (Some m) pages items out =
     cond (eqb (length m.imports) 0)
         (expected m pages (outputs (instance [] m (P.layout_of m)) items) out)
         (out ≡ Err Unsupported)
 
-pub checked : (result : Option Module) (pages : ℕ) (items : List Request) (out : Report) →
+pub checked : (result : Option Module) (pages : ℕ) (items : List Request) (out : Reply) →
     (result ≡ None → out ≡ Err Unsupported) →
     ((m : Module) → result ≡ Some m → specification (Some m) pages items out) →
     specification result pages items out

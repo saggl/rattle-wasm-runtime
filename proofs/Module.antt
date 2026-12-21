@@ -8,14 +8,14 @@ use Rattle.wasm.crate.proofs.Calls as C
 use Rattle.wasm.crate.proofs.MemoryEffects as M
 use Rattle.wasm.crate.proofs.Globals as G
 use Rattle.wasm.crate.proofs.GlobalLinking as L
-from Rattle.wasm.crate.proofs.Calls use Declaration, Code, Source, Checked, Program
+from Rattle.wasm.crate.proofs.Calls use Source, Checked, Program
 from Rattle.wasm.crate.proofs.GlobalLinking use resolved, after_end
 from Rattle.wasm.crate.proofs.Preservation use empty_list
 from Rattle.wasm.crate.proofs.CoreMemory use Bytes, Payloads
 from Rattle.wasm.crate.proofs.CoreLocals use Groups, Args
 use Rattle.wasm.specs as W
 from Rattle.wasm.specs use
-    Signatures, value_type, value_types, function, functions, checked_types, single_results, read_u32, lookup,
+    Declaration, Code, Fuel, Signatures, value_type, value_types, function, functions, checked_types, single_results, read_u32, lookup,
     local_functions, definitions, Local, local_groups, locals, byte_vector, code_entry, code_entries,
     code_section, Context, valid_bodies, Sections, sections_with, section, scan, data_entry, data_entries, data_payload,
     unsigned, Element, element_entry, element_entries, element_payload, Tables, Table,
@@ -459,9 +459,6 @@ startup p i before after budget value valid ready ok =
     let effect : G.Effect p.m.refs before after true true = grind only (auto, start, ok) in
     ((λ j b found. G.preserved p.ctx p.m.refs before after b.1 true true (ready.0 j b found) effect,
       effect.2.binding p.ctx ready.1), effect.0.1.output)
-
-abbrev Fuel : Type 0
-Fuel = Option ℕ × ℕ
 
 -- Once validation, reservation and placement have succeeded, the
 -- remaining start step cannot cause an unsupported-instruction error.

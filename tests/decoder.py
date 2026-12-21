@@ -1495,10 +1495,18 @@ run(bad_write, 3, b"", *sink, "--instantiate")
 run(bad_write, 0, b"A\n", *sink, "--expect-start-trap", *send)
 run(bad_write, 4, b"", "--output", "sink", "1", "--expect-start-trap", *send)
 check_fuel(bad_write, 7, b"A\n", *sink, "--expect-start-trap", *send)
+# An invalid byte traps even if an earlier write already filled the sink.
+# Preserve that prefix across the expected trap and a subsequent request.
+check_fuel(bad_write, 6, b"A", "--output", "sink", "1", *supplied,
+           "--expect-start-trap", "--get-from", "payload", "length")
 print("Passed bounded output, shared execution fuel and failure handling")
 
 # Even a module with a trapping start is just data when passed as input.
 other = output / "trapping_start.0.wasm"
+# Loading a second input after the relay cannot change the first read.
+check_fuel(reader, 17, b"97\n128\n255\n", *supplied, *forward, "--input", "other", str(other),
+           "--invoke-from", "other", "read", "1", "--invoke", "at", "1", "--invoke", "saved",
+           pages=1)
 run(header, 0, b"97\n128\n3\n%d\n1\n" % other.stat().st_size, *provider, *supplied,
     "--input", "other", str(other), "--invoke-from", "other", "read", "1",
     "--invoke-from", "payload", "read", "1", "--get-from", "payload", "length",

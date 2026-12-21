@@ -1,0 +1,351 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod Capabilities ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+use Rattle.wasm.crate.proofs.CoreMemory as B
+from Rattle.wasm.crate.proofs.Fuel use supply, cases
+from Rattle.wasm.crate.proofs.Module use after
+from Rattle.wasm.specs use
+    Request, Report, World, Machine, Providers, Fuel,
+    Store, Instance, Address, Invocation, Outcome, Transition, Next, Failed, Finished,
+    Fault, Trap, Exhausted, cycle, execution, run, Expect, Success,
+    instantiate, Provider, WasmModule, Sink, Bytes, Input, Output, Wasm,
+    load_providers, Response, Numbers, Written, requests, invoke, empty_store, request_id, func_addr,
+    exported, at_index, write_byte, shared,
+    linked, bindings, checked_module, resolve_imports, allocate, Implementation,
+    Instruction, Bindings, Activation, Control, tick, resume, call_enter, call_instruction
+from RattleOwnership.References use RefValue
+from RattleGenerated.Prelude use
+    List, Option, Some, None, Result, Ok, Err, ℕ, refl, length, take, ◌≡◌, ◌≤◌, ◌<◌, ◌+◌
+from std.List use [], ◌∷◌, ◌++◌
+from std.Bool use Bool, true, false
+from native.List use get_or, get_elem?, get_elem?-eq-get_or, elements, take-append_of_le
+from Prim.Native.Nat use zero, suc
+
+-- Fix any prefix already written. The same channel must survive, with
+-- the same capacity and prefix, through every later transition.
+abbrev Channel : Type 0
+Channel = Option (ℕ × List ℕ)
+
+abbrev pub Holds : Channel → Channel → Type 0
+Holds None out = out ≡ None
+Holds (Some (limit, prefix)) None = ⊥
+Holds (Some (limit, prefix)) (Some (cap, bytes)) =
+    (cap ≡ limit) × (length bytes ≤ limit) × B.Bytes bytes ×
+    (length prefix ≤ length bytes) × (take (length prefix) bytes ≡ prefix)
+
+abbrev state : Transition → Store
+state (Next next) = next.2
+state (Failed _ store) = store
+state (Finished store _) = store
+
+pub append : (c : Channel) (store next : Store) (x : ℕ) →
+    Holds c store.output → write_byte store x ≡ Ok next → Holds c next.output
+append None store next x h ok = grind auto
+append (Some (limit, prefix)) store next x h ok =
+    cases store.output (λ missing. grind auto) (λ out found.
+        let raw : B.Bytes out.1 = grind only (auto, h, found) in
+        let valid : B.Bytes (out.1 ++ [ x ]) =
+            λ i. grind (auto, elements, raw i) in
+        grind only (auto, h, valid, ok, found, take-append_of_le (length prefix) out.1 [ x ]))
+
+pub tick_preserves : (refs : Bindings) (code : List Instruction) (pc : Control) (frame : Activation)
+    (args : List ℕ) (item : Instruction) (carry : Bool) (next : Control) (dest : Activation) →
+    tick refs code pc frame args item carry ≡ Some (next, dest) → dest.1.output ≡ frame.1.output
+unfolding tick
+tick_preserves refs code pc frame args item carry next dest ok = grind auto
+
+pub enter : (instances : List Instance) (active : Invocation) (stack : List Invocation)
+    (store : Store) (addr : Address) →
+    state (call_enter instances active stack store addr) ≡ store
+enter instances active stack store addr = grind auto
+
+pub wasm : (instances : List Instance) (m : Instance) (code : List Instruction)
+    (machine : Machine) (item : Instruction) →
+    (state (call_instruction instances m code machine item)).output ≡ machine.2.output
+wasm instances m code (active, stack, store) item =
+    grind (auto, λ (caller : Invocation) (addr : Address). enter instances caller stack store addr,
+        tick_preserves m.refs code active.3 (active.4, store, active.5) active.1 item active.2)
+
+pub resumed : (values : List ℕ) (stack : List Invocation) (store : Store) →
+    state (resume values stack store) ≡ store
+resumed values stack store = grind auto
+
+-- Input reads use the immutable payload, and the faulting read or
+-- write itself leaves the shared store untouched.
+pub read : (instances : List Instance) (m : Instance) (bytes : List ℕ) (active : Invocation)
+    (stack : List Invocation) (store : Store) (i : ℕ) →
+    at_index instances active.0.0 ≡ Some m → m.code ≡ Input bytes →
+    active.0.1 ≡ 0 → at_index active.1 0 ≡ Some i →
+    let step = cycle instances (active, stack, store) in
+    ((i < length bytes) → step ≡ resume [ get_or bytes i 0 ] stack store) ×
+    ((length bytes ≤ i) → step ≡ Failed Trap store)
+read instances m bytes active stack store i found input id offset =
+    grind (auto, get_elem?-eq-get_or bytes 0 {n = i})
+
+pub write : (instances : List Instance) (m : Instance) (active : Invocation)
+    (stack : List Invocation) (store : Store) (x limit : ℕ) (bytes : List ℕ) →
+    at_index instances active.0.0 ≡ Some m → m.code ≡ Output →
+    active.0.1 ≡ 0 → at_index active.1 0 ≡ Some x → store.output ≡ Some (limit, bytes) →
+    let step = cycle instances (active, stack, store) in
+    let next = shared store.memories store.pages_left store.globals store.entries (Some (limit, bytes ++ [ x ])) in
+    ((255 < x) → step ≡ Failed Trap store) ×
+    ((x ≤ 255) → limit ≤ length bytes → step ≡ Failed Exhausted store) ×
+    ((x ≤ 255) → length bytes < limit → step ≡ resume [] stack next)
+write instances m active stack store x limit bytes found output id arg channel = grind auto
+
+pub unchanged : (instances : List Instance) (active : Invocation) (stack : List Invocation)
+    (store : Store) → ((m : Instance) → at_index instances active.0.0 ≡ Some m → m.code ≡ Output → ⊥) →
+    (state (cycle instances (active, stack, store))).output ≡ store.output
+unchanged instances active stack store other =
+    let a : Invocation = (active.0, active.1, active.2, (active.3.0 + 1, active.3.1), active.4, active.5) in
+    grind (auto, λ (m : Instance) (code : List Instruction) (item : Instruction).
+        wasm instances m code (a, stack, store) item, λ (xs : List ℕ). resumed xs stack store)
+
+pub preserves : (c : Channel) (instances : List Instance) (active : Invocation)
+    (stack : List Invocation) (store : Store) → Holds c store.output →
+    Holds c (state (cycle instances (active, stack, store))).output
+preserves c instances active stack store h =
+    let same = λ (other : (m : Instance) → at_index instances active.0.0 ≡ Some m → m.code ≡ Output → ⊥).
+        unchanged instances active stack store other in
+    grind only (auto, h, same, λ (next : Store) (x : ℕ). append c store next x h,
+        λ (next : Store). resumed [] stack next)
+
+pub proceed : (c : Channel) (instances : List Instance) (fuel : ℕ) (machine : Machine)
+    (move : Transition) → cycle instances machine ≡ move → Holds c (state move).output →
+    ((next : Machine) → Holds c next.2.output → Holds c (after (execution fuel instances next).0).output) →
+    Holds c (after (execution (suc fuel) instances machine).0).output
+proceed c instances fuel machine (Next next) step h tail = grind only (auto, step, tail next h)
+proceed c instances fuel machine (Finished store r) step h tail = grind only (auto, step, h)
+proceed c instances fuel machine (Failed fault store) step h tail = grind only (auto, step, h)
+
+pub execute : (c : Channel) (instances : List Instance) (fuel : ℕ) (machine : Machine) →
+    Holds c machine.2.output → Holds c (after (execution fuel instances machine).0).output
+execute c instances zero machine h = h
+execute c instances (suc fuel) machine h =
+    proceed c instances fuel machine _ refl (preserves c instances machine.0 machine.1 machine.2 h)
+        (execute c instances fuel)
+
+pub call : (c : Channel) (instances : List Instance) (addr : Address) (args : List ℕ)
+    (store : Store) (budget : Fuel) → Holds c store.output →
+    Holds c (after (run instances addr args store budget).0).output
+call c instances addr args store budget h =
+    let step = λ (fuel : ℕ) (a : Invocation). execute c instances fuel (a, [], store) h in
+    grind only (auto, h, step)
+
+pub ready : (c : Channel) (world : World) (name input : List ℕ) (expect : Expect)
+    (next : World) → Holds c world.1.output →
+    instantiate world name input expect ≡ Ok next → Holds c next.1.output
+ready c world name input expect next h ok =
+    let step = λ (instances : List Instance) (addr : Address) (store : Store) (same : store.output ≡ world.1.output).
+        call c instances addr [] store world.2 (grind only (same, h)) in
+    grind only (auto, ok, h, step)
+
+-- A second output provider is rejected, including when its name differs.
+-- Track the limit supplied by the host, never one taken from guest code.
+abbrev caps : Provider → Channel → Option Channel
+caps (Sink _) (Some _) = None
+caps (Sink n) None = Some (Some (n, []))
+caps _ c = Some c
+
+abbrev pub channel : Providers → Channel → Option Channel
+channel [] c = Some c
+channel (item ∷ items) c = elim (caps item.1 c) [
+    None ↦ None | Some next ↦ channel items next ]
+
+abbrev Valid : Option Channel → Store → Type 0
+Valid None _ = ⊥
+Valid (Some c) s = Holds c s.output
+
+pub provide : (c : Channel) (w : World) (name : RefValue (List ℕ)) (item : Provider)
+    (next : World) → Holds c w.1.output → supply w name item ≡ Ok next → Valid (caps item c) next.1
+provide c w name (WasmModule input) next h ok = ready c w name.now input Success next h ok
+provide c w name (Bytes input) next h ok = grind only (auto, h, ok)
+provide None w name (Sink n) next h ok = grind (auto, elements)
+provide (Some _) w name (Sink n) next h ok = grind auto
+
+pub providers : (items : Providers) (c : Channel) (w final : World) → Holds c w.1.output →
+    load_providers w items ≡ Ok final → Valid (channel items c) final.1
+providers [] c w final h ok = grind auto
+providers ((name, item) ∷ items) c w final h ok =
+    let step = λ (next : World) (loaded : supply w name item ≡ Ok next).
+        let next_ok = provide c w name item next h loaded in
+        let more = λ (cap : Channel). providers items cap next final in
+        let result : Valid (channel ((name, item) ∷ items) c) final.1 =
+            grind only (auto, next_ok, ok, loaded, more) in result in
+    grind only (auto, step, ok)
+
+abbrev pub Bounded : Option Channel → Response → Type 0
+Bounded (Some None) (Numbers _) = Unit {0}
+Bounded (Some (Some (limit, prefix))) (Written bytes) =
+    Holds (Some (limit, prefix)) (Some (limit, bytes))
+Bounded _ _ = ⊥
+
+pub batch : (items : List Request) (instances : List Instance) (main : ℕ) (trapped : Bool)
+    (pages : ℕ) (report : Report) (c : Channel) (store : Store) (budget : Fuel) (prev : List ℕ) →
+    Holds c store.output →
+    requests instances main trapped store budget pages prev items ≡ Ok report →
+    Bounded (Some c) report.0
+batch [] instances main trapped pages report None store budget prev h ok = grind auto
+batch [] instances main trapped pages report (Some _) store budget prev h ok = grind auto
+batch ((name, None, which) ∷ items) instances main trapped pages report c store budget prev h ok =
+    grind only (auto, ok, λ (x : ℕ).
+        batch items instances main trapped pages report c store budget (prev ++ [ x ]) h)
+batch ((name, Some args, which) ∷ items) instances main trapped pages report c store budget prev h ok =
+    let more = batch items instances main trapped pages report c in
+    let step = λ (addr : Address). call c instances addr args store budget h in
+    cases (request_id instances main trapped which) (λ fail. grind only (auto, ok, fail)) (λ id key.
+    cases (at_index instances id) (λ fail. grind only (auto, ok, key, fail)) (λ m found.
+    cases (exported m.exports name.now 0) (λ fail. grind only (auto, ok, key, found, fail)) (λ i index.
+        grind only (auto, key, found, index, step (func_addr id m.refs.functions i), more, ok))))
+
+pub loaded_world : {P : Type 0} (x : Result World Fault) →
+    ((fault : Fault) → x ≡ Err fault → P) → ((w : World) → x ≡ Ok w → P) → P
+loaded_world (Err fault) fail success = fail fault refl
+loaded_world (Ok w) fail success = success w refl
+
+pub invocation : (sources : Providers) (input : List ℕ) (expect : Expect) (items : List Request)
+    (budget : Option ℕ) (pages : ℕ) (report : Report) →
+    invoke sources input expect items budget pages ≡ Ok report → Bounded (channel sources None) report.0
+invocation sources input expect items budget pages report ok =
+    let initial : World = ([], empty_store pages, (budget, 0)) in
+    let step = λ (w : World) (loaded : load_providers initial sources ≡ Ok w).
+        let h = providers sources None initial w refl loaded in
+        let next = λ (c : Channel) (valid : Holds c w.1.output) (final : World)
+                (found : instantiate w [] input expect ≡ Ok final).
+            let started = ready c w [] input expect final valid found in
+            let check = λ (trap : Bool). batch items final.0 (length w.0) trap pages report c
+                final.1 final.2 [] started in
+            let result : Bounded (Some c) report.0 = grind only (auto, loaded, found, check, ok) in
+            result in
+        let result : Bounded (channel sources None) report.0 =
+            loaded_world (instantiate w [] input expect)
+                (λ fault fail. grind only (auto, ok, loaded, fail)) (λ final found.
+                    cases (channel sources None) (λ fail. grind only (auto, h, fail))
+                        (λ cap which. grind only (auto, h, which, next cap, found))) in result in
+    loaded_world (load_providers initial sources) (λ fault fail. grind only (auto, fail, ok)) step
+
+-- Provider indices are stable through instantiation. An index refers
+-- either to the same named host capability (including its original input
+-- bytes) or to Wasm code. Re-exporting does not create host instances.
+abbrev wasm_code : Implementation → Type 0
+wasm_code (Wasm _) = Unit {0}
+wasm_code _ = ⊥
+
+abbrev pub matches : Provider → Implementation → Type 0
+matches (Bytes bytes) code = code ≡ Input bytes
+matches (Sink _) code = code ≡ Output
+matches (WasmModule _) code = wasm_code code
+
+abbrev pub Bound : Providers → List Instance → ℕ → Type 0
+Bound sources instances base =
+    (i : ℕ) (item : RefValue (List ℕ) × Provider) → get_elem? sources i ≡ Some item →
+    (m : Instance) × ((at_index instances (base + i) ≡ Some m) ×
+        (m.name ≡ item.0.now) × matches item.1 m.code)
+
+pub added : (w next : World) (name : RefValue (List ℕ)) (item : Provider) →
+    supply w name item ≡ Ok next →
+    (m : Instance) × ((next.0 ≡ w.0 ++ [ m ]) × (m.name ≡ name.now) × matches item m.code)
+added w next name (WasmModule input) ok =
+    let blank = bindings [] [] None None in
+    cases (checked_module input) (λ fail. grind only (auto, fail, ok)) (λ m checked.
+    cases (resolve_imports w.0 w.1.memories m.types blank m.imports)
+        (λ fail. grind only (auto, checked, fail, ok)) (λ refs resolved.
+    cases (allocate (length w.0) refs w.1 m.table m.memory m.globals m.elements m.data_segments)
+        (λ fail. grind only (auto, checked, resolved, fail, ok)) (λ pair alloc.
+        (linked name.now m.types m.functions (Wasm m.code) m.exports pair.0,
+            (grind only (auto, checked, resolved, alloc, ok), refl, tt)))))
+added w next name (Bytes input) ok =
+    let seed = linked name.now [] [] (Input input) [] (bindings [] [] None None) in
+    (get_or next.0 (length w.0) seed, grind only (auto, elements, ok))
+added w next name (Sink size) ok =
+    let seed = linked name.now [] [] Output [] (bindings [] [] None None) in
+    (get_or next.0 (length w.0) seed, grind only (auto, elements, ok))
+
+pub prepend : (item : RefValue (List ℕ) × Provider) (sources : Providers)
+    (instances : List Instance) (base : ℕ) (m : Instance) →
+    at_index instances base ≡ Some m → m.name ≡ item.0.now → matches item.1 m.code →
+    Bound sources instances (base + 1) → Bound (item ∷ sources) instances base
+prepend item sources instances base m found name valid tail zero p h =
+    (m, (grind only (auto, found), grind only (auto, name, h), grind only (auto, valid, h)))
+prepend item sources instances base m found name valid tail (suc i) p h =
+    let next = tail i p h in
+    (next.0, (grind only (auto, next.1.0), next.1.1, next.1.2))
+
+pub indexed : (sources : Providers) (w final : World) → load_providers w sources ≡ Ok final →
+    (length final.0 ≡ length w.0 + length sources) ×
+    ((i : ℕ) (m : Instance) → at_index w.0 i ≡ Some m → at_index final.0 i ≡ Some m) ×
+    Bound sources final.0 (length w.0)
+indexed [] w final ok = grind auto
+indexed (item ∷ sources) w final ok =
+    loaded_world (supply w item.0 item.1) (λ fault fail. grind only (auto, fail, ok))
+        (λ next loaded.
+            let more = indexed sources next final (grind only (auto, loaded, ok)) in
+            let a = added w next item.0 item.1 loaded in
+            let first = more.1 (length w.0) a.0
+                (grind only (auto, a.1.0, elements, get_elem?-eq-get_or next.0 a.0 {n = length w.0})) in
+            let bound = prepend item sources final.0 (length w.0) a.0 first a.1.1 a.1.2
+                (grind only (auto, more.2, a.1.0)) in
+            (grind only (auto, more.0, a.1.0), λ i m old. more.1 i m
+                (grind only (auto, a.1.0, old, elements, get_elem?-eq-get_or next.0 m {n = i},
+                    get_elem?-eq-get_or w.0 m {n = i})), bound))
+
+pub retained : (world final : World) (input : List ℕ) (expect : Expect)
+    (i : ℕ) (m : Instance) → at_index world.0 i ≡ Some m →
+    instantiate world [] input expect ≡ Ok final → at_index final.0 i ≡ Some m
+retained world final input expect i m found ok =
+    let keep = λ (x : Instance) (same : final.0 ≡ world.0 ++ [ x ]).
+        let result : at_index final.0 i ≡ Some m =
+            grind only (auto, elements, same, found, get_elem?-eq-get_or final.0 m {n = i},
+                get_elem?-eq-get_or world.0 m {n = i}) in result in
+    grind only (auto, ok, keep, found)
+
+-- In the actual world used by the request loop, a host read still
+-- resolves to the originally supplied input. The read lemma above
+-- applies even when the call reached that address via a table.
+pub origin : (sources : Providers) (input : List ℕ) (expect : Expect) (budget : Option ℕ)
+    (pages : ℕ) (w final : World) →
+    load_providers ([], empty_store pages, (budget, 0)) sources ≡ Ok w →
+    instantiate w [] input expect ≡ Ok final → Bound sources final.0 0
+origin sources input expect budget pages w final loaded ok i item found =
+    let bound = indexed sources ([], empty_store pages, (budget, 0)) w loaded in
+    let m = bound.2 i item found in
+    (m.0, (retained w final input expect (0 + i) m.0 m.1.0 ok, m.1.1, m.1.2))
+
+pub absent : (sources : Providers) (i : ℕ) → get_elem? sources i ≡ None → length sources ≤ i
+absent [] i missing = grind auto
+absent (_ ∷ sources) zero missing = grind auto
+absent (_ ∷ sources) (suc i) missing = grind (auto, absent sources i missing)
+
+abbrev pub authorized : Option (RefValue (List ℕ) × Provider) → Instance → Type 0
+authorized (Some item) m = (m.name ≡ item.0.now) × matches item.1 m.code
+authorized None m = wasm_code m.code
+
+pub main_code : (w final : World) (input : List ℕ) (expect : Expect)
+    (i : ℕ) (m : Instance) → instantiate w [] input expect ≡ Ok final →
+    at_index final.0 i ≡ Some m → length w.0 ≤ i → wasm_code m.code
+main_code w final input expect i m ok found outside =
+    let last = λ (x : Instance) (same : final.0 ≡ w.0 ++ [ x ]).
+        let hit : m ≡ x = grind only (auto, outside, found, elements, same,
+            get_elem?-eq-get_or final.0 m {n = i}) in hit in
+    cases (checked_module input) (λ fail. grind only (auto, ok, fail)) (λ _ checked.
+        grind only (auto, checked, ok, found, outside, last))
+
+-- Conversely, no host code can appear in the final world unless
+-- the provider list supplied it at that very index.
+pub authority : (sources : Providers) (input : List ℕ) (expect : Expect) (budget : Option ℕ)
+    (pages : ℕ) (w final : World) (i : ℕ) (m : Instance) →
+    load_providers ([], empty_store pages, (budget, 0)) sources ≡ Ok w →
+    instantiate w [] input expect ≡ Ok final →
+    at_index final.0 i ≡ Some m → authorized (get_elem? sources i) m
+authority sources input expect budget pages w final i m loaded ok found =
+    let bound = indexed sources ([], empty_store pages, (budget, 0)) w loaded in
+    cases (get_elem? sources i)
+        (λ missing.
+            let outside : length w.0 ≤ i = grind only (auto, bound.0, absent sources i missing) in
+            grind only (missing, main_code w final input expect i m ok found outside))
+        (λ item entry.
+            let h = origin sources input expect budget pages w final loaded ok i item entry in
+            grind only (auto, found, h.1, entry))

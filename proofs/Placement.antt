@@ -9,7 +9,7 @@ from Rattle.wasm.crate.proofs.GlobalLinking use Initials, decoded
 from Rattle.wasm.crate.proofs.Module use
     All, Data, Target, Limits, TableType, decode, empty, present
 from Rattle.wasm.specs use
-    Module, Descriptor, Table, Memory, Global, Func, Element, DataSegment, Definition,
+    Module, Fuel, Descriptor, Table, Memory, Global, Func, Element, DataSegment, Definition,
     Entry, Placements, MemoryRef, empty_store, GlobalRef, Bindings, bindings, Store, checked_module, constant_bits,
     init_table, prepare, initial_globals, allocate, instantiate, reserve, Success, LinkFailure, Unsupported, Exhausted, Instance
 from RattleGenerated.Prelude use
@@ -132,9 +132,6 @@ bound m allowance refs state ok =
 
 -- A failed placement under LinkFailure returns the original world,
 -- including the original page allowance, before any start instruction.
-abbrev Fuel : Type 0
-Fuel = Option ℕ × ℕ
-
 pub failed : (input name : List ℕ) (m : Module) (instances : List Instance) (store : Store)
     (fuel : Fuel) →
     Bytes input → checked_module input ≡ Some m → m.imports ≡ [] → within m ≡ false →
