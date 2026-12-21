@@ -531,6 +531,20 @@ a table entry supplies its function. The interpreter compares parameter
 and result types, allowing equal signatures at distinct type indices.
 An absent entry or signature mismatch traps.
 
+The [control proofs](proofs/CoreControl.antt) check individual steps against
+handwritten [Core 1.0 control rules](https://github.com/WebAssembly/spec/blob/977f97014c962f7bd1291fcc6d28b41a924882bf/document/core/exec/instructions.rst#L627-L949).
+They show how the interpreter finds a matching `else` or `end`, selects a
+`br_table` entry or its default, and discards inner labels and temporary
+operands. A loop branch keeps the loop label and restarts the body.
+A block exit or return can carry one result.
+
+For calls, the proofs check argument order, the saved return position,
+the caller's remaining operands and locals, and how a result reaches the
+caller. Indirect calls check parameter and result types at the resolved
+address. These steps assume decoded immediates, the required stack shape
+and matching delimiters where applicable. Proving that validation
+establishes those conditions throughout execution remains open.
+
 The prototype permits 1,024 active calls. Without `--fuel`, each start
 function and requested call gets a fresh budget of one plus the larger of
 1,500,000 and the entry function's instruction count. This allows a full

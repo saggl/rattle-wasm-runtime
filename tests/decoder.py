@@ -974,6 +974,18 @@ program = """(module
   (func (export "block") (result i32) block (result i32) i32.const 1 end)
   (func (export "forever") (loop br 0))
   (func (export "early") (result i32) i32.const 7 return unreachable)
+  (func $route (param $again i32) (param $slot i32) (result i32)
+    block $exit (result i32)
+      loop $retry
+        i32.const 99
+        local.get $again i32.const 0 local.set $again br_if $retry
+        i32.const 7 local.get $slot br_table $exit 2
+      end
+      unreachable
+    end
+    i32.const 1 i32.add)
+  (func (export "route") (param i32) (result i32)
+    i32.const 10 i32.const 1 local.get 0 call $route i32.add)
   ;; A failed conversion must still trap with another operand on the stack.
   (func (export "trunc") (param f32) (result i32)
     i32.const 0 local.get 0 i32.trunc_f32_s i32.add))
@@ -987,6 +999,10 @@ run(composition, 3, b"", "--invoke", "trap")
 run(composition, 0, b"1\n", "--invoke", "block")
 run(composition, 4, b"", "--invoke", "forever")
 run(composition, 0, b"7\n", "--invoke", "early")
+# Both branches discard 99 and carry 7. Only the block exit adds 1.
+# The function target returns directly to the caller's pending addition.
+check_fuel(composition, 25, b"18\n", "--invoke", "route", "0")
+check_fuel(composition, 22, b"17\n", "--invoke", "route", "4294967295")
 run(composition, 0, b"0\n", "--invoke", "trunc", "0")
 run(composition, 3, b"", "--invoke", "trunc", str(0x7fc00000))
 run(composition + b"\x00\x01\x01", 1, b"", "--invoke", "pick", "1")

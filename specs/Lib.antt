@@ -1827,7 +1827,7 @@ unwind values base result =
       ])
       (Some (take base values))
 
-abbrev Label : Type 0
+abbrev pub Label : Type 0
 Label = Option ℕ × ℕ × Bool
 
 abbrev pub Control : Type 0
@@ -1931,7 +1931,7 @@ unfoldable pub tick :
     Bindings → List Instruction → Control → Activation → List ℕ → Instruction → Bool → Option (Control × Activation)
 tick = tick_rule
 
-abbrev Invocation : Type 0
+abbrev pub Invocation : Type 0
 Invocation = Address × List ℕ × Bool × Control × List ℕ × LocalState
 
 abbrev Machine : Type 0

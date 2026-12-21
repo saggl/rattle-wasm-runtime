@@ -1,0 +1,301 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod CoreControl ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Traits.Cmp use list_eq
+from Rattle.wasm.crate.proofs.Operands use stack_top, stack_rest, execute_eq, binary_eq, unary_eq
+from Rattle.wasm.specs use
+    Instruction, Entry, Local, Wasm, cycle, execution, Label, Control, control, transfer, unwind, skip, skip_items, read_u32,
+    target_entry, tick, Address, Instance,
+    Store, Invocation, Next, Failed, Finished, Trap, Exhausted,
+    call_instruction, call_enter, resume, at_index, func_addr, accepts, result_type,
+    indirect, table_lookup, matches_function, lookup
+from RattleGenerated.Prelude use
+    List, Option, Some, None, ℕ, refl, length, take, drop, cond, eqb, leb, ltb,
+    ◌≡◌, ◌<◌, ◌≤◌, ◌+◌, ◌-◌, ◌^◌, ◌&&◌, ◌||◌
+from std.Bool use Bool, true, false, not
+from std.List use [], ◌∷◌, ◌++◌
+from native.List use get_elem?, elements, get_elem?-eq-get_or, take-append_of_le, take-length,
+    drop-append_of_le, drop-length
+from Prim.Native.Nat use zero, suc
+
+-- Labels and callers are stored outermost first.
+pub at_split : {A : Type 0} (before : List A) (x : A) (after : List A) →
+    get_elem? ((before ++ [ x ]) ++ after) (length before) ≡ Some x
+at_split before x after =
+    grind (auto, elements, get_elem?-eq-get_or ((before ++ [ x ]) ++ after) x {n = length before})
+
+pub prefix : {A : Type 0} (xs ys : List A) → take (length xs) (xs ++ ys) ≡ xs
+prefix xs ys = grind (auto, take-append_of_le, take-length xs)
+
+pub suffix : {A : Type 0} (xs ys : List A) → drop (length xs) (xs ++ ys) ≡ ys
+suffix xs ys = grind (auto, drop-append_of_le, drop-length xs)
+
+-- Branches discard temporaries above the target's entry height. At most
+-- one value crosses the boundary in Core 1.0.
+abbrev carry : Option ℕ → Bool
+carry None = false
+carry (Some _) = true
+
+abbrev push : List ℕ → Option ℕ → List ℕ
+push xs None = xs
+push xs (Some v) = xs ++ [ v ]
+
+pub restore : (base temps : List ℕ) (r : Option ℕ) →
+    unwind (push (base ++ temps) r) (length base) (carry r) ≡ Some (push base r)
+restore base temps None = grind (auto, prefix base temps)
+restore base temps (Some x) =
+    grind (auto, stack_top (base ++ temps) x, stack_rest (base ++ temps) x, prefix base temps)
+
+pub back_edge : (code : List Instruction) (pc start : ℕ) (outer inner : List Label)
+    (base temps : List ℕ) (returns : Bool) →
+    let kept = outer ++ [ (Some start, length base, false) ] in
+    transfer code pc (kept ++ inner) (base ++ temps) (length inner) returns ≡
+      Some ((start, kept), base)
+back_edge code pc start outer inner base temps returns =
+    let loop : Label = (Some start, length base, false) in
+    grind (auto, at_split outer loop inner, prefix (outer ++ [ loop ]) inner, prefix base temps)
+
+pub block_exit : (code : List Instruction) (pc end : ℕ) (outer inner : List Label)
+    (base temps : List ℕ) (r : Option ℕ) (returns : Bool) →
+    skip code pc (length inner) false ≡ Some end →
+    let kept = outer ++ [ (None, length base, carry r) ] in
+    transfer code pc (kept ++ inner) (push (base ++ temps) r) (length inner) returns ≡
+      Some ((end, kept), push base r)
+block_exit code pc end outer inner base temps r returns found =
+    let block : Label = (None, length base, carry r) in
+    grind (auto, at_split outer block inner, prefix (outer ++ [ block ]) inner, restore base temps r)
+
+pub function_exit : (code : List Instruction) (pc : ℕ) (labels : List Label)
+    (temps : List ℕ) (r : Option ℕ) →
+    transfer code pc labels (push temps r) (length labels) (carry r) ≡
+      Some ((length code, []), push [] r)
+function_exit code pc labels temps r = grind (auto, restore [] temps r)
+
+-- pc is already past the current instruction. A loop branch reuses that
+-- address, while a block branch goes to the matching end instruction.
+pub enter_block : (code : List Instruction) (pc tag : ℕ) (labels : List Label)
+    (xs : List ℕ) (returns : Bool) →
+    (control code (pc, labels) xs (2, [ tag ]) returns ≡
+      Some ((pc, labels ++ [ (None, length xs, not (eqb tag 64)) ]), xs)) ×
+    (control code (pc, labels) xs (3, [ tag ]) returns ≡
+      Some ((pc, labels ++ [ (Some pc, length xs, false) ]), xs))
+enter_block code pc tag labels xs returns = grind auto
+
+pub enter_if : (code : List Instruction) (pc tag test dest : ℕ) (labels : List Label)
+    (xs : List ℕ) (returns : Bool) →
+    cond (eqb test 0) (skip code pc 0 true) (Some pc) ≡ Some dest →
+    control code (pc, labels) (xs ++ [ test ]) (4, [ tag ]) returns ≡
+      Some ((dest, labels ++ [ (None, length xs, not (eqb tag 64)) ]), xs)
+enter_if code pc tag test dest labels xs returns found =
+    grind (auto, stack_top xs test, stack_rest xs test)
+
+pub else_step : (code : List Instruction) (pc end : ℕ) (labels : List Label)
+    (xs : List ℕ) (returns : Bool) → skip code pc 0 false ≡ Some end →
+    control code (pc, labels) xs (5, []) returns ≡ Some ((end, labels), xs)
+else_step code pc end labels xs returns found = grind auto
+
+pub end_step : (code : List Instruction) (pc : ℕ) (outer : List Label) (label : Label)
+    (xs : List ℕ) (returns : Bool) →
+    control code (pc, outer ++ [ label ]) xs (11, []) returns ≡ Some ((pc, outer), xs)
+end_step code pc outer label xs returns =
+    grind (auto, prefix outer [ label ], elements, get_elem?-eq-get_or (outer ++ [ label ]) label {n = length outer})
+
+pub branch_step : (code : List Instruction) (pc depth test : ℕ) (labels : List Label)
+    (xs bytes rest : List ℕ) (returns : Bool) → read_u32 bytes ≡ Some (depth, rest) →
+    let jump = transfer code pc labels xs depth returns in
+    (control code (pc, labels) xs (12, bytes) returns ≡ jump) ×
+    (control code (pc, labels) (xs ++ [ test ]) (13, bytes) returns ≡
+      cond (eqb test 0) (Some ((pc, labels), xs)) jump)
+branch_step code pc depth test labels xs bytes rest returns decoded =
+    grind (auto, stack_top xs test, stack_rest xs test)
+
+pub table_step : (code : List Instruction) (pc selector count depth : ℕ)
+    (labels : List Label) (xs bytes entries : List ℕ) (returns : Bool) →
+    read_u32 bytes ≡ Some (count, entries) →
+    target_entry (cond (ltb selector count) selector count) entries ≡ Some depth →
+    control code (pc, labels) (xs ++ [ selector ]) (14, bytes) returns ≡
+      transfer code pc labels xs depth returns
+table_step code pc selector count depth labels xs bytes entries returns decoded selected =
+    grind (auto, stack_top xs selector, stack_rest xs selector)
+
+pub return_step : (code : List Instruction) (pc : ℕ) (labels : List Label)
+    (temps : List ℕ) (r : Option ℕ) →
+    control code (pc, labels) (push temps r) (15, []) (carry r) ≡
+      Some ((length code, []), push [] r)
+return_step code pc labels temps r = function_exit code pc labels temps r
+
+-- Callee arguments are a suffix in declaration order. The caller keeps
+-- its own locals, labels and the operands below those arguments.
+pub enter_call : (instances : List Instance) (m : Instance) (addr : Address)
+    (id : ℕ) (params results base args : List ℕ) (caller : Invocation)
+    (callers : List Invocation) (store : Store) →
+    at_index instances addr.0 ≡ Some m → at_index m.funcs addr.1 ≡ Some (id, (params, results)) →
+    length params ≡ length args → accepts params args ≡ true → caller.4 ≡ base ++ args →
+    let saved : Invocation = (caller.0, caller.1, caller.2, caller.3, base, caller.5) in
+    let dest : Invocation = (addr, args, not (eqb (result_type results) 64), (0, []), [], []) in
+    call_enter instances caller callers store addr ≡
+      cond (ltb (length callers) 1023) (Next (dest, callers ++ [ saved ], store)) (Failed Exhausted store)
+enter_call instances m addr id params results base args caller callers store resolved declared arity valid operands =
+    grind (auto, prefix base args, suffix base args)
+
+pub resume_call : (saved : Invocation) (callers : List Invocation) (store : Store)
+    (r : Option ℕ) →
+    resume (push [] r) (callers ++ [ saved ]) store ≡
+      Next ((saved.0, saved.1, saved.2, saved.3, push saved.4 r, saved.5), callers, store)
+resume_call saved callers store None =
+    grind (auto, prefix callers [ saved ], elements, get_elem?-eq-get_or (callers ++ [ saved ]) saved {n = length callers})
+resume_call saved callers store (Some x) =
+    grind (auto, prefix callers [ saved ], elements, get_elem?-eq-get_or (callers ++ [ saved ]) saved {n = length callers})
+
+pub complete : (r : Option ℕ) (store : Store) →
+    resume (push [] r) [] store ≡ Finished store r
+complete None store = refl
+complete (Some x) store = refl
+
+pub direct_call : (instances : List Instance) (m : Instance) (code : List Instruction)
+    (caller : Invocation) (callers : List Invocation) (store : Store) (bytes rest : List ℕ)
+    (index : ℕ) → read_u32 bytes ≡ Some (index, rest) →
+    call_instruction instances m code (caller, callers, store) (16, bytes) ≡
+      call_enter instances caller callers store (func_addr caller.0.0 m.refs.functions index)
+direct_call instances m code caller callers store bytes rest index decoded = grind auto
+
+pub indirect_call : (instances : List Instance) (m : Instance) (code : List Instruction)
+    (caller : Invocation) (callers : List Invocation) (store : Store) (xs bytes rest : List ℕ)
+    (index slot : ℕ) → read_u32 bytes ≡ Some (index, rest) → slot < 2 ^ 32 → caller.4 ≡ xs ++ [ slot ] →
+    let active : Invocation = (caller.0, caller.1, caller.2, caller.3, xs, caller.5) in
+    call_instruction instances m code (caller, callers, store) (17, bytes) ≡
+      (elim (indirect instances m store.entries index slot) [
+        None ↦ Failed Trap store
+      | Some addr ↦ call_enter instances active callers store addr
+      ])
+indirect_call instances m code caller callers store xs bytes rest index slot decoded fits operands =
+    grind (auto, stack_top xs slot, stack_rest xs slot)
+
+-- Count labels that must close before a delimiter can belong to the
+-- target. An else inside a nested if never ends the outer search.
+abbrev reaches : List Instruction → ℕ → Bool → Bool
+reaches [] depth alternative = eqb depth 0
+reaches ((op, _) ∷ rest) depth alternative =
+    cond (eqb op 11) (ltb 0 depth && reaches rest (depth - 1) alternative)
+      (cond (leb 2 op && leb op 4) (reaches rest (depth + 1) alternative)
+        (not (alternative && eqb op 5 && eqb depth 0) && reaches rest depth alternative))
+
+pub scan : (body tail : List Instruction) (pc depth : ℕ) (alternative : Bool) →
+    reaches body depth alternative ≡ true →
+    skip_items (body ++ tail) pc depth alternative ≡
+      skip_items tail (pc + length body) 0 alternative
+scan [] tail pc depth alternative h = grind auto
+scan ((op, bytes) ∷ body) tail pc depth alternative h =
+    grind (auto, scan body tail (pc + 1) (depth - 1) alternative,
+           scan body tail (pc + 1) (depth + 1) alternative,
+           scan body tail (pc + 1) depth alternative)
+
+pub end_position : (before body tail : List Instruction) (depth : ℕ) (alternative : Bool) →
+    depth ≤ length before →
+    reaches body depth alternative ≡ true →
+    skip (before ++ (body ++ ((11, []) ∷ tail))) (length before) depth alternative ≡
+      Some (length before + length body)
+end_position before body tail depth alternative opened h =
+    grind (auto, suffix before (body ++ ((11, []) ∷ tail)),
+           scan body ((11, []) ∷ tail) (length before) depth alternative h)
+
+pub else_position : (before body tail : List Instruction) →
+    reaches body 0 true ≡ true →
+    skip (before ++ (body ++ ((5, []) ∷ tail))) (length before) 0 true ≡
+      Some (length before + length body + 1)
+else_position before body tail h =
+    grind (auto, suffix before (body ++ ((5, []) ∷ tail)),
+           scan body ((5, []) ∷ tail) (length before) 0 true h)
+
+-- Lift a control transfer to a machine step without modifying the
+-- current function's arguments, locals, callers or shared store.
+pub control_step : (instances : List Instance) (m : Instance) (code : List Instruction)
+    (caller : Invocation) (callers : List Invocation) (store : Store) (item : Instruction)
+    (dest : Control) (values : List ℕ) →
+    2 ≤ item.0 → item.0 ≤ 15 →
+    control code caller.3 caller.4 item caller.2 ≡ Some (dest, values) →
+    call_instruction instances m code (caller, callers, store) item ≡
+      Next ((caller.0, caller.1, caller.2, dest, values, caller.5), callers, store)
+unfolding tick
+control_step instances m code caller callers store item dest values low high moved = grind auto
+
+-- A slot is callable only when populated and its signature matches.
+pub resolve_slot : (instances : List Instance) (m : Instance) (entries : List Entry)
+    (table size index slot : ℕ) (limit : Option ℕ) (params results : List ℕ) →
+    m.refs.table ≡ Some (table, size, limit) → lookup m.types index ≡ Some (params, results) →
+    indirect instances m entries index slot ≡
+      (elim (table_lookup entries table slot None) [
+         None ↦ None
+       | Some addr ↦ cond (matches_function instances addr (params, results)) (Some addr) None
+      ])
+resolve_slot instances m entries table size index slot limit params results bound signature = grind auto
+
+pub last_segment : (earlier : List Entry) (table offset : ℕ) (left right : List Address)
+    (addr : Address) (prior : Option Address) →
+    let part : Entry = (table, offset, (left ++ [ addr ]) ++ right) in
+    table_lookup (earlier ++ [ part ]) table (offset + length left) prior ≡ Some addr
+last_segment [] table offset left right addr prior = grind (auto, at_split left addr right)
+last_segment (part ∷ earlier) table offset left right addr prior =
+    grind (auto, last_segment earlier table offset left right addr)
+
+-- Fetch advances the caller before a call saves it. Reaching the end
+-- resumes the previous invocation without fetching another instruction.
+pub fetch : (instances : List Instance) (m : Instance)
+    (bodies : List (List Local × List Instruction)) (locals : List Local) (code : List Instruction)
+    (active : Invocation) (callers : List Invocation) (store : Store) →
+    at_index instances active.0.0 ≡ Some m → m.code ≡ Wasm bodies →
+    at_index bodies active.0.1 ≡ Some (locals, code) →
+    let pc = active.3.0 in
+    let pending : Invocation = (active.0, active.1, active.2, (pc + 1, active.3.1), active.4, active.5) in
+    let state = cycle instances (active, callers, store) in
+    (pc ≡ length code → state ≡ resume active.4 callers store) ×
+    ((item : Instruction) → pc < length code → get_elem? code pc ≡ Some item →
+      state ≡ call_instruction instances m code (pending, callers, store) item)
+fetch instances m bodies locals code active callers store resolved wasm body =
+    (λ done. grind auto, λ item in_range current. grind auto)
+
+pub charged_step : (instances : List Instance) (active next : Invocation)
+    (callers resumed : List Invocation) (store state : Store) (fuel : ℕ) →
+    cycle instances (active, callers, store) ≡ Next (next, resumed, state) →
+    execution (suc fuel) instances (active, callers, store) ≡
+      execution fuel instances (next, resumed, state)
+charged_step instances active next callers resumed store state fuel moved = grind auto
+
+-- Each preceding target consumes one u32, regardless of its byte length.
+abbrev entries_before : ℕ → List ℕ → List ℕ → Type 0
+entries_before zero bytes tail = bytes ≡ tail
+entries_before (suc n) bytes tail =
+    (index : ℕ) × (rest : List ℕ) × (read_u32 bytes ≡ Some (index, rest)) × entries_before n rest tail
+
+pub selected_entry : (n : ℕ) (bytes tail rest : List ℕ) (depth : ℕ) →
+    entries_before n bytes tail → read_u32 tail ≡ Some (depth, rest) →
+    target_entry n bytes ≡ Some depth
+selected_entry zero bytes tail rest depth start decoded = grind auto
+selected_entry (suc n) bytes tail rest depth (index, more, first, others) decoded =
+    grind (auto, selected_entry n more tail rest depth others decoded)
+
+pub equal_types : (xs ys : List ℕ) →
+    (list_eq eqb xs ys ≡ true → xs ≡ ys) × (xs ≡ ys → list_eq eqb xs ys ≡ true)
+equal_types [] [] = grind auto
+equal_types [] (_ ∷ _) = grind auto
+equal_types (_ ∷ _) [] = grind auto
+equal_types (x ∷ xs) (y ∷ ys) = grind (auto, equal_types xs ys)
+
+pub signature_match : (instances : List Instance) (m : Instance) (addr : Address)
+    (id : ℕ) (params results args expected : List ℕ) →
+    at_index instances addr.0 ≡ Some m → at_index m.funcs addr.1 ≡ Some (id, (params, results)) →
+    let ok = matches_function instances addr (args, expected) in
+    (ok ≡ true → (params ≡ args) × (results ≡ expected)) ×
+    (params ≡ args → results ≡ expected → ok ≡ true)
+signature_match instances m addr id params results args expected resolved declared =
+    grind (auto, equal_types params args, equal_types results expected)
+
+pub simple_control : (instances : List Instance) (m : Instance) (code : List Instruction)
+    (active : Invocation) (callers : List Invocation) (store : Store) →
+    let state = call_instruction instances m code (active, callers, store) in
+    (state (0, []) ≡ Failed Trap store) × (state (1, []) ≡ Next (active, callers, store))
+unfolding tick
+simple_control instances m code active callers store = grind (auto, execute_eq, binary_eq, unary_eq)
