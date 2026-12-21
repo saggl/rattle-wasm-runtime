@@ -6,7 +6,6 @@ mod Capabilities ⦃this_target : ThisTarget⦄ where
 from Rattle.core.specs.Lemmas.Auto use auto
 use Rattle.wasm.crate.proofs.CoreMemory as B
 from Rattle.wasm.crate.proofs.Fuel use supply, cases
-from Rattle.wasm.crate.proofs.Module use after
 from Rattle.wasm.specs use
     Request, Report, World, Machine, Providers, Fuel,
     Store, Instance, Address, Invocation, Outcome, Transition, Next, Failed, Finished,
@@ -21,12 +20,12 @@ from RattleGenerated.Prelude use
     List, Option, Some, None, Result, Ok, Err, ℕ, refl, length, take, ◌≡◌, ◌≤◌, ◌<◌, ◌+◌
 from std.List use [], ◌∷◌, ◌++◌
 from std.Bool use Bool, true, false
-from native.List use get_or, get_elem?, get_elem?-eq-get_or, elements, take-append_of_le
+from native.List use get_or, get_elem?, get_elem?-eq-get_or, elements, take-append_of_le, take-length
 from Prim.Native.Nat use zero, suc
 
 -- Fix any prefix already written. The same channel must survive, with
 -- the same capacity and prefix, through every later transition.
-abbrev Channel : Type 0
+abbrev pub Channel : Type 0
 Channel = Option (ℕ × List ℕ)
 
 abbrev pub Holds : Channel → Channel → Type 0
@@ -35,6 +34,15 @@ Holds (Some (limit, prefix)) None = ⊥
 Holds (Some (limit, prefix)) (Some (cap, bytes)) =
     (cap ≡ limit) × (length bytes ≤ limit) × B.Bytes bytes ×
     (length prefix ≤ length bytes) × (take (length prefix) bytes ≡ prefix)
+
+pub current : (before now : Channel) → Holds before now → Holds now now
+current None now ok = grind auto
+current (Some _) None ok = elim ok [ ]
+current (Some _) (Some (limit, bytes)) ok = (refl, grind auto, ok.2, grind auto, take-length bytes)
+
+abbrev pub after : Outcome → Store
+after (Ok (state, _)) = state
+after (Err (_, state)) = state
 
 abbrev state : Transition → Store
 state (Next next) = next.2

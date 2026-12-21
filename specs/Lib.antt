@@ -2289,21 +2289,29 @@ pub data Provider : Type 0 where
     Sink : ℕ → Provider
 
 -- The host supplies only bytes. Export read : i32 → i32 and immutable length : i32.
-abbrev pub input_provider : World → List ℕ → List ℕ → Result World Fault
-input_provider (instances, store, budget) name bytes =
+abbrev pub input_instance : List ℕ → List ℕ → ℕ → Instance
+input_instance name bytes slot =
     let sig : List ℕ × List ℕ = ([ 127 ], [ 127 ]) in
     let exports : List Export = [ ([ 114, 101, 97, 100 ], 0, 0), ([ 108, 101, 110, 103, 116, 104 ], 3, 0) ] in
-    let refs = bindings [] [ (length store.globals, 127, false) ] None None in
-    let m = linked name [ sig ] [ (0, sig) ] (Input bytes) exports refs in
+    let refs = bindings [] [ (slot, 127, false) ] None None in
+    linked name [ sig ] [ (0, sig) ] (Input bytes) exports refs
+
+abbrev pub input_provider : World → List ℕ → List ℕ → Result World Fault
+input_provider (instances, store, budget) name bytes =
+    let m = input_instance name bytes (length store.globals) in
     cond (ltb 4294967295 (length bytes)) (Err Unsupported)
         (Ok (instances ++ [ m ], shared store.memories store.pages_left (store.globals ++ [ length bytes ]) store.entries store.output, budget))
 
 -- Provide exactly one write : i32 → () function, with a single shared byte budget.
-abbrev pub output_provider : World → List ℕ → ℕ → Result World Fault
-output_provider (instances, store, budget) name limit =
+abbrev pub output_instance : List ℕ → Instance
+output_instance name =
     let sig : List ℕ × List ℕ = ([ 127 ], []) in
     let exports : List Export = [ ([ 119, 114, 105, 116, 101 ], 0, 0) ] in
-    let m = linked name [ sig ] [ (0, sig) ] Output exports (bindings [] [] None None) in
+    linked name [ sig ] [ (0, sig) ] Output exports (bindings [] [] None None)
+
+abbrev pub output_provider : World → List ℕ → ℕ → Result World Fault
+output_provider (instances, store, budget) name limit =
+    let m = output_instance name in
     elim store.output [
       | Some _ ↦ Err Unsupported
       | None ↦ Ok (instances ++ [ m ], shared store.memories store.pages_left store.globals store.entries (Some (limit, [])), budget)

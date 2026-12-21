@@ -17,10 +17,13 @@ from Rattle.wasm.crate.proofs.Arguments use split, accepted, fits, returned
 from Rattle.wasm.crate.proofs.GlobalLinking use resolved
 from Rattle.wasm.crate.proofs.FunctionLinking use declaration
 use Rattle.wasm.crate.proofs.CoreControl as C
+use Rattle.wasm.crate.proofs.Capabilities as H
+from std.Logic use ◌⊎◌, inl, inr
 use Rattle.wasm.crate.proofs.LeafCalls as L
 from Rattle.wasm.specs use
     Declaration, Code, Context, Local, Instruction, State, step, expression, valid_body, valid_bodies, value_types, result_type,
-    run, arguments, accepts, Address, Instance, Wasm, Bindings, Store, Invocation, Transition, push,
+    run, arguments, accepts, Address, Instance, Wasm, Input, Output, code_size, write_byte, shared,
+    Bindings, Store, Invocation, Transition, push,
     Next, Finished, Failed, call_instruction, at_index, cycle, execution, Outcome, call_enter, func_addr,
     Trap, Exhausted, Unsupported, resume, function_type, read_u32, indirect, matches_function, lookup
 from RattleGenerated.Prelude use
@@ -113,13 +116,25 @@ pub record Owner (all : List Instance) (Inv : Store → Type 0) : Type 0 where
     pub ready : (state : Store) → Inv state → (i : ℕ) (b : Code) →
         at_index bodies i ≡ Some b → Ready ctx m.refs state b.1
 
--- The store invariant is shared by every frame. Only ordinary
--- instructions can change it, through their proved store effects.
+-- A built-in has exactly one callable declaration. The input's bytes
+-- are immutable and writes use the channel in the current store.
+pub data Host (m : Instance) : Type 0 where
+    Reader : (bytes : List ℕ) → m.code ≡ Input bytes → Bytes bytes →
+        m.funcs ≡ [ (0, ([ 127 ], [ 127 ])) ] → Host m
+    Writer : m.code ≡ Output → m.funcs ≡ [ (0, ([ 127 ], [])) ] → Host m
+
+abbrev pub Definition : List Instance → (Store → Type 0) → ℕ → Instance → Type 0
+Definition all inv index m =
+    ((o : Owner all inv) × ((o.index ≡ index) × (o.m ≡ m))) ⊎ Host m
+
 pub record World : Type 1 where
     pub all : List Instance
     pub inv : Store → Type 0
     pub owner : (index : ℕ) (m : Instance) → at_index all index ≡ Some m →
-        (o : Owner all inv) × ((o.index ≡ index) × (o.m ≡ m))
+        Definition all inv index m
+    pub write : (index : ℕ) (m : Instance) → at_index all index ≡ Some m → m.code ≡ Output →
+        (store : Store) → inv store → (store.output ≡ None → ⊥) ×
+            ((x : ℕ) (next : Store) → write_byte store x ≡ Ok next → inv next)
     pub keep : (o : Owner all inv) (store state : Store) →
         inv store → Effect o.m.refs store state true true → inv state
 
@@ -153,6 +168,54 @@ start p o addr id params results args here found words ok =
         locals = initial params t.body.0 args t.params_ok t.source.locals words ok;
     }
 
+-- Only Wasm frames can suspend. A host frame takes one cycle and
+-- either resumes its caller or ends the invocation.
+pub data Frame (p : World) (ret : ℕ) (a : Invocation) : Type 0 where
+    Guest : Active p ret a → Frame p ret a
+    Read : (m : Instance) (bytes : List ℕ) (i : ℕ) →
+        at_index p.all a.0.0 ≡ Some m → m.code ≡ Input bytes → Bytes bytes →
+        a.0.1 ≡ 0 → at_index a.1 0 ≡ Some i → ret ≡ 127 → Frame p ret a
+    Write : (m : Instance) (x : ℕ) →
+        at_index p.all a.0.0 ≡ Some m → m.code ≡ Output →
+        a.0.1 ≡ 0 → at_index a.1 0 ≡ Some x → ret ≡ 64 → Frame p ret a
+
+pub record Entry (p : World) (m : Instance) (addr : Address) (ps rs : List ℕ) : Type 0 where
+    pub params : value_types ps ≡ true
+    pub types : value_types rs ≡ true
+    pub arity : length rs ≤ 1
+    pub size : ℕ
+    pub sized : code_size m.code addr.1 ≡ Some size
+    pub enter : (args : List ℕ) → Args args → accepts ps args ≡ true →
+        Frame p (result_type rs) (current addr args (result_type rs) 0 [] [])
+
+pub argument : (args : List ℕ) → accepts [ 127 ] args ≡ true →
+    at_index args 0 ≡ Some (get_or args 0 0)
+argument [] ok = grind auto
+argument (x ∷ xs) ok = grind auto
+
+pub entry : (p : World) (addr : Address) (m : Instance) (id : ℕ) (ps rs : List ℕ) →
+    at_index p.all addr.0 ≡ Some m → at_index m.funcs addr.1 ≡ Some (id, (ps, rs)) →
+    Definition p.all p.inv addr.0 m → Entry p m addr ps rs
+entry p addr m id ps rs here found (inl pair) =
+    let o = pair.0 in
+    let local : at_index o.m.funcs addr.1 ≡ Some (id, (ps, rs)) = grind only (pair.1.1, found) in
+    let t = target o.ctx o.m.funcs o.bodies addr.1 id ps rs o.checked o.valid local in
+    record {
+        params = t.params_ok; types = t.types; arity = t.arity; size = length t.body.1;
+        sized = grind only (auto, pair.1.1, o.wasm, t.found);
+        enter = λ args words ok. Guest (start p o addr id ps rs args (grind only (pair.1.0)) local words ok);
+    }
+entry p addr m id ps rs here found (inr (Reader bytes code raw funcs)) = record {
+    params = grind auto; types = grind auto; arity = grind auto; size = 0; sized = grind auto;
+    enter = λ args words ok. Read m bytes (get_or args 0 0) here code raw (grind auto)
+        (argument args (grind auto)) (grind auto);
+}
+entry p addr m id ps rs here found (inr (Writer code funcs)) = record {
+    params = grind auto; types = grind auto; arity = grind auto; size = 0; sized = grind auto;
+    enter = λ args words ok. Write m (get_or args 0 0) here code (grind auto)
+        (argument args (grind auto)) (grind auto);
+}
+
 abbrev resumed : Invocation → Option ℕ → Invocation
 resumed saved r = (saved.0, saved.1, saved.2, saved.3, C.push saved.4 r, saved.5)
 
@@ -165,14 +228,19 @@ Stack p (suc n) root ret callers =
 
 abbrev LiveMachine : World → ℕ → Invocation → List Invocation → Store → Type 0
 LiveMachine p root a callers store =
-    (ret : ℕ) × (Active p ret a × Stack p (length callers) root ret callers × p.inv store)
+    (ret : ℕ) × (Frame p ret a × Stack p (length callers) root ret callers × p.inv store)
+
+-- A host write can exhaust the output limit even with cycles left.
+abbrev pub Space : List Instance → Store → Type 0
+Space all s = (id : ℕ) (m : Instance) → at_index all id ≡ Some m → m.code ≡ Output →
+    (limit : ℕ) (bytes : List ℕ) → s.output ≡ Some (limit, bytes) → length bytes < limit
 
 unfoldable pub Progress : World → ℕ → Store → ℕ → Transition → Type 0
 Progress p root store n (Next (a, callers, state)) =
     LiveMachine p root a callers state × (length callers ≤ n + 1)
-Progress p root store n (Finished state r) = (state ≡ store) × Returns root r
+Progress p root store n (Finished state r) = p.inv state × Returns root r
 Progress p root store n (Failed Trap state) = state ≡ store
-Progress p root store n (Failed Exhausted state) = (state ≡ store) × (1023 ≤ n)
+Progress p root store n (Failed Exhausted state) = (state ≡ store) × (Space p.all state → 1023 ≤ n)
 Progress _ _ _ _ (Failed Unsupported _) = ⊥
 
 pub call : (p : World) (root ret : ℕ) (active : Invocation) (callers : List Invocation)
@@ -192,18 +260,13 @@ call p root ret active callers store a item addr params results xs s b
     stack ready limit kind matched h read checked valid =
     let d = declaration p.all addr params results matched in
     let id = d.1 in
-    let owner = p.owner addr.0 d.0 d.2.0 in
-    let o = owner.0 in
-    let here : addr.0 ≡ o.index = grind only (owner.1.0) in
-    let found : at_index o.m.funcs addr.1 ≡ Some (id, (params, results)) =
-        grind only (owner.1.1, d.2.1) in
-    let t = target o.ctx o.m.funcs o.bodies addr.1 id params results o.checked o.valid found in
-    let inputs = split s b xs params (length params) h t.params_ok (grind auto) read in
+    let t = entry p addr d.0 id params results d.2.0 d.2.1 (p.owner addr.0 d.0 d.2.0) in
+    let inputs = split s b xs params (length params) h t.params (grind auto) read in
     let words = fits params inputs.args inputs.count inputs.words in
     let ok = accepted params inputs.args inputs.count inputs.words in
-    let enter = C.enter_call p.all o.m addr id params results inputs.base inputs.args
-        (L.pending active xs) callers store (grind only (here, o.here)) found (grind (inputs.count)) ok inputs.stack in
-    let callee = start p o addr id params results inputs.args here found words ok in
+    let enter = C.enter_call p.all d.0 addr id params results inputs.base inputs.args
+        (L.pending active xs) callers store d.2.0 d.2.1 (grind (inputs.count)) ok inputs.stack in
+    let callee = t.enter inputs.args words ok in
     let saved = L.pending active inputs.base in
     let f = function a.owner.ctx a.params a.body ret in
     let s0 = a.live.state in
@@ -298,7 +361,7 @@ ordinary p root ret active callers store a item (Next (pending, prev, state)) ne
         step.1 (idle a.owner.m.refs state true true) in
     let more = p.keep a.owner store state ready effect in
     let progress : Progress p root store (length callers) (Next (pending, callers, state)) =
-        ((ret, (next, stack, more)), grind auto) in
+        ((ret, (Guest next, stack, more)), grind auto) in
     grind only (auto, same, progress)
 
 pub finish : (p : World) (root ret n : ℕ) (callers : List Invocation) (store : Store)
@@ -311,7 +374,7 @@ finish p root ret (suc n) callers store r depth stack ready h =
     let prev = stack.1 in
     let back = stack.3.1 r h in
     let more : LiveMachine p root (resumed saved r) prev store =
-        (stack.2, (back, grind only (auto, stack.3.2, depth, stack.3.0), ready)) in
+        (stack.2, (Guest back, grind only (auto, stack.3.2, depth, stack.3.0), ready)) in
     grind only (auto, depth, more, stack.3.0, C.resume_call saved prev store r)
 
 pub instruction : (p : World) (root ret : ℕ) (active : Invocation) (callers : List Invocation)
@@ -346,12 +409,19 @@ instruction p root ret active callers store a item stack ready inside read =
             dispatch p root ret active callers store a item.0 item.1 dest stack ready inside call checked valid in
         grind only (auto, single, nested, kind.1.4))
 
+pub write_progress : (p : World) (root : ℕ) (callers : List Invocation) (s next : Store) →
+    p.inv next → Stack p (length callers) root 64 callers →
+    Progress p root s (length callers) (resume [] callers next)
+unfolding Progress
+write_progress p root callers s next live stack =
+    let result = finish p root 64 (length callers) callers next None refl stack live refl in
+    grind only (auto, result)
+
 pub cycle_progress : (p : World) (root : ℕ) (active : Invocation) (callers : List Invocation)
     (store : Store) → LiveMachine p root active callers store →
     Progress p root store (length callers) (cycle p.all (active, callers, store))
-cycle_progress p root active callers store h =
-    let ret = h.0 in
-    let a = h.1.0 in
+unfolding Progress
+cycle_progress p root active callers store (ret, (Guest a, stack, ready)) =
     let code = a.body.1 in
     let pc = active.3.0 in
     let f = function a.owner.ctx a.params a.body ret in
@@ -360,7 +430,7 @@ cycle_progress p root active callers store h =
     let done = λ (past : length code ≤ pc).
         let end = results f code active a.live (grind (auto, a.live.limit)) in
         let r = get_elem? active.4 (length active.4 - 1) in
-        let result = finish p root ret (length callers) callers store r refl h.1.1 h.1.2
+        let result = finish p root ret (length callers) callers store r refl stack ready
             (grind only (auto, end)) in
         let shape : active.4 ≡ C.push [] r = grind only (auto, end) in
         let ok : Progress p root store (length callers) (cycle p.all (active, callers, store)) =
@@ -368,20 +438,40 @@ cycle_progress p root active callers store h =
     let next = λ (inside : pc < length code).
         let item = get_or code pc (1, []) in
         let read = get_elem?-eq-get_or code (1, []) {n = pc} inside in
-        let proof = instruction p root ret active callers store a item h.1.1 h.1.2 inside read in
+        let proof = instruction p root ret active callers store a item stack ready inside read in
         let ok : Progress p root store (length callers) (cycle p.all (active, callers, store)) =
             grind only (fetch.1 item inside read, proof) in ok in
     grind only (auto, done, next)
 
--- Failure with fuel remaining can only come from the call depth
--- limit. Starting at the root, reaching it costs at least 1024 steps.
+cycle_progress p root active callers store (ret, (Read m bytes i here code raw id arg result, stack, ready)) =
+    let step = H.read p.all m bytes active callers store i here code id arg in
+    let done = finish p root ret (length callers) callers store (Some (get_or bytes i 0))
+        refl stack ready (grind only (auto, result, raw i)) in
+    grind only (auto, step, done, trap p root store (length callers))
+cycle_progress p root active callers store (ret, (Write m x here code id arg result, stack, ready)) =
+    let enabled = p.write active.0.0 m here code store ready in
+    resolved store.output enabled.0 (λ channel found.
+        let limit = channel.0 in
+        let bytes = channel.1 in
+        let step = H.write p.all m active callers store x limit bytes here code id arg found in
+        let next = shared store.memories store.pages_left store.globals store.entries
+            (Some (limit, bytes ++ [ x ])) in
+        let done = λ (fits : x ≤ 255) (room : length bytes < limit).
+            write_progress p root callers store next
+                (enabled.1 x next (grind only (auto, fits, room, found))) (grind only (result, stack)) in
+        let full : limit ≤ length bytes → Progress p root store (length callers) (Failed Exhausted store) =
+            λ bound. (refl, λ space. grind only (auto, bound, space active.0.0 m here code limit bytes found)) in
+        grind only (auto, step, full, done, trap p root store (length callers)))
+
+-- With fuel remaining and no full output provider, only the call
+-- depth limit can exhaust execution. A root call needs 1024 steps.
 unfoldable pub Safe : World → ℕ → ℕ → ℕ → Outcome × ℕ → Type 0
 Safe p root depth fuel (Ok (state, result), left) =
     p.inv state × (left < fuel) × Returns root result
 Safe p root depth fuel (Err (Trap, state), left) =
     p.inv state × (left < fuel)
 Safe p root depth fuel (Err (Exhausted, state), left) =
-    p.inv state × (left ≤ fuel) × (0 < left → 1024 + left ≤ depth + fuel)
+    p.inv state × (left ≤ fuel) × (0 < left → Space p.all state → 1024 + left ≤ depth + fuel)
 Safe _ _ _ _ (Err (Unsupported, _), _) = ⊥
 
 pub charge : (p : World) (root : ℕ) (n m fuel : ℕ) (out : Outcome × ℕ) →
@@ -395,7 +485,7 @@ charge p root n m fuel (Err (Trap, final), left) bound tail =
     (tail.0, grind auto)
 charge p root n m fuel (Err (Exhausted, final), left) bound tail =
     (tail.0,
-     grind auto, λ pos. grind (auto, tail.2 pos))
+     grind auto, λ pos space. grind (auto, tail.2 pos space))
 charge p root n m fuel (Err (Unsupported, final), left) bound tail = tail
 
 pub proceed : (p : World) (root : ℕ) (a : Invocation) (stack : List Invocation) (store : Store)
@@ -422,7 +512,7 @@ pub loop : (p : World) (root fuel : ℕ) (a : Invocation) (stack : List Invocati
     LiveMachine p root a stack store →
     Safe p root (length stack) fuel (execution fuel p.all (a, stack, store))
 unfolding Safe
-loop p root zero a stack store h = (h.1.2, grind auto, λ pos. grind auto)
+loop p root zero a stack store h = (h.1.2, grind auto, λ pos space. grind auto)
 loop p root (suc fuel) a stack store h =
     proceed p root a stack store fuel _ h.1.2 refl (cycle_progress p root a stack store h) (loop p root fuel)
 
@@ -433,11 +523,9 @@ pub execution_result : (p : World) (addr : Address) (m : Instance) (id : ℕ) (p
     let ret = result_type outputs in
     Safe p ret 0 fuel (execution fuel p.all (current addr args ret 0 [] [], [], store))
 execution_result p addr m id params outputs args store fuel here found words ok ready =
-    let entry = p.owner addr.0 m here in
+    let t = entry p addr m id params outputs here found (p.owner addr.0 m here) in
     let ret = result_type outputs in
-    let a = start p entry.0 addr id params outputs args (grind only (entry.1.0))
-        (grind only (entry.1.1, found)) words ok in
-    loop p ret fuel _ [] store (ret, (a, (refl, refl), ready))
+    loop p ret fuel _ [] store (ret, (t.enter args words ok, (refl, refl), ready))
 
 unfoldable pub Post : (Store → Type 0) → List ℕ → Outcome → Type 0
 Post inv outputs (Ok (state, None)) =
@@ -465,14 +553,10 @@ pub run_result : (p : World) (addr : Address) (m : Instance) (id : ℕ) (params 
     Args args → accepts params args ≡ true → p.inv store →
     Post p.inv outputs (run p.all addr args store (total, used)).0
 run_result p addr m id params outputs args store total used here found words ok ready =
-    let entry = p.owner addr.0 m here in
-    let o = entry.0 in
-    let t = target o.ctx o.m.funcs o.bodies addr.1 id params outputs o.checked o.valid
-        (grind only (found, entry.1.1)) in
-    let declared : m.code ≡ Wasm o.bodies = grind only (entry.1.1, o.wasm) in
+    let t = entry p addr m id params outputs here found (p.owner addr.0 m here) in
     let answer = λ (fuel : ℕ). result p outputs fuel _ t.types t.arity
         (execution_result p addr m id params outputs args store fuel here found words ok ready) in
-    grind only (auto, here, found, declared, t.found, answer, ok)
+    grind only (auto, here, found, t.sized, answer, ok)
 
 -- Instantiate the shared proof with the stronger, cumulative effect
 -- needed for startup and public requests in a standalone instance.
@@ -480,7 +564,7 @@ abbrev single : (p : Program) (initial : Store) → Available p initial → Worl
 single p initial available = record {
     all = [ p.m ];
     inv = λ state. Effect p.m.refs initial state true true;
-    owner = λ index m exists. (record {
+    owner = λ index m exists. inl (record {
         index = 0; m = p.m; here = refl; ctx = p.ctx; bodies = p.bodies; wasm = p.wasm;
         types = p.types; checked = p.checked; valid = p.valid;
         direct = λ i ps rs h.
@@ -489,6 +573,7 @@ single p initial available = record {
             grind only (auto, p.local, sig.1 refl refl);
         ready = λ state effect i b found. preserved p.ctx p.m.refs initial state b.1 true true (available i b found) effect;
     }, (grind auto, grind auto));
+    write = λ index m here code. grind (auto, p.wasm);
     keep = λ o store state before step.
         compose p.m.refs initial store state true true true true (λ x. x) (λ x. x) before
             (grind only (auto, o.here, step));

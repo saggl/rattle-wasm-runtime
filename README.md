@@ -545,11 +545,11 @@ module has no imports.
   read or non-void call with the declared widths in request order.
   Failures return no partial vector of replies.
 
-The [linked execution proof](proofs/Linked.antt) extends this guarantee
-to any number of Wasm providers. `Linked.providers` follows each
-successful load from the empty store. `Linked.load` checks the new
-module alongside earlier instances, including the effects of its start
-function. A start function can itself be imported.
+The [linked execution proof](proofs/Linked.antt) covers lists of Wasm
+modules, read-only byte inputs and a bounded output. `Linked.providers`
+follows each successful load from the empty store. `Linked.load` checks
+the new module alongside earlier instances, including the effects of
+its start function. A start function can itself be imported.
 
 [`Requests.linked`](proofs/Requests.antt) covers the public invocation
 model in all three modes. Provider load errors propagate before the
@@ -567,10 +567,18 @@ startup. It uses the model's resolution and allocation results.
   name only providers. A provider can still reach a callback installed
   in its table by the module whose start function trapped.
 
-In all three modes, well-typed requests after an accepted load return
-numbers of the declared widths in order, trap or exhaust a resource.
-A bad request precludes success. Host input and output providers
-have separate capability proofs and remain outside this batch theorem.
+In all three modes, `Requests.linked` assumes module and input bytes
+in the range 0–255 and request arguments that fit in 64 bits. It checks
+provider identity in both directions. Each supplied provider occupies
+its declared position and every host function comes from a supplied
+provider. The immutable length of each input stays equal to its byte
+count through later loads, global writes and recursive calls.
+
+After an accepted load, a well-typed batch succeeds, traps or exhausts
+a resource. A bad request precludes success. With no output provider,
+success returns numbers of the declared widths in order. With an output
+provider, success returns the accumulated bytes within the supplied
+limit. Startup and later calls share that limit.
 
 These are theorems about the AnTT model used in the Rattle contracts.
 They do not prove that the decoder accepts exactly the standard's valid
@@ -638,7 +646,11 @@ caller. Indirect calls check parameter and result types at the resolved
 address.
 
 The [recursive call proof](proofs/Calls.antt) covers all Core 1.0 opcodes
-across linked Wasm instances. Each suspended frame retains the caller's
+across linked Wasm instances. Direct calls, table calls and public
+requests use the same entry checks for guest and host functions.
+A host frame takes one cycle. A read returns the supplied byte or traps
+out of bounds. A write appends a byte, traps on an invalid value or
+exhausts the shared output limit. Each suspended frame retains the caller's
 module, locals, remaining operands and validation state. The callee
 uses its own code and bindings. The [argument proof](proofs/Arguments.antt)
 shows that the validator's reverse pops select the arguments passed
@@ -658,9 +670,9 @@ memory still has a flat byte representation and aliases of each global
 still agree on type, mutability and value width. Table entries and the
 numbers of memories and globals stay fixed. Remaining page allowance
 cannot increase. `Calls.invocation` retains the more specific effects for
-a standalone instance. `Calls.execution_result` shows that exhausting
-the call stack with fuel left requires at least 1,024 charged steps from
-the root.
+a standalone instance. `Calls.execution_result` shows that exhaustion
+with fuel left requires at least 1,024 charged steps from the root
+unless an output provider has reached its limit.
 
 The [leaf call proof](proofs/LeafCalls.antt) connects call entry, execution
 and return for a callee that makes no further calls. Given a resolved

@@ -8,6 +8,7 @@ use Rattle.wasm.crate.proofs.Placement as P
 from Rattle.wasm.crate.proofs.GlobalLinking use resolved
 use Rattle.wasm.crate.proofs.Calls as C
 use Rattle.wasm.crate.proofs.Linked as L
+use Rattle.wasm.crate.proofs.Capabilities as H
 from Rattle.wasm.crate.proofs.Capabilities use loaded_world
 from Rattle.wasm.crate.proofs.CoreMemory use Bytes
 from Rattle.wasm.crate.proofs.CoreLocals use Word, Args
@@ -22,7 +23,7 @@ from RattleGenerated.Prelude use
     List, Option, Some, None, Result, Ok, Err, ℕ, refl, length, eqb, leb, cond, ◌≡◌, ◌-◌, ◌≤◌
 from std.List use [], ◌∷◌, ◌++◌, append_assoc, append-nil
 from std.Bool use Bool, true, false
-from native.List use get_or, get_elem?-eq-get_or, length-eq-zero_iff
+from native.List use get_elem?, get_elem?-eq-get_or, length-eq-zero_iff
 
 abbrev Reply : Type 0
 Reply = Result Report Fault
@@ -80,17 +81,17 @@ Words (t ∷ ts) (x ∷ xs) = Word t x × Words ts xs
 
 -- A bad request prevents success, but an earlier call can still trap
 -- or run out of fuel before the runtime reaches the offending request.
-abbrev pub Answers : List ℕ → Types → Reply → Type 0
-Answers prev (Some ts) (Ok (Numbers xs, _, _)) =
+abbrev pub Results : List ℕ → Types → Reply → Type 0
+Results prev (Some ts) (Ok (Numbers xs, _, _)) =
     (suffix : List ℕ) × ((xs ≡ prev ++ suffix) × Words ts suffix)
-Answers _ None (Ok _) = ⊥
-Answers _ (Some _) (Ok (Written _, _, _)) = ⊥
-Answers _ _ (Err Trap) = Unit {0}
-Answers _ _ (Err Exhausted) = Unit {0}
-Answers _ ts (Err Unsupported) = ts ≡ None
+Results _ None (Ok _) = ⊥
+Results _ (Some _) (Ok (Written _, _, _)) = Unit {0}
+Results _ _ (Err Trap) = Unit {0}
+Results _ _ (Err Exhausted) = Unit {0}
+Results _ ts (Err Unsupported) = ts ≡ None
 
 pub prepend : (prev : List ℕ) (ts : Types) (t x : ℕ) (out : Reply) →
-    Word t x → Answers (prev ++ [ x ]) ts out → Answers prev (extend [ t ] ts) out
+    Word t x → Results (prev ++ [ x ]) ts out → Results prev (extend [ t ] ts) out
 prepend prev (Some ts) t x (Ok (Numbers xs, _, _)) good h =
     (x ∷ h.0, (grind only (h.1.0, append_assoc prev [ x ] h.0), (good, h.1.1)))
 prepend prev (Some ts) t x (Ok (Written _, _, _)) good h = h
@@ -111,8 +112,8 @@ reply all main hidden qs pages prev (Err (fault, _), _) = Err fault
 pub finish : (all : List Instance) (main : ℕ) (hidden : Bool) (qs : List Request) (pages : ℕ) (prev ts : List ℕ)
     (more : Types) (out : Outcome × Fuel) → C.Post (L.Live all) ts out.0 →
     ((next : Store) (left : Fuel) (ys : List ℕ) → L.Live all next →
-        Answers ys more (requests all main hidden next left pages ys qs)) →
-    Answers prev (extend ts more) (reply all main hidden qs pages prev out)
+        Results ys more (requests all main hidden next left pages ys qs)) →
+    Results prev (extend ts more) (reply all main hidden qs pages prev out)
 unfolding C.Post
 finish all main hidden qs pages prev ts more (Ok (next, None), left) safe tail =
     let result = tail next left prev safe.0 in
@@ -134,11 +135,11 @@ rejected all addr args state budget bad =
 
 pub batch : (all : List Instance) (main : ℕ) (hidden : Bool) (items : List Request) (pages : ℕ) (h : Inputs items)
     (state : Store) (budget : Fuel) (prev : List ℕ) → L.Live all state →
-    Answers prev (linked_outputs all main hidden items) (requests all main hidden state budget pages prev items)
+    Results prev (linked_outputs all main hidden items) (requests all main hidden state budget pages prev items)
 batch all main hidden [] pages h state budget prev ready =
-    let result : Answers prev (Some []) (Ok (Numbers prev, budget.1, pages - state.pages_left)) =
+    let result : Results prev (Some []) (Ok (Numbers prev, budget.1, pages - state.pages_left)) =
         ([], (grind (append-nil prev), refl)) in
-    grind only (auto, result, ready.1.output)
+    grind only (auto, result)
 batch all main hidden ((name, None, source) ∷ qs) pages h state budget prev ready =
     let valid = λ (id : ℕ) (pick : request_id all main hidden source ≡ Some id)
             (inst : Instance) (here : at_index all id ≡ Some inst)
@@ -146,7 +147,7 @@ batch all main hidden ((name, None, source) ∷ qs) pages h state budget prev re
         let read = L.global_export all state id inst name.now i ready here found in
         let tail = batch all main hidden qs pages h state budget (prev ++ [ read.0 ]) ready in
         let result = prepend prev (linked_outputs all main hidden qs) (L.tag inst i) read.0 _ read.1.1 tail in
-        let ok : Answers prev (extend [ L.tag inst i ] (linked_outputs all main hidden qs))
+        let ok : Results prev (extend [ L.tag inst i ] (linked_outputs all main hidden qs))
                 (requests all main hidden state budget pages prev ((name, None, source) ∷ qs)) =
             grind only (auto, result, read.1.0, pick, here, found) in ok in
     grind only (auto, valid)
@@ -166,37 +167,65 @@ abbrev hidden_main : Expect → Bool
 hidden_main Success = false
 hidden_main _ = true
 
+-- The sink, when supplied, replaces the numeric report. It does
+-- not bypass type checking or allow invalid requests to succeed.
+abbrev pub Delivered : Option H.Channel → List ℕ → Types → Reply → Type 0
+Delivered channel prev ts (Ok report) =
+    Results prev ts (Ok report) × H.Bounded channel report.0
+Delivered _ prev ts (Err fault) = Results prev ts (Err fault)
+
+abbrev pub Answers : List ℕ → Types → Reply → Type 0
+Answers prev ts out = Delivered (Some None) prev ts out
+
+pub delivered : (channel : Option H.Channel) (ts : Types) (out : Reply) →
+    Results [] ts out → ((report : Report) → out ≡ Ok report → H.Bounded channel report.0) →
+    Delivered channel [] ts out
+delivered channel ts (Ok report) results bound = (results, bound report refl)
+delivered channel ts (Err fault) results bound = results
+
 pub linked_call : (sources : Providers) (mode : Expect) (bytes : List ℕ) (budget : Option ℕ) (pages : ℕ)
     (providers loaded : World) (items : List Request) →
-    L.Modules sources → Bytes bytes → Inputs items →
+    L.Sources sources → Bytes bytes → Inputs items →
     load_providers ([], empty_store pages, (budget, 0)) sources ≡ Ok providers →
     instantiate providers [] bytes mode ≡ Ok loaded →
-    Answers [] (linked_outputs loaded.0 (length providers.0) (hidden_main mode) items)
+    Delivered (H.channel sources None) [] (linked_outputs loaded.0 (length providers.0) (hidden_main mode) items)
         (invoke sources bytes mode items budget pages)
 linked_call sources mode bytes budget pages providers loaded items modules raw inputs imports ok =
     let w : World = ([], empty_store pages, (budget, 0)) in
     let live = L.providers sources w providers modules (L.empty pages) imports in
     let ready = (L.load providers loaded mode [] bytes live raw ok).0 in
     let result = batch loaded.0 (length providers.0) (hidden_main mode) items pages inputs loaded.1 loaded.2 [] ready in
-    grind only (auto, result, imports, ok)
+    delivered (H.channel sources None) _ (invoke sources bytes mode items budget pages)
+        (grind only (auto, result, imports, ok)) (H.invocation sources bytes mode items budget pages)
 
 -- An error while loading any provider or the main module takes
 -- precedence over requests. No successful load is assumed here.
-abbrev response : ℕ → Expect → List Request → Result World Fault → Reply → Type 0
-response _ _ _ (Err fault) out = out ≡ Err fault
-response main mode items (Ok loaded) out =
-    Answers [] (linked_outputs loaded.0 main (hidden_main mode) items) out
+-- The loaded instances and supplied providers agree in both
+-- directions. In particular the main module cannot create host code.
+pub record LinkedReport (sources : Providers) (main : ℕ) (mode : Expect) (items : List Request)
+    (loaded : World) (out : Reply) : Type 0 where
+    pub bound : H.Bound sources loaded.0 0
+    pub authorized : (id : ℕ) (m : Instance) → at_index loaded.0 id ≡ Some m →
+        H.authorized (get_elem? sources id) m
+    pub lengths : L.Lengths loaded.0 loaded.1.globals
+    pub result : Delivered (H.channel sources None) []
+        (linked_outputs loaded.0 main (hidden_main mode) items) out
 
-abbrev pub linked_result : List ℕ → Expect → List Request → Result World Fault → Reply → Type 0
-linked_result _ _ _ (Err fault) out = out ≡ Err fault
-linked_result bytes mode items (Ok w) out =
+abbrev response : Providers → ℕ → Expect → List Request → Result World Fault → Reply → Type 0
+response _ _ _ _ (Err fault) out = out ≡ Err fault
+response sources main mode items (Ok loaded) out =
+    LinkedReport sources main mode items loaded out
+
+abbrev pub linked_result : Providers → List ℕ → Expect → List Request → Result World Fault → Reply → Type 0
+linked_result _ _ _ _ (Err fault) out = out ≡ Err fault
+linked_result sources bytes mode items (Ok w) out =
     let load = instantiate w [] bytes mode in
-    L.loading w bytes mode load × response (length w.0) mode items load out
+    L.loading w bytes mode load × response sources (length w.0) mode items load out
 
 pub linked : (sources : Providers) (mode : Expect) (bytes : List ℕ) (budget : Option ℕ)
-    (pages : ℕ) (items : List Request) → L.Modules sources → Bytes bytes → Inputs items →
+    (pages : ℕ) (items : List Request) → L.Sources sources → Bytes bytes → Inputs items →
     let providers = load_providers ([], empty_store pages, (budget, 0)) sources in
-    linked_result bytes mode items providers (invoke sources bytes mode items budget pages)
+    linked_result sources bytes mode items providers (invoke sources bytes mode items budget pages)
 linked sources mode bytes budget pages items modules raw inputs =
     let initial : World = ([], empty_store pages, (budget, 0)) in
     loaded_world (load_providers initial sources) (λ fault fail. grind only (auto, fail))
@@ -204,10 +233,16 @@ linked sources mode bytes budget pages items modules raw inputs =
             let live = L.providers sources initial w modules (L.empty pages) imports in
             let load = instantiate w [] bytes mode in
             let classified = L.classify w mode [] bytes live raw in
-            let replies : response (length w.0) mode items load (invoke sources bytes mode items budget pages) =
+            let replies : response sources (length w.0) mode items load (invoke sources bytes mode items budget pages) =
                 loaded_world load (λ fault fail. grind only (auto, imports, fail)) (λ next ok.
                     let result = linked_call sources mode bytes budget pages w next items modules raw inputs imports ok in
-                    grind only (auto, result, ok)) in
+                    let ready = L.load w next mode [] bytes live raw ok in
+                    let report : LinkedReport sources (length w.0) mode items next
+                            (invoke sources bytes mode items budget pages) = record {
+                        bound = H.origin sources bytes mode budget pages w next imports ok;
+                        authorized = λ id m. H.authority sources bytes mode budget pages w next id m imports ok;
+                        lengths = ready.0.1.lengths; result = result;
+                    } in grind only (auto, report, ok)) in
             grind only (auto, imports, classified, replies))
 
 -- Match the public execute::invoke contract with no host providers.

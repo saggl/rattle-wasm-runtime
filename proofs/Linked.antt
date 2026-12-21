@@ -5,6 +5,8 @@ mod Linked ⦃this_target : ThisTarget⦄ where
 
 from Rattle.core.specs.Lemmas.Auto use auto
 use Rattle.wasm.crate.proofs.Calls as C
+use Rattle.wasm.crate.proofs.Capabilities as H
+from std.Logic use ◌⊎◌, inl, inr, ⊎_elim
 use Rattle.wasm.crate.proofs.FunctionLinking as F
 use Rattle.wasm.crate.proofs.Globals as G
 use Rattle.wasm.crate.proofs.GlobalLinking as L
@@ -13,24 +15,25 @@ use Rattle.wasm.crate.proofs.Module as D
 use Rattle.wasm.specs as W
 from Rattle.wasm.crate.proofs.CoreMemory use Bytes
 from Rattle.wasm.crate.proofs.CoreLocals use Args, Word
-from Rattle.wasm.crate.proofs.Fuel use cases
+from Rattle.wasm.crate.proofs.Fuel use cases, supply
 from Rattle.wasm.crate.proofs.Capabilities use loaded_world
 from Rattle.wasm.crate.proofs.GlobalLinking use resolved
 from Rattle.wasm.specs use
     Address, Bindings, Instance, Store, MemoryRef, GlobalRef, Module, World, Fuel, Signatures,
-    LinearMemory, Counts, Import, Wasm, Expect, Success, LinkFailure, StartTrap, Trap, Exhausted, Unsupported, at_index, checked_module, func_addr, matches_function,
+    LinearMemory, Counts, Import, Wasm, Input, Output, write_byte, input_provider, output_provider, Expect, Success, LinkFailure, StartTrap, Trap, Exhausted, Unsupported, at_index, checked_module, func_addr, matches_function,
     function_type, global_type, import_counts, resolve_imports, bind_import, allocate,
     instantiate, empty_store, run, accepts, reserve, exported, read_global, Provider, WasmModule, Sink,
     Providers, load_providers
+from RattleOwnership.References use RefValue
 from RattleGenerated.Prelude use
-    List, Option, Some, None, Ok, Err, Result, ℕ, refl, length, eqb, ltb, ◌-◌, ◌≡◌, ◌<◌, ◌≤◌, ◌+◌
+    List, Option, Some, None, Ok, Err, Result, ⊤, ℕ, refl, length, eqb, ltb, ◌-◌, ◌≡◌, ◌<◌, ◌≤◌, ◌+◌
 from std.Bool use Bool, false, true
 from std.List use [], ◌∷◌, ◌++◌
 from native.List use elements, get_or, get_elem?-eq-get_or
 
 -- Instructions can update slots, but cannot change a module's index
 -- spaces. Appending a module preserves these facts for older modules.
-pub record Member (all : List Instance) (n id : ℕ) (m : Instance) : Type 0 where
+pub record Guest (all : List Instance) (n id : ℕ) (m : Instance) : Type 0 where
     pub source : Module
     pub evidence : D.Evidence source
     pub code : m.code ≡ Wasm source.code
@@ -50,6 +53,50 @@ pub record Member (all : List Instance) (n id : ℕ) (m : Instance) : Type 0 whe
     pub memory : (D.ctx source).memory ≡ true →
         (t : MemoryRef) × ((m.refs.memory ≡ Some t) × (t.0 < n))
 
+pub record Builtin (m : Instance) : Type 0 where
+    pub host : C.Host m
+    pub local : m.refs.functions ≡ []
+    pub function : (name : List ℕ) (i : ℕ) → exported m.exports name 0 ≡ Some i → i ≡ 0
+    pub global : (name : List ℕ) (i : ℕ) → exported m.exports name 3 ≡ Some i → i < length m.refs.globals
+
+abbrev Member : List Instance → ℕ → ℕ → Instance → Type 0
+Member all n id m = Guest all n id m ⊎ Builtin m
+
+abbrev Enabled : List Instance → H.Channel → Type 0
+Enabled all output = (i : ℕ) (m : Instance) → at_index all i ≡ Some m → m.code ≡ Output → output ≡ None → ⊥
+
+-- An input's immutable length slot keeps its original value, even
+-- when other instances import the same slot through re-exports.
+abbrev pub Lengths : List Instance → List ℕ → Type 0
+Lengths all values = (id : ℕ) (m : Instance) (bytes : List ℕ) →
+    at_index all id ≡ Some m → m.code ≡ Input bytes →
+    (slot : ℕ) × ((at_index m.refs.globals 0 ≡ Some (slot, 127, false)) ×
+        (at_index values slot ≡ Some (length bytes)))
+
+pub append_lengths : (all : List Instance) (inst : Instance) (before after : List ℕ) →
+    Lengths all before →
+    ((i x : ℕ) → at_index before i ≡ Some x → at_index after i ≡ Some x) →
+    ((bytes : List ℕ) → inst.code ≡ Input bytes →
+        (slot : ℕ) × ((at_index inst.refs.globals 0 ≡ Some (slot, 127, false)) ×
+            (at_index after slot ≡ Some (length bytes)))) →
+    Lengths (all ++ [ inst ]) after
+append_lengths all inst before after prior same new id m bytes here code =
+    M.decide (ltb id (length all)) (λ prev.
+        let old = prior id m bytes (grind (auto, elements, get_elem?-eq-get_or all m {n = id},
+            get_elem?-eq-get_or (all ++ [ inst ]) m {n = id})) code in
+        (old.0, (old.1.0, same old.0 (length bytes) old.1.1)))
+        (λ last.
+            let eq : m ≡ inst = grind (auto, elements, get_elem?-eq-get_or (all ++ [ inst ]) m {n = id}) in
+            let hit = new bytes (grind only (code, eq)) in
+            (hit.0, (grind only (eq, hit.1.0), hit.1.1)))
+
+pub extended_values : (before after : List ℕ) (i x : ℕ) →
+    ((j : ℕ) → j < length before →
+        (j < length after) × (G.value after j ≡ G.value before j)) →
+    at_index before i ≡ Some x → at_index after i ≡ Some x
+extended_values before after i x same found =
+    grind (auto, same i, get_elem?-eq-get_or before 0 {n = i}, get_elem?-eq-get_or after 0 {n = i})
+
 abbrev Members : List Instance → ℕ → Type 0
 Members all n = (i : ℕ) (m : Instance) → at_index all i ≡ Some m → Member all n i m
 
@@ -59,7 +106,9 @@ pub record Storage (all : List Instance) (initial s : Store) : Type 0 where
     pub regions : M.Regions s
     pub layout : L.Layout
     pub providers : L.Providers layout s.globals all
-    pub output : s.output ≡ None
+    pub lengths : Lengths all s.globals
+    pub enabled : Enabled all s.output
+    pub output : H.Holds initial.output s.output
     pub table : s.entries ≡ initial.entries
     pub budget : s.pages_left ≤ initial.pages_left
     pub globals : length s.globals ≡ length initial.globals
@@ -68,19 +117,21 @@ abbrev pub Live : List Instance → Store → Type 0
 Live all s = Members all (length s.memories) × Storage all s s
 
 abbrev current : (all : List Instance) (s : Store) (layout : L.Layout) →
-    M.Regions s → L.Providers layout s.globals all → s.output ≡ None → Storage all s s
-current all s layout regions providers output = record {
+    M.Regions s → L.Providers layout s.globals all → Lengths all s.globals →
+    Enabled all s.output → H.Holds s.output s.output → Storage all s s
+current all s layout regions providers lengths enabled output = record {
     memories = refl; regions = regions; layout = layout; providers = providers;
-    output = output; table = refl; budget = grind auto; globals = refl;
+    lengths = lengths; enabled = enabled; output = output; table = refl; budget = grind auto; globals = refl;
 }
 
 pub empty : (allowance : ℕ) → Live [] (empty_store allowance)
 empty allowance =
     (λ i m h. grind auto, current [] (empty_store allowance) (λ _. (0, false))
-        (λ t h. grind auto) (λ id m i g loc h. grind auto) refl)
+        (λ t h. grind auto) (λ id m i g loc h. grind auto)
+        (λ id m bytes loc code. grind auto) (λ i m loc code. grind auto) refl)
 
 abbrev owner : (all : List Instance) (initial : Store) (id : ℕ) (m : Instance) → at_index all id ≡ Some m →
-    Member all (length initial.memories) id m → C.Owner all (Storage all initial)
+    Guest all (length initial.memories) id m → C.Owner all (Storage all initial)
 owner all initial id m here member = record {
     index = id; m = m; here = here; ctx = D.ctx member.source; bodies = member.source.code;
     wasm = member.code; types = member.types; direct = member.direct;
@@ -123,16 +174,42 @@ keep all initial o a b live change =
         memories = grind only (auto, live.memories, change.0.1.count);
         regions = transfer (G.project b) b refl regions;
         layout = live.layout; providers = providers;
-        output = grind only (auto, change.0.1.output, live.output);
+        lengths = λ id m bytes here code.
+            let old = live.lengths id m bytes here code in
+            let typed = live.providers id m 0 (old.0, 127, false) here old.1.0 in
+            let fixed = change.2.fixed old.0 (λ i t loc.
+                grind only (auto, typed.0, live.providers o.index o.m i (old.0, t, true) o.here loc)) in
+            (old.0, (old.1.0, grind only (auto, fixed, old.1.1, change.2.count,
+                get_elem?-eq-get_or a.globals 0 {n = old.0}, get_elem?-eq-get_or b.globals 0 {n = old.0})));
+        enabled = grind only (change.0.1.output, live.enabled);
+        output = grind only (change.0.1.output, live.output);
         table = grind only (auto, change.0.1.table, live.table);
         budget = grind only (auto, change.0.1.budget, live.budget);
         globals = grind only (auto, change.2.count, live.globals);
     }
 
+pub written : (all : List Instance) (initial s next : Store) (x : ℕ) →
+    Storage all initial s → write_byte s x ≡ Ok next → Storage all initial next
+written all initial s next x live ok = record {
+    memories = grind only (auto, ok, live.memories);
+    regions = transfer s next (grind only (auto, ok)) live.regions;
+    layout = live.layout; providers = grind only (auto, ok, live.providers);
+    lengths = grind only (auto, ok, live.lengths);
+    enabled = λ i m loc code. grind only (auto, ok);
+    output = H.append initial.output s next x live.output ok;
+    table = grind only (auto, ok, live.table);
+    budget = grind only (auto, ok, live.budget);
+    globals = grind only (auto, ok, live.globals);
+}
+
 abbrev machine : (all : List Instance) (initial : Store) → Members all (length initial.memories) → C.World
 machine all initial members = record {
     all = all; inv = Storage all initial; keep = keep all initial;
-    owner = λ id m here. (owner all initial id m here (members id m here), (refl, refl));
+    owner = λ id m here. ⊎_elim
+        (λ guest. inl (owner all initial id m here guest, (refl, refl)))
+        (λ builtin. inr builtin.host) (members id m here);
+    write = λ id m here code s live.
+        (live.enabled id m here code, λ x next. written all initial s next x live);
 }
 
 pub execution : (all : List Instance) (addr : Address) (ps rs args : List ℕ) (store : Store)
@@ -148,7 +225,8 @@ pub restore : (all : List Instance) (initial s : Store) →
     Members all (length initial.memories) → Storage all initial s → Live all s
 restore all initial s members state =
     (grind only (members, state.memories),
-     current all s state.layout state.regions state.providers state.output)
+     current all s state.layout state.regions state.providers state.lengths state.enabled
+        (H.current initial.output s.output state.output))
 
 pub invocation : (all : List Instance) (addr : Address) (ps rs args : List ℕ) (store : Store)
     (budget : Fuel) → Live all store → matches_function all addr (ps, rs) ≡ true →
@@ -192,9 +270,9 @@ pub extend : (all : List Instance) (old n : ℕ) (inst : Instance) →
     Members (all ++ [ inst ]) n
 extend all old n inst members grows last id m here =
     M.decide (ltb id (length all)) (λ prev.
-        let before = members id m (grind (auto, elements, get_elem?-eq-get_or all m {n = id},
+        let prior = members id m (grind (auto, elements, get_elem?-eq-get_or all m {n = id},
             get_elem?-eq-get_or (all ++ [ inst ]) m {n = id})) in
-        record {
+        ⊎_elim (λ before. inl (record {
             source = before.source; evidence = before.evidence; code = before.code;
             exports = before.exports; function = before.function; global = before.global;
             types = before.types; funcs = before.funcs; resolve = before.resolve;
@@ -203,7 +281,7 @@ extend all old n inst members grows last id m here =
             memory = λ used.
                 let r = before.memory used in
                 (r.0, (r.1.0, grind only (auto, grows, r.1.1)));
-        })
+        })) (λ host. inr host) prior)
         (λ newer. grind (auto, elements, get_elem?-eq-get_or (all ++ [ inst ]) m {n = id}))
 
 pub append_provider : (layout : L.Layout) (values : List ℕ) (all : List Instance) (inst : Instance) →
@@ -211,6 +289,12 @@ pub append_provider : (layout : L.Layout) (values : List ℕ) (all : List Instan
     L.Providers layout values (all ++ [ inst ])
 append_provider layout values all inst old new id m i g loc h =
     grind (auto, elements, old id m i g, new i g, get_elem?-eq-get_or all m {n = id},
+        get_elem?-eq-get_or (all ++ [ inst ]) m {n = id})
+
+pub enabled : (all : List Instance) (inst : Instance) (out : H.Channel) →
+    Enabled all out → (inst.code ≡ Output → out ≡ None → ⊥) → Enabled (all ++ [ inst ]) out
+enabled all inst out old new id m here code none =
+    grind (auto, elements, old id m, get_elem?-eq-get_or all m {n = id},
         get_elem?-eq-get_or (all ++ [ inst ]) m {n = id})
 
 pub allocated : (name : List ℕ) (m : Module) (all : List Instance)
@@ -235,7 +319,7 @@ allocated name m all store refs final state left live h imports ok =
     let targets = F.targets all next (length all) inst store.memories m.types D.empty refs m.imports
         (F.appended all [ inst ]) end imports in
     let index = indices m m.imports (0, 0, 0, 0) all store.memories D.empty refs imports in
-    let member : Member next (length state.memories) (length all) inst = record {
+    let member : Guest next (length state.memories) (length all) inst = record {
         source = m; evidence = h; code = refl; exports = refl;
         function = λ i bound. index.1 i (grind auto); global = λ i bound. index.2 i (grind auto);
         types = refl; funcs = refl; resolve = globals.0.resolve;
@@ -245,8 +329,12 @@ allocated name m all store refs final state left live h imports ok =
     } in
     -- A start function may itself be imported. Resolve its signature
     -- before hiding the correspondence between this source and instance.
-    ((extend all (length store.memories) (length state.memories) inst live.0 (grind only (auto, ok)) member,
+    ((extend all (length store.memories) (length state.memories) inst live.0 (grind only (auto, ok)) (inl member),
       current next (M.update state state.memories left) globals.1.0 regions providers
+        (append_lengths all inst store.globals state.globals live.1.lengths
+            (λ i x. extended_values store.globals state.globals i x
+                (λ j bound. grind only (auto, elements, ok, bound))) (λ bytes code. grind auto))
+        (enabled all inst state.output (grind only (auto, ok, live.1.enabled)) (λ code. grind auto))
         (grind only (auto, ok, live.1.output))),
      λ i begin. member.direct i [] [] (h.start i begin))
 
@@ -379,24 +467,78 @@ load w next mode name input live raw ok =
             (λ bad. grind only (auto, checked, result, bad, live))
             (λ refs imports. grind only (auto, checked, imports, result, live)))
 
-abbrev module_bytes : Provider → Type 0
-module_bytes (WasmModule input) = Bytes input
-module_bytes (W.Bytes _) = ⊥
-module_bytes (Sink _) = ⊥
+-- Loading an input appends an immutable i32 length slot. All earlier
+-- globals keep their types and values, including those imported by
+-- modules that ran start functions before this provider was added.
+pub input : (w next : World) (name bytes : List ℕ) → Live w.0 w.1 → Bytes bytes →
+    input_provider w name bytes ≡ Ok next → Live next.0 next.1
+input w next name bytes live raw ok =
+    let values = w.1.globals in
+    let inst = W.input_instance name bytes (length values) in
+    let host : Builtin inst = record {
+        host = C.Reader bytes refl raw refl; local = refl;
+        function = λ name i found. grind auto; global = λ name i found. grind auto;
+    } in
+    let all = w.0 ++ [ inst ] in
+    let members = extend w.0 (length w.1.memories) (length next.1.memories) inst live.0
+        (grind only (auto, ok)) (inr host) in
+    let layout = L.extend live.1.layout (length values) (127, false) in
+    let previous : L.Providers layout next.1.globals w.0 = λ id m i g loc found.
+        let old = live.1.providers id m i g loc found in
+        grind only (auto, elements, ok, old) in
+    let providers = append_provider layout next.1.globals w.0 inst previous
+        (λ i g h. grind only (auto, elements, h, ok)) in
+    let store = current all next.1 layout (transfer w.1 next.1 (grind auto) live.1.regions)
+        providers (append_lengths w.0 inst values next.1.globals live.1.lengths
+            (λ i x. extended_values values next.1.globals i x
+                (λ j bound. grind only (auto, elements, ok, bound)))
+            (λ payload code. (length values, (grind auto, grind only (auto, elements, code, ok,
+                get_elem?-eq-get_or next.1.globals 0 {n = length values})))))
+        (enabled w.0 inst next.1.output (grind only (auto, ok, live.1.enabled)) (λ code. grind auto))
+        (grind only (auto, ok, live.1.output)) in
+    grind only (auto, ok, members, store)
 
-abbrev pub Modules : Providers → Type 0
-Modules sources = D.All (λ item. module_bytes item.1) sources
+pub output : (w next : World) (name : List ℕ) (limit : ℕ) → Live w.0 w.1 →
+    output_provider w name limit ≡ Ok next → Live next.0 next.1
+output w next name limit live ok =
+    let inst = W.output_instance name in
+    let host : Builtin inst = record {
+        host = C.Writer refl refl; local = refl;
+        function = λ name i found. grind auto; global = λ name i found. grind auto;
+    } in
+    let all = w.0 ++ [ inst ] in
+    let members = extend w.0 (length w.1.memories) (length next.1.memories) inst live.0
+        (grind only (auto, ok)) (inr host) in
+    let providers = append_provider live.1.layout next.1.globals w.0 inst
+        (grind only (auto, ok, live.1.providers)) (λ i g h. grind auto) in
+    let store = current all next.1 live.1.layout (transfer w.1 next.1 (grind auto) live.1.regions)
+        providers (append_lengths w.0 inst w.1.globals next.1.globals live.1.lengths
+            (λ i x hit. grind only (auto, hit, ok)) (λ bytes code. grind auto))
+        (λ id m h code none. grind only (auto, ok, none)) (grind only (auto, ok)) in
+    grind only (auto, ok, members, store)
 
-pub providers : (sources : Providers) (w next : World) → Modules sources → Live w.0 w.1 →
+abbrev supplied : Provider → Type 0
+supplied (WasmModule input) = Bytes input
+supplied (W.Bytes input) = Bytes input
+supplied (Sink _) = ⊤
+
+abbrev pub Sources : Providers → Type 0
+Sources sources = D.All (λ item. supplied item.1) sources
+
+pub provided : (w next : World) (name : RefValue (List ℕ)) (item : Provider) →
+    supplied item → Live w.0 w.1 → supply w name item ≡ Ok next → Live next.0 next.1
+provided w next name (WasmModule bytes) raw live ok = (load w next Success name.now bytes live raw ok).0
+provided w next name (W.Bytes bytes) raw live ok = input w next name.now bytes live raw ok
+provided w next name (Sink limit) raw live ok = output w next name.now limit live ok
+
+pub providers : (sources : Providers) (w next : World) → Sources sources → Live w.0 w.1 →
     load_providers w sources ≡ Ok next → Live next.0 next.1
 providers [] w next bytes live ok = grind auto
-providers ((name, WasmModule input) ∷ sources) w next bytes live ok =
-    loaded_world (instantiate w name.now input Success) (λ fault fail. grind only (auto, ok, fail))
+providers ((name, item) ∷ sources) w next bytes live ok =
+    loaded_world (supply w name item) (λ fault fail. grind only (auto, ok, fail))
         (λ state loaded.
-            providers sources state next bytes.1 (load w state Success name.now input live bytes.0 loaded).0
+            providers sources state next bytes.1 (provided w state name item bytes.0 live loaded)
                 (grind only (auto, ok, loaded)))
-providers ((_, W.Bytes _) ∷ _) w next bytes live ok = elim bytes.0 [ ]
-providers ((_, Sink _) ∷ _) w next bytes live ok = elim bytes.0 [ ]
 
 -- Read the type at the resolved address. A re-export may name a
 -- different instance, including through several intermediate modules.
@@ -407,13 +549,12 @@ signature all addr =
       | Some m ↦ (get_or m.funcs addr.1 (0, ([], []))).1
     ]
 
-pub function_export : (all : List Instance) (s : Store) (id : ℕ) (inst : Instance)
-    (name : List ℕ) (i : ℕ) → Live all s → at_index all id ≡ Some inst →
+pub guest_export : (all : List Instance) (s : Store) (id : ℕ) (inst : Instance)
+    (name : List ℕ) (i : ℕ) → Guest all (length s.memories) id inst → at_index all id ≡ Some inst →
     exported inst.exports name 0 ≡ Some i →
     let addr = func_addr id inst.refs.functions i in
     matches_function all addr (signature all addr) ≡ true
-function_export all s id inst name i live here found =
-    let h = live.0 id inst here in
+guest_export all s id inst name i h here found =
     let m = h.source in
     let counts = D.counts m in
     let bound = (D.exported_index counts.0 counts.3 m.exports name 0 i h.evidence.bounds
@@ -425,23 +566,46 @@ function_export all s id inst name i live here found =
         grind only (auto, actual.2.0, actual.2.1, matched,
             get_elem?-eq-get_or actual.0.funcs (0, ([], [])) {n = addr.1}))
 
+pub host_export : (all : List Instance) (id : ℕ) (inst : Instance) → at_index all id ≡ Some inst →
+    C.Host inst → matches_function all (id, 0) (signature all (id, 0)) ≡ true
+host_export all id inst here (C.Reader bytes code raw funcs) = grind auto
+host_export all id inst here (C.Writer code funcs) = grind auto
+
+pub function_export : (all : List Instance) (s : Store) (id : ℕ) (inst : Instance)
+    (name : List ℕ) (i : ℕ) → Live all s → at_index all id ≡ Some inst →
+    exported inst.exports name 0 ≡ Some i →
+    let addr = func_addr id inst.refs.functions i in
+    matches_function all addr (signature all addr) ≡ true
+function_export all s id inst name i live here found =
+    ⊎_elim (λ h. guest_export all s id inst name i h here found)
+        (λ h. grind only (auto, h.local, h.function name i found, host_export all id inst here h.host))
+        (live.0 id inst here)
+
 abbrev pub tag : Instance → ℕ → ℕ
 tag inst i = (get_or inst.refs.globals i (0, 0, false)).1
+
+pub global_slot : (all : List Instance) (s : Store) (id : ℕ) (inst : Instance)
+    (name : List ℕ) (i : ℕ) → Guest all (length s.memories) id inst →
+    exported inst.exports name 3 ≡ Some i → i < length inst.refs.globals
+global_slot all s id inst name i h found =
+    let m = h.source in
+    let counts = D.counts m in
+    let bound = (D.exported_index counts.0 counts.3 m.exports name 3 i h.evidence.bounds
+        (grind only (found, h.exports))).1 refl in
+    resolved (global_type m.imports m.globals i) (h.global i bound) (λ ty ok.
+        grind only (auto, h.resolve i ty.0 ty.1 ok))
 
 pub global_export : (all : List Instance) (s : Store) (id : ℕ) (inst : Instance)
     (name : List ℕ) (i : ℕ) → Live all s → at_index all id ≡ Some inst →
     exported inst.exports name 3 ≡ Some i →
     (x : ℕ) × ((read_global inst.refs.globals s.globals i ≡ Some x) × Word (tag inst i) x)
 global_export all s id inst name i live here found =
-    let h = live.0 id inst here in
-    let m = h.source in
-    let counts = D.counts m in
-    let bound = (D.exported_index counts.0 counts.3 m.exports name 3 i h.evidence.bounds
-        (grind only (found, h.exports))).1 refl in
-    resolved (global_type m.imports m.globals i) (h.global i bound) (λ ty ok.
-        let slot = (get_or inst.refs.globals i (0, 0, false)).0 in
-        let ref = h.resolve i ty.0 ty.1 ok in
-        let typed = live.1.providers id inst i (slot, ty.0, ty.1) here ref in
-        (get_or s.globals slot 0,
-            (grind only (auto, ref, typed.1, get_elem?-eq-get_or s.globals 0 {n = slot}),
-             grind only (auto, ref, typed.2, get_elem?-eq-get_or inst.refs.globals (0, 0, false) {n = i}))))
+    let bound : i < length inst.refs.globals =
+        ⊎_elim (λ h. global_slot all s id inst name i h found)
+            (λ h. h.global name i found) (live.0 id inst here) in
+    let ref = get_or inst.refs.globals i (0, 0, false) in
+    let loc : at_index inst.refs.globals i ≡ Some ref =
+        grind (auto, get_elem?-eq-get_or inst.refs.globals (0, 0, false) {n = i}) in
+    let typed = live.1.providers id inst i ref here loc in
+    (get_or s.globals ref.0 0,
+        (grind only (auto, loc, typed.1, get_elem?-eq-get_or s.globals 0 {n = ref.0}), typed.2))

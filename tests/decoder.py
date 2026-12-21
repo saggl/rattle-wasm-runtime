@@ -1526,6 +1526,18 @@ run(header, 0, b"", "--output", "sink", "0", "--instantiate")
 run(header, 0, b"\n", "--output", "sink", "16777216", *send)
 wrong = helper_module("wrong", '(module (import "sink" "write" (func (param i32) (result i32))))')
 check_fuel(wrong.read_bytes(), 1, b"\n", *sink, "--expect-link-failure", *send)
+
+# Each recursive return calls writer.copy, which reads the input and writes
+# through its own table. The writer's start and all three copies share a sink.
+copy_wat = callback_wat.replace(
+    "(start $start)", '(import "writer" "copy" (func $copy (param i32) (result i32))) (start $start)'
+).replace("call $bounce i32.add", "call $bounce i32.add local.get 0 i32.const 1 i32.sub call $copy drop")
+copy_back = helper_module("copy_back", copy_wat).read_bytes()
+copies = [*linked, "--invoke", "run", "3"]
+check_fuel(copy_back, 159, b"\x00" + payload.read_bytes(), *provider, *supplied, "--output", "sink", "4", *copies, pages=2)
+run(copy_back, 4, b"", *provider, *supplied, *sink, *copies)
+run(copy_back, 3, b"", *provider, *supplied, "--output", "sink", "8", *linked, "--invoke", "run", "4")
+
 # An explicitly expected startup trap preserves earlier writes, including the budget used.
 bad_write = helper_module("bad_write", """(module
   (import "sink" "write" (func $write (param i32)))

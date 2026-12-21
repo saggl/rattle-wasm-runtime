@@ -5,6 +5,7 @@ mod Module ⦃this_target : ThisTarget⦄ where
 
 from Rattle.core.specs.Lemmas.Auto use auto
 use Rattle.wasm.crate.proofs.Calls as C
+from Rattle.wasm.crate.proofs.Capabilities use after
 use Rattle.wasm.crate.proofs.MemoryEffects as M
 use Rattle.wasm.crate.proofs.Globals as G
 use Rattle.wasm.crate.proofs.GlobalLinking as L
@@ -573,10 +574,6 @@ load name bytes store state budget remaining inst raw ok =
             } in
             (record { p = p; same = refl; ready = ready.5; globals = ready.6;
                 exports = grind only (auto, ready.1, ready.4, closed, h.bounds); }, valid.1)))
-
-abbrev pub after : Outcome → Store
-after (Ok (state, _)) = state
-after (Err (_, state)) = state
 
 pub effects : (refs : Bindings) (outputs : List ℕ) (state : Store) (out : Outcome) →
     C.Result refs outputs state out → G.Effect refs state (after out) true true

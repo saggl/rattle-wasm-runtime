@@ -196,15 +196,15 @@ decoded (Some bytes) items defs raw ok =
             (λ i. grind (auto, elements, raw bytes refl)) (grind auto))
 
 -- A fresh slot extends the layout without changing any imported slot.
-abbrev extend : Layout → ℕ → Definition → Layout
-extend layout n d i = cond (eqb i n) (d.0, d.1) (layout i)
+abbrev pub extend : Layout → ℕ → ℕ × Bool → Layout
+extend layout n ty i = cond (eqb i n) ty (layout i)
 
 pub fresh : (layout : Layout) (refs : List GlobalRef) (values : List ℕ) (d : Definition) (x : ℕ) →
     Consistent layout values refs → Word d.0 x →
-    Consistent (extend layout (length values) d) (values ++ [ x ])
+    Consistent (extend layout (length values) (d.0, d.1)) (values ++ [ x ])
         (refs ++ [ (length values, d.0, d.1) ])
 fresh layout refs values d x prev word =
-    append_import (extend layout (length values) d) (values ++ [ x ]) refs
+    append_import (extend layout (length values) (d.0, d.1)) (values ++ [ x ]) refs
         (length values, d.0, d.1) (λ i g h. grind (auto, elements, prev i g h))
         (grind (auto, elements))
 
@@ -254,7 +254,7 @@ initialized layout items refs values pending (d ∷ rest) final all live imports
         let new = fresh layout refs (values ++ pending) d x live word in
         let more = λ (i t : ℕ) (mut : Bool) (h : Maps refs i t mut).
             let result : Maps next i t mut = grind (auto, elements) in result in
-        let tail = initialized (extend layout n d) items next values (pending ++ [ x ]) rest final all
+        let tail = initialized (extend layout n (d.0, d.1)) items next values (pending ++ [ x ]) rest final all
             (λ i g h. grind (auto, append_assoc values pending [ x ], new i g h))
             (λ i t mut h. more i t mut (imports i t mut h)) valid.1 (grind auto) in
         ((λ i t mut h. tail.0.0 i t mut (more i t mut h),
