@@ -1215,8 +1215,17 @@ started = linear.replace("(start $bump)", """
     i32.const 65536 global.get $count i32.store)
   (start $init)""")
 initialized = helper_module("started", started).read_bytes()
-check_fuel(initialized, 30, b"42\n1\n2\n", "--invoke", "initial", "--invoke", "load", "65536",
-           "--invoke", "count", pages=2)
+# The void call contributes no number. A final trap or fuel limit must
+# discard earlier replies, including the two reads of the same global.
+batch = ("--invoke", "initial", "--get", "current", "--invoke", "store",
+         "--invoke", "load", "65536", "--invoke", "count", "--get", "current")
+check_fuel(initialized, 34, b"42\n1\n1\n2\n2\n", *batch, pages=2)
+run(initialized, 3, b"", *batch, "--invoke", "load", "131072")
+# No page for the initial allocation. With one page, growth fails and
+# the start function traps when it tries to write to the second page.
+run(initialized, 4, b"", "--memory-pages", "0", *batch)
+run(initialized, 3, b"", "--memory-pages", "1", *batch)
+run(initialized, 4, b"", "--memory-pages", "2", "--fuel", "0", *batch)
 for slot in ("1", "2", "4294967295"):
     run(mem, 3, b"", "--invoke", "share", slot)
 run(mem, 4, b"", "--fuel", "7", "--invoke", "propagate")

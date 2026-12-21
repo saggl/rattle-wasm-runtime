@@ -258,30 +258,31 @@ start_type (Some bytes) m checked i start = grind (auto, empty_list)
 abbrev Export : Type 0
 Export = List ℕ × ℕ × ℕ
 
-abbrev Bound : ℕ → Export → Type 0
-Bound n item = item.1 ≡ 0 → item.2 < n
+abbrev Bound : ℕ → ℕ → Export → Type 0
+Bound n g item = (item.1 ≡ 0 → item.2 < n) × (item.1 ≡ 3 → item.2 < g)
 
 pub exports : (n : ℕ) (acc : List Export) (bytes : List ℕ) (counts : Counts) (items : List Export) →
-    All (Bound counts.0) acc → export_entries n acc bytes (0, 0, 0, 0) counts ≡ Some items →
-    All (Bound counts.0) items
+    All (Bound counts.0 counts.3) acc → export_entries n acc bytes (0, 0, 0, 0) counts ≡ Some items →
+    All (Bound counts.0 counts.3) items
 exports zero acc bytes counts items prev ok = grind auto
 exports (suc n) acc bytes counts items prev ok =
     resolved (export_entry bytes) (λ fail. grind auto) (λ pair step.
         exports n (acc ++ [ pair.0 ]) pair.1 counts items
-            (add (Bound counts.0) acc pair.0 prev (λ func. grind auto)) (grind auto))
+            (add (Bound counts.0 counts.3) acc pair.0 prev (λ func. grind auto, λ glob. grind auto)) (grind auto))
 
 pub export_bounds : (input : Option (List ℕ)) (counts : Counts) (items : List Export) →
-    export_payload input (0, 0, 0, 0) counts ≡ Some items → All (Bound counts.0) items
+    export_payload input (0, 0, 0, 0) counts ≡ Some items → All (Bound counts.0 counts.3) items
 export_bounds None counts items ok = grind auto
 export_bounds (Some bytes) counts items ok =
     resolved (read_u32 bytes) (λ fail. grind auto) (λ h step.
         exports h.0 [] h.1 counts items tt (grind auto))
 
-pub exported_index : (n : ℕ) (items : List Export) (name : List ℕ) (i : ℕ) →
-    All (Bound n) items → exported items name 0 ≡ Some i → i < n
-exported_index n [] name i good found = grind auto
-exported_index n (x ∷ xs) name i good found =
-    grind (auto, good.0, exported_index n xs name i good.1)
+pub exported_index : (n g : ℕ) (items : List Export) (name : List ℕ) (kind i : ℕ) →
+    All (Bound n g) items → exported items name kind ≡ Some i →
+    Bound n g (name, kind, i)
+exported_index n g [] name kind i good found = grind auto
+exported_index n g (x ∷ xs) name kind i good found =
+    grind (auto, good.0, exported_index n g xs name kind i good.1)
 
 pub record Evidence (m : W.Module) : Type 0 where
     pub globals : Option (List ℕ)
@@ -289,7 +290,7 @@ pub record Evidence (m : W.Module) : Type 0 where
     pub initialized : checked_globals globals m.imports ≡ Some m.globals
     pub start : (i : ℕ) → m.start ≡ Some i →
         function_type m.types m.imports m.functions i ≡ Some ([], [])
-    pub bounds : All (Bound (length m.functions)) m.exports
+    pub bounds : All (Bound (length m.functions) (length m.globals)) m.exports
     pub limits : Limits m.memory
     pub small : Payloads m.data_segments
     pub checked : Checked m.functions m.code
@@ -340,7 +341,7 @@ required c (d ∷ ds) (item ∷ bs) zero b valid found uses =
 required c (d ∷ ds) (item ∷ bs) (suc i) b valid found uses =
     required c ds bs i b (grind auto) (grind auto) uses
 
-abbrev empty : Bindings
+abbrev pub empty : Bindings
 empty = bindings [] [] None None
 
 pub region : (m : W.Module) (store : Store) (refs : Bindings) (state : Store) (left : ℕ)
@@ -355,7 +356,7 @@ region m store refs state left (Some (W.Table _ _)) limits small present ok = el
 region m store refs state left (Some (W.Func _)) limits small present ok = elim limits [ ]
 region m store refs state left (Some (W.Global _ _)) limits small present ok = elim limits [ ]
 
-abbrev instance : List ℕ → W.Module → Bindings → Instance
+abbrev pub instance : List ℕ → W.Module → Bindings → Instance
 instance name m refs = linked name m.types m.functions (Wasm m.code) m.exports refs
 
 abbrev pub program : (name : List ℕ) (m : W.Module) (refs : Bindings) →
@@ -365,17 +366,20 @@ program name m refs h closed local = record {
     local = local; types = refl; funcs = refl; checked = h.checked; valid = h.valid;
 }
 
+abbrev Live : Program → Store → Type 0
+Live p state = C.Available p state × G.Binding p.ctx p.m.refs state.globals
+
 pub allocated : (name : List ℕ) (m : W.Module) (store : Store) (refs : Bindings) (state : Store)
     (left : ℕ) (h : Evidence m) (closed : m.imports ≡ []) (local : refs.functions ≡ []) →
     allocate 0 empty store m.table m.memory m.globals m.elements m.data_segments ≡ Some (refs, state) →
-    C.Available (program name m refs h closed local) (M.update state state.memories left)
-allocated name m store refs state left h closed local ok i b found =
+    Live (program name m refs h closed local) (M.update state state.memories left)
+allocated name m store refs state left h closed local ok =
     let g = L.linked (λ _. (0, false)) (ctx m) [] store empty refs state m.table m.memory m.elements
         m.data_segments h.globals (λ id provider j slot exists live. grind auto)
         h.raw h.initialized (grind only (auto, closed)) ok in
-    (λ uses. region m store refs state left m.memory h.limits h.small
+    (λ i b found. (λ uses. region m store refs state left m.memory h.limits h.small
         (required (ctx m) m.functions m.code i b h.valid found uses) ok,
-     λ uses. g)
+     λ uses. g), g)
 
 -- A validated start function has no parameters or results. The
 -- execution guarantee applies even if it traps or runs out of fuel.
@@ -390,13 +394,14 @@ start_result p i before budget valid ready =
 pub startup : (p : Program) (i : ℕ) (before after : Store) (budget : Option ℕ × ℕ)
     (value : Option ℕ) →
     function_type p.ctx.types p.ctx.imports p.ctx.functions i ≡ Some ([], []) →
-    C.Available p before → (run [ p.m ] (0, i) [] before budget).0 ≡ Ok (after, value) →
-    C.Available p after
-unfolding C.Result
+    Live p before → (run [ p.m ] (0, i) [] before budget).0 ≡ Ok (after, value) →
+    Live p after × (after.output ≡ before.output)
+unfolding C.Result M.Effect
 startup p i before after budget value valid ready ok =
-    let start = start_result p i before budget valid ready in
+    let start = start_result p i before budget valid ready.0 in
     let effect : G.Effect p.m.refs before after true true = grind only (auto, start, ok) in
-    λ j b found. G.preserved p.ctx p.m.refs before after b.1 true true (ready j b found) effect
+    ((λ j b found. G.preserved p.ctx p.m.refs before after b.1 true true (ready.0 j b found) effect,
+      effect.2.binding p.ctx ready.1), effect.0.1.output)
 
 abbrev Fuel : Type 0
 Fuel = Option ℕ × ℕ
@@ -417,7 +422,7 @@ startup_supported name bytes m store state budget pages refs raw checked closed 
     let before = M.update state state.memories pages in
     let ready = allocated name m store refs state pages h closed local ok in
     let starts = λ (i : ℕ) (start : m.start ≡ Some i).
-        let result = start_result p i before budget (h.start i start) ready in
+        let result = start_result p i before budget (h.start i start) ready.0 in
         let bad : ⊥ = grind only (auto, checked, closed, fits, ok, fail, local, start, result) in bad in
     grind only (auto, checked, closed, fits, ok, fail, starts)
 
@@ -425,13 +430,14 @@ abbrev Ready : W.Module → Instance → Store → Type 0
 Ready m inst state =
     (inst.types ≡ m.types) × (inst.funcs ≡ m.functions) × (inst.code ≡ Wasm m.code) ×
     (inst.refs.functions ≡ []) × (inst.exports ≡ m.exports) ×
-    ((i : ℕ) (b : Code) → at_index m.code i ≡ Some b → G.Ready (ctx m) inst.refs state b.1)
+    ((i : ℕ) (b : Code) → at_index m.code i ≡ Some b → G.Ready (ctx m) inst.refs state b.1) ×
+    G.Binding (ctx m) inst.refs state.globals
 
 pub instantiate_ready : (name bytes : List ℕ) (m : W.Module) (store state : Store)
     (budget remaining : Fuel) (inst : Instance) →
     checked_module bytes ≡ Some m → m.imports ≡ [] → Evidence m →
     instantiate ([], store, budget) name bytes Success ≡ Ok ([ inst ], state, remaining) →
-    Ready m inst state
+    Ready m inst state × (state.output ≡ store.output)
 instantiate_ready name bytes m store state budget remaining inst checked closed h ok =
     resolved (reserve m.memory store.pages_left) (λ fail. grind only (auto, checked, closed, ok, fail))
         (λ pages fits.
@@ -455,8 +461,10 @@ instantiate_ready name bytes m store state budget remaining inst checked closed 
                         (value, grind only (auto, checked, closed, ok, fits, alloc, local, start)) in
                 let more = λ (i : ℕ) (start : m.start ≡ Some i).
                     started i start (ran i start).0 (ran i start).1 in
-                let result : C.Available p state = grind only (auto, skipped, ready, more) in
-                grind only (auto, same, local, result)))
+                let result : Live p state × (state.output ≡ before.output) =
+                    grind only (auto, skipped, ready, more) in
+                let sink : before.output ≡ store.output = grind only (auto, alloc) in
+                (grind only (auto, same, local, result.0), grind only (result.1, sink))))
 
 pub no_imports : (store : Store) (types : Signatures) (items : List Import) (refs : Bindings) →
     resolve_imports [] store.memories types empty items ≡ Some refs → items ≡ []
@@ -469,28 +477,30 @@ pub record Runnable (inst : Instance) (state : Store) : Type 0 where
     pub p : Program
     pub same : p.m ≡ inst
     pub ready : C.Available p state
-    pub exports : All (Bound (length inst.funcs)) inst.exports
+    pub globals : G.Binding p.ctx p.m.refs state.globals
+    pub exports : All (Bound (length inst.funcs) (length p.ctx.globals)) inst.exports
 
 pub load : (name bytes : List ℕ) (store state : Store) (budget remaining : Fuel) (inst : Instance) →
     Bytes bytes → instantiate ([], store, budget) name bytes Success ≡ Ok ([ inst ], state, remaining) →
-    Runnable inst state
+    Runnable inst state × (state.output ≡ store.output)
 load name bytes store state budget remaining inst raw ok =
     resolved (checked_module bytes) (λ fail. grind only (auto, fail, ok)) (λ m checked.
         resolved (resolve_imports [] store.memories m.types empty m.imports)
             (λ fail. grind only (auto, fail, ok, checked)) (λ refs imports.
             let closed = no_imports store m.types m.imports refs imports in
             let h = decode bytes m raw checked closed in
-            let ready = instantiate_ready name bytes m store state budget remaining inst checked closed h ok in
+            let valid = instantiate_ready name bytes m store state budget remaining inst checked closed h ok in
+            let ready = valid.0 in
             let p : Program = record {
                 m = inst; ctx = ctx m; bodies = m.code; wasm = ready.2; imports = closed;
                 local = ready.3; types = grind auto; funcs = grind auto;
                 checked = grind only (auto, h.checked, ready.1);
                 valid = grind only (auto, h.valid, ready.1);
             } in
-            record { p = p; same = refl; ready = ready.5;
-                exports = grind only (auto, ready.1, ready.4, h.bounds); }))
+            (record { p = p; same = refl; ready = ready.5; globals = ready.6;
+                exports = grind only (auto, ready.1, ready.4, h.bounds); }, valid.1)))
 
-abbrev after : Outcome → Store
+abbrev pub after : Outcome → Store
 after (Ok (state, _)) = state
 after (Err (_, state)) = state
 
@@ -512,7 +522,8 @@ pub invoke_export : (inst : Instance) (state : Store) (entry : List ℕ) (i : �
             let out = (run [ inst ] (func_addr 0 inst.refs.functions i) args state budget).0 in
             C.Result inst.refs d.1.1 state out × Runnable inst (after out)))
 invoke_export inst state entry i h found =
-    let bound = exported_index (length inst.funcs) inst.exports entry i h.exports found in
+    let bound = (exported_index (length inst.funcs) (length h.p.ctx.globals)
+        inst.exports entry 0 i h.exports found).0 refl in
     let d = get_or inst.funcs i (0, ([], [])) in
     let decl : at_index inst.funcs i ≡ Some d =
         grind only (auto, bound, get_elem?-eq-get_or inst.funcs (0, ([], [])) {n = i} bound) in
@@ -526,5 +537,6 @@ invoke_export inst state entry i h found =
         let effect : G.Effect p.m.refs state (after out) true true =
             grind only (auto, h.same, effects inst.refs d.1.1 state out safe) in
         (safe, record { p = p; same = h.same; exports = h.exports;
+            globals = effect.2.binding p.ctx h.globals;
             ready = λ j b live. G.preserved p.ctx p.m.refs state (after out) b.1 true true
                 (h.ready j b live) effect; })))

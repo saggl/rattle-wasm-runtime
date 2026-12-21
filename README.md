@@ -507,6 +507,15 @@ module has no imports.
   that fit the signature, execution returns the declared result shape
   and width, traps or exhausts a resource. In all three cases the store
   remains usable by subsequent calls.
+* [`Requests.standalone`](proofs/Requests.antt) covers the public
+  `execute::invoke` contract for a validated module without imports,
+  given successful allocation and segment placement independently of
+  the page budget. It covers every fuel and page budget, including
+  exhaustion or a trap during startup. Each request must name an
+  exported global or function on that module and supply arguments of
+  the required widths. Success yields one number per global read or
+  non-void call with the declared widths in request order. A trap or
+  resource limit returns an error without a partial vector of replies.
 
 These are theorems about the AnTT model used in the Rattle contracts.
 They do not prove that the decoder accepts exactly the standard's valid
