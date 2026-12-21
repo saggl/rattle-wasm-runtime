@@ -2,6 +2,8 @@
 
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
+pub mod CoreMemory
+from Rattle.wasm.crate.proofs.CoreMemory use splice
 
 from Rattle.core.specs.Lemmas.Auto use auto
 from Rattle.core.specs.Lemmas.Traits.Clone use either_equal, equal_clones
@@ -31,15 +33,15 @@ from Rattle.wasm.specs use
     global_value, import_value, signature, signatures,
     Instance, LinearMemory, Signatures, Import, provider, resolve_imports
 from RattleGenerated.Prelude use
-    List, None, Some, refl, ℕ, take, drop, length, eqb, leb, ◌*◌, ◌^◌, ◌≡◌, ◌-◌, ◌+◌, ◌%◌, ◌/◌, ◌<◌, ◌≤◌
+    List, None, Some, refl, ℕ, take, drop, length, ◌^◌, ◌≡◌, ◌+◌, ◌%◌, ◌/◌, ◌<◌, ◌≤◌
 from std.Bool use Bool, cond
 from RattleIeee.Float use Float, nan, inf, fin, is_nan
 from Rattle.core.specs.Numbers.Bits use of_f32
 from Rattle.core.specs.Numbers.F64 use to_bits
-from Rattle.wasm.specs use encode32, encode64, read_byte, pad, put, write_bytes, Pages, placement
+from Rattle.wasm.specs use encode32, encode64, pad, put, write_bytes, Pages, placement
 from Prim.Native.Nat use suc, zero
 from native.List use
-    get_elem?, get_elem?-eq-none, get_elem?-eq-get_or, get_or, get_or-eq_default, elements, lengths,
+    get_elem?, get_elem?-eq-none, get_elem?-eq-get_or, get_or, get_or-eq_default, elements,
     length-append, map-drop, set, take-suc, take-set_of_le, drop-set_of_lt, set-set,
     set-eq-take-append-cons-drop, take-take, take-append-drop
 from std.List use [], append_assoc, map-append, ◌∷◌, ◌++◌
@@ -242,9 +244,6 @@ write_append pages addr (x ∷ xs) ys h =
     let tail = write_append (put pages addr x) (addr + 1) xs ys (grind auto) in
     grind auto
 
-abbrev splice : List ℕ → ℕ → List ℕ → List ℕ
-splice page i bytes = take i page ++ (bytes ++ drop (i + length bytes) page)
-
 pub splice_step : (page : List ℕ) (i x : ℕ) (rest : List ℕ) → i < length page →
     splice (set page i x) (i + 1) rest ≡ splice page i (x ∷ rest)
 splice_step page i x rest h =
@@ -304,39 +303,3 @@ memory-prepare-loop-segment-preserved known =
     let addr = known.in-Some-address.field-0 in
     let bytes = known.in-Some.field-0.now.3 in
     grind (auto, map-append placement known.loop-segment.items [ (addr, bytes) ])
-
--- Padding a directory with empty entries or a page with zeros cannot change a read.
-pub pad_lookup : {A : Type 0} (xs : List A) (n i : ℕ) (d : A) →
-    get_or (pad xs n d) i d ≡ get_or xs i d
-pad_lookup xs n i d = grind (lengths, elements)
-
--- A store changes exactly the addressed byte, including on first touch.
-pub read_put : (pages : Pages) (addr byte i : ℕ) →
-    read_byte (put pages addr byte) i ≡ cond (eqb addr i) byte (read_byte pages i)
-read_put pages addr byte i = grind (auto, elements, pad_lookup)
-
--- One entry per logical page at most. Each slot contains at most one page.
-pub put_bounded : (pages : Pages) (addr byte limit slot : ℕ) →
-    length pages ≤ limit → addr < limit * 65536 → length (get_or pages slot []) ≤ 65536 →
-    (length (put pages addr byte) ≤ limit) × (length (get_or (put pages addr byte) slot []) ≤ 65536)
-put_bounded pages addr byte limit slot p q r = (grind auto, grind (auto, elements, pad_lookup))
-
-pub write_bounded : (pages : Pages) (start : ℕ) (bytes : List ℕ) (limit slot : ℕ) →
-    length pages ≤ limit → start + length bytes ≤ limit * 65536 → length (get_or pages slot []) ≤ 65536 →
-    (length (write_bytes pages start bytes) ≤ limit) ×
-    (length (get_or (write_bytes pages start bytes) slot []) ≤ 65536)
-write_bounded pages start [] limit slot p q r = (p, r)
-write_bounded pages start (byte ∷ rest) limit slot p q r =
-    let step = put_bounded pages start byte limit slot p (grind auto) r in
-    let tail = write_bounded (put pages start byte) (start + 1) rest limit slot step.0 (grind auto) step.1 in
-    (grind auto, grind auto)
-
--- Reads of a successful multi-byte write agree with a single flat byte array.
-pub read_written : (pages : Pages) (start : ℕ) (bytes : List ℕ) (i : ℕ) →
-    start + length bytes ≤ 2 ^ 32 →
-    read_byte (write_bytes pages start bytes) i ≡
-      cond (leb start i) (get_or bytes (i - start) (read_byte pages i)) (read_byte pages i)
-read_written pages start [] i h = grind auto
-read_written pages start (byte ∷ rest) i h =
-    let tail = read_written (put pages start byte) (start + 1) rest i (grind auto) in
-    grind (auto, read_put pages start byte i)

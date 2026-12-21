@@ -589,8 +589,8 @@ shared memory, then applies them in order. Stores and data segments copy
 one slice per page, replacing only the bytes they cover. The
 [AnTT proofs](proofs/Lib.antt) show that these copies agree with the
 [byte-by-byte specification](specs/Linear.antt). An in-bounds write
-agrees with a flat byte array and preserves the bounds of one directory
-entry per logical page and at most 65,536 bytes per entry.
+preserves the bounds of one directory entry per logical page and at most
+65,536 bytes per entry.
 
 The page budget limits logical Wasm memory. Writing a single byte can
 allocate a full page. The directory, spare allocation capacity and other
@@ -605,6 +605,26 @@ command budget. Omitting `--memory-pages` leaves the per-memory limits in
 effect. The [growth contract](src/memory.rt) preserves the sum of the
 memory size and remaining budget. Failed growth leaves both the memory
 and the budget unchanged. Existing data survives growth.
+
+#### Checking the Core 1.0 memory rules
+
+The [memory proofs](proofs/CoreMemory.antt) compare the interpreter's
+[`apply_memory`](specs/Lib.antt) with a flat sequence of bytes for all
+25 [Core 1.0 memory opcodes](https://github.com/WebAssembly/spec/blob/977f97014c962f7bd1291fcc6d28b41a924882bf/document/core/binary/instructions.rst#L131-L159).
+`Matches` relates the page count and every byte to that sequence, with
+zeroes beyond its end. The flat sequence exists only in the proof.
+
+| Core rule | What AnTT checks |
+| --- | --- |
+| [Allocation and data segments](https://github.com/WebAssembly/spec/blob/977f97014c962f7bd1291fcc6d28b41a924882bf/document/core/exec/modules.rst#L638-L678) | `initial` starts with zeroes. For byte payloads, `segment_writes` shows that successfully prepared segments replace in-bounds slices in order. |
+| [Loads](https://github.com/WebAssembly/spec/blob/977f97014c962f7bd1291fcc6d28b41a924882bf/document/core/exec/instructions.rst#L394-L466) | `load_step` reconstructs the little-endian bit pattern, applies sign extension where required and leaves memory unchanged. |
+| [Stores](https://github.com/WebAssembly/spec/blob/977f97014c962f7bd1291fcc6d28b41a924882bf/document/core/exec/instructions.rst#L470-L543) | `store_step` replaces only the selected slice with the low bytes of the value. Both loads and stores trap exactly when the full access exceeds the byte length. |
+| [Size and growth](https://github.com/WebAssembly/spec/blob/977f97014c962f7bd1291fcc6d28b41a924882bf/document/core/exec/instructions.rst#L546-L625) | `memory_size` counts pages. `memory_grow` appends zeroes or returns the failure value with memory and budget intact. Core permits the host to refuse growth. |
+
+These are single-instruction results. They assume a resolved memory
+matching the flat sequence, the required operands and a decoded memory
+argument where applicable. The rules are a handwritten reading of the
+standard. Reviewing that translation remains part of the trust boundary.
 
 ### Proofs and tests
 

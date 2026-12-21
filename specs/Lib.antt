@@ -844,7 +844,7 @@ module_elements input =
     ]
 
 -- Section 11. The payload is a byte vector with no text encoding requirement.
-abbrev DataSegment : Type 0
+abbrev pub DataSegment : Type 0
 DataSegment = ℕ × ℕ × List ℕ × List ℕ
 
 abbrev BorrowedData : Type 0
@@ -1575,7 +1575,7 @@ abbrev pub reserve : Option Descriptor → ℕ → Option ℕ
 reserve (Some (Memory min _)) left = cond (leb min left) (Some (left - min)) None
 reserve _ left = Some left
 
-abbrev Placements : Type 0
+abbrev pub Placements : Type 0
 Placements = List (ℕ × List ℕ)
 
 abbrev pub placement : ℕ × RefValue (List ℕ) → ℕ × List ℕ

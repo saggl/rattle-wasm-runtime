@@ -1,0 +1,267 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod CoreMemory ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Numbers.Bits use little_endian
+from Rattle.wasm.specs use
+    Pages, LinearMemory, address, pad, put, write_bytes, read_byte, load_bytes,
+    MemoryRef, at_index, apply_memory, memarg, access_width,
+    DataSegment, Placements, prepare, commit, GlobalRef, const_value
+from RattleGenerated.Prelude use
+    List, None, Some, refl, ℕ, take, drop, length, eqb, leb,
+    ◌*◌, ◌^◌, ◌≡◌, ◌-◌, ◌+◌, ◌%◌, ◌/◌, ◌<◌, ◌≤◌, ◌&&◌, ◌||◌
+from std.Bool use Bool, cond
+from native.List use take-append_of_le, take-length, set-get_or, get_elem?-eq-get_or, get_elem?,
+    get_or, get_or-eq_default, get_or_irrel, elements, lengths, replicate, set
+from std.List use [], ◌∷◌, ◌++◌
+
+-- Padding a directory with empty entries or a page with zeros cannot change a read.
+pub pad_lookup : {A : Type 0} (xs : List A) (n i : ℕ) (d : A) →
+    get_or (pad xs n d) i d ≡ get_or xs i d
+pad_lookup xs n i d = grind (lengths, elements)
+
+-- A store changes exactly the addressed byte, including on first touch.
+pub read_put : (pages : Pages) (addr byte i : ℕ) →
+    read_byte (put pages addr byte) i ≡ cond (eqb addr i) byte (read_byte pages i)
+read_put pages addr byte i = grind (auto, elements, pad_lookup)
+
+-- One entry per logical page at most. Each slot contains at most one page.
+pub put_bounded : (pages : Pages) (addr byte limit slot : ℕ) →
+    length pages ≤ limit → addr < limit * 65536 → length (get_or pages slot []) ≤ 65536 →
+    (length (put pages addr byte) ≤ limit) × (length (get_or (put pages addr byte) slot []) ≤ 65536)
+put_bounded pages addr byte limit slot p q r = (grind auto, grind (auto, elements, pad_lookup))
+
+pub write_bounded : (pages : Pages) (start : ℕ) (bytes : List ℕ) (limit slot : ℕ) →
+    length pages ≤ limit → start + length bytes ≤ limit * 65536 → length (get_or pages slot []) ≤ 65536 →
+    (length (write_bytes pages start bytes) ≤ limit) ×
+    (length (get_or (write_bytes pages start bytes) slot []) ≤ 65536)
+write_bounded pages start [] limit slot p q r = (p, r)
+write_bounded pages start (byte ∷ rest) limit slot p q r =
+    let step = put_bounded pages start byte limit slot p (grind auto) r in
+    let tail = write_bounded (put pages start byte) (start + 1) rest limit slot step.0 (grind auto) step.1 in
+    (grind auto, grind auto)
+
+-- Reads of a successful multi-byte write agree with a single flat byte array.
+pub read_written : (pages : Pages) (start : ℕ) (bytes : List ℕ) (i : ℕ) →
+    start + length bytes ≤ 2 ^ 32 →
+    read_byte (write_bytes pages start bytes) i ≡
+      cond (leb start i) (get_or bytes (i - start) (read_byte pages i)) (read_byte pages i)
+read_written pages start [] i h = grind auto
+read_written pages start (byte ∷ rest) i h =
+    let tail = read_written (put pages start byte) (start + 1) rest i (grind auto) in
+    grind (auto, read_put pages start byte i)
+
+-- Core 1.0 memory instances have a flat sequence of bytes. Outside the
+-- sequence the zero default also constrains pages exposed by future growth.
+abbrev Bytes : List ℕ → Type 0
+Bytes xs = (i : ℕ) → get_or xs i 0 < 256
+
+abbrev pub Matches : LinearMemory → List ℕ → Type 0
+Matches m flat =
+    (length flat ≡ m.0 * 65536) × (m.0 ≤ 65536) ×
+    ((i : ℕ) → read_byte m.2 i ≡ get_or flat i 0) ×
+    Bytes flat × (length m.2 ≤ m.0) ×
+    ((slot : ℕ) → length (get_or m.2 slot []) ≤ 65536)
+
+pub initial : (n limit : ℕ) → n ≤ 65536 → Matches (n, limit, []) (replicate (n * 65536) 0)
+initial n limit h =
+    (grind auto, h, (λ i. grind (auto, elements)), (λ i. grind (auto, elements)),
+     grind auto, λ slot. grind auto)
+
+-- Effective addresses are mathematical sums. Positive-width accesses
+-- need only the Core bounds check, even for the last byte of 4 GiB.
+pub effective_address : (m : LinearMemory) (flat : List ℕ) (base offset width : ℕ) →
+    Matches m flat → 0 < width →
+    address m.0 base offset width ≡
+      cond (leb (base + offset + width) (length flat)) (Some (base + offset)) None
+effective_address m flat base offset width valid w = grind auto
+
+-- Replacing a slice by equally many bytes preserves the representation.
+abbrev pub splice : List ℕ → ℕ → List ℕ → List ℕ
+splice flat start bytes =
+    take start flat ++ (bytes ++ drop (start + length bytes) flat)
+
+pub replace_matches : (m : LinearMemory) (flat : List ℕ) (start : ℕ) (bytes : List ℕ) →
+    Matches m flat → start + length bytes ≤ length flat →
+    Bytes bytes →
+    Matches (m.0, m.1, write_bytes m.2 start bytes) (splice flat start bytes)
+replace_matches m flat start bytes valid fits small =
+    let bound = λ (slot : ℕ). write_bounded m.2 start bytes m.0 slot valid.4 (grind auto) (valid.5 slot) in
+    (grind auto, valid.1,
+     (λ i. grind (auto, elements, valid.2 i, read_written m.2 start bytes i,
+                  get_or_irrel bytes (read_byte m.2 i) 0 {n = i - start})),
+     (λ i. grind (auto, elements, valid.3 i, small (i - start))),
+     (bound 0).0, λ slot. (bound slot).1)
+
+-- Data segments replace slices in declaration order. This relation
+-- covers both locally allocated and imported memory.
+abbrev Ready : ℕ → Placements → Type 0
+Ready _ [] = Unit {0}
+Ready size (x ∷ xs) = (x.0 + length x.1 ≤ size) × Bytes x.1 × Ready size xs
+
+abbrev Payloads : List DataSegment → Type 0
+Payloads [] = Unit {0}
+Payloads (x ∷ xs) = Bytes x.3 × Payloads xs
+
+pub ready_append : (size : ℕ) (xs : Placements) (start : ℕ) (bytes : List ℕ) →
+    Ready size xs → start + length bytes ≤ size → Bytes bytes →
+    Ready size (xs ++ [ (start, bytes) ])
+ready_append size [] start bytes ok h small = (h, small, tt)
+ready_append size (_ ∷ xs) start bytes ok h small =
+    (ok.0, ok.1, ready_append size xs start bytes ok.2 h small)
+
+pub prepared : (pages : ℕ) (refs : List GlobalRef) (values : List ℕ)
+    (segments : List DataSegment) (xs items : Placements) →
+    Ready (pages * 65536) xs → Payloads segments →
+    prepare pages refs values xs segments ≡ Some items → Ready (pages * 65536) items
+prepared pages refs values [] xs items ok small h = grind auto
+prepared pages refs values (x ∷ rest) xs items ok small h =
+    let addr : ℕ = elim (const_value refs values x.1 x.2) [ None ↦ 0 | Some v ↦ v % 2 ^ 32 ] in
+    let more = ready_append (pages * 65536) xs addr x.3 ok (grind auto) small.0 in
+    prepared pages refs values rest (xs ++ [ (addr, x.3) ]) items more small.1 (grind auto)
+
+abbrev initialize : List ℕ → Placements → List ℕ
+initialize flat [] = flat
+initialize flat (x ∷ xs) = initialize (splice flat x.0 x.1) xs
+
+pub commit_matches : (m : LinearMemory) (flat : List ℕ) (items : Placements) →
+    Matches m flat → Ready (m.0 * 65536) items →
+    Matches (m.0, m.1, commit m.2 items) (initialize flat items)
+commit_matches m flat [] valid ok = valid
+commit_matches m flat (x ∷ xs) valid ok =
+    let step = replace_matches m flat x.0 x.1 valid (grind auto) ok.1 in
+    commit_matches (m.0, m.1, write_bytes m.2 x.0 x.1) (splice flat x.0 x.1) xs step ok.2
+
+pub segment_writes : (m : LinearMemory) (flat : List ℕ) (refs : List GlobalRef)
+    (values : List ℕ) (segments : List DataSegment) (items : Placements) →
+    Matches m flat → Payloads segments → prepare m.0 refs values [] segments ≡ Some items →
+    Matches (m.0, m.1, commit m.2 items) (initialize flat items)
+segment_writes m flat refs values segments items valid small h =
+    commit_matches m flat items valid (prepared m.0 refs values segments [] items tt small h)
+
+pub low_bytes : (width value i : ℕ) → get_or (little_endian width value) i 0 < 256
+low_bytes zero value i = grind auto
+low_bytes (suc width) value zero = grind auto
+low_bytes (suc width) value (suc i) = low_bytes width (value / 256) i
+
+pub low_length : (width value : ℕ) → length (little_endian width value) ≡ width
+low_length zero _ = refl
+low_length (suc width) value = grind (auto, low_length width (value / 256))
+
+pub low_prefix : (width size value : ℕ) → width ≤ size →
+    take width (little_endian size value) ≡ little_endian width value
+low_prefix zero _ _ _ = refl
+low_prefix (suc width) zero _ h = grind auto
+low_prefix (suc width) (suc size) value h =
+    grind (auto, low_prefix width size (value / 256))
+
+-- Natural-number value of a little-endian slice. Sign extension applies
+-- to the whole value after reading it, independently of the load loop.
+abbrev word : ℕ → List ℕ → ℕ → ℕ
+word zero _ _ = 0
+word (suc n) flat addr = get_or flat addr 0 + 256 * word n flat (addr + 1)
+
+abbrev extend : ℕ → ℕ → Bool → ℕ → ℕ
+extend width bits signed value =
+    let modulus = 256 ^ width in
+    cond (signed && leb modulus (2 * value)) (value + 2 ^ bits - modulus) value
+
+-- The final element of the operand list is the top of the Wasm stack.
+pub stack_top : (xs : List ℕ) (x : ℕ) → get_elem? (xs ++ [ x ]) (length xs) ≡ Some x
+stack_top xs x = grind (auto, elements, get_elem?-eq-get_or (xs ++ [ x ]) 0 {n = length xs})
+
+pub stack_rest : (xs : List ℕ) (x : ℕ) → take (length xs) (xs ++ [ x ]) ≡ xs
+stack_rest xs x = grind (auto, take-append_of_le, take-length xs)
+
+pub memory_size : (target : MemoryRef) (stack : List ℕ) (memories : List LinearMemory)
+    (left : ℕ) (m : LinearMemory) (flat : List ℕ) →
+    at_index memories target.0 ≡ Some m → Matches m flat →
+    apply_memory (Some target) stack memories left 63 [ 0 ] ≡
+      Some (stack ++ [ length flat / 65536 ], memories, left)
+memory_size target stack memories left m flat found valid = grind auto
+
+-- Core 1.0 also permits refusal when the host page budget is exhausted.
+pub memory_grow : (target : MemoryRef) (stack : List ℕ) (memories : List LinearMemory)
+    (left n : ℕ) (m : LinearMemory) (flat : List ℕ) →
+    at_index memories target.0 ≡ Some m → Matches m flat → n < 2 ^ 32 →
+    let old = length flat / 65536 in
+    let size = old + n in
+    let grown : LinearMemory = (size, m.1, m.2) in
+    (apply_memory (Some target) (stack ++ [ n ]) memories left 64 [ 0 ] ≡
+      cond (leb size 65536 && leb size m.1 && leb n left)
+        (Some (stack ++ [ old ], set memories target.0 grown, left - n))
+        (Some (stack ++ [ 2 ^ 32 - 1 ], memories, left))) ×
+    (size ≤ 65536 → Matches grown (flat ++ replicate (n * 65536) 0))
+memory_grow target stack memories left n m flat found valid h =
+    (grind (auto, stack_top stack n, stack_rest stack n, set-get_or memories target.0 m,
+           get_elem?-eq-get_or memories m {n = target.0}),
+     λ h. (grind auto, h,
+           (λ i. grind (auto, elements, valid.2 i, get_or-eq_default flat 0 {n = i})),
+           (λ i. grind (auto, elements, valid.3 i)), grind auto, valid.5))
+
+-- The width in the binary instruction table is independent of the
+-- alignment hint in the immediate.
+abbrev width : ℕ → ℕ
+width op =
+    cond (eqb op 41 || eqb op 43 || eqb op 55 || eqb op 57) 8
+    (cond (eqb op 40 || eqb op 42 || eqb op 52 || eqb op 53 || eqb op 54 || eqb op 56 || eqb op 62) 4
+    (cond (eqb op 46 || eqb op 47 || eqb op 50 || eqb op 51 || eqb op 59 || eqb op 61) 2 1))
+
+pub widths : (op : ℕ) → 40 ≤ op → op ≤ 62 → access_width op ≡ width op
+widths op lo hi = grind auto
+
+pub store_step : (target : MemoryRef) (stack : List ℕ) (memories : List LinearMemory)
+    (left op base value : ℕ) (bytes : List ℕ) (arg : ℕ × ℕ × ℕ) (m : LinearMemory) (flat : List ℕ) →
+    at_index memories target.0 ≡ Some m → Matches m flat →
+    54 ≤ op → op ≤ 62 → base < 2 ^ 32 → memarg bytes ≡ Some arg →
+    let addr = base + arg.1 in
+    let low = little_endian (width op) value in
+    let next : LinearMemory = (m.0, m.1, write_bytes m.2 addr low) in
+    (apply_memory (Some target) ((stack ++ [ base ]) ++ [ value ]) memories left op bytes ≡
+      cond (leb (addr + width op) (length flat))
+        (Some (stack, set memories target.0 next, left)) None) ×
+    (addr + width op ≤ length flat → Matches next (splice flat addr low))
+store_step target stack memories left op base value bytes arg m flat found valid lo hi fits decoded =
+    (grind (auto, widths op (grind auto) hi, effective_address m flat base arg.1 (width op) valid,
+           low_prefix (width op) 8 value, stack_top stack base, stack_rest stack base,
+           stack_top (stack ++ [ base ]) value, stack_rest (stack ++ [ base ]) value),
+     λ h. replace_matches m flat (base + arg.1) (little_endian (width op) value) valid
+           (grind (auto, low_length (width op) value)) (low_bytes (width op) value))
+
+-- Binary opcodes 0x28 through 0x35. The result is a bit pattern, also
+-- for floating point. A full-width load never extends the sign.
+abbrev result_bits : ℕ → ℕ
+result_bits op = cond (eqb op 40 || eqb op 42 || (leb 44 op && leb op 47)) 32 64
+
+abbrev signed_load : ℕ → Bool
+signed_load op = leb 44 op && leb op 52 && eqb (op % 2) 0
+
+pub load_value : (op : ℕ) (m : LinearMemory) (flat : List ℕ) (addr : ℕ) →
+    Matches m flat → 40 ≤ op → op ≤ 53 → addr + width op ≤ length flat →
+    let signed = signed_load op in
+    load_bytes (width op) m.2 addr signed ≡ Some (extend (width op) 64 signed (word (width op) flat addr))
+load_value op m flat addr valid lo hi fits =
+    grind (auto, valid.2, valid.3)
+
+pub word_bound : (m : LinearMemory) (flat : List ℕ) (addr n : ℕ) →
+    Matches m flat → word n flat addr < 256 ^ n
+word_bound m flat addr zero valid = grind auto
+word_bound m flat addr (suc n) valid =
+    grind (auto, valid.3 addr, word_bound m flat (addr + 1) n valid)
+
+pub load_step : (target : MemoryRef) (stack : List ℕ) (memories : List LinearMemory)
+    (left op base : ℕ) (bytes : List ℕ) (arg : ℕ × ℕ × ℕ) (m : LinearMemory) (flat : List ℕ) →
+    at_index memories target.0 ≡ Some m → Matches m flat →
+    40 ≤ op → op ≤ 53 → base < 2 ^ 32 → memarg bytes ≡ Some arg →
+    let addr = base + arg.1 in
+    let x = extend (width op) (result_bits op) (signed_load op) (word (width op) flat addr) in
+    apply_memory (Some target) (stack ++ [ base ]) memories left op bytes ≡
+      cond (leb (addr + width op) (length flat)) (Some (stack ++ [ x ], memories, left)) None
+load_step target stack memories left op base bytes arg m flat found valid lo hi fits decoded =
+    let addr = base + arg.1 in
+    grind (auto, widths op lo (grind auto), effective_address m flat base arg.1 (width op) valid,
+           load_value op m flat addr valid lo hi, word_bound m flat addr (width op) valid,
+           stack_top stack base, stack_rest stack base)

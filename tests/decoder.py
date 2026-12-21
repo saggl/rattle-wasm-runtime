@@ -1156,7 +1156,10 @@ mutate = helper_module("mutate", """(module
     (i32.store8 (i32.const 0) (i32.const 42))
     (i32.store (i32.const 65535) (i32.const 42)))
   (start $start))""").read_bytes()
-run(mutate, 0, b"1\n%d\n" % 0x0403FF2A, *observe, "--invoke-from", "counter", "initial")
+# The earlier write persists. The trapping store must leave even its
+# first byte, at the end of the provider's page, untouched.
+run(mutate, 0, b"1\n%d\n0\n" % 0x0403FF2A, *observe, "--invoke-from", "counter", "initial",
+    "--invoke-from", "counter", "load", "65528")
 run(mutate, 3, b"", *provider, "--instantiate")
 
 # Stage the first write, then fail to place a later segment. The original
@@ -1184,6 +1187,9 @@ consumer = helper_module("consumer", """(module
   (data (i32.const 65535) "XY")
   (func (export "size") (result i32) memory.size)
   (func (export "read") (result i64) i32.const 65532 i64.load)
+  (func (export "signed") (result i64)
+    i32.const 65532 i64.const 0x12348000 i64.store16 offset=3 align=1
+    i32.const 65534 i64.load16_s offset=1 align=1)
   (func (export "overwrite") i32.const 65534 i32.const 0x12345678 i32.store))""").read_bytes()
 through_alias = [*spectest_link, "--link", "grown", str(grown), "--invoke", "size"]
 run(consumer, 0, b"2\n", *through_alias)
@@ -1196,6 +1202,9 @@ run(consumer, 1, b"", "--link", "grown", str(grown), *spectest_link, "--instanti
 run(consumer, 0, b"2\n%d\n%d\n" % (int.from_bytes(b"abcXYfgh", "little"),
                                   int.from_bytes(b"ab\x78\x56\x34\x12gh", "little")),
     *through_alias, "--invoke", "read", "--invoke", "overwrite", "--invoke", "read")
+# Truncate to the low 16 bits, then sign-extend exactly 0x8000 across pages.
+run(consumer, 0, b"2\n%d\n%d\n" % ((1 << 64) - 32768, int.from_bytes(b"abc\x00\x80fgh", "little")),
+    *through_alias, "--invoke", "signed", "--invoke", "read")
 
 # Inputs participate in normal linking, including re-exports and table calls.
 payload = output / "payload.bin"
