@@ -2,6 +2,7 @@
 """Compare the proved executable with WasmCert's Core 1.0 examples and optional live interpreter."""
 
 import argparse
+import ast
 import hashlib
 import io
 from pathlib import Path
@@ -17,13 +18,17 @@ REV = "1fda06ea0d52caae1ece83af109b48a9838b3869"
 SHA256 = "8295e054ab54879001731ba9223adf9965b22a090b013ac5539a88a705eba595"
 
 
-def fixtures():
-    url = f"https://codeload.github.com/WasmCert/WasmCert-Rocq/tar.gz/{REV}"
+def source(repo, rev, digest):
+    url = f"https://codeload.github.com/{repo}/tar.gz/{rev}"
     with urllib.request.urlopen(url, timeout=60) as response:
         data = response.read()
-    if hashlib.sha256(data).hexdigest() != SHA256:
-        raise SystemExit("Unexpected WasmCert source archive digest")
-    with tarfile.open(fileobj=io.BytesIO(data)) as archive:
+    if hashlib.sha256(data).hexdigest() != digest:
+        raise SystemExit(f"Unexpected {repo} source archive digest")
+    return tarfile.open(fileobj=io.BytesIO(data))
+
+
+def fixtures():
+    with source("WasmCert/WasmCert-Rocq", REV, SHA256) as archive:
         for member in archive:
             if member.name.endswith(".md") and "/tests/" in member.name:
                 doc = archive.extractfile(member).read().decode()
@@ -34,16 +39,29 @@ def fixtures():
                     yield name, export, result, binary
 
 
+def signatures():
+    proof = Path(__file__).resolve().parents[1] / "proofs/WasmCert.antt"
+    table, = re.findall(r"^rows = (\[[0-9(), \n]+\n\])$", proof.read_text(), re.M)
+    rows = ast.literal_eval(table)
+    tags = range(124, 128)
+    if len(rows) != 0xC0 - 0x45 or any(
+        top not in tags or out not in tags or second not in (64, top) for top, second, out in rows
+    ):
+        raise SystemExit("Expected one Core 1.0 signature per numeric opcode")
+    return rows
+
+
 def value(text):
     if not text:
         return None
     kind, number = text.split()
-    if kind == "i32.const":
-        return int(number) % (1 << 32)
-    if kind == "f32.const":
+    if kind in ("i32.const", "i64.const"):
+        return int(number) % (1 << int(kind[1:3]))
+    if kind in ("f32.const", "f64.const"):
         # v1.0 prints raw bits. Newer versions print a hexadecimal float.
         if "p" in number:
-            return int.from_bytes(struct.pack("<f", float.fromhex(number)), "little")
+            fmt = "<f" if kind == "f32.const" else "<d"
+            return int.from_bytes(struct.pack(fmt, float.fromhex(number)), "little")
         return int(number, 16)
     raise ValueError(f"Unexpected reference result {text!r}")
 
@@ -67,10 +85,14 @@ def reference(executable, path, export, argument=None):
     return value(text)
 
 
-def compare(runtime, binary, label, export, expected, argument=None):
+def validate(runtime, binary, label, valid):
     check = subprocess.run([runtime, "--validate"], input=binary, capture_output=True, timeout=10)
-    if (check.returncode, check.stdout, check.stderr) != (int(expected == "invalid"), b"", b""):
-        raise SystemExit(f"{label}: unexpected validation for {expected!r}: {check!r}")
+    if (check.returncode, check.stdout, check.stderr) != (int(not valid), b"", b""):
+        raise SystemExit(f"{label}: expected valid={valid}, got {check!r}")
+
+
+def compare(runtime, binary, label, export, expected, argument=None):
+    validate(runtime, binary, label, expected != "invalid")
     if expected == "invalid":
         return
     cmd = [runtime, "--invoke", export]
@@ -81,6 +103,51 @@ def compare(runtime, binary, label, export, expected, argument=None):
     result = subprocess.run(cmd, input=binary, capture_output=True, timeout=10)
     if (result.returncode, result.stdout, result.stderr) != (status, output, b""):
         raise SystemExit(f"{label}: expected {expected!r}, got {result!r}")
+
+
+def numeric_module(op, inputs, output, prefix=False):
+    # One exported function. All body and section lengths fit in a single byte.
+    code = bytearray()
+    if prefix:
+        code.extend([0x41, 42])
+        output = 127
+    for tag, n in zip(inputs, (3, 2)):
+        code.append(0x41 + 127 - tag)
+        code.extend(struct.pack({127: "B", 126: "B", 125: "<f", 124: "<d"}[tag], n))
+    code.append(op)
+    if prefix:
+        code.append(0x1A)  # Drop the numeric result, returning the untouched i32.
+    return (bytes.fromhex("0061736d 01000000 01 05 01 60 00 01") + bytes([output])
+            + bytes.fromhex("03 02 01 00 07 08 01 04 6d61696e 00 00")
+            + bytes([10, len(code) + 4, 1, len(code) + 2, 0]) + code + b"\x0b")
+
+
+def numeric(runtime, interpreter, path):
+    rejected = 0
+    for op, (top, second, out) in enumerate(signatures(), 0x45):
+        label = f"opcode {op:#x}"
+        inputs = [top] if second == 64 else [second, top]
+        binary = numeric_module(op, inputs, out)
+        if interpreter:
+            path.write_bytes(binary)
+            expected = reference(interpreter, path, "main")
+            if not isinstance(expected, int):
+                raise SystemExit(f"{label}: expected a live result, got {expected!r}")
+            compare(runtime, binary, label, "main", expected)
+        else:
+            validate(runtime, binary, label, True)
+        compare(runtime, numeric_module(op, inputs, out, prefix=True), label + " prefix", "main", 42)
+        invalid = [("underflow", inputs[:-1], out), ("wrong result", inputs, out ^ 1)]
+        for i in range(len(inputs)):
+            wrong = inputs.copy()
+            wrong[i] ^= 1
+            invalid.append((f"operand {i}", wrong, out))
+        for reason, args, result in invalid:
+            validate(runtime, numeric_module(op, args, result), f"{label} {reason}", False)
+            rejected += 1
+    print(f"Checked 123 numeric signatures, 123 preserved prefixes and {rejected} rejections")
+    if interpreter:
+        print("Matched all 123 typed numeric results with the live interpreter")
 
 
 def main():
@@ -117,6 +184,7 @@ def main():
         if len(seen) != 14:
             raise SystemExit(f"Unexpected WasmCert examples: {seen}")
         print("WasmCert v1.0: 13 matching examples, one expected depth limit, two boundary calls")
+        numeric(args.runtime, args.reference, path)
 
         if args.reference:
             if not add.endswith(b"\x6a\x0b"):

@@ -1,0 +1,122 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod WasmCert ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+use Rattle.wasm.specs as W
+from Rattle.wasm.specs.Operators use Effect
+from Rattle.wasm.crate.proofs.Arguments use parameter
+from Rattle.wasm.crate.proofs.Preservation use rest, split
+from Rattle.wasm.crate.proofs.Operands use stack_top, stack_rest
+from RattleGenerated.Prelude use
+    List, Some, ℕ, refl, length, cond, eqb, ◌≡◌, ◌<◌, ◌≤◌, ◌+◌, ◌-◌
+from std.List use [], ◌∷◌, ◌++◌, append_assoc
+from std.Bool use false, true
+from native.List use get_elem?, get_or, get_elem?-eq-get_or, lengths, elements
+from Prim.Native.Nat use zero, suc
+
+-- Top operand, next operand (64 if absent), result. Row zero is opcode 0x45.
+unfoldable pub rows : List Effect
+rows = [
+    (127, 64, 127), (127, 127, 127), (127, 127, 127), (127, 127, 127), (127, 127, 127), (127, 127, 127),
+    (127, 127, 127), (127, 127, 127), (127, 127, 127), (127, 127, 127), (127, 127, 127), (126, 64, 127),
+    (126, 126, 127), (126, 126, 127), (126, 126, 127), (126, 126, 127), (126, 126, 127), (126, 126, 127),
+    (126, 126, 127), (126, 126, 127), (126, 126, 127), (126, 126, 127), (125, 125, 127), (125, 125, 127),
+    (125, 125, 127), (125, 125, 127), (125, 125, 127), (125, 125, 127), (124, 124, 127), (124, 124, 127),
+    (124, 124, 127), (124, 124, 127), (124, 124, 127), (124, 124, 127), (127, 64, 127), (127, 64, 127),
+    (127, 64, 127), (127, 127, 127), (127, 127, 127), (127, 127, 127), (127, 127, 127), (127, 127, 127),
+    (127, 127, 127), (127, 127, 127), (127, 127, 127), (127, 127, 127), (127, 127, 127), (127, 127, 127),
+    (127, 127, 127), (127, 127, 127), (127, 127, 127), (127, 127, 127), (126, 64, 126), (126, 64, 126),
+    (126, 64, 126), (126, 126, 126), (126, 126, 126), (126, 126, 126), (126, 126, 126), (126, 126, 126),
+    (126, 126, 126), (126, 126, 126), (126, 126, 126), (126, 126, 126), (126, 126, 126), (126, 126, 126),
+    (126, 126, 126), (126, 126, 126), (126, 126, 126), (126, 126, 126), (125, 64, 125), (125, 64, 125),
+    (125, 64, 125), (125, 64, 125), (125, 64, 125), (125, 64, 125), (125, 64, 125), (125, 125, 125),
+    (125, 125, 125), (125, 125, 125), (125, 125, 125), (125, 125, 125), (125, 125, 125), (125, 125, 125),
+    (124, 64, 124), (124, 64, 124), (124, 64, 124), (124, 64, 124), (124, 64, 124), (124, 64, 124),
+    (124, 64, 124), (124, 124, 124), (124, 124, 124), (124, 124, 124), (124, 124, 124), (124, 124, 124),
+    (124, 124, 124), (124, 124, 124), (126, 64, 127), (125, 64, 127), (125, 64, 127), (124, 64, 127),
+    (124, 64, 127), (127, 64, 126), (127, 64, 126), (125, 64, 126), (125, 64, 126), (124, 64, 126),
+    (124, 64, 126), (127, 64, 125), (127, 64, 125), (126, 64, 125), (126, 64, 125), (124, 64, 125),
+    (127, 64, 124), (127, 64, 124), (126, 64, 124), (126, 64, 124), (125, 64, 124), (125, 64, 127),
+    (124, 64, 126), (127, 64, 125), (126, 64, 124)
+]
+
+abbrev effects : ℕ → ℕ → List Effect
+effects _ zero = []
+effects op (suc n) = W.numeric_effect op ∷ effects (suc op) n
+
+pub certificate : effects 69 123 ≡ rows
+unfolding rows
+certificate = refl
+
+pub lookup : (op n i : ℕ) → i < n →
+    get_elem? (effects op n) i ≡ Some (W.numeric_effect (op + i))
+lookup op zero i h = grind auto
+lookup op (suc n) zero h = grind auto
+lookup op (suc n) (suc i) h = grind (auto, lookup (suc op) n i)
+
+pub immediate : (op : ℕ) (bs : List ℕ) (limit : ℕ) → 69 ≤ op → op ≤ 191 →
+    W.immediate op bs limit ≡ Some 0
+unfolding W.immediate
+immediate op bs limit lo hi = grind auto
+
+pub row : (op : ℕ) → 69 ≤ op → op ≤ 191 →
+    get_elem? rows (op - 69) ≡ Some (W.numeric_effect op)
+row op lo hi = grind only (auto, lo, hi, certificate, lookup 69 123 (op - 69))
+
+abbrev operands : Effect → List ℕ
+operands e = cond (eqb e.1 64) [ e.0 ] [ e.1, e.0 ]
+
+abbrev prefix : List ℕ → Effect → List ℕ
+prefix xs e = cond (eqb e.1 64) (rest xs) (rest (rest xs))
+
+-- A concrete stack, before any unreachable-code polymorphism.
+abbrev stack : List ℕ → ℕ → W.State
+stack xs ret = (xs, (0, ret, 0, false), [])
+
+abbrev Valid : Effect → Type 0
+Valid e = (64 < e.0) × (64 ≤ e.1) × (64 < e.2)
+
+pub valid : (op : ℕ) → 69 ≤ op → op ≤ 191 → Valid (W.numeric_effect op)
+valid op lo hi = (grind auto, grind auto, grind auto)
+
+pub accepts : (e : Effect) (ret : ℕ) (xs : List ℕ) → Valid e →
+    W.apply (stack (xs ++ operands e) ret) e.0 e.1 e.2 ≡ Some (stack (xs ++ [ e.2 ]) ret)
+accepts e ret xs h =
+    grind (auto, stack_top xs e.0, stack_rest xs e.0, stack_top xs e.1, stack_rest xs e.1,
+        stack_top (xs ++ [ e.1 ]) e.0, stack_rest (xs ++ [ e.1 ]) e.0,
+        append_assoc xs [ e.1 ] [ e.0 ])
+
+pub requires : (e : Effect) (ret : ℕ) (xs : List ℕ) (s : W.State) →
+    Valid e → W.value_types xs ≡ true → W.apply (stack xs ret) e.0 e.1 e.2 ≡ Some s →
+    (xs ≡ prefix xs e ++ operands e) × (s ≡ stack (prefix xs e ++ [ e.2 ]) ret)
+requires e ret xs s h types ok =
+    let i = length xs - 1 in
+    let j = length (rest xs) - 1 in
+    let enough : 0 < length xs = grind auto in
+    let top : xs ≡ rest xs ++ [ e.0 ] =
+        grind (auto, split xs enough, parameter xs i types, get_elem?-eq-get_or xs 0 {n = i}) in
+    let popped : W.pop (stack xs ret) e.0 ≡ Some (stack (rest xs) ret, e.0) =
+        grind (auto, stack_top (rest xs) e.0, stack_rest (rest xs) e.0) in
+    let more : 64 < e.1 → rest xs ≡ rest (rest xs) ++ [ e.1 ] =
+        λ need. grind (auto, lengths, elements, split (rest xs), parameter xs j types,
+            get_elem?-eq-get_or (rest xs) 0 {n = j}) in
+    let same : xs ≡ prefix xs e ++ operands e =
+        grind (auto, more, append_assoc (rest (rest xs)) [ e.1 ] [ e.0 ]) in
+    (same, grind only (auto, same, ok, accepts e ret (prefix xs e) h))
+
+-- Both directions of the singleton typing rule. Successful validation
+-- determines the prefix even when the caller supplied no decomposition.
+pub exact : (ctx : W.Context) (ps : List ℕ) (groups : List W.Local) (ret op : ℕ) (e : Effect) →
+    69 ≤ op → op ≤ 191 → get_elem? rows (op - 69) ≡ Some e →
+    let check = λ (xs : List ℕ). W.step ctx ps groups ret (stack xs ret) (op, []) in
+    ((base : List ℕ) → check (base ++ operands e) ≡ Some (stack (base ++ [ e.2 ]) ret)) ×
+    ((xs : List ℕ) (s : W.State) → W.value_types xs ≡ true → check xs ≡ Some s →
+        (xs ≡ prefix xs e ++ operands e) × (s ≡ stack (prefix xs e ++ [ e.2 ]) ret))
+unfolding W.step
+exact ctx ps groups ret op e lo hi found =
+    let same : W.numeric_effect op ≡ e = grind (auto, row op lo hi) in
+    let h : Valid e = grind (auto, valid op lo hi) in
+    (λ base. grind (auto, accepts e ret base h),
+     λ xs s types ok. requires e ret xs s h types (grind auto))

@@ -1215,6 +1215,44 @@ exhaustion.
 
 ### Independent comparison with WasmCert
 
+#### Numeric instruction types
+
+Two proofs check the same table of 123 Core 1.0 numeric opcodes from
+`0x45` through `0xbf`. Each row gives the top operand, the second
+operand (`64` means absent) and the result type. For example, `i64.eq`
+consumes two `i64` values and produces one `i32`. Both proofs cover
+arbitrary concrete stack prefixes and both directions of the rule.
+Validation succeeds with exactly the declared operands above a prefix
+and leaves that prefix followed by the result. A successful step also
+determines such a split of the input.
+
+- [AnTT](proofs/WasmCert.antt) checks the immediate width, the entire
+  table against `numeric_effect` and the validator's `step` on a
+  reachable frame with base height zero.
+- [Coq](tests/Numeric.v) passes each byte to WasmCert-Coq v1.0's
+  `run_parse_be` and proves the rule for its declarative `be_typing`
+  judgment using the upstream type checker reflection theorem.
+
+The [separate CI job](tests/wasmcert_proof.py) checks archive digests,
+builds the required theories, copies the literal AnTT rows into an
+equality checked by Coq and rechecks the compiled proof with `coqchk`.
+To reproduce it on Debian 12 with `ca-certificates`, `make`, `python3`,
+`coq`, `libcoq-mathcomp-ssreflect`, `libcoq-ext-lib` and `libcoq-flocq`
+installed, run
+
+```sh
+python3 -B tests/wasmcert_proof.py
+```
+
+The two kernels check separate theorems. The transfer of the table,
+the interpretation of type tags and the correspondence of stack models
+still need review. The Coq proof inherits classical and functional
+extensionality assumptions printed in the build log. WasmCert's v1.0
+parser is experimental. Equivalence of numeric results, traps,
+unreachable code and whole modules remains open.
+
+#### Executable comparisons
+
 After the proved build, CI runs the [comparison](tests/wasmcert.py)
 against the binary modules and recorded interpreter results in
 [WasmCert-Coq v1.0](https://github.com/WasmCert/WasmCert-Rocq/tree/1fda06ea0d52caae1ece83af109b48a9838b3869/tests).
@@ -1222,7 +1260,10 @@ The script verifies the archive digest and reads the examples as data.
 It checks validation separately so an absent export cannot be confused
 with a rejected module. Thirteen examples agree. WasmCert completes
 the million-call example, while this runtime returns status 4 at its
-1,024-frame limit. Two calls check the exact boundary.
+1,024-frame limit. Two calls check the exact boundary. CI also builds
+a well-typed module for every numeric signature, executes 123 cases
+that preserve a stack prefix and checks 445 rejections for missing
+operands, incorrect operand types or incorrect result types.
 
 ```sh
 python3 tests/wasmcert.py "$HOME/tmp/rattle-wasm-runtime/leb128"
@@ -1238,13 +1279,12 @@ python3 tests/wasmcert.py "$HOME/tmp/rattle-wasm-runtime/leb128" \
   --reference /path/to/wasm_rocq_interpreter.exe
 ```
 
-This also substitutes each of the 123 Core numeric opcodes and
+The live comparison matched the exact result bits for one typed
+input per numeric opcode. It also substitutes all 123 opcodes and
 `unreachable` into the upstream addition example. With two `i32`
 operands and an `i32` result, the interpreters agreed on 98 invalid
-modules, 25 returns and one trap. A single operand context exercises
-only part of the numeric semantics. These comparisons provide test
-evidence. Formal equivalence between the AnTT and WasmCert semantics
-remains open, and the v1.0 binary parser is experimental.
+modules, 25 returns and one trap. These executions give evidence
+for those specific inputs.
 
 ## Development
 

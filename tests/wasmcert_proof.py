@@ -1,0 +1,61 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Check the AnTT signature table against a fresh build of WasmCert-Coq v1.0."""
+
+from pathlib import Path
+import subprocess
+import tempfile
+
+from wasmcert import REV, SHA256, signatures, source
+
+
+def prove(work):
+    # Load only regular .v files from the required theory directories.
+    theories = {
+        f"WasmCert-Rocq-{REV}/theories": "Wasm",
+        "parseque-0.2.1/src": "parseque",
+        "CompCert-3.12/lib": "compcert.lib",
+        "CompCert-3.12/common": "compcert.common",
+        "CompCert-3.12/x86_64": "compcert.x86_64",
+    }
+    paths = ["-Q", "proof", "Proof"]
+    for folder, name in theories.items():
+        (work / folder).mkdir(parents=True)
+        paths.extend(["-Q" if name == "parseque" else "-R", folder, name])
+
+    files = []
+    for repo, rev, digest in [
+        ("WasmCert/WasmCert-Rocq", REV, SHA256),
+        ("coq-community/parseque", "v0.2.1",
+         "9ab8866df3c119bc9e638948c4c788fbf4c916aeb2f20a7248b402052b59c9d4"),
+        ("AbsInt/CompCert", "v3.12",
+         "ebd1d1f281995ed874736b20f178361120fe1df59dda9bf4be431fab864cf7d4"),
+    ]:
+        with source(repo, rev, digest) as archive:
+            for member in archive:
+                path = Path(member.name)
+                if not member.isfile() or path.suffix != ".v" or str(path.parent) not in theories:
+                    continue
+                (work / path).write_bytes(archive.extractfile(member).read())
+                # Optional interpreter and processor builtins use unrelated libraries.
+                if not path.name.endswith("_itree.v") and path.name != "Builtins.v":
+                    files.append(str(path))
+
+    # Coq checks the explicit rows by conversion without parsing pretty-printed terms.
+    rows = "; ".join(map(str, signatures()))
+    proof = Path(__file__).with_name("Numeric.v").read_text()
+    (work / "proof").mkdir()
+    (work / "proof/Numeric.v").write_text(proof + f"""
+Example shared : List.map effect instructions = [:: {rows}].
+Proof. vm_compute. reflexivity. Qed.
+""")
+    subprocess.run(["coq_makefile", "-docroot", "Wasm", *paths, *files, "proof/Numeric.v",
+                    "-arg", "-w", "-arg", "-notation-overridden,-abstract-large-number",
+                    "-o", "Makefile"], cwd=work, check=True)
+    subprocess.run(["make", "-j2", "proof/Numeric.vo"], cwd=work, check=True)
+    subprocess.run(["coqchk", "-silent", *paths, "Proof.Numeric"], cwd=work, check=True)
+    print("WasmCert-Coq verified all 123 numeric signatures from proofs/WasmCert.antt")
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as tmp:
+        prove(Path(tmp))
