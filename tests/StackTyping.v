@@ -1,6 +1,7 @@
 (* SPDX-License-Identifier: Apache-2.0 *)
 From Coq Require Import List Strings.Byte NArith PeanoNat.
 From mathcomp Require Import ssreflect ssrfun ssrbool ssrnat eqtype seq.
+From Wasm Require properties.
 From Wasm Require Import datatypes operations typing type_checker
   binary_format_parser type_checker_reflects_typing typing_inversion.
 
@@ -24,7 +25,9 @@ Definition operands (top : value_type) (next : option value_type) :=
 Definition aux_tag (a : checker_type_aux) :=
   match a with CTA_any => 0 | CTA_some t => tag t end.
 
-Definition frame_view (st : checker_type) : option (bool * seq nat) :=
+Definition active := option (bool * seq nat).
+
+Definition frame_view (st : checker_type) : active :=
   match st with
   | CT_type ts => Some (false, rev (map tag ts))
   | CT_top_type ts => Some (true, rev (map aux_tag ts))
@@ -40,7 +43,7 @@ Proof.
   - by congr CT_type; apply: (inj_map types); apply: (can_inj revK).
 Qed.
 
-Definition frame_pop (st : option (bool * seq nat)) (want : nat) :=
+Definition frame_pop (st : active) (want : nat) :=
   if want == 64 then st else
   match st with
   | None => None
@@ -100,7 +103,7 @@ Proof.
     by rewrite -cats1 takel_cat // leq_subr.
 Qed.
 
-Definition frame_push (st : option (bool * seq nat)) (out : nat) :=
+Definition frame_push (st : active) (out : nat) :=
   match st with
   | None => None
   | Some (dead, ts) => Some (dead, if out == 64 then ts else out :: ts)
@@ -130,16 +133,36 @@ Definition result_tag (ts : seq value_type) := if ts is t :: _ then tag t else 6
 Definition frame_signature st args results :=
   frame_push (foldl frame_pop st (rev (map tag args))) (result_tag results).
 
+(* WasmCert also represents signatures with multiple results. The general
+   update specializes to frame_signature at Core 1.0 arities. *)
+Definition apply_types st args rs :=
+  foldl frame_push (foldl frame_pop st (rev (map tag args))) (map tag rs).
+
+Lemma results_frame st rs :
+  frame_view (produce st (CT_type rs)) = foldl frame_push (frame_view st) (map tag rs).
+Proof.
+  elim/last_ind: rs=> [|rs t ih]; first by rewrite produce_empty.
+  rewrite map_rcons foldl_rcons -ih -push_one. clear ih.
+  by case: st=> [ts|ts|] //=; rewrite /to_ct_list -cats1 ?map_cat catA.
+Qed.
+
+Theorem apply_frame st args rs :
+  frame_view (type_update st (to_ct_list args) (CT_type rs)) =
+  apply_types (frame_view st) args rs.
+Proof. by rewrite /type_update results_frame arguments_frame. Qed.
+
+Lemma single_frame st args rs :
+  size rs <= 1 -> apply_types st args rs = frame_signature st args rs.
+Proof.
+  rewrite /apply_types /frame_signature. case: rs=> [|t [|u us]] //=.
+  by case: (foldl _ _ _)=> [[dead ts]|].
+Qed.
+
 Theorem signature_frame st args results :
   size results <= 1 ->
   frame_view (type_update st (to_ct_list args) (CT_type results)) =
   frame_signature (frame_view st) args results.
-Proof.
-  rewrite /type_update /frame_signature -arguments_frame.
-  case: results=> [|t [|u us]] //=.
-  - rewrite produce_empty. by case: (frame_view _) => [[dead ts]|].
-  - by rewrite push_one.
-Qed.
+Proof. by move=> arity; rewrite apply_frame single_frame. Qed.
 
 Lemma update_frame st top next out :
   frame_view (type_update st (to_ct_list (operands top next)) (CT_type [:: out])) =
@@ -376,6 +399,88 @@ Proof.
   split; first by apply Drop_typing.
   move=> [t ->]. rewrite -[us in Tf _ us]cats0.
   by apply bet_weakening, bet_drop.
+Qed.
+
+Lemma drop_frame C st :
+  frame_view (check_single C st BI_drop) = frame_pop (frame_view st) 0.
+Proof.
+  have drop : check_single C st BI_drop = consume st [:: CTA_any].
+  { by case: st=> //= ts; rewrite /type_update produce_empty. }
+  by rewrite drop pop_one.
+Qed.
+
+(* Select reads the type of the first candidate before popping it.
+   An absent or unknown candidate can take the other candidate's type. *)
+Definition actual (st : active) want :=
+  if st is Some (_, t :: _) then (if (want == 64) || (t == 0) then want else t) else want.
+
+Definition frame_select st :=
+  let a := frame_pop st 127 in
+  let t := actual a 0 in
+  let b := frame_pop a 0 in
+  frame_push (frame_pop b t) (actual b t).
+
+Lemma nth_suffix A (xs ys : seq A) n :
+  List.nth_error (xs ++ ys) (size xs + n) = List.nth_error ys n.
+Proof.
+  rewrite List.nth_error_app2; last first.
+  { by rewrite properties.length_is_size; apply/leP; exact: leq_addr. }
+  by rewrite properties.length_is_size minusE addKn.
+Qed.
+
+(* WasmCert indexes from the bottom. In a live frame it checks the
+   candidates for equality and keeps the lower one. *)
+Lemma live_select xs x y c :
+  let ts := xs ++ [:: x; y; c] in
+  frame_view (type_update_select (CT_type ts)) =
+  frame_select (frame_view (CT_type ts)).
+Proof.
+  move=> ts. rewrite /ts /type_update_select properties.length_is_size size_cat.
+  rewrite ![size [:: _; _; _]]/= leq_addl -!addnBA // !nth_suffix.
+  rewrite -[[:: CTA_any; CTA_some T_i32]]/(rcons [:: CTA_any] (CTA_some T_i32)) consume_last.
+  have split st : frame_view (if (Some y == Some x) then st else CT_bot) =
+        (if Some y == Some x then frame_view st else None) by case: (_ == _).
+  rewrite andTb split !pop_one /frame_view map_cat rev_cat.
+  by clear split ts; case: c; case: x; case: y.
+Qed.
+
+Lemma select_result st ts x y :
+  frame_view (produce st (select_return_top ts y x)) =
+  if frame_view st is Some _ then frame_view (select_return_top ts y x) else None.
+Proof.
+  by rewrite /select_return_top; case: st; case: x=> [|x']; case: y=> [|y'];
+    try case: (_ == _).
+Qed.
+
+(* With a polymorphic prefix the two candidates need only be
+   compatible. Check every possible tag above an arbitrary prefix. *)
+Lemma poly_select xs x y c :
+  let ts := xs ++ [:: x; y; c] in
+  frame_view (type_update_select (CT_top_type ts)) =
+  frame_select (frame_view (CT_top_type ts)).
+Proof.
+  move=> ts. rewrite /ts /type_update_select properties.length_is_size size_cat.
+  rewrite ![size [:: _; _; _]]/= -!addnBA // !nth_suffix !addnS.
+  rewrite /type_update select_result.
+  rewrite -[[:: CTA_any; CTA_any; CTA_some T_i32]]/(rcons (rcons [:: CTA_any] CTA_any) (CTA_some T_i32)).
+  rewrite !consume_last !pop_one /frame_view map_cat rev_cat.
+  rewrite /select_return_top properties.length_is_size size_cat /= addnK take_size_cat //.
+  clear ts. case: c=> [|[]]; case: x=> [|[]]; case: y=> [|[]] //=;
+    by rewrite map_cat rev_cat.
+Qed.
+
+Theorem select_frame st :
+  frame_view (type_update_select st) = frame_select (frame_view st).
+Proof.
+  case: st=> [ts|ts|] //.
+  - case/lastP: ts=> [|ts c] //.
+    case/lastP: ts=> [|ts y]; first by case: c=> [|[]].
+    case/lastP: ts=> [|xs x]; first by case: c=> [|[]]; case: y=> [|[]].
+    by rewrite -!cats1 -!catA; apply: poly_select.
+  - case/lastP: ts=> [|ts c] //.
+    case/lastP: ts=> [|ts y]; first by case: c.
+    case/lastP: ts=> [|xs x]; first by case: c; case: y.
+    by rewrite -!cats1 -!catA; apply: live_select.
 Qed.
 
 Theorem select_rule C ts us :

@@ -384,6 +384,7 @@ decoded bs limit code raw ok =
 -- type, block, loop, explicit and omitted else, br_table, branch depth,
 -- return, recursive call and polymorphic operands. After select, i32.add
 -- checks an unknown operand and br_if restores i32 on fallthrough.
+-- With one missing candidate and one known i32, select produces i32.
 -- The last three pairs check a saved parent operand, a loop label among
 -- block and function targets, and a missing default in unreachable code.
 -- Each function has type [] -> [i32], with no local declarations.
@@ -413,6 +414,8 @@ examples = [
     (0, [ 0, 27, 66, 1, 106, 11 ]),
     (1, [ 0, 27, 65, 0, 13, 0, 69, 11 ]),
     (0, [ 0, 27, 65, 0, 13, 0, 80, 11 ]),
+    (1, [ 0, 65, 42, 65, 0, 27, 69, 11 ]),
+    (0, [ 0, 65, 42, 65, 0, 27, 80, 11 ]),
     (1, [ 65, 42, 2, 64, 1, 11, 11 ]),
     (0, [ 65, 42, 2, 64, 26, 11, 11 ]),
     (1, [ 2, 127, 3, 127, 65, 42, 65, 0, 14, 2, 1, 2, 1, 11, 11, 11 ]),

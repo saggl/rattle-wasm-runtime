@@ -268,40 +268,107 @@ Proof.
   - by case: (_ <= _); split.
 Qed.
 
-Definition active := option (bool * seq nat).
+(* Only these fields of WasmCert's context are visible to non-control
+   instructions. Keep each index space in declaration order. *)
+Record env := Env {
+  types : seq function_type;
+  functions : seq function_type;
+  globals : seq global_type;
+  locals : seq value_type;
+  table : bool;
+  memory : bool
+}.
 
-(* Ordinary instructions can reuse WasmCert's checker on just the active
-   operands. A table or memory contributes only its presence bit.
-   Its declared minimum and maximum cannot affect instruction typing. *)
 Definition base C :=
-  let empty := Build_limits BinNums.N0 None in
-  Build_t_context (tc_types_t C) (tc_func_t C) (tc_global C)
-    (if nilp (tc_table C) then nil else [:: Build_table_type empty ELT_funcref])
-    (if nilp (tc_memory C) then nil else [:: empty])
-    (tc_local C) nil None.
+  Env (tc_types_t C) (tc_func_t C) (tc_global C) (tc_local C)
+      (1 <= length (tc_table C)) (tc_memory C != nil).
 
-(* Only a frame_view is restored. The inverse needs to handle exactly
-   the four value tags and the unknown operand in a polymorphic frame. *)
-Definition value_of (t : nat) :=
-  match t with 127 => T_i32 | 126 => T_i64 | 125 => T_f32 | _ => T_f64 end.
+Definition when_valid (ok : bool) args rs := if ok then Some (Tf args rs) else None.
 
-Definition aux_of t := if t == 0 then CTA_any else CTA_some (value_of t).
-
-Definition restore (st : active) :=
-  match st with
-  | None => CT_bot
-  | Some (false, ts) => CT_type (map value_of (rev ts))
-  | Some (true, ts) => CT_top_type (map aux_of (rev ts))
+Definition signature E op : option function_type :=
+  match op with
+  | BI_call n => List.nth_error (functions E) n
+  | BI_call_indirect n =>
+      match List.nth_error (types E) n with
+      | Some (Tf args rs) => when_valid (table E) (args ++ [:: T_i32]) rs
+      | _ => None
+      end
+  | BI_get_local n => option_map (fun t => Tf nil [:: t]) (List.nth_error (locals E) n)
+  | BI_set_local n => option_map (fun t => Tf [:: t] nil) (List.nth_error (locals E) n)
+  | BI_tee_local n => option_map (fun t => Tf [:: t] [:: t]) (List.nth_error (locals E) n)
+  | BI_get_global n => option_map (fun g => Tf nil [:: tg_t g]) (List.nth_error (globals E) n)
+  | BI_set_global n =>
+      match List.nth_error (globals E) n with
+      | Some g => when_valid (is_mut g) [:: tg_t g] nil
+      | _ => None
+      end
+  | BI_load t p a _ => when_valid (memory E && load_store_t_bounds a (option_projl p) t)
+                                  [:: T_i32] [:: t]
+  | BI_store t p a _ => when_valid (memory E && load_store_t_bounds a p t) [:: T_i32; t] nil
+  | BI_current_memory => when_valid (memory E) nil [:: T_i32]
+  | BI_grow_memory => when_valid (memory E) [:: T_i32] [:: T_i32]
+  | BI_const v => Some (Tf nil [:: typeof v])
+  | BI_unop t u => when_valid (if u is Unop_i _ then is_int t else is_float t) [:: t] [:: t]
+  | BI_binop t b => when_valid (if b is Binop_i _ then is_int t else is_float t) [:: t; t] [:: t]
+  | BI_testop t _ => when_valid (is_int_t t) [:: t] [:: T_i32]
+  | BI_relop t r => when_valid (if r is Relop_i _ then is_int t else is_float t)
+                               [:: t; t] [:: T_i32]
+  | BI_cvtop t CVO_convert s sx => when_valid (typing.convert_helper sx t s) [:: s] [:: t]
+  | BI_cvtop t CVO_reinterpret s sx =>
+      when_valid ((t != s) && (t_length t == t_length s) && (sx == None)) [:: s] [:: t]
+  | _ => None
   end.
 
-Lemma restore_view st : restore (S.frame_view st) = st.
+Definition uses_signature op :=
+  match op with
+  | BI_unreachable | BI_nop | BI_drop | BI_select | BI_block _ _ | BI_loop _ _ | BI_if _ _ _
+  | BI_br _ | BI_br_if _ | BI_br_table _ _ | BI_return => false
+  | _ => true
+  end.
+
+(* Resolve each index once. A successful lookup already entails the
+   explicit index bound that WasmCert checks before the lookup. *)
+Lemma signature_correct C st op :
+  uses_signature op ->
+  check_single C st op =
+  match signature (base C) op with
+  | Some (Tf args rs) => type_update st (to_ct_list args) (CT_type rs)
+  | None => CT_bot
+  end.
 Proof.
-  case: st=> [ts|ts|] //=; rewrite revK.
-  - by congr CT_top_type; elim: ts=> [|[|[]] ts /= ->].
-  - by congr CT_type; elim: ts=> [|[] ts /= ->].
+  case: op=> //=; intros; rewrite /when_valid;
+    try match goal with
+    | |- context [List.nth_error ?xs ?n] =>
+      case hit: (List.nth_error xs n)=> [entry|];
+        [rewrite (S.in_bounds _ _ _ _ hit);
+         try match type of entry with function_type => destruct entry end
+        |case: (n < length xs)]
+    end;
+    try match goal with
+    | u : unop |- _ => destruct u
+    | b : binop |- _ => destruct b
+    | r : relop |- _ => destruct r
+    | c : cvtop |- _ => destruct c
+    end;
+    rewrite ?andbT ?andbF; case: st=> //=;
+    repeat match goal with |- context [if ?ok then _ else _] => case: ok end;
+    reflexivity.
 Qed.
 
-Definition branch (st : active) (sel conditional : bool) (t : option nat) :=
+Definition update E st op :=
+  match signature E op with
+  | Some (Tf args rs) => S.apply_types st args rs
+  | None => None
+  end.
+
+Lemma update_correct C st op :
+  uses_signature op -> S.frame_view (check_single C st op) = update (base C) (S.frame_view st) op.
+Proof.
+  move=> ok. rewrite (signature_correct _ _ _ ok) /update.
+  case: signature=> [[args rs]|] //. exact: S.apply_frame.
+Qed.
+
+Definition branch (st : S.active) (sel conditional : bool) (t : option nat) :=
   if t is Some tag then S.frame_branch st sel conditional tag else None.
 
 Definition leaf C ls ret st op :=
@@ -310,7 +377,11 @@ Definition leaf C ls ret st op :=
   | BI_br_if n => branch st true true (List.nth_error ls n)
   | BI_br_table ids n => branch st true false (table_target (ids ++ [:: n]) ls)
   | BI_return => branch st false false ret
-  | _ => S.frame_view (check_single C (restore st) op)
+  | BI_unreachable => if st is Some _ then Some (true, nil) else None
+  | BI_nop => st
+  | BI_drop => S.frame_pop st 0
+  | BI_select => S.frame_select st
+  | _ => update C st op
   end.
 
 Definition ordinary op :=
@@ -334,8 +405,12 @@ Lemma leaf_correct C st op :
   S.frame_view (check_single C st op) =
   leaf (base C) (labels (tc_label C)) (returns C) (S.frame_view st) op.
 Proof.
-  move=> plain bounded ret. rewrite /leaf restore_view.
-  case: op plain=> //; try by destruct C as [? ? ? [|] [|] ? ? ?].
+  move=> plain bounded ret. rewrite /leaf.
+  case: op plain=> //; try by intros; apply: update_correct.
+  - by case: st=> //= ts _; rewrite /type_update consume_empty.
+  - by case: st.
+  - move=> _. exact: S.drop_frame.
+  - move=> _. rewrite -S.select_frame. by case: st.
   - move=> n _. rewrite /labels List.nth_error_map.
     apply: branch_correct=> // rs. exact: (small_at _ _ _ bounded).
   - move=> n _. rewrite /labels List.nth_error_map.
@@ -356,7 +431,7 @@ Fixpoint core (op : basic_instruction) : bool :=
   | _ => true
   end.
 
-Definition action := t_context -> seq nat -> option nat -> active -> active.
+Definition action := env -> seq nat -> option nat -> S.active -> S.active.
 Definition steps (code : seq action) C ls ret st :=
   List.fold_left (fun st step => step C ls ret st) code st.
 

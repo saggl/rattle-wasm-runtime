@@ -1322,17 +1322,22 @@ AnTT proves that restoring the saved lower stack recovers the original
 state for every valid frame height. Coq proves that distinct WasmCert
 checker states have distinct views.
 
-Both kernels check stack updates in this representation for constants,
-the 123 numeric operators, direct and indirect calls, branches and returns.
-Calls pop the selector first for `call_indirect`, then the parameters in
-reverse order. The frame may supply missing operands in unreachable code,
-but a known operand of the wrong type still fails.
+Both scoped checkers use this representation throughout the function.
+For instructions with a fixed signature, each checker pops the inputs
+in reverse order and pushes the declared result, if any. For example,
+`call_indirect` pops the selector before the arguments. In unreachable
+code the frame may supply missing operands, but a known operand of the
+wrong type still fails.
 
-For example, when `br_if` targets an `i32` label, its fallthrough path
-must put an `i32` back on the stack even if the operand was unknown.
-Two [shared examples](proofs/FunctionTyping.antt) check that `i32.eqz`
-then passes and `i64.eqz` fails. These are typing checks. The branch
-itself is in unreachable code.
+`select` needs the types of its two candidates. Two unknown candidates
+give an unknown result. With one missing candidate and one known `i32`,
+the result must be `i32`. The [shared examples](proofs/FunctionTyping.antt)
+check that `i32.eqz` then passes and `i64.eqz` fails.
+
+When `br_if` targets an `i32` label, its fallthrough path must put an
+`i32` back on the stack even if the operand was unknown. Another pair
+uses the same two `eqz` instructions to check the fallthrough type.
+These are typing checks in unreachable code.
 
 #### Whole-function typing
 
@@ -1355,9 +1360,15 @@ on acceptance and rejection at arbitrary nesting depth.
 It proves that a flat traversal with a control stack reproduces WasmCert's
 checker for every input stack, including polymorphic and failed states.
 The Coq proof also covers a scoped checker with the same stack and label
-order as AnTT. In Core 1.0, structured instructions take no
-parameters and return at most one value. A function also returns at most
-one value. Under these restrictions, `scoped_function_typing` proves that
+order as AnTT. It computes each stack update directly. For Core 1.0
+labels and return types, `leaf_correct` proves that these updates agree
+with WasmCert's `check_single` for every ordinary instruction. The checker
+uses WasmCert's instruction constructors and predicates for conversions
+and memory alignments.
+
+In Core 1.0, structured instructions take no parameters. They and
+functions return at most one value. Under these restrictions,
+`scoped_function_typing` proves that
 the checker accepts exactly the functions satisfying `module_func_typing`
 for a given signature. The `scoped_functions` theorem connects the list of
 checks to WasmCert's executable function checker when the enclosing locals
@@ -1365,14 +1376,12 @@ and labels are empty, as they are at module scope.
 
 Both scoped checkers look up branch targets by depth and check `return`
 against the function result. A branch to a loop takes no operands even
-when the loop returns an `i32`. Including that loop in a `br_table` that otherwise
-expects an `i32` fails validation. Even unreachable code must name a valid
-default target. For ordinary instructions other than branches and returns,
-Coq reuses WasmCert's `check_single` with the active operands, the types
-of functions and variables, and the presence of a table or memory.
+when the loop returns an `i32`. Including that loop in a `br_table` that
+otherwise expects an `i32` fails validation. Even unreachable code must
+name a valid default target.
 
-Both kernels and the native CLI check the same 30 encoded expressions.
-Fifteen must pass and fifteen must fail type checking. They include the
+Both kernels and the native CLI check the same 32 encoded expressions.
+Sixteen must pass and sixteen must fail type checking. They include the
 examples above, omitted `else` arms, recursion and unreachable code.
 Coq parses each expression in a fixed single-function context and checks
 that both checkers agree. AnTT and the CLI decode a module containing the
@@ -1426,9 +1435,9 @@ python3 tests/wasmcert.py "$HOME/tmp/rattle-wasm-runtime/leb128" \
   --reference /path/to/wasm_rocq_interpreter.exe
 ```
 
-The live comparison runs the 30 [function examples](#whole-function-typing)
-as complete modules. The interpreters agreed on 15 validation rejections,
-11 return values and four traps. They also matched the exact result bits
+The live comparison runs the 32 [function examples](#whole-function-typing)
+as complete modules. The interpreters agreed on 16 validation rejections,
+11 return values and five traps. They also matched the exact result bits
 for one typed input per immediate-free operator.
 
 The script also substitutes all 123 operators and
