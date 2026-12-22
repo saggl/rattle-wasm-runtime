@@ -1344,8 +1344,12 @@ python3 tests/wasmcert.py "$HOME/tmp/rattle-wasm-runtime/leb128" \
   --reference /path/to/wasm_rocq_interpreter.exe
 ```
 
-The live comparison matched the exact result bits for one typed
-input per immediate-free operator. It also substitutes all 123 operators and
+The live comparison runs the 20 [function examples](#whole-function-typing)
+as complete modules. The interpreters agreed on ten validation rejections,
+nine return values and one trap. They also matched the exact result bits
+for one typed input per immediate-free operator.
+
+The script also substitutes all 123 operators and
 `unreachable` into the upstream addition example. With two `i32`
 operands and an `i32` result, the interpreters agreed on 98 invalid
 modules, 25 returns and one trap. These executions give evidence

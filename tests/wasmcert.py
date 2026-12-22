@@ -128,16 +128,30 @@ def single_function(output, expression):
             + bytes([10, len(body) + 2, 1, len(body)]) + body)
 
 
-def functions(runtime):
+def functions(runtime, interpreter, path):
     rows = function_examples()
+    traps = rejected = 0
     for i, (valid, expression) in enumerate(rows, 1):
         binary = single_function(127, expression)
         label = f"function example {i}"
         decoded = subprocess.run([runtime, "--module"], input=binary, capture_output=True, timeout=10)
         if decoded.returncode or decoded.stderr or b"(code " not in decoded.stdout:
             raise SystemExit(f"{label}: failed to decode: {decoded!r}")
-        validate(runtime, binary, label, valid)
+        if interpreter:
+            path.write_bytes(binary)
+            result = reference(interpreter, path, "main")
+            if valid and not (isinstance(result, int) or result == "trap"):
+                raise SystemExit(f"{label}: expected a return or trap, got {result!r}")
+            if not valid and result != "invalid":
+                raise SystemExit(f"{label}: expected rejection, got {result!r}")
+            compare(runtime, binary, label, "main", result)
+            traps += result == "trap"
+            rejected += result == "invalid"
+        else:
+            validate(runtime, binary, label, valid)
     print(f"Matched {len(rows)} decoded function bodies with AnTT and Coq expectations")
+    if interpreter:
+        print(f"Live functions matched ({rejected} invalid, {traps} trap, {len(rows) - traps - rejected} returns)")
 
 
 def numeric_module(op, inputs, output, prefix=False):
@@ -217,7 +231,7 @@ def main():
             raise SystemExit(f"Unexpected WasmCert examples: {seen}")
         print("WasmCert v1.0: 13 matching examples, one expected depth limit, two boundary calls")
         numeric(args.runtime, args.reference, path)
-        functions(args.runtime)
+        functions(args.runtime, args.reference, path)
 
         if args.reference:
             if not add.endswith(b"\x6a\x0b"):
