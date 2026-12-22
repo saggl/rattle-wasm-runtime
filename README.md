@@ -1,17 +1,40 @@
 # rattle-wasm-runtime
 
-A research project for a WebAssembly 1.0 interpreter in Rattle. The
-[module decoder](src/decoder.rt) reads all 11 standard sections, checks
-custom section names and decodes all WebAssembly 1.0 instruction families.
-The [validator](src/validation.rt) checks the types of decoded function
-bodies. The [interpreter](src/execute.rt) runs standalone and linked modules
-with calls, structured control flow, globals, tables and linear memory.
+A WebAssembly Core 1.0 interpreter written in [Rattle](https://github.com/anthropics/rattle)
+for x86-64-v3 Linux. It [decodes](src/decoder.rt), [validates](src/validation.rt)
+and [runs](src/execute.rt) standalone and linked Wasm binaries. The host can
+supply read-only input, bound the output and set a shared execution budget.
 
-[The public invocation proof](#exact-results-for-startup-and-request-batches)
-compares the Rattle contract with a separate evaluator across all Core
-1.0 instruction families. The proof covers linked calls, startup, traps,
-resource limits and the results of request batches. Some rules are still
-shared. This research prototype is unsuitable for security isolation.
+Our goal is to prove that the native executable implements the WebAssembly
+specification, from the bytes the host supplies to the result it receives.
+We use AnTT to check the runtime's contracts for success and failure.
+For example, if the last call in a batch runs out of fuel, the caller
+gets an error and no partial results.
+
+> **Research prototype.** Use trusted examples. The native executable has
+> no established isolation guarantee for hostile code. Rattle is an
+> experimental toolchain with [known verification gaps](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/docs/THREAT_MODEL.md).
+
+[Run an example](#build-and-test) · [Run a Rust guest](#run-a-rust-guest) ·
+[CLI reference](#cli-reference) · [Proofs and tests](#proofs-and-tests) ·
+[WasmCert comparison](#independent-comparison-with-wasmcert)
+
+## What the proofs cover
+
+| Stage | What the AnTT proofs establish |
+|---|---|
+| [Decoding](#what-is-checked) and [validation](#function-validation) | For every byte string, the decoder and validator agree with the project's reference rules on acceptance and rejection. The decoder handles all 11 standard sections. |
+| [Linking and startup](#from-module-bytes-to-exported-functions) | The model resolves imports, checks segment placement and tracks which changes to provider state survive a startup trap. |
+| [Execution](#exact-results-for-startup-and-request-batches) | Across all Core 1.0 instruction families, the invocation contract and a second evaluator agree on the result of a batch or its first error. |
+| [Resources](#execution-fuel) and [host access](#host-capabilities) | The model accounts for interpreter steps and memory pages. Guest reads use supplied bytes, and successful output stays within the host's byte limit. |
+
+**Where the proofs stop.** The comparison starts with in-memory bytes and
+parsed requests. The reference rules are handwritten and share some
+definitions with the runtime contracts. [WasmCert-Coq](#whole-function-typing)
+provides a separate check on typing. We still need a proof connecting
+the two models and establishing agreement with the W3C specification.
+The comparison excludes file handling, CLI formatting and the behavior
+of the physical processor and operating system.
 
 ## Build and test
 
@@ -21,6 +44,58 @@ with user namespaces enabled, and Python 3. Choose a build directory with
 
 ```sh
 ./check "$HOME/tmp/rattle-wasm-runtime"
+```
+
+The first run downloads about 930 MB. [The check script](check) pins the
+toolchain, test tools and fixtures by SHA-256, runs the proof checker and tests
+without network access, and installs the executable in the build directory
+only after both pass. It prints the SHA-256 of the tested executable so
+you can compare a local build with the same commit in CI. Later runs
+reuse only the downloads.
+
+The [CI workflow](https://github.com/saggl/rattle-wasm-runtime/actions/workflows/check.yml)
+also runs the [WasmCert comparisons](#independent-comparison-with-wasmcert)
+and checks the Coq proofs separately.
+
+### Run two calls with one budget
+
+The executable is named `leb128` after the project's first decoder.
+This example creates `add.wasm` in the current directory and calls its
+exported `add(i32, i32) -> i32` function twice. It needs only the build
+above and GNU coreutils.
+
+```sh
+runtime="$HOME/tmp/rattle-wasm-runtime/leb128"
+echo 'AGFzbQEAAAABBwFgAn9/AX8DAgEABwcBA2FkZAAACgkBBwAgACABags=' | base64 --decode > add.wasm
+"$runtime" --validate < add.wasm
+"$runtime" --usage --fuel 8 --invoke add 20 22 --invoke add 2 3 < add.wasm
+# stdout
+# 42
+# 5
+# stderr
+# fuel=8 memory_pages=0 output_bytes=0
+```
+
+Each call costs four steps. Two `local.get` instructions load the arguments,
+`i32.add` adds them and the function completes. Change `--fuel 8` to
+`--fuel 7` and the command exits with status 4. Even though the first
+call completed, the runtime prints neither result.
+
+### Benchmarks
+
+`./check` also times recursive Fibonacci, a 64 KiB memory scan, loading a
+1 MiB data segment and three loops of 4,000 stores each. The loops read
+either the latest value or untouched bytes, with stores to one address
+or alternating between two. Each benchmark reports median wall time over
+five runs after one warm-up, including process startup and module validation.
+Compare runs on the same machine. Timing has no pass threshold.
+
+## CLI reference
+
+<details>
+<summary>Show examples for decoding integers, sections and whole modules</summary>
+
+```sh
 printf '\345\216\046' | "$HOME/tmp/rattle-wasm-runtime/leb128"
 # 624485 3
 printf '\000asm\001\000\000\000\001\001\000' | "$HOME/tmp/rattle-wasm-runtime/leb128" --sections
@@ -59,20 +134,7 @@ printf '\000asm\001\000\000\000\005\003\001\000\001\013\011\001\000\101\000\013\
 # (data 0 (i32.const 00) "Hi\00")
 ```
 
-The first run downloads about 930 MB. [The check script](check) pins the
-toolchain, test tools and fixtures by SHA-256, runs the proof checker and tests
-without network access, and installs the executable in the build directory
-only after both pass. It prints the SHA-256 of the tested executable so
-you can compare a local build with the same commit in CI. Later runs
-reuse only the downloads.
-
-The check also times recursive Fibonacci, a 64 KiB memory scan, loading a
-1 MiB data segment and three loops of 4,000 stores each. The loops read
-either the latest value or untouched bytes, with stores to one address
-or alternating between two.
-Each benchmark reports median wall time over five runs after one warm-up,
-including process startup and module validation. Compare runs on the same
-machine. Timing has no pass threshold.
+</details>
 
 With no arguments, the CLI reads up to five bytes from standard input and
 prints the decimal value and prefix length. It may read past the prefix.
@@ -86,7 +148,7 @@ header and every section boundary before printing anything.
   so `4294967295` represents `i32` minus one and `1065353216` represents
   `f32` positive one. A function without a
   result produces no output. For the `add`
-  module above, `leb128 --invoke add 20 22 < add.wasm` prints `42`.
+  module above, `"$runtime" --invoke add 20 22 < add.wasm` prints `42`.
   Repeat `--invoke` to call exports on the same instance in order.
 - `--get NAME` reads an exported global. Mix it with `--invoke` to observe
   state changes. For example, `leb128 --get count --invoke inc --get count
@@ -185,16 +247,7 @@ function and the requested calls in order. Even an explicitly expected
 startup trap consumes the steps it took to reach the trap.
 
 Each executed instruction and each function completion costs one step.
-For example, the `add` function above executes two `local.get` instructions,
-one `i32.add` and a completion. Two calls need eight steps.
-
-```sh
-leb128 --fuel 8 --invoke add 20 22 --invoke add 2 3 < add.wasm
-# 42
-# 5
-```
-
-With seven steps the command exits with status 4 and prints nothing.
+The [two-call example](#run-two-calls-with-one-budget) spends eight steps.
 With zero steps a module without a start function can still be instantiated
 and its globals read. Fuel limits interpreter steps only. Decoding,
 validation, linking, segment initialization, CLI global reads and I/O
@@ -203,17 +256,7 @@ consume no steps. Fuel places no direct limit on elapsed time or memory.
 ### Resource usage
 
 With `--usage`, successful execution writes one line to stderr after flushing
-stdout. For example, two calls to the `add` function above produce the
-following report even when the command has fuel to spare.
-
-```sh
-leb128 --usage --fuel 100 --invoke add 20 22 --invoke add 2 3 < add.wasm
-# stdout
-# 42
-# 5
-# stderr
-# fuel=8 memory_pages=0 output_bytes=0
-```
+stdout. The [example above](#run-two-calls-with-one-budget) shows all three fields.
 
 `fuel` counts all steps taken, including starts and host calls. With the
 default per-call limits, the reported total saturates at 2⁶⁴ − 1.
