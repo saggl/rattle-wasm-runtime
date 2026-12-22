@@ -39,10 +39,17 @@ def fixtures():
                     yield name, export, result, binary
 
 
-def proof_table(name):
-    proof = Path(__file__).resolve().parents[1] / "proofs/WasmCert.antt"
-    table, = re.findall(rf"^{name} = (\[[0-9(), \n]+\n\])$", proof.read_text(), re.M)
+def proof_table(name, module="WasmCert"):
+    proof = Path(__file__).resolve().parents[1] / "proofs" / f"{module}.antt"
+    table, = re.findall(rf"^{name} = (\[[0-9()\[\], \n]+\n\])$", proof.read_text(), re.M)
     return ast.literal_eval(table)
+
+
+def function_examples():
+    rows = proof_table("examples", "FunctionTyping")
+    if len(rows) != 20 or {expected for expected, _ in rows} != {0, 1}:
+        raise SystemExit("Expected 20 positive and negative function cases")
+    return [(bool(expected), bytes(body)) for expected, body in rows]
 
 
 def signatures():
@@ -111,8 +118,29 @@ def compare(runtime, binary, label, export, expected, argument=None):
         raise SystemExit(f"{label}: expected {expected!r}, got {result!r}")
 
 
+def single_function(output, expression):
+    # One exported function, no parameters or locals, one-byte lengths.
+    body = b"\x00" + expression
+    if len(body) + 2 >= 128:
+        raise ValueError("Body too long for a single-byte section length")
+    return (bytes.fromhex("0061736d 01000000 01 05 01 60 00 01") + bytes([output])
+            + bytes.fromhex("03 02 01 00 07 08 01 04 6d61696e 00 00")
+            + bytes([10, len(body) + 2, 1, len(body)]) + body)
+
+
+def functions(runtime):
+    rows = function_examples()
+    for i, (valid, expression) in enumerate(rows, 1):
+        binary = single_function(127, expression)
+        label = f"function example {i}"
+        decoded = subprocess.run([runtime, "--module"], input=binary, capture_output=True, timeout=10)
+        if decoded.returncode or decoded.stderr or b"(code " not in decoded.stdout:
+            raise SystemExit(f"{label}: failed to decode: {decoded!r}")
+        validate(runtime, binary, label, valid)
+    print(f"Matched {len(rows)} decoded function bodies with AnTT and Coq expectations")
+
+
 def numeric_module(op, inputs, output, prefix=False):
-    # One exported function. All body and section lengths fit in a single byte.
     code = bytearray()
     if prefix:
         code.extend([0x41, 42])
@@ -123,9 +151,7 @@ def numeric_module(op, inputs, output, prefix=False):
     code.append(op)
     if prefix:
         code.append(0x1A)  # Drop the numeric result, returning the untouched i32.
-    return (bytes.fromhex("0061736d 01000000 01 05 01 60 00 01") + bytes([output])
-            + bytes.fromhex("03 02 01 00 07 08 01 04 6d61696e 00 00")
-            + bytes([10, len(code) + 4, 1, len(code) + 2, 0]) + code + b"\x0b")
+    return single_function(output, code + b"\x0b")
 
 
 def numeric(runtime, interpreter, path):
@@ -191,6 +217,7 @@ def main():
             raise SystemExit(f"Unexpected WasmCert examples: {seen}")
         print("WasmCert v1.0: 13 matching examples, one expected depth limit, two boundary calls")
         numeric(args.runtime, args.reference, path)
+        functions(args.runtime)
 
         if args.reference:
             if not add.endswith(b"\x6a\x0b"):

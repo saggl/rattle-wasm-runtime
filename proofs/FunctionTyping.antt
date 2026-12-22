@@ -1,0 +1,459 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod FunctionTyping ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+use Rattle.wasm.specs as W
+use Rattle.wasm.crate.proofs.Delimiters as D
+use Rattle.wasm.crate.proofs.Instructions as I
+use Rattle.wasm.crate.proofs.Module as M
+use Rattle.wasm.crate.proofs.Binary as B
+from Rattle.wasm.crate.proofs.Fuel use cases
+from Rattle.wasm.crate.proofs.MemoryEffects use decide
+from Prim.Native.Nat use zero, suc
+from Rattle.wasm.specs use Instruction, State, Context, Local
+from RattleGenerated.Prelude use
+    List, Option, Some, None, ℕ, refl, length, cond, eqb, take, drop, ◌+◌, ◌≡◌, ◌&&◌
+from std.List use [], ◌∷◌, ◌++◌
+from std.Path use subst
+from std.Bool use Bool, false, true
+from native.List use take-length, take_left, elements, get_elem?-eq-get_or, length-eq-zero_iff
+
+-- A sequence owns its continuation. Scope covers block, loop and if
+-- without else. Choice has two arms and an explicit else delimiter.
+pub data Body : Type 0 where
+    Done : Body
+    Plain : Instruction → Body → Body
+    Scope : ℕ → ℕ → Body → Body → Body
+    Choice : ℕ → Body → Body → Body → Body
+
+abbrev pub emit : Body → List Instruction → List Instruction
+emit Done tail = tail
+emit (Plain item rest) tail = item ∷ emit rest tail
+emit (Scope op t body rest) tail =
+    (op, [ t ]) ∷ emit body ((11, []) ∷ emit rest tail)
+emit (Choice t then_arm else_arm rest) tail =
+    (4, [ t ]) ∷ emit then_arm ((5, []) ∷ emit else_arm ((11, []) ∷ emit rest tail))
+
+abbrev advance : D.Function → Option State → Instruction → Option State
+advance f None item = None
+advance f (Some s) item = D.check f s item
+
+abbrev pub eval : D.Function → Body → Option State → Option State
+eval f Done s = s
+eval f (Plain item rest) s = eval f rest (advance f s item)
+eval f (Scope op t body rest) s =
+    let arm = eval f body (advance f s (op, [ t ])) in
+    eval f rest (advance f arm (11, []))
+eval f (Choice t then_arm else_arm rest) s =
+    let left = eval f then_arm (advance f s (4, [ t ])) in
+    let right = eval f else_arm (advance f left (5, [])) in
+    eval f rest (advance f right (11, []))
+
+abbrev resume : D.Function → Option State → List Instruction → Bool
+resume f None tail = false
+resume f (Some s) tail = D.validates f s tail
+
+next : (f : D.Function) (s : Option State) (item : Instruction) (tail : List Instruction) →
+    resume f s (item ∷ tail) ≡ resume f (advance f s item) tail
+next f None item tail = refl
+next f (Some s) item tail = grind auto
+
+pub flatten : (f : D.Function) (body : Body) (s : Option State) (tail : List Instruction) →
+    resume f s (emit body tail) ≡ resume f (eval f body s) tail
+flatten f Done s tail = refl
+flatten f (Plain item rest) s tail =
+    grind only (auto, next f s item (emit rest tail), flatten f rest (advance f s item) tail)
+flatten f (Scope op t body rest) s tail =
+    let entry = advance f s (op, [ t ]) in
+    let arm = eval f body entry in
+    grind only (auto, next f s, next f arm, flatten f body entry ((11, []) ∷ emit rest tail),
+        flatten f rest (advance f arm (11, [])) tail)
+flatten f (Choice t then_arm else_arm rest) s tail =
+    let entry = advance f s (4, [ t ]) in
+    let left = eval f then_arm entry in
+    let other = advance f left (5, []) in
+    let right = eval f else_arm other in
+    let suffix = (11, []) ∷ emit rest tail in
+    grind only (auto, next f s, next f left, next f right,
+        flatten f then_arm entry ((5, []) ∷ emit else_arm suffix), flatten f else_arm other suffix,
+        flatten f rest (advance f right (11, [])) tail)
+
+-- The tree checker checks siblings independently and resumes the saved
+-- parent. It never interprets else/end as instructions.
+abbrev pub shaped : Body → Bool
+shaped Done = true
+shaped (Plain item rest) = D.ordinary item.0 && shaped rest
+shaped (Scope op t body rest) = D.opens op && shaped body && shaped rest
+shaped (Choice t left right rest) = shaped left && shaped right && shaped rest
+
+abbrev child : State → ℕ → ℕ → State
+child s op t = (s.0, (op, t, length s.0, false), s.2 ++ [ s.1 ])
+
+abbrev complete : Option State → Bool
+complete None = false
+complete (Some a) = elim (W.close a) [ None ↦ false | Some _ ↦ true ]
+
+abbrev pub tree : D.Function → Body → Option State → Option State
+tree f _ None = None
+tree f Done (Some s) = Some s
+tree f (Plain item rest) (Some s) = tree f rest (D.check f s item)
+tree f (Scope op t body rest) (Some s) =
+    elim (W.pop s (cond (eqb op 4) 127 64)) [
+        None ↦ None
+      | Some (a, _) ↦
+        let valid = complete (tree f body (Some (child a op t))) in
+        cond (valid && cond (eqb op 4) (eqb t 64) true)
+            (tree f rest (Some (W.push a t))) None
+    ]
+tree f (Choice t left right rest) (Some s) =
+    elim (W.pop s 127) [
+        None ↦ None
+      | Some (a, _) ↦
+        let first = complete (tree f left (Some (child a 4 t))) in
+        let second = complete (tree f right (Some (child a 5 t))) in
+        cond (first && second) (tree f rest (Some (W.push a t))) None
+    ]
+
+failed : (f : D.Function) (body : Body) → eval f body None ≡ None
+failed f Done = refl
+failed f (Plain item rest) = failed f rest
+failed f (Scope op t body rest) = grind (auto, failed f body, failed f rest)
+failed f (Choice t left right rest) = grind (auto, failed f left, failed f right, failed f rest)
+
+-- WasmCert represents an omitted else as an empty second arm.
+abbrev pub explicit : Body → Body
+explicit Done = Done
+explicit (Plain item rest) = Plain item (explicit rest)
+explicit (Scope op t body rest) =
+    cond (eqb op 4) (Choice t (explicit body) Done (explicit rest))
+        (Scope op t (explicit body) (explicit rest))
+explicit (Choice t left right rest) = Choice t (explicit left) (explicit right) (explicit rest)
+
+pub normalized : (f : D.Function) (body : Body) (s : Option State) →
+    tree f (explicit body) s ≡ tree f body s
+normalized f _ None = refl
+normalized f Done (Some s) = refl
+normalized f (Plain item rest) (Some s) = normalized f rest (D.check f s item)
+normalized f (Scope op t body rest) (Some s) =
+    cases (W.pop s (cond (eqb op 4) 127 64)) (λ miss. grind auto) (λ a hit.
+        grind (auto, normalized f body (Some (child a.0 op t)), normalized f rest (Some (W.push a.0 t))))
+normalized f (Choice t left right rest) (Some s) =
+    cases (W.pop s 127) (λ miss. grind auto) (λ a hit.
+        grind (auto, normalized f left (Some (child a.0 4 t)), normalized f right (Some (child a.0 5 t)),
+            normalized f rest (Some (W.push a.0 t))))
+
+abbrev Keeps : State → Option State → Type 0
+Keeps s out = (a : State) → out ≡ Some a → D.Retained s a
+
+-- A closed child can only contribute its declared result. Discard its
+-- internal operand stack and recover the original parent in both cases.
+close_end : (f : D.Function) (s : State) (op t : ℕ) (out : Option State) →
+    Keeps (child s op t) out →
+    advance f out (11, []) ≡
+        cond (complete out && cond (eqb op 4) (eqb t 64) true) (Some (W.push s t)) None
+unfolding W.step
+close_end f s op t None keep = refl
+close_end f s op t (Some a) keep =
+    let same = keep a refl in
+    grind (auto, D.closed a, take-length s.0, elements, take_left s.2 [ s.1 ],
+        get_elem?-eq-get_or (s.2 ++ [ s.1 ]) s.1 {n = length s.2})
+
+close_else : (f : D.Function) (s : State) (t : ℕ) (out : Option State) →
+    Keeps (child s 4 t) out →
+    advance f out (5, []) ≡ cond (complete out) (Some (child s 5 t)) None
+unfolding W.step
+close_else f s t None keep = refl
+close_else f s t (Some a) keep =
+    let same = keep a refl in
+    grind (auto, D.closed a, take-length s.0)
+
+abbrev Agrees : D.Function → Body → State → Type 0
+Agrees f body s =
+    (eval f body (Some s) ≡ tree f body (Some s)) × Keeps s (eval f body (Some s))
+
+start : (f : D.Function) (s : State) (op t : ℕ) → D.opens op ≡ true →
+    advance f (Some s) (op, [ t ]) ≡ elim (W.pop s (cond (eqb op 4) 127 64)) [
+        None ↦ None | Some (a, _) ↦ Some (child a op t) ]
+unfolding W.step
+start f s op t valid = grind auto
+
+pub together : (f : D.Function) (body : Body) (s : State) →
+    shaped body ≡ true → D.Open s → Agrees f body s
+together f Done s shape fits = (refl, λ a ok. grind auto)
+together f (Plain item rest) s shape fits =
+    cases (D.check f s item)
+        (λ miss. (grind (auto, failed f rest), λ a ok. grind (auto, failed f rest)))
+        (λ a hit.
+            let keep = D.kept f.ctx f.params f.groups f.ret s a item (grind auto) fits hit in
+            let tail = together f rest a (grind auto) keep.5 in
+            (grind (auto, tail.0), λ b ok. grind (auto, tail.1 b)))
+together f (Scope op t body rest) s shape fits =
+    let entry = start f s op t (grind auto) in
+    cases (W.pop s (cond (eqb op 4) 127 64))
+        (λ miss. (grind (auto, failed f body, failed f rest), λ a ok. grind (auto, failed f body, failed f rest)))
+        (λ p hit.
+            let before = D.popped s p.0 (cond (eqb op 4) 127 64) p.1 fits hit in
+            let arm = together f body (child p.0 op t) (grind auto) (grind auto) in
+            let end = close_end f p.0 op t _ arm.1 in
+            let after = D.pushed p.0 t before.3 in
+            let tail = together f rest (W.push p.0 t) (grind auto) after.3 in
+            (grind (auto, failed f rest, arm.0, tail.0),
+             λ a ok. grind (auto, failed f rest, tail.1 a)))
+together f (Choice t left right rest) s shape fits =
+    let entry = start f s 4 t refl in
+    cases (W.pop s 127)
+        (λ miss. (grind (auto, failed f left, failed f right, failed f rest),
+            λ a ok. grind (auto, failed f left, failed f right, failed f rest)))
+        (λ p hit.
+            let before = D.popped s p.0 127 p.1 fits hit in
+            let first = together f left (child p.0 4 t) (grind auto) (grind auto) in
+            let other = close_else f p.0 t _ first.1 in
+            let second = together f right (child p.0 5 t) (grind auto) (grind auto) in
+            let end = close_end f p.0 5 t _ second.1 in
+            let after = D.pushed p.0 t before.3 in
+            let tail = together f rest (W.push p.0 t) (grind auto) after.3 in
+            (grind (auto, failed f right, failed f rest, first.0, second.0, tail.0),
+             λ a ok. grind (auto, failed f right, failed f rest, tail.1 a)))
+
+-- The function frame itself has no parent. Its end is consumed by the
+-- expression decoder, so only the arm's result check remains.
+abbrev pub accepts : Context → List ℕ → List ℕ → List Local → Body → Bool
+accepts ctx ps rs groups body =
+    let t = W.result_type rs in
+    let f : D.Function = record { ctx = ctx; params = ps; groups = groups; ret = t; } in
+    let initial : State = ([], (0, t, 0, false), []) in
+    complete (tree f (explicit body) (Some initial))
+
+pub function_typing : (ctx : Context) (ps rs : List ℕ) (groups : List Local) (body : Body) →
+    shaped body ≡ true →
+    W.valid_body ctx (ps, rs) groups (emit body []) ≡ accepts ctx ps rs groups body
+function_typing ctx ps rs groups body shape =
+    let t = W.result_type rs in
+    let f : D.Function = record { ctx = ctx; params = ps; groups = groups; ret = t; } in
+    let initial : State = ([], (0, t, 0, false), []) in
+    let same = together f body initial shape (grind auto) in
+    let flat = flatten f body (Some initial) [] in
+    let normal = normalized f body (Some initial) in
+    cases (eval f body (Some initial))
+        (λ miss. grind only (auto, flat, normal, same.0, miss))
+        (λ a hit. grind only (auto, flat, normal, same.0, hit, same.1 a hit))
+
+-- Reconstruct the tree backwards from a successful parse. Each open
+-- frame still needs an end, and only an if can still have an else.
+data Pending : Type 0 where
+    Root : Pending
+    End : Body → Pending → Pending
+    Other : Body → Body → Pending → Pending
+
+abbrev suffix : Pending → List Instruction
+suffix Root = []
+suffix (End rest p) = (11, []) ∷ emit rest (suffix p)
+suffix (Other alt rest p) = (5, []) ∷ emit alt ((11, []) ∷ emit rest (suffix p))
+
+abbrev aligned : List Bool → Pending → Bool
+aligned [] Root = true
+aligned (_ ∷ flags) (End rest p) = shaped rest && aligned flags p
+aligned (b ∷ flags) (Other alt rest p) = b && shaped alt && shaped rest && aligned flags p
+aligned _ _ = false
+
+record Parsed (flags : List Bool) (code : List Instruction) : Type 0 where
+    body : Body
+    pending : Pending
+    shape : shaped body ≡ true
+    ready : aligned flags pending ≡ true
+    same : code ≡ emit body (suffix pending)
+
+begin_scope : (op t : ℕ) (flags : List Bool) (body : Body) (p : Pending) →
+    D.opens op ≡ true → shaped body ≡ true → aligned (eqb op 4 ∷ flags) p ≡ true →
+    Parsed flags ((op, [ t ]) ∷ emit body (suffix p))
+begin_scope op t flags body Root opens shape ready = grind auto
+begin_scope op t flags body (End rest p) opens shape ready = record {
+    body = Scope op t body rest; pending = p;
+    shape = grind auto; ready = grind auto; same = refl;
+}
+begin_scope op t flags body (Other alt rest p) opens shape ready = record {
+    body = Choice t body alt rest; pending = p;
+    shape = grind auto; ready = grind auto; same = grind auto;
+}
+
+alternative : (flags : List Bool) (body : Body) (p : Pending) →
+    shaped body ≡ true → aligned (false ∷ flags) p ≡ true →
+    Parsed (true ∷ flags) ((5, []) ∷ emit body (suffix p))
+alternative flags body Root shape ready = grind auto
+alternative flags body (End rest p) shape ready = record {
+    body = Done; pending = Other body rest p;
+    shape = refl; ready = grind auto; same = refl;
+}
+alternative flags body (Other alt rest p) shape ready = grind auto
+
+before_else : (flags next : List Bool) (body : Body) (p : Pending) →
+    I.nest 5 flags ≡ Some next → shaped body ≡ true → aligned next p ≡ true →
+    Parsed flags ((5, []) ∷ emit body (suffix p))
+before_else [] next body p ok shape ready = grind auto
+before_else (false ∷ flags) next body p ok shape ready = grind auto
+before_else (true ∷ flags) next body p ok shape ready =
+    alternative flags body p shape (grind auto)
+
+before_end : (flags next : List Bool) (body : Body) (p : Pending) →
+    eqb (length flags) 0 ≡ false → I.nest 11 flags ≡ Some next → shaped body ≡ true → aligned next p ≡ true →
+    Parsed flags ((11, []) ∷ emit body (suffix p))
+before_end [] next body p nested ok shape ready = grind auto
+before_end (b ∷ flags) next body p nested ok shape ready = record {
+    body = Done; pending = End body p;
+    shape = refl; ready = grind auto; same = refl;
+}
+
+before_open : (op : ℕ) (bs : List ℕ) (limit n : ℕ) (flags next : List Bool) (body : Body) (p : Pending) →
+    D.opens op ≡ true → I.immediate op bs limit ≡ Some n → I.nest op flags ≡ Some next →
+    shaped body ≡ true → aligned next p ≡ true →
+    Parsed flags ((op, take n bs) ∷ emit body (suffix p))
+before_open op [] limit n flags next body p opens size ok shape ready = grind auto
+before_open op (t ∷ bs) limit n flags next body p opens size ok shape ready =
+    subst (Parsed flags) (grind auto) (begin_scope op t flags body p opens shape (grind auto))
+
+prepend : (op : ℕ) (bs : List ℕ) (limit n : ℕ) (flags next : List Bool)
+    (tail : List Instruction) (a : Parsed next tail) →
+    (eqb op 11 && eqb (length flags) 0) ≡ false →
+    I.immediate op bs limit ≡ Some n → I.nest op flags ≡ Some next →
+    Parsed flags ((op, take n bs) ∷ emit a.body (suffix a.pending))
+prepend op bs limit n flags next tail a more size ok =
+    decide (D.opens op)
+        (λ opens. before_open op bs limit n flags next a.body a.pending opens size ok a.shape a.ready)
+        (λ scope. decide (eqb op 5)
+            (λ alt. subst (Parsed flags) (grind auto)
+                (before_else flags next a.body a.pending (grind auto) a.shape a.ready))
+            (λ no_alt. decide (eqb op 11)
+                (λ end. subst (Parsed flags) (grind auto)
+                    (before_end flags next a.body a.pending (grind auto) (grind auto) a.shape a.ready))
+                (λ plain. record {
+                    body = Plain (op, take n bs) a.body; pending = a.pending;
+                    shape = grind (auto, a.shape); ready = grind (auto, a.ready); same = refl;
+                })))
+
+parsed : (fuel : ℕ) (flags : List Bool) (bs : List ℕ) (limit : ℕ) (code : List Instruction) →
+    I.parse fuel flags bs limit ≡ Some code → Parsed flags code
+parsed zero flags bs limit code ok = grind auto
+parsed (suc fuel) flags [] limit code ok = grind auto
+parsed (suc fuel) flags (op ∷ bs) limit code ok =
+    decide (eqb op 11 && eqb (length flags) 0)
+        (λ final. record {
+            body = Done; pending = Root;
+            shape = refl; ready = grind (auto, length-eq-zero_iff flags); same = grind auto;
+        })
+        (λ more. cases (I.nest op flags) (λ miss. grind auto) (λ next nested.
+            cases (I.immediate op bs limit) (λ miss. grind auto) (λ n size.
+                cases (I.parse fuel next (drop n bs) limit) (λ miss. grind auto) (λ tail hit.
+                    let a = parsed fuel next (drop n bs) limit tail hit in
+                    subst (Parsed flags) (grind (auto, a.same))
+                        (prepend op bs limit n flags next tail a more size nested)))))
+
+closed : (p : Pending) → aligned [] p ≡ true → suffix p ≡ []
+closed Root ok = refl
+closed (End rest p) ok = grind auto
+closed (Other alt rest p) ok = grind auto
+
+-- Every decoded expression has a well-shaped tree, even when it fails
+-- type checking. The parser consumes the implicit function end.
+pub record Decoded (code : List Instruction) : Type 0 where
+    pub body : Body
+    pub shape : shaped body ≡ true
+    pub same : code ≡ emit body []
+    pub agrees : (ctx : Context) (ps rs : List ℕ) (groups : List Local) →
+        W.valid_body ctx (ps, rs) groups code ≡ accepts ctx ps rs groups body
+
+pub decoded : (bs : List ℕ) (limit : ℕ) (code : List Instruction) →
+    W.Octets bs → W.expression bs limit ≡ Some code → Decoded code
+decoded bs limit code raw ok =
+    cases (I.parse (suc (length bs)) [] bs limit)
+        (λ miss. grind (auto, I.sequence (suc (length bs)) [] [] bs limit raw))
+        (λ xs hit.
+            let a = parsed (suc (length bs)) [] bs limit xs hit in
+            let same : code ≡ emit a.body [] =
+                grind (auto, I.sequence (suc (length bs)) [] [] bs limit raw, a.same, closed a.pending a.ready) in
+            record {
+                body = a.body; shape = a.shape; same = same;
+                agrees = λ ctx ps rs groups. grind only (auto, same, function_typing ctx ps rs groups a.body a.shape);
+            })
+
+-- Apply the body theorem to all definitions of a decoded module. Keep
+-- the parser evidence so that rejected functions are covered too.
+abbrev pub accepts_all : Context → List W.Declaration → (bs : List W.Code) → W.All M.Body bs → Bool
+accepts_all ctx ds [] src = eqb (length ds) 0
+accepts_all ctx [] (_ ∷ _) src = false
+accepts_all ctx (d ∷ ds) (b ∷ bs) src =
+    let a = decoded src.0.bytes src.0.limit b.1 src.0.raw src.0.parsed in
+    accepts ctx d.1.0 d.1.1 b.0 a.body && accepts_all ctx ds bs src.1
+
+all_agree : (ctx : Context) (ds : List W.Declaration) (bs : List W.Code) (src : W.All M.Body bs) →
+    W.valid_bodies ctx ds bs ≡ accepts_all ctx ds bs src
+all_agree ctx ds [] src = refl
+all_agree ctx [] (_ ∷ _) src = refl
+all_agree ctx (d ∷ ds) (b ∷ bs) src =
+    let a = decoded src.0.bytes src.0.limit b.1 src.0.raw src.0.parsed in
+    grind only (auto, a.agrees ctx d.1.0 d.1.1 b.0, all_agree ctx ds bs src.1)
+
+pub record Section (bytes : List ℕ) (m : W.Module) : Type 0 where
+    pub source : W.All M.Body m.code
+    pub agrees : W.checked_module bytes ≡
+        cond (accepts_all (M.ctx m) m.functions m.code source) (Some m) None
+
+pub function_section : (bytes : List ℕ) (m : W.Module) →
+    W.Octets bytes → W.decode_module bytes ≡ Some m → Section bytes m
+function_section bytes m raw ok =
+    cases (W.sections_with true bytes) (λ miss. grind auto) (λ found scan.
+        let parts = B.payloads bytes found raw (grind only (B.exact true bytes raw, scan)) in
+        let src = M.parsed found.code m.functions m.code parts.9 (grind only (auto, ok, scan)) in
+        record {
+            source = src;
+            agrees = grind only (auto, ok, all_agree (M.ctx m) m.functions m.code src);
+        })
+
+-- The same encoded expressions are checked in Coq and the native CLI.
+-- Each pair tests acceptance then rejection. In order they cover result
+-- type, block, loop, explicit and omitted else, br_table, branch depth,
+-- return, recursive call and polymorphic operands.
+-- Each function has type [] -> [i32], with no local declarations.
+abbrev pub examples : List (ℕ × List ℕ)
+examples = [
+    (1, [ 65, 42, 11 ]),
+    (0, [ 66, 42, 11 ]),
+    (1, [ 2, 127, 65, 42, 12, 0, 0, 11, 11 ]),
+    (0, [ 2, 127, 12, 0, 11, 11 ]),
+    (1, [ 3, 127, 65, 0, 13, 0, 65, 42, 11, 11 ]),
+    (0, [ 3, 127, 12, 1, 11, 11 ]),
+    (1, [ 65, 0, 4, 127, 0, 5, 65, 41, 11, 11 ]),
+    (0, [ 65, 1, 4, 127, 0, 66, 41, 5, 65, 41, 11, 11 ]),
+    (1, [ 65, 0, 4, 64, 65, 0, 26, 11, 65, 42, 11 ]),
+    (0, [ 65, 0, 4, 127, 65, 42, 11, 11 ]),
+    (1, [ 2, 127, 65, 42, 65, 0, 14, 1, 0, 1, 11, 65, 1, 106, 11 ]),
+    (0, [ 2, 64, 65, 42, 65, 0, 14, 1, 0, 1, 11, 65, 42, 11 ]),
+    (1, [ 2, 127, 65, 1, 4, 127, 65, 42, 12, 1, 5, 65, 41, 11, 11, 11 ]),
+    (0, [ 2, 127, 65, 1, 4, 127, 65, 42, 12, 3, 5, 65, 41, 11, 11, 11 ]),
+    (1, [ 65, 42, 15, 0, 11 ]),
+    (0, [ 66, 42, 15, 11 ]),
+    (1, [ 65, 1, 4, 127, 65, 42, 5, 16, 0, 11, 11 ]),
+    (0, [ 65, 1, 4, 127, 65, 42, 5, 16, 1, 11, 11 ]),
+    (1, [ 0, 27, 26, 11 ]),
+    (0, [ 0, 2, 64, 26, 11, 11 ])
+]
+
+-- One exported function. All body and section lengths fit in one byte.
+abbrev example_module : List ℕ → List ℕ
+example_module bytes =
+    [ 0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 127,
+      3, 2, 1, 0, 7, 8, 1, 4, 109, 97, 105, 110, 0, 0,
+      10, length bytes + 3, 1, length bytes + 1, 0 ] ++ bytes
+
+abbrev check_examples : List (ℕ × List ℕ) → Bool
+check_examples [] = true
+check_examples ((expected, bytes) ∷ rest) =
+    elim (W.decode_module (example_module bytes)) [
+        None ↦ false
+      | Some m ↦ eqb (cond (W.valid_bodies (M.ctx m) m.functions m.code) 1 0) expected && check_examples rest
+    ]
+
+pub checked : check_examples examples ≡ true
+unfolding W.immediate W.nest W.step
+checked = refl

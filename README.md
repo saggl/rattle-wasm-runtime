@@ -550,6 +550,9 @@ It assigns numeric instruction types by family and derives the largest
 allowed alignment from the number of bytes each load or store accesses.
 The runtime keeps locals compressed even for a group of 2³² − 1 locals.
 
+The [whole-function proofs](#whole-function-typing) also relate the
+validator's flat control stack to nested blocks, loops and conditionals.
+
 Successful validation leaves import linking and instantiation unchecked.
 
 ### From module bytes to exported functions
@@ -1217,7 +1220,7 @@ exhaustion.
 
 #### Instruction typing
 
-[AnTT](proofs/WasmCert.antt) and [Coq](tests/StackTyping.v) check
+The [AnTT](proofs/WasmCert.antt) and [Coq](tests/StackTyping.v) proofs
 cover all 159 non-control instructions and 11 control instructions
 in Core 1.0 at the level of individual typing rules. AnTT checks the
 validator's `step`. Coq uses WasmCert-Coq v1.0's type checker reflection
@@ -1249,8 +1252,7 @@ instructions given typing judgments for their bodies. AnTT checks entry,
 with concrete or polymorphic operands, including an omitted result in
 unreachable code. The entry and branch proofs assume reachable frames
 with concrete operands and allow arbitrary frame heights. Branch targets
-come from the [label and table proofs](proofs/Validation.antt). Relating
-the two representations across a whole nested body remains open.
+come from the [label and table proofs](proofs/Validation.antt).
 
 For calls the proofs cover arbitrary parameter lists. AnTT assumes
 valid Core 1.0 signatures with at most one result. Coq checks the
@@ -1267,10 +1269,37 @@ comparison uses the Core `i64` constructors for these stores. The
 official `align.wast` examples and check that decoding succeeds and
 validation fails.
 
+#### Whole-function typing
+
+[AnTT](proofs/FunctionTyping.antt) proves that every successfully decoded
+expression has a nested representation that emits exactly the original
+instruction list. A tree checker validates each arm from its entry state
+and resumes the saved parent. It shares the validator's ordinary instruction
+rules and stack operations. Making an omitted `else` explicit preserves
+the result. The `function_section` theorem proves that checking all the
+trees in a decoded module gives the same acceptance or rejection as
+`checked_module`, at arbitrary nesting depth.
+
+[Coq](tests/FunctionTyping.v) starts from WasmCert's nested instructions.
+It proves that a flat traversal with a control stack reproduces WasmCert's
+checker for every input stack, including polymorphic and failed states.
+It uses WasmCert's `check_single` for ordinary instructions. The
+`function_typing` theorem proves that the flat check accepts exactly the
+functions satisfying the declarative `module_func_typing` judgment for a
+given signature. The `functions_agree` theorem connects the list of checks
+to WasmCert's executable function checker when the enclosing locals and
+labels are empty, as they are at module scope.
+
+Both kernels and the native CLI check the same 20 encoded expressions.
+Ten must pass and ten must fail type checking. They include branches
+across nested frames, missing `else` arms, recursion and unreachable code.
+Coq parses each expression in a fixed single-function context. AnTT and
+the CLI decode a module containing the expression. A parse failure fails
+the comparison even when the expected typing result is rejection.
+
 The [separate CI job](tests/wasmcert_proof.py) checks archive digests,
-builds the required theories, copies the numeric and memory access
-tables into equalities checked by Coq and rechecks the compiled
-proof with `coqchk`.
+builds the required theories, copies the signature tables and expressions
+into equalities checked by Coq and rechecks both proofs with `coqchk`.
 To reproduce it on Debian 12 with `ca-certificates`, `make`, `python3`,
 `coq`, `libcoq-mathcomp-ssreflect`, `libcoq-ext-lib` and `libcoq-flocq`
 installed, run
@@ -1279,12 +1308,13 @@ installed, run
 python3 -B tests/wasmcert_proof.py
 ```
 
-The two kernels check separate theorems. The transfer of the tables,
-the interpretation of type tags and the correspondence of contexts
-and stack models still need review. The Coq proof inherits classical and functional
-extensionality assumptions printed in the build log. WasmCert's v1.0
-parser is experimental. Equivalence of control flow, numeric results,
-traps, unreachable code and whole modules remains open.
+The two kernels check separate theorems. Universal agreement between
+Rattle and WasmCert still requires a proof relating their parsers,
+instruction rules, type tags, contexts and stack representations.
+The transfer of the example bytes and tables also needs review. The Coq
+proofs inherit classical and functional extensionality assumptions printed
+in the build log. WasmCert's v1.0 parser is experimental. Equivalence of
+whole modules and execution, including traps, remains open.
 
 #### Executable comparisons
 

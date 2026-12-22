@@ -28,5 +28,5 @@ jobs:
           apt-get update
           apt-get install -y --no-install-recommends ca-certificates make python3 \
             coq libcoq-mathcomp-ssreflect libcoq-ext-lib libcoq-flocq
-      - name: Check instruction typing against WasmCert-Coq v1.0
+      - name: Check instruction and function typing against WasmCert-Coq v1.0
         run: python3 -B tests/wasmcert_proof.py

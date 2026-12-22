@@ -104,7 +104,7 @@ size op bs limit raw =
 
 -- A true marker permits exactly one else. The function's own end
 -- consumes the last byte, while nested ends remain in the instruction list.
-abbrev nest : ℕ → List Bool → Option (List Bool)
+abbrev pub nest : ℕ → List Bool → Option (List Bool)
 nest op flags =
     cond (leb 2 op && ltb op 5) (Some (eqb op 4 ∷ flags))
     (cond (eqb op 5) (elim flags [ true ∷ rest ↦ Some (false ∷ rest) | _ ↦ None ])

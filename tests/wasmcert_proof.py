@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Check the AnTT signature tables against a fresh build of WasmCert-Coq v1.0."""
+"""Check instruction and function typing against a fresh build of WasmCert-Coq v1.0."""
 
 from pathlib import Path
 import subprocess
 import tempfile
 
-from wasmcert import REV, SHA256, proof_table, signatures, source
+from wasmcert import REV, SHA256, function_examples, proof_table, signatures, source
 
 
 def stack_proof():
@@ -18,6 +18,19 @@ Example shared_numeric :
 Proof. vm_compute. reflexivity. Qed.
 
 Example shared_memory : List.map memory_row accesses = [:: {memory}].
+Proof. vm_compute. reflexivity. Qed.
+"""
+
+
+def function_proof():
+    cases = function_examples()
+    expressions = ";\n    ".join(
+        "[:: " + "; ".join(f"x{b:02x}" for b in code) + "]" for _, code in cases
+    )
+    expected = "; ".join("Some true" if valid else "Some false" for valid, _ in cases)
+    return Path(__file__).with_name("FunctionTyping.v").read_text() + f"""
+Example shared_functions :
+  List.map example [:: {expressions}] = [:: {expected}].
 Proof. vm_compute. reflexivity. Qed.
 """
 
@@ -55,13 +68,17 @@ def prove(work):
                     files.append(str(path))
 
     (work / "proof").mkdir()
-    (work / "proof/StackTyping.v").write_text(stack_proof())
-    subprocess.run(["coq_makefile", "-docroot", "Wasm", *paths, *files, "proof/StackTyping.v",
+    proofs = {"StackTyping": stack_proof(), "FunctionTyping": function_proof()}
+    for name, text in proofs.items():
+        path = f"proof/{name}.v"
+        (work / path).write_text(text)
+        files.append(path)
+    subprocess.run(["coq_makefile", "-docroot", "Wasm", *paths, *files,
                     "-arg", "-w", "-arg", "-notation-overridden,-abstract-large-number",
                     "-o", "Makefile"], cwd=work, check=True)
-    subprocess.run(["make", "-j2", "proof/StackTyping.vo"], cwd=work, check=True)
-    subprocess.run(["coqchk", "-silent", *paths, "Proof.StackTyping"], cwd=work, check=True)
-    print("Checked 159 non-control and 11 control instruction typing rules against WasmCert-Coq")
+    subprocess.run(["make", "-j2", *[f"proof/{p}.vo" for p in proofs]], cwd=work, check=True)
+    subprocess.run(["coqchk", "-silent", *paths, *[f"Proof.{p}" for p in proofs]], cwd=work, check=True)
+    print("Checked 159 non-control and 11 control instruction typing rules and whole-function typing")
 
 
 if __name__ == "__main__":

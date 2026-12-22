@@ -33,6 +33,7 @@ pub mod Instructions
 pub mod Sections
 pub mod Validation
 pub mod WasmCert
+pub mod FunctionTyping
 pub mod Initialization
 pub mod Machine
 pub mod Placement

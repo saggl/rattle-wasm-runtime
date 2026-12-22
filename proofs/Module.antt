@@ -112,7 +112,7 @@ groups (suc n) acc total bytes gs count tail raw good ok =
                 (append_group acc (h.0, t) good (grind auto)) (grind auto) in
         grind only (auto, step, go, ok))
 
-abbrev Body : Code → Type 0
+abbrev pub Body : Code → Type 0
 Body b = Source b.0 b.1
 
 pub body : (bytes : List ℕ) (n : ℕ) (b : Code) (tail : List ℕ) → Bytes bytes →
