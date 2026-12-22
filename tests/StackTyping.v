@@ -300,3 +300,109 @@ Proof.
   - move=> [p [a [r [table [hit [-> ->]]]]]].
     apply bet_weakening, bet_call_indirect=> //. by eapply in_bounds; eauto.
 Qed.
+
+Example parsed_branches :
+  List.map run_parse_be [:: [:: x00]; [:: x01]; [:: x0c; x00]; [:: x0d; x00];
+    [:: x0e; x01; x00; x01]; [:: x0f]] =
+  List.map (@Some basic_instruction) [:: BI_unreachable; BI_nop; BI_br 0; BI_br_if 0;
+    BI_br_table [:: 0] 1; BI_return].
+Proof. vm_compute. reflexivity. Qed.
+
+Theorem simple_rules C ts us :
+  be_typing C [:: BI_unreachable] (Tf ts us) /\
+  (be_typing C [:: BI_nop] (Tf ts us) <-> ts = us).
+Proof.
+  split; first by apply bet_unreachable.
+  split; first by apply Nop_typing.
+  move=> ->. rewrite -[us]cats0. by apply bet_weakening, bet_nop.
+Qed.
+
+Theorem return_rule C ts us :
+  be_typing C [:: BI_return] (Tf ts us) <->
+  exists results prefix, tc_return C = Some results /\ ts = prefix ++ results.
+Proof.
+  split.
+  - move/Return_typing=> [rs [p [stack hit]]]. by exists rs, p.
+  - move=> [rs [p [hit ->]]]. by apply bet_return.
+Qed.
+
+Theorem branch_rule C i ts us :
+  be_typing C [:: BI_br i] (Tf ts us) <->
+  exists args prefix, List.nth_error (tc_label C) i = Some args /\ ts = prefix ++ args.
+Proof.
+  split.
+  - move/Break_typing=> [a [p [_ [/eqP hit stack]]]]. by exists a, p.
+  - move=> [a [p [hit ->]]]. apply bet_br; last by apply/eqP.
+    by eapply in_bounds; eauto.
+Qed.
+
+Theorem conditional_rule C i ts us :
+  be_typing C [:: BI_br_if i] (Tf ts us) <->
+  exists prefix args, List.nth_error (tc_label C) i = Some args /\
+    us = prefix ++ args /\ ts = us ++ [:: T_i32].
+Proof.
+  split.
+  - move/Br_if_typing=> [p [a [outp [inp [_ /eqP hit]]]]]. by exists p, a.
+  - move=> [p [a [hit [outp ->]]]]. rewrite outp -catA.
+    apply bet_weakening, bet_br_if; last by apply/eqP.
+    by eapply in_bounds; eauto.
+Qed.
+
+Theorem table_rule C ids default ts us :
+  be_typing C [:: BI_br_table ids default] (Tf ts us) <->
+  exists prefix args, ts = prefix ++ args ++ [:: T_i32] /\
+    forall i, i \in (ids ++ [:: default]) -> List.nth_error (tc_label C) i = Some args.
+Proof.
+  split.
+  - move/Br_table_typing=> [p [a [stack /allP targets]]].
+    exists p, a. split=> // i inside.
+    by move/andP: (targets i inside) => [_ /eqP].
+  - move=> [p [a [-> targets]]]. apply bet_br_table.
+    apply/allP=> i inside. have hit := targets i inside.
+    apply/andP. split; last by apply/eqP.
+    by eapply in_bounds; eauto.
+Qed.
+
+(* In Core 1.0 a structured body has no input parameters. A loop
+   branches to its entry, so its label is empty regardless of its result. *)
+Example parsed_structures :
+  List.map run_parse_be [:: [:: x02; x40; x0b]; [:: x03; x40; x0b];
+    [:: x04; x40; x01; x05; x0b]] =
+  List.map (@Some basic_instruction) [:: BI_block (Tf nil nil) nil;
+    BI_loop (Tf nil nil) nil; BI_if (Tf nil nil) [:: BI_nop] nil].
+Proof. vm_compute. reflexivity. Qed.
+
+Definition arm C label results body :=
+  be_typing (upd_label C (label :: tc_label C)) body (Tf nil results).
+
+Theorem block_rule C rs body ts us :
+  be_typing C [:: BI_block (Tf nil rs) body] (Tf ts us) <->
+  us = ts ++ rs /\ arm C rs rs body.
+Proof.
+  split.
+  - move/Block_typing=> [p [-> [-> typed]]]. by rewrite cats0.
+  - move=> [-> typed]. rewrite -{1}(cats0 ts).
+    by apply bet_weakening, bet_block.
+Qed.
+
+Theorem loop_rule C rs body ts us :
+  be_typing C [:: BI_loop (Tf nil rs) body] (Tf ts us) <->
+  us = ts ++ rs /\ arm C nil rs body.
+Proof.
+  split.
+  - move/Loop_typing=> [p [-> [-> typed]]]. by rewrite cats0.
+  - move=> [-> typed]. rewrite -{1}(cats0 ts).
+    by apply bet_weakening, bet_loop.
+Qed.
+
+Theorem if_rule C rs yes no ts us :
+  be_typing C [:: BI_if (Tf nil rs) yes no] (Tf ts us) <->
+  exists prefix, ts = prefix ++ [:: T_i32] /\ us = prefix ++ rs /\
+    arm C rs rs yes /\ arm C rs rs no.
+Proof.
+  split.
+  - move/If_typing=> [p [-> rest]]. by exists p.
+  - move=> [p [-> [-> [left right]]]].
+    apply bet_weakening. by apply (@bet_if_wasm C nil rs).
+Qed.
+Print Assumptions if_rule.

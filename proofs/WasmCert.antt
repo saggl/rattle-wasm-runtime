@@ -11,10 +11,10 @@ from Rattle.wasm.crate.proofs.Fuel use cases
 from Rattle.wasm.crate.proofs.Preservation use last, rest, split
 from Rattle.wasm.crate.proofs.Operands use stack_top, stack_rest
 from RattleGenerated.Prelude use
-    List, Option, Some, None, ℕ, refl, take, length, cond, eqb, leb, ◌&&◌, ◌≡◌, ◌<◌, ◌≤◌, ◌+◌, ◌-◌
+    List, Option, Some, None, ℕ, refl, take, length, cond, eqb, leb, ltb, ◌||◌, ◌&&◌, ◌≡◌, ◌<◌, ◌≤◌, ◌+◌, ◌-◌
 from std.List use [], ◌∷◌, ◌++◌, append_assoc, append-nil
-from std.Bool use Bool, false, true
-from native.List use get_elem?, get_elem?-eq-get_or, get_or, take-suc, take-length, length-eq-zero_iff
+from std.Bool use Bool, false, true, not
+from native.List use get_elem?, get_elem?-eq-get_or, get_or, take-suc, take-length, take-append_of_le, take-take, lengths, elements, length-eq-zero_iff
 from Prim.Native.Nat use zero, suc
 
 -- Top operand, next operand, result. Type 64 means absent. Row zero is opcode 0x41.
@@ -381,3 +381,100 @@ calls ctx params groups ret i bytes tail true parsed =
                 input = grind only (auto, sel.0, sel.3 (grind auto), part.input, append_assoc part.base ps [ 127 ]);
                 output = part.output;
             }))
+
+-- Concrete branch operands must be above the current frame boundary.
+abbrev fits : W.State → ℕ → Bool
+fits s t = eqb t 64 || (ltb s.1.2 (length s.0) && eqb (last s.0) t)
+
+abbrev remove : W.State → ℕ → W.State
+remove s t = cond (eqb t 64) s (rest s.0, s.1, s.2)
+
+pub pop_rule : (s : W.State) (t : ℕ) → s.1.3 ≡ false → W.value_types s.0 ≡ true → 0 < t →
+    W.pop s t ≡ cond (fits s t) (Some (remove s t, t)) None
+pop_rule s t live valid pos =
+    let i = length s.0 - 1 in
+    grind (auto, parameter s.0 i valid, get_elem?-eq-get_or s.0 0 {n = i})
+
+pub remaining : (s : W.State) (t : ℕ) → W.value_types s.0 ≡ true → fits s t ≡ true →
+    W.value_types (remove s t).0 ≡ true
+remaining s t types fit = grind (auto, split s.0, below (rest s.0) (last s.0))
+
+pub restored : (s : W.State) (t : ℕ) → fits s t ≡ true → W.push (remove s t) t ≡ s
+restored s t fit = grind (auto, split s.0)
+
+abbrev selector : ℕ → ℕ
+selector op = cond (eqb op 13 || eqb op 14) 127 64
+
+-- Validation.exits accounts for loop labels, arbitrary depths and every
+-- br_table entry including the default. A missing target rejects the step.
+pub branches : (ctx : W.Context) (ps : List ℕ) (groups : List W.Local) (ret op : ℕ)
+    (bytes : List ℕ) (s : W.State) → 12 ≤ op → op ≤ 15 →
+    s.1.3 ≡ false → W.value_types s.0 ≡ true →
+    let check = W.step ctx ps groups ret s (op, bytes) in
+    let label = W.branch_label s op bytes ret in
+    let a = remove s (selector op) in
+    (label ≡ None → check ≡ None) ×
+    ((t : ℕ) → label ≡ Some t → 0 < t →
+        check ≡ cond (fits s (selector op) && fits a t)
+            (Some (cond (eqb op 13) a (W.unreachable s))) None)
+unfolding W.step
+branches ctx ps groups ret op bytes s lo hi live valid =
+    let sel = selector op in
+    let a = remove s sel in
+    let first = pop_rule s sel live valid (grind auto) in
+    (λ miss. grind auto,
+     λ t hit pos.
+        let second = λ (fit : fits s sel ≡ true).
+            pop_rule a t (grind auto) (remaining s sel valid fit) pos in
+        grind (auto, second, restored a t, take-take, lengths))
+
+pub simple : (ctx : W.Context) (ps : List ℕ) (groups : List W.Local) (ret : ℕ) (s : W.State) →
+    (W.step ctx ps groups ret s (0, []) ≡ Some (W.unreachable s)) ×
+    (W.step ctx ps groups ret s (1, []) ≡ Some s)
+unfolding W.step
+simple ctx ps groups ret s = (refl, refl)
+
+-- A structured instruction saves the parent, including its unreachable
+-- flag. Only the if consumes an operand. Loop branches target the empty
+-- input type, even when the loop has a nonempty result.
+abbrev nested : W.State → ℕ → ℕ → W.State
+nested s op t = (s.0, (op, t, length s.0, false), s.2 ++ [ s.1 ])
+
+pub entry : (ctx : W.Context) (ps : List ℕ) (groups : List W.Local) (ret op t : ℕ) (s : W.State) →
+    2 ≤ op → op ≤ 4 → s.1.3 ≡ false → W.value_types s.0 ≡ true →
+    let input = cond (eqb op 4) 127 64 in
+    let child = nested (remove s input) op t in
+    (W.step ctx ps groups ret s (op, [ t ]) ≡ cond (fits s input) (Some child) None) ×
+    (W.label child 0 ≡ Some (cond (eqb op 3) 64 t))
+unfolding W.step
+entry ctx ps groups ret op t s lo hi live valid =
+    (grind (auto, pop_rule s (cond (eqb op 4) 127 64) live valid), grind auto)
+
+-- Closing an arm with concrete operands leaves exactly its declared
+-- result above the saved height. Unreachable arms may omit that result.
+abbrev finished : W.State → ℕ → ℕ → List ℕ → Bool → W.State
+finished s op t xs dead = (s.0 ++ xs, (op, t, length s.0, dead), s.2 ++ [ s.1 ])
+
+abbrev complete : List ℕ → ℕ → Bool → Bool
+complete xs t dead = cond (eqb (length xs) 0) (eqb t 64 || dead)
+    (eqb (length xs) 1 && (eqb 0 (last xs) || eqb (last xs) t)
+        && not (eqb t 64))
+
+pub closing : (s : W.State) (op t : ℕ) (xs : List ℕ) (dead : Bool) → 0 < t →
+    W.close (finished s op t xs dead) ≡ cond (complete xs t dead) (Some (finished s op t [] dead)) None
+closing s op t [] dead pos = grind (auto, append-nil s.0)
+closing s op t (x ∷ []) dead pos = grind (auto, append-nil s.0, stack_top s.0 x, stack_rest s.0 x)
+closing s op t (x ∷ y ∷ xs) dead pos = grind (auto, lengths)
+
+pub delimiters : (ctx : W.Context) (ps : List ℕ) (groups : List W.Local) (ret op t : ℕ)
+    (s : W.State) (xs : List ℕ) (dead : Bool) → 0 < t →
+    let check = λ (code : ℕ). W.step ctx ps groups ret (finished s op t xs dead) (code, []) in
+    let ok = complete xs t dead in
+    (check 5 ≡ cond (ok && eqb op 4) (Some (nested s 5 t)) None) ×
+    (check 11 ≡ cond (ok && (not (eqb op 4) || eqb t 64)) (Some (W.push s t)) None)
+unfolding W.step
+delimiters ctx ps groups ret op t s xs dead pos =
+    let closed = closing s op t xs dead pos in
+    (grind (auto, append-nil s.0),
+     grind (auto, append-nil s.0, elements, take-append_of_le, take-length s.2,
+        get_elem?-eq-get_or (s.2 ++ [ s.1 ]) s.1 {n = length s.2}))

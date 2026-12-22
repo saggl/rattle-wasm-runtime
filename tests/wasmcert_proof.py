@@ -61,7 +61,7 @@ def prove(work):
                     "-o", "Makefile"], cwd=work, check=True)
     subprocess.run(["make", "-j2", "proof/StackTyping.vo"], cwd=work, check=True)
     subprocess.run(["coqchk", "-silent", *paths, "Proof.StackTyping"], cwd=work, check=True)
-    print("Checked 159 non-control and both call typing rules against WasmCert-Coq")
+    print("Checked 159 non-control and 11 control instruction typing rules against WasmCert-Coq")
 
 
 if __name__ == "__main__":

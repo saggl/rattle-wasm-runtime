@@ -1215,24 +1215,26 @@ exhaustion.
 
 ### Independent comparison with WasmCert
 
-#### Stack typing for calls and non-control instructions
+#### Instruction typing
 
 [AnTT](proofs/WasmCert.antt) and [Coq](tests/StackTyping.v) check
-the stack typing of both call forms and all 159 non-control instructions in Core 1.0.
-AnTT checks the validator's `step` on a reachable frame with base
-height zero. Coq uses WasmCert-Coq v1.0's type checker reflection
-theorem and typing inversion lemmas to prove the rules for its
-declarative `be_typing` judgment.
+cover all 159 non-control instructions and 11 control instructions
+in Core 1.0 at the level of individual typing rules. AnTT checks the
+validator's `step`. Coq uses WasmCert-Coq v1.0's type checker reflection
+theorem and typing inversion lemmas to prove rules for the declarative
+`be_typing` judgment.
 
-Each table entry lists the top operand, second operand and result type.
-Type `64` marks an absent operand or result. For example, `i64.eq`
-consumes two `i64` values and produces one `i32`. Both proofs cover
-arbitrary concrete stack prefixes. They show that a matching stack
-in a permitted context succeeds and that every successful step
-consumes exactly the required operands and preserves the prefix.
+For calls and non-control instructions the AnTT proofs use a reachable
+frame with base height zero. Both proofs cover arbitrary concrete stack
+prefixes. For example, `i64.eq` consumes two `i64` values and produces
+one `i32`. The shared tables list the top operand, second operand and
+result type. Type `64` marks an absent operand or result.
 
 | Instructions | What the proofs check |
 |---|---|
+| `nop` and `unreachable` | A no-op preserves the stack. Unreachable code admits arbitrary output types in Coq. AnTT checks the transition to the unreachable state. |
+| `block`, `loop` and `if` | A block or conditional branches to its result type. A loop branches to its empty input type. Both arms of a conditional must produce the declared result. |
+| `br`, `br_if`, `br_table` and `return` | Branches need the target operands. Conditional fallthrough retains those operands. Table targets must agree, including the default. Return requires the function result. |
 | `call` and `call_indirect` | Direct calls look up a function. Indirect calls require a table, a type index and an `i32` selector above the arguments. Both consume the declared parameters and return the declared results. |
 | `drop` and `select` | Drop removes one operand of any value type. Select requires two values of the same type and an `i32` condition, leaving one value of the common type. |
 | Three local and two global instructions | The index must exist and the stack must match the declared type. Global writes require mutability. A local tee preserves the assigned operand. The Coq parser check uses index zero. The typing proofs allow any decoded index. |
@@ -1240,6 +1242,15 @@ consumes exactly the required operands and preserves the prefix.
 | Four constants | Each decoded constant pushes its own type. Coq checks the opcode mapping with a zero literal of each type and proves the typing rule for every value. |
 | 23 loads and stores | A second table gives the stack effect and maximum alignment exponent. The proofs require memory, reject excessive alignment and cover arbitrary decoded offsets. |
 | `memory.size` and `memory.grow` | Both require memory. Size pushes an `i32`. Grow replaces an `i32` with an `i32`. Both proofs use the reserved zero byte. |
+
+The control proofs use different representations. Coq checks structured
+instructions given typing judgments for their bodies. AnTT checks entry,
+`else` and `end` on a flat instruction stream. It checks closing an arm
+with concrete or polymorphic operands, including an omitted result in
+unreachable code. The entry and branch proofs assume reachable frames
+with concrete operands and allow arbitrary frame heights. Branch targets
+come from the [label and table proofs](proofs/Validation.antt). Relating
+the two representations across a whole nested body remains open.
 
 For calls the proofs cover arbitrary parameter lists. AnTT assumes
 valid Core 1.0 signatures with at most one result. Coq checks the
