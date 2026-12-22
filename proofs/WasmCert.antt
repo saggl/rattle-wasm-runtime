@@ -7,13 +7,14 @@ from Rattle.core.specs.Lemmas.Auto use auto
 use Rattle.wasm.specs as W
 from Rattle.wasm.specs.Operators use Effect
 from Rattle.wasm.crate.proofs.Arguments use parameter
+from Rattle.wasm.crate.proofs.Fuel use cases
 from Rattle.wasm.crate.proofs.Preservation use last, rest, split
 from Rattle.wasm.crate.proofs.Operands use stack_top, stack_rest
 from RattleGenerated.Prelude use
-    List, Option, Some, None, ℕ, refl, length, cond, eqb, leb, ◌&&◌, ◌≡◌, ◌<◌, ◌≤◌, ◌+◌, ◌-◌
-from std.List use [], ◌∷◌, ◌++◌, append_assoc
+    List, Option, Some, None, ℕ, refl, take, length, cond, eqb, leb, ◌&&◌, ◌≡◌, ◌<◌, ◌≤◌, ◌+◌, ◌-◌
+from std.List use [], ◌∷◌, ◌++◌, append_assoc, append-nil
 from std.Bool use Bool, false, true
-from native.List use get_elem?, get_elem?-eq-get_or
+from native.List use get_elem?, get_elem?-eq-get_or, get_or, take-suc, take-length, length-eq-zero_iff
 from Prim.Native.Nat use zero, suc
 
 -- Top operand, next operand, result. Type 64 means absent. Row zero is opcode 0x41.
@@ -278,3 +279,105 @@ select_rule ctx ps groups ret =
         let base = rest (rest (rest xs)) in
         (grind (auto, test.3 (grind auto), lhs.3 (grind auto), append_assoc base [ t ] [ t, 127 ],
             append_assoc (base ++ [ t ]) [ t ] [ 127 ]), grind (auto, lhs.3 (grind auto))))
+
+-- Arguments are stored in declaration order and popped from right to left.
+pub supply : (ps base : List ℕ) (ret n : ℕ) → W.value_types ps ≡ true → n ≤ length ps →
+    W.arguments n (stack (base ++ take n ps) ret) ps ≡ Some (stack base ret)
+supply ps base ret zero types bound = grind (auto, append-nil base)
+supply ps base ret (suc n) types bound =
+    let t = get_or ps n 0 in
+    let before = base ++ take n ps in
+    grind only (auto, bound, parameter ps n types, get_elem?-eq-get_or ps 0 {n = n},
+        take-suc ps n 0, append_assoc base (take n ps) [ t ], stack_top before t,
+        stack_rest before t, supply ps base ret n types)
+
+pub record Split (xs args : List ℕ) (s : W.State) (ret : ℕ) : Type 0 where
+    pub base : List ℕ
+    pub input : xs ≡ base ++ args
+    pub output : s ≡ stack base ret
+
+pub demand : (ps xs : List ℕ) (ret n : ℕ) (s : W.State) → W.value_types ps ≡ true →
+    n ≤ length ps → W.value_types xs ≡ true → W.arguments n (stack xs ret) ps ≡ Some s →
+    Split xs (take n ps) s ret
+demand ps xs ret zero s types bound valid ok = record {
+    base = xs; input = grind (auto, append-nil xs); output = grind auto;
+}
+demand ps xs ret (suc n) s types bound valid ok =
+    let t = get_or ps n 0 in
+    let found = get_elem?-eq-get_or ps 0 {n = n} (grind auto) in
+    let tag = parameter ps n types (grind auto) in
+    let pop = consume xs ret t valid (grind auto) (λ fail. grind auto) in
+    let prev = demand ps (rest xs) ret n s types (grind auto) pop.1 (grind auto) in
+    record {
+        base = prev.base;
+        input = grind only (auto, bound, pop.0, pop.3 (grind auto), prev.input,
+            take-suc ps n 0, append_assoc prev.base (take n ps) [ t ]);
+        output = prev.output;
+    }
+
+pub results : (rs xs : List ℕ) (ret : ℕ) → W.value_types rs ≡ true → length rs ≤ 1 →
+    W.push (stack xs ret) (W.result_type rs) ≡ stack (xs ++ rs) ret
+results [] xs ret valid count = grind (auto, append-nil xs)
+results (t ∷ ts) xs ret valid count = grind (auto, length-eq-zero_iff ts)
+
+abbrev returned : Option W.State → List ℕ → Option W.State
+returned None _ = None
+returned (Some s) rs = Some (W.push s (W.result_type rs))
+
+pub record Call (xs args rs : List ℕ) (s : W.State) (ret : ℕ) : Type 0 where
+    pub base : List ℕ
+    pub input : xs ≡ base ++ args
+    pub output : s ≡ stack (base ++ rs) ret
+
+pub consumed : (ps rs xs : List ℕ) (ret : ℕ) (s : W.State) →
+    W.value_types ps ≡ true → W.value_types rs ≡ true → length rs ≤ 1 → W.value_types xs ≡ true →
+    returned (W.arguments (length ps) (stack xs ret) ps) rs ≡ Some s → Call xs ps rs s ret
+consumed ps rs xs ret s params valid count types ok =
+    cases (W.arguments (length ps) (stack xs ret) ps)
+        (λ miss. grind only (auto, miss, ok))
+        (λ a hit.
+            let parts = demand ps xs ret (length ps) a params (grind auto) types hit in
+            record {
+                base = parts.base;
+                input = grind only (auto, parts.input, take-length ps);
+                output = grind only (auto, hit, ok, parts.output, results rs parts.base ret valid count);
+            })
+
+abbrev target : W.Context → Bool → ℕ → Option (List ℕ × List ℕ)
+target ctx indirect i = cond indirect (cond ctx.table (W.lookup ctx.types i) None)
+    (W.function_type ctx.types ctx.imports ctx.functions i)
+
+abbrev inputs : List ℕ → Bool → List ℕ
+inputs ps indirect = cond indirect (ps ++ [ 127 ]) ps
+
+pub calls : (ctx : W.Context) (params : List ℕ) (groups : List W.Local) (ret i : ℕ)
+    (bytes tail : List ℕ) (indirect : Bool) → W.read_u32 bytes ≡ Some (i, tail) →
+    let op = cond indirect 17 16 in
+    let check = λ (xs : List ℕ). W.step ctx params groups ret (stack xs ret) (op, bytes) in
+    (target ctx indirect i ≡ None → (xs : List ℕ) → check xs ≡ None) ×
+    ((ps rs : List ℕ) → target ctx indirect i ≡ Some (ps, rs) →
+        W.value_types ps ≡ true → W.value_types rs ≡ true → length rs ≤ 1 →
+        ((base : List ℕ) → check (base ++ inputs ps indirect) ≡ Some (stack (base ++ rs) ret)) ×
+        ((xs : List ℕ) (s : W.State) → W.value_types xs ≡ true → check xs ≡ Some s →
+            Call xs (inputs ps indirect) rs s ret))
+unfolding W.step
+calls ctx params groups ret i bytes tail false parsed =
+    (λ miss xs. grind auto,
+     λ ps rs hit valid outputs count.
+        (λ base. grind (auto, supply ps base ret (length ps) valid, take-length ps,
+            results rs base ret outputs count),
+         λ xs s types ok. consumed ps rs xs ret s valid outputs count types (grind auto)))
+calls ctx params groups ret i bytes tail true parsed =
+    (λ miss xs. grind auto,
+     λ ps rs hit valid outputs count.
+        (λ base. grind (auto, supply ps base ret (length ps) valid, take-length ps,
+            append_assoc base ps [ 127 ], stack_top (base ++ ps) 127, stack_rest (base ++ ps) 127,
+            results rs base ret outputs count),
+         λ xs s types ok.
+            let sel = consume xs ret 127 types refl (λ fail. grind auto) in
+            let part = consumed ps rs (rest xs) ret s valid outputs count sel.1 (grind auto) in
+            record {
+                base = part.base;
+                input = grind only (auto, sel.0, sel.3 (grind auto), part.input, append_assoc part.base ps [ 127 ]);
+                output = part.output;
+            }))

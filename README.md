@@ -1215,10 +1215,10 @@ exhaustion.
 
 ### Independent comparison with WasmCert
 
-#### Stack typing for non-control instructions
+#### Stack typing for calls and non-control instructions
 
 [AnTT](proofs/WasmCert.antt) and [Coq](tests/StackTyping.v) check
-the stack typing of all 159 non-control instructions in Core 1.0.
+the stack typing of both call forms and all 159 non-control instructions in Core 1.0.
 AnTT checks the validator's `step` on a reachable frame with base
 height zero. Coq uses WasmCert-Coq v1.0's type checker reflection
 theorem and typing inversion lemmas to prove the rules for its
@@ -1233,12 +1233,19 @@ consumes exactly the required operands and preserves the prefix.
 
 | Instructions | What the proofs check |
 |---|---|
+| `call` and `call_indirect` | Direct calls look up a function. Indirect calls require a table, a type index and an `i32` selector above the arguments. Both consume the declared parameters and return the declared results. |
 | `drop` and `select` | Drop removes one operand of any value type. Select requires two values of the same type and an `i32` condition, leaving one value of the common type. |
 | Three local and two global instructions | The index must exist and the stack must match the declared type. Global writes require mutability. A local tee preserves the assigned operand. The Coq parser check uses index zero. The typing proofs allow any decoded index. |
 | 123 numeric operators | The same signature table agrees with AnTT's `numeric_effect` and the rules for the instructions parsed by WasmCert from each opcode byte. |
 | Four constants | Each decoded constant pushes its own type. Coq checks the opcode mapping with a zero literal of each type and proves the typing rule for every value. |
 | 23 loads and stores | A second table gives the stack effect and maximum alignment exponent. The proofs require memory, reject excessive alignment and cover arbitrary decoded offsets. |
 | `memory.size` and `memory.grow` | Both require memory. Size pushes an `i32`. Grow replaces an `i32` with an `i32`. Both proofs use the reserved zero byte. |
+
+For calls the proofs cover arbitrary parameter lists. AnTT assumes
+valid Core 1.0 signatures with at most one result. Coq checks the
+binary forms at index zero, including rejection of a nonzero reserved
+byte for `call_indirect`. The typing rules allow arbitrary decoded
+indices. Table contents and dynamic signature checks belong to execution.
 
 **Three parser differences matter.** For zero alignment and offset,
 Coq checks the bytes of all 23 loads and stores. The [v1.0 parser](https://github.com/WasmCert/WasmCert-Rocq/blob/1fda06ea0d52caae1ece83af109b48a9838b3869/theories/binary_format_parser.v#L260-L267)

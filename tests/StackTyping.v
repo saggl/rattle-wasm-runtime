@@ -268,3 +268,35 @@ Proof.
   - move=> [g [hit [mut ->]]]. rewrite -[us in Tf _ us]cats0.
     apply bet_weakening. apply (@bet_set_global C i g (tg_t g))=> //. by eapply in_bounds; eauto.
 Qed.
+
+(* Calls consume the declared parameters. Only the indirect form also
+   consumes a table selector, above every argument. *)
+Example parsed_calls :
+  run_parse_be [:: x10; x00] = Some (BI_call 0) /\
+  run_parse_be [:: x11; x00; x00] = Some (BI_call_indirect 0) /\
+  run_parse_be [:: x11; x00; x01] = None.
+Proof. vm_compute. auto. Qed.
+
+Theorem direct_call C i ts us :
+  be_typing C [:: BI_call i] (Tf ts us) <->
+  exists prefix args results,
+    List.nth_error (tc_func_t C) i = Some (Tf args results) /\
+    ts = prefix ++ args /\ us = prefix ++ results.
+Proof.
+  split.
+  - move/Call_typing=> [p [a [r [_ rest]]]]. by exists p, a, r.
+  - move=> [p [a [r [hit [-> ->]]]]].
+    apply bet_weakening, bet_call=> //. by eapply in_bounds; eauto.
+Qed.
+
+Theorem indirect_call C i ts us :
+  be_typing C [:: BI_call_indirect i] (Tf ts us) <->
+  exists prefix args results,
+    tc_table C <> nil /\ List.nth_error (tc_types_t C) i = Some (Tf args results) /\
+    ts = prefix ++ args ++ [:: T_i32] /\ us = prefix ++ results.
+Proof.
+  split.
+  - move/Call_indirect_typing=> [a [r [p [table [_ rest]]]]]. by exists p, a, r.
+  - move=> [p [a [r [table [hit [-> ->]]]]]].
+    apply bet_weakening, bet_call_indirect=> //. by eapply in_bounds; eauto.
+Qed.
