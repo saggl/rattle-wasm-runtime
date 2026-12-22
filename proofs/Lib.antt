@@ -34,6 +34,7 @@ pub mod Sections
 pub mod Validation
 pub mod WasmCert
 pub mod FunctionTyping
+pub mod ScopedTyping
 pub mod Initialization
 pub mod Machine
 pub mod Placement

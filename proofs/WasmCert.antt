@@ -172,7 +172,7 @@ frame_pop (Some (dead, t ∷ ts)) want =
     cond (eqb want 64) (Some (dead, t ∷ ts))
         (cond (eqb t 0 || eqb want 0 || eqb want t) (Some (dead, ts)) None)
 
-abbrev frame_push : Active → ℕ → Active
+abbrev pub frame_push : Active → ℕ → Active
 frame_push None out = None
 frame_push (Some (dead, ts)) out = Some (dead, cond (eqb out 64) ts (out ∷ ts))
 
@@ -180,10 +180,12 @@ abbrev pub frame_update : Active → Effect → Active
 frame_update st e = frame_push (frame_pop (frame_pop st e.0) e.1) e.2
 
 -- The saved state supplies the untouched lower operands and outer frames.
+abbrev pub with_operands : W.State → Bool × List ℕ → W.State
+with_operands s (dead, ts) = (s.0 ++ reverse ts, (s.1.0, s.1.1, length s.0, dead), s.2)
+
 abbrev pub restore : W.State → Active → Option W.State
 restore s None = None
-restore s (Some (dead, ts)) =
-    Some (s.0 ++ reverse ts, (s.1.0, s.1.1, length s.0, dead), s.2)
+restore s (Some st) = Some (with_operands s st)
 
 abbrev pub frame_view : Option W.State → Active
 frame_view None = None
@@ -198,24 +200,39 @@ pub restore_view : (s : W.State) → s.1.2 ≤ length s.0 →
 restore_view s fits =
     grind (auto, reverse-reverse (drop s.1.2 s.0), take-append-drop s.1.2 s.0, lengths)
 
+-- A pop with an unknown operand returns the requested type. Select
+-- needs that type to merge its two candidates, including two unknowns.
+abbrev pub actual : Active → ℕ → ℕ
+actual (Some (_, t ∷ _)) want = cond (eqb want 64 || eqb t 0) want t
+actual _ want = want
+
+pub actual_top : (s a : W.State) (st : Active) (want : ℕ) → restore s st ≡ Some a →
+    W.pop a want ≡ elim (restore s (frame_pop st want)) [
+        None ↦ None | Some b ↦ Some (b, actual st want)
+    ]
+actual_top s a None want ok = grind auto
+actual_top s a (Some (dead, [])) want ok = grind (auto, append-nil s.0)
+actual_top s a (Some (dead, t ∷ ts)) want ok =
+    let xs = s.0 ++ reverse ts in
+    grind (auto, reverse-cons t ts, append_assoc s.0 (reverse ts) [ t ],
+        stack_top xs t, stack_rest xs t)
+
 abbrev remove_top : Option W.State → ℕ → Option W.State
 remove_top None want = None
 remove_top (Some s) want = elim (W.pop s want) [ None ↦ None | Some (a, _) ↦ Some a ]
 
-pop_one : (s : W.State) (st : Active) (want : ℕ) →
+pub pop_one : (s : W.State) (st : Active) (want : ℕ) →
     remove_top (restore s st) want ≡ restore s (frame_pop st want)
-pop_one s None want = refl
-pop_one s (Some (dead, [])) want = grind (auto, append-nil s.0)
-pop_one s (Some (dead, t ∷ ts)) want =
-    let prefix = s.0 ++ reverse ts in
-    grind (auto, reverse-cons t ts, append_assoc s.0 (reverse ts) [ t ],
-        stack_top prefix t, stack_rest prefix t)
+pop_one s st want =
+    cases (restore s st)
+        (λ miss. grind auto)
+        (λ a hit. grind (auto, actual_top s a st want hit))
 
 abbrev add_top : Option W.State → ℕ → Option W.State
 add_top None out = None
 add_top (Some s) out = Some (W.push s out)
 
-push_one : (s : W.State) (st : Active) (out : ℕ) →
+pub push_one : (s : W.State) (st : Active) (out : ℕ) →
     add_top (restore s st) out ≡ restore s (frame_push st out)
 push_one s None out = refl
 push_one s (Some (dead, ts)) out =
@@ -263,7 +280,7 @@ at_boundary s None = refl
 at_boundary s (Some (dead, [])) = grind (auto, append-nil s.0)
 at_boundary s (Some (dead, t ∷ ts)) = grind (auto, reverse-cons t ts)
 
-close_restored : (s : W.State) (st : Active) →
+pub close_restored : (s : W.State) (st : Active) →
     elim (restore s st) [
         None ↦ false | Some a ↦ elim (W.close a) [ None ↦ false | Some _ ↦ true ]
     ] ≡ frame_close st s.1.1
@@ -570,11 +587,11 @@ abbrev reset : Option W.State → Option W.State
 reset None = None
 reset (Some s) = Some (W.unreachable s)
 
-abbrev frame_reset : Active → Active
+abbrev pub frame_reset : Active → Active
 frame_reset None = None
 frame_reset (Some _) = Some (true, [])
 
-reset_frame : (s : W.State) (st : Active) →
+pub reset_frame : (s : W.State) (st : Active) →
     reset (restore s st) ≡ restore s (frame_reset st)
 reset_frame s None = refl
 reset_frame s (Some (dead, ts)) = grind (auto, take-append_of_le, take-length s.0, append-nil s.0)
@@ -586,11 +603,11 @@ frame_branch st op t =
     cond (eqb op 13) (frame_push after t) (frame_reset after)
 
 pub branch_frame : (s a : W.State) (st : Active) (op : ℕ) (bytes : List ℕ) (ret : ℕ) →
-    12 ≤ op → op ≤ 15 → restore s st ≡ Some a →
+    restore s st ≡ Some a →
     W.branch a op bytes ret ≡ restore s (elim (W.branch_label a op bytes ret) [
         None ↦ None | Some t ↦ frame_branch st op t
     ])
-branch_frame s a st op bytes ret lo hi active =
+branch_frame s a st op bytes ret active =
     cases (W.branch_label a op bytes ret) (λ miss. grind auto) (λ t hit.
         let after = frame_pop (frame_pop st (selector op)) t in
         let absent : frame_push after 64 ≡ after = grind auto in

@@ -593,8 +593,9 @@ It assigns numeric instruction types by family and derives the largest
 allowed alignment from the number of bytes each load or store accesses.
 The runtime keeps locals compressed even for a group of 2³² − 1 locals.
 
-The [whole-function proofs](#whole-function-typing) also relate the
-validator's flat control stack to nested blocks, loops and conditionals.
+The [whole-function proofs](#whole-function-typing) also show how little
+state a nested block needs. It starts with an empty operand stack and can
+refer to the enclosing labels by depth. The parent keeps its own operands.
 
 Successful validation leaves import linking and instantiation unchecked.
 
@@ -1335,35 +1336,48 @@ itself is in unreachable code.
 
 #### Whole-function typing
 
+Consider an `i32` on the stack just before a block with no result.
+The block can run `nop` and leave that value for the parent. Replacing
+`nop` with `drop` fails validation because the block starts with an empty
+stack. It cannot consume the parent's `i32`.
+
 [AnTT](proofs/FunctionTyping.antt) proves that every successfully decoded
 expression has a nested representation that emits exactly the original
-instruction list. A tree checker validates each arm from its entry state
-and resumes the saved parent. It shares the validator's ordinary instruction
-rules and stack operations. Making an omitted `else` explicit preserves
-the result. The `function_section` theorem proves that checking all the
-trees in a decoded module gives the same acceptance or rejection as
-`checked_module`, at arbitrary nesting depth.
+instruction list. Making an omitted `else` explicit preserves the result.
+The [scoped checker](proofs/ScopedTyping.antt) checks this tree using the
+function's typing context, the current operands and a list of label types,
+innermost first. It checks each arm independently and gives the parent
+only the declared result. The `function_section` theorem proves that this
+check over all definitions in a decoded module agrees with `checked_module`
+on acceptance and rejection at arbitrary nesting depth.
 
 [Coq](tests/FunctionTyping.v) starts from WasmCert's nested instructions.
 It proves that a flat traversal with a control stack reproduces WasmCert's
 checker for every input stack, including polymorphic and failed states.
-It uses WasmCert's `check_single` for ordinary instructions. The
-`function_typing` theorem proves that the flat check accepts exactly the
-functions satisfying the declarative `module_func_typing` judgment for a
-given signature. The `functions_agree` theorem connects the list of checks
-to WasmCert's executable function checker when the enclosing locals and
-labels are empty, as they are at module scope.
+The Coq proof also covers a scoped checker with the same stack and label
+order as AnTT. In Core 1.0, structured instructions take no
+parameters and return at most one value. A function also returns at most
+one value. Under these restrictions, `scoped_function_typing` proves that
+the checker accepts exactly the functions satisfying `module_func_typing`
+for a given signature. The `scoped_functions` theorem connects the list of
+checks to WasmCert's executable function checker when the enclosing locals
+and labels are empty, as they are at module scope.
 
-AnTT's `function_typing` and Coq's `body_frame` each use `frame_close`
-to check the final stack against the declared result. The two definitions
-of the frame operations still require a cross-system comparison.
+Both scoped checkers look up branch targets by depth and check `return`
+against the function result. A branch to a loop takes no operands even
+when the loop returns an `i32`. Including that loop in a `br_table` that otherwise
+expects an `i32` fails validation. Even unreachable code must name a valid
+default target. For ordinary instructions other than branches and returns,
+Coq reuses WasmCert's `check_single` with the active operands, the types
+of functions and variables, and the presence of a table or memory.
 
-Both kernels and the native CLI check the same 24 encoded expressions.
-Twelve must pass and twelve must fail type checking. They include branches
-across nested frames, missing `else` arms, recursion and unreachable code.
-Coq parses each expression in a fixed single-function context. AnTT and
-the CLI decode a module containing the expression. A parse failure fails
-the comparison even when the expected typing result is rejection.
+Both kernels and the native CLI check the same 30 encoded expressions.
+Fifteen must pass and fifteen must fail type checking. They include the
+examples above, omitted `else` arms, recursion and unreachable code.
+Coq parses each expression in a fixed single-function context and checks
+that both checkers agree. AnTT and the CLI decode a module containing the
+expression. A parse failure fails the comparison even when the expected
+typing result is rejection.
 
 The [separate CI job](tests/wasmcert_proof.py) checks archive digests,
 builds the required theories, copies the signature tables and expressions
@@ -1412,9 +1426,9 @@ python3 tests/wasmcert.py "$HOME/tmp/rattle-wasm-runtime/leb128" \
   --reference /path/to/wasm_rocq_interpreter.exe
 ```
 
-The live comparison runs the 24 [function examples](#whole-function-typing)
-as complete modules. The interpreters agreed on twelve validation rejections,
-nine return values and three traps. They also matched the exact result bits
+The live comparison runs the 30 [function examples](#whole-function-typing)
+as complete modules. The interpreters agreed on 15 validation rejections,
+11 return values and four traps. They also matched the exact result bits
 for one typed input per immediate-free operator.
 
 The script also substitutes all 123 operators and

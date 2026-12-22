@@ -1,0 +1,275 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod ScopedTyping ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+use Rattle.wasm.specs as W
+use Rattle.wasm.crate.proofs.Module as M
+use Rattle.wasm.crate.proofs.Binary as B
+use Rattle.wasm.crate.proofs.Delimiters as D
+use Rattle.wasm.crate.proofs.WasmCert as C
+use Rattle.wasm.crate.proofs.FunctionTyping as F
+use Rattle.wasm.crate.proofs.Validation as V
+use Rattle.wasm.crate.proofs.Declarations as Decl
+from Rattle.wasm.crate.proofs.Binary use read, prefix
+from Rattle.wasm.crate.proofs.Fuel use cases
+from Rattle.wasm.crate.proofs.WasmCert use
+    Active, actual, actual_top, restore, frame_pop, frame_push, frame_close, frame_update
+from Rattle.wasm.crate.proofs.FunctionTyping use Body, Done, Plain, Scope, Choice
+from Rattle.wasm.specs use Context, Instruction, Local, State
+from RattleGenerated.Prelude use
+    List, Option, Some, None, ℕ, refl, length, cond, eqb, leb, ◌≡◌, ◌&&◌
+from std.List use [], ◌∷◌, ◌++◌, reverse-append, append-nil
+from std.Bool use Bool, false, true
+from native.List use get_elem?
+
+-- A nested body sees its own operands and the branch types of its
+-- enclosing frames. No saved operand, stack height or program counter
+-- is part of the typing context.
+pub record Env : Type 0 where
+    pub types : W.Signatures
+    pub functions : ℕ → Option (List ℕ × List ℕ)
+    pub globals : List (ℕ × Bool)
+    pub table : Bool
+    pub memory : Bool
+    pub locals : List ℕ
+    pub ret : ℕ
+
+abbrev pub project : D.Function → Env
+project f = record {
+    types = f.ctx.types;
+    functions = Decl.index f.ctx.types f.ctx.imports f.ctx.functions;
+    globals = V.vars f.ctx.imports f.ctx.globals;
+    table = f.ctx.table; memory = f.ctx.memory;
+    locals = f.params ++ V.expand f.groups; ret = f.ret;
+}
+
+abbrev select : Active → Active
+select st =
+    let a = frame_pop st 127 in
+    let t = actual a 0 in
+    let b = frame_pop a 0 in
+    frame_push (frame_pop b t) (actual b t)
+
+selected : (s a : State) (st : Active) → restore s st ≡ Some a →
+    W.select a ≡ restore s (select st)
+selected s a st ok =
+    let x = frame_pop st 127 in
+    let y = frame_pop x 0 in
+    let t = actual x 0 in
+    let z = frame_pop y t in
+    grind (auto, actual_top s a st 127 ok, λ (p : State). actual_top s p x 0,
+        λ (p : State). actual_top s p y t, C.push_one s z (actual y t))
+
+effect : (s a : State) (st : Active) → restore s st ≡ Some a → (t u v : ℕ) →
+    W.apply a t u v ≡ restore s (frame_update st (t, u, v))
+effect s a st ok t u v = grind (auto, C.frame_effect s st (t, u, v))
+
+abbrev variable : Env → Active → ℕ → List ℕ → Active
+variable env st op bs =
+    elim (V.variable_effect env.locals env.globals op bs) [
+        None ↦ None | Some (want, out) ↦ frame_update st (want, 64, out)
+    ]
+
+variables : (f : D.Function) (s a : State) (st : Active) (op : ℕ) (bs : List ℕ) →
+    restore s st ≡ Some a →
+    W.variable a op bs f.params f.groups f.ctx.imports f.ctx.globals ≡
+        restore s (variable (project f) st op bs)
+variables f s a st op bs ok =
+    grind (auto, prefix bs, V.local f.params f.groups, V.global f.ctx.imports f.ctx.globals,
+        C.push_one s st, effect s a st ok)
+
+abbrev memory : Bool → Active → ℕ → List ℕ → Active
+memory false _ _ _ = None
+memory true st op bs =
+    cond (eqb op 63) (frame_push st 127)
+    (cond (eqb op 64) (frame_update st (127, 64, 127))
+        (elim (read bs) [
+            None ↦ None
+          | Some (align, _) ↦ elim (W.access op align) [
+                None ↦ None | Some e ↦ frame_update st e
+            ]
+        ]))
+
+access : (s a : State) (st : Active) (op : ℕ) (bs : List ℕ) (present : Bool) →
+    restore s st ≡ Some a → W.memory_step a op bs present ≡ restore s (memory present st op bs)
+access s a st op bs present ok = grind (auto, prefix bs, C.push_one s st 127, effect s a st ok)
+
+abbrev call : Env → Active → Bool → List ℕ → Active
+call env st indirect bs =
+    elim (read bs) [
+        None ↦ None
+      | Some (i, _) ↦
+        let target = cond indirect (cond env.table (get_elem? env.types i) None) (env.functions i) in
+        elim target [
+            None ↦ None | Some (ps, rs) ↦ C.frame_signature st (cond indirect (ps ++ [ 127 ]) ps) rs
+        ]
+    ]
+
+calls : (f : D.Function) (s a : State) (st : Active) (indirect : Bool) (bs : List ℕ) →
+    restore s st ≡ Some a →
+    W.check_call a indirect bs f.ctx.types f.ctx.imports f.ctx.functions f.ctx.table ≡
+        restore s (call (project f) st indirect bs)
+calls f s a st indirect bs ok =
+    cases (W.read_u32 bs) (λ miss. grind (auto, prefix bs)) (λ p hit.
+        grind only (auto, prefix bs, hit, ok, C.call_frame f.ctx indirect p.0 bs p.1 s st hit,
+            Decl.lookup f.ctx.types f.ctx.imports f.ctx.functions p.0))
+
+abbrev jump : Env → List ℕ → Active → ℕ → List ℕ → Active
+jump env ls st op bs =
+    elim (V.exit_type ls op bs env.ret) [
+        None ↦ None | Some t ↦ C.frame_branch st op t
+    ]
+
+same_labels : (s a : State) (st : Active) → restore s st ≡ Some a → V.labels a ≡ V.labels s
+same_labels s a st ok = grind auto
+
+branches : (f : D.Function) (s a : State) (st : Active) (op : ℕ) (bs : List ℕ) →
+    restore s st ≡ Some a →
+    W.branch a op bs f.ret ≡ restore s (jump (project f) (V.labels s) st op bs)
+branches f s a st op bs ok =
+    grind only (auto, C.branch_frame s a st op bs f.ret ok, V.exits a op bs f.ret, same_labels s a st ok)
+
+abbrev leaf : Env → List ℕ → Active → Instruction → Active
+leaf env ls st (op, bs) =
+    cond (eqb op 0) (C.frame_reset st)
+    (cond (eqb op 1) st
+    (cond (leb op 15) (jump env ls st op bs)
+    (cond (leb op 17) (call env st (eqb op 17) bs)
+    (cond (eqb op 26) (frame_update st (0, 64, 64))
+    (cond (eqb op 27) (select st)
+    (cond (leb op 36) (variable env st op bs)
+    (cond (leb op 64) (memory env.memory st op bs)
+        (frame_update st (W.numeric_effect op)))))))))
+
+leaf_correct : (f : D.Function) (s a : State) (st : Active) (item : Instruction) →
+    restore s st ≡ Some a → D.ordinary item.0 ≡ true →
+    D.check f a item ≡ restore s (leaf (project f) (V.labels s) st item)
+unfolding W.step
+leaf_correct f s a st (op, bs) ok normal =
+    let e = W.numeric_effect op in
+    grind only (auto, ok, normal, C.reset_frame s st, branches f s a st op bs ok,
+        calls f s a st (eqb op 17) bs ok, effect s a st ok 0 64 64, selected s a st ok,
+        variables f s a st op bs ok, access s a st op bs f.ctx.memory ok,
+        effect s a st ok e.0 e.1 e.2)
+
+-- A child starts with no operands. Only the label list grows. The
+-- continuation gets the saved parent stack with the declared result.
+abbrev fresh : Active
+fresh = Some (false, [])
+
+abbrev pub check : Env → List ℕ → Body → Active → Active
+check env ls _ None = None
+check env ls Done (Some st) = Some st
+check env ls (Plain item rest) (Some st) =
+    check env ls rest (leaf env ls (Some st) item)
+check env ls (Scope op t body rest) (Some st) =
+    let before = frame_pop (Some st) (cond (eqb op 4) 127 64) in
+    let arm = check env (cond (eqb op 3) 64 t ∷ ls) body fresh in
+    cond (frame_close arm t && cond (eqb op 4) (eqb t 64) true)
+        (check env ls rest (frame_push before t)) None
+check env ls (Choice t left right rest) (Some st) =
+    let before = frame_pop (Some st) 127 in
+    let yes = check env (t ∷ ls) left fresh in
+    let no = check env (t ∷ ls) right fresh in
+    cond (frame_close yes t && frame_close no t)
+        (check env ls rest (frame_push before t)) None
+
+abbrev Agrees : D.Function → Body → State → Active → Type 0
+Agrees f body s st =
+    F.tree f body (restore s st) ≡ restore s (check (project f) (V.labels s) body st)
+
+arm : (f : D.Function) (body : Body) (s : State) (op t : ℕ) →
+    Agrees f body (F.child s op t) fresh →
+    F.complete (F.tree f body (Some (F.child s op t))) ≡
+        frame_close (check (project f) (cond (eqb op 3) 64 t ∷ V.labels s) body fresh) t
+arm f body s op t ih =
+    let child = F.child s op t in
+    let out = check (project f) (V.labels child) body fresh in
+    grind only (auto, ih, append-nil s.0, reverse-append s.2 [ s.1 ], C.close_restored child out)
+
+pub scoped : (f : D.Function) (body : Body) (s : State) (st : Active) →
+    F.shaped body ≡ true → Agrees f body s st
+scoped f _ s None shape = refl
+scoped f Done s (Some st) shape = refl
+scoped f (Plain item rest) s (Some st) shape =
+    let a = C.with_operands s st in
+    let step = leaf_correct f s a (Some st) item refl (grind auto) in
+    let tail = scoped f rest s (leaf (project f) (V.labels s) (Some st) item) (grind auto) in
+    grind only (auto, step, tail)
+scoped f (Scope op t body rest) s (Some st) shape =
+    let a = C.with_operands s st in
+    let want = cond (eqb op 4) 127 64 in
+    let before = frame_pop (Some st) want in
+    let pop = C.pop_one s (Some st) want in
+    let push = C.push_one s before t in
+    let tail = scoped f rest s (frame_push before t) (grind auto) in
+    cases (W.pop a want)
+        (λ miss. grind only (auto, miss, pop, push, tail))
+        (λ p hit.
+            let labels = same_labels s p.0 before (grind only (auto, hit, pop)) in
+            let valid = arm f body p.0 op t (scoped f body (F.child p.0 op t) fresh (grind auto)) in
+            grind only (auto, hit, pop, push, labels, valid, tail))
+scoped f (Choice t left right rest) s (Some st) shape =
+    let a = C.with_operands s st in
+    let before = frame_pop (Some st) 127 in
+    let pop = C.pop_one s (Some st) 127 in
+    let push = C.push_one s before t in
+    let tail = scoped f rest s (frame_push before t) (grind auto) in
+    cases (W.pop a 127)
+        (λ miss. grind only (auto, miss, pop, push, tail))
+        (λ p hit.
+            let labels = same_labels s p.0 before (grind only (auto, hit, pop)) in
+            let yes = arm f left p.0 4 t (scoped f left (F.child p.0 4 t) fresh (grind auto)) in
+            let no = arm f right p.0 5 t (scoped f right (F.child p.0 5 t) fresh (grind auto)) in
+            grind only (auto, hit, pop, push, labels, yes, no, tail))
+
+-- Function entry has a single label with the declared return type.
+abbrev pub accepts : Context → List ℕ → List ℕ → List Local → Body → Bool
+accepts ctx ps rs groups body =
+    let f : D.Function = record { ctx = ctx; params = ps; groups = groups; ret = W.result_type rs; } in
+    frame_close (check (project f) [ f.ret ] body fresh) f.ret
+
+pub agrees : (code : List Instruction) (a : F.Decoded code) →
+    (ctx : Context) (ps rs : List ℕ) (groups : List Local) →
+    W.valid_body ctx (ps, rs) groups code ≡ accepts ctx ps rs groups a.body
+agrees code a ctx ps rs groups =
+    let f : D.Function = record { ctx = ctx; params = ps; groups = groups; ret = W.result_type rs; } in
+    let s : State = ([], (0, f.ret, 0, false), []) in
+    let out = check (project f) [ f.ret ] a.body fresh in
+    grind only (auto, a.agrees ctx ps rs groups, F.normalized f a.body (Some s),
+        scoped f a.body s fresh a.shape, C.view_restore s out)
+
+-- Apply the body theorem to all definitions of a decoded module. Keep
+-- the parser evidence so that rejected functions are covered too.
+abbrev pub accepts_all : Context → List W.Declaration → (bs : List W.Code) → W.All M.Body bs → Bool
+accepts_all ctx ds [] src = eqb (length ds) 0
+accepts_all ctx [] (_ ∷ _) src = false
+accepts_all ctx (d ∷ ds) (b ∷ bs) src =
+    let a = F.decoded src.0.bytes src.0.limit b.1 src.0.raw src.0.parsed in
+    accepts ctx d.1.0 d.1.1 b.0 a.body && accepts_all ctx ds bs src.1
+
+all_agree : (ctx : Context) (ds : List W.Declaration) (bs : List W.Code) (src : W.All M.Body bs) →
+    W.valid_bodies ctx ds bs ≡ accepts_all ctx ds bs src
+all_agree ctx ds [] src = refl
+all_agree ctx [] (_ ∷ _) src = refl
+all_agree ctx (d ∷ ds) (b ∷ bs) src =
+    let a = F.decoded src.0.bytes src.0.limit b.1 src.0.raw src.0.parsed in
+    grind only (auto, agrees b.1 a ctx d.1.0 d.1.1 b.0, all_agree ctx ds bs src.1)
+
+pub record Section (bytes : List ℕ) (m : W.Module) : Type 0 where
+    pub source : W.All M.Body m.code
+    pub agrees : W.checked_module bytes ≡
+        cond (accepts_all (M.ctx m) m.functions m.code source) (Some m) None
+
+pub function_section : (bytes : List ℕ) (m : W.Module) →
+    W.Octets bytes → W.decode_module bytes ≡ Some m → Section bytes m
+function_section bytes m raw ok =
+    cases (W.sections_with true bytes) (λ miss. grind auto) (λ found scan.
+        let parts = B.payloads bytes found raw (grind only (B.exact true bytes raw, scan)) in
+        let src = M.parsed found.code m.functions m.code parts.9 (grind only (auto, ok, scan)) in
+        record {
+            source = src;
+            agrees = grind only (auto, ok, all_agree (M.ctx m) m.functions m.code src);
+        })

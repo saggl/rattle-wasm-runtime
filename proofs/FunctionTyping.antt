@@ -9,7 +9,6 @@ use Rattle.wasm.crate.proofs.Delimiters as D
 use Rattle.wasm.crate.proofs.WasmCert as C
 use Rattle.wasm.crate.proofs.Instructions as I
 use Rattle.wasm.crate.proofs.Module as M
-use Rattle.wasm.crate.proofs.Binary as B
 from Rattle.wasm.crate.proofs.Fuel use cases
 from Rattle.wasm.crate.proofs.MemoryEffects use decide
 from Prim.Native.Nat use zero, suc
@@ -89,10 +88,10 @@ shaped (Plain item rest) = D.ordinary item.0 && shaped rest
 shaped (Scope op t body rest) = D.opens op && shaped body && shaped rest
 shaped (Choice t left right rest) = shaped left && shaped right && shaped rest
 
-abbrev child : State → ℕ → ℕ → State
+abbrev pub child : State → ℕ → ℕ → State
 child s op t = (s.0, (op, t, length s.0, false), s.2 ++ [ s.1 ])
 
-abbrev complete : Option State → Bool
+abbrev pub complete : Option State → Bool
 complete None = false
 complete (Some a) = elim (W.close a) [ None ↦ false | Some _ ↦ true ]
 
@@ -380,45 +379,13 @@ decoded bs limit code raw ok =
                 agrees = λ ctx ps rs groups. grind only (auto, same, function_typing ctx ps rs groups a.body a.shape);
             })
 
--- Apply the body theorem to all definitions of a decoded module. Keep
--- the parser evidence so that rejected functions are covered too.
-abbrev pub accepts_all : Context → List W.Declaration → (bs : List W.Code) → W.All M.Body bs → Bool
-accepts_all ctx ds [] src = eqb (length ds) 0
-accepts_all ctx [] (_ ∷ _) src = false
-accepts_all ctx (d ∷ ds) (b ∷ bs) src =
-    let a = decoded src.0.bytes src.0.limit b.1 src.0.raw src.0.parsed in
-    accepts ctx d.1.0 d.1.1 b.0 a.body && accepts_all ctx ds bs src.1
-
-all_agree : (ctx : Context) (ds : List W.Declaration) (bs : List W.Code) (src : W.All M.Body bs) →
-    W.valid_bodies ctx ds bs ≡ accepts_all ctx ds bs src
-all_agree ctx ds [] src = refl
-all_agree ctx [] (_ ∷ _) src = refl
-all_agree ctx (d ∷ ds) (b ∷ bs) src =
-    let a = decoded src.0.bytes src.0.limit b.1 src.0.raw src.0.parsed in
-    grind only (auto, a.agrees ctx d.1.0 d.1.1 b.0, all_agree ctx ds bs src.1)
-
-pub record Section (bytes : List ℕ) (m : W.Module) : Type 0 where
-    pub source : W.All M.Body m.code
-    pub agrees : W.checked_module bytes ≡
-        cond (accepts_all (M.ctx m) m.functions m.code source) (Some m) None
-
-pub function_section : (bytes : List ℕ) (m : W.Module) →
-    W.Octets bytes → W.decode_module bytes ≡ Some m → Section bytes m
-function_section bytes m raw ok =
-    cases (W.sections_with true bytes) (λ miss. grind auto) (λ found scan.
-        let parts = B.payloads bytes found raw (grind only (B.exact true bytes raw, scan)) in
-        let src = M.parsed found.code m.functions m.code parts.9 (grind only (auto, ok, scan)) in
-        record {
-            source = src;
-            agrees = grind only (auto, ok, all_agree (M.ctx m) m.functions m.code src);
-        })
-
 -- The same encoded expressions are checked in Coq and the native CLI.
 -- Each pair tests acceptance then rejection. In order they cover result
 -- type, block, loop, explicit and omitted else, br_table, branch depth,
--- return, recursive call and polymorphic operands. The final two pairs
--- exercise i32.add with an unknown operand and br_if fallthrough after
--- select. The latter must restore i32, so i32.eqz passes and i64.eqz fails.
+-- return, recursive call and polymorphic operands. After select, i32.add
+-- checks an unknown operand and br_if restores i32 on fallthrough.
+-- The last three pairs check a saved parent operand, a loop label among
+-- block and function targets, and a missing default in unreachable code.
 -- Each function has type [] -> [i32], with no local declarations.
 abbrev pub examples : List (ℕ × List ℕ)
 examples = [
@@ -445,7 +412,13 @@ examples = [
     (1, [ 0, 27, 65, 1, 106, 11 ]),
     (0, [ 0, 27, 66, 1, 106, 11 ]),
     (1, [ 0, 27, 65, 0, 13, 0, 69, 11 ]),
-    (0, [ 0, 27, 65, 0, 13, 0, 80, 11 ])
+    (0, [ 0, 27, 65, 0, 13, 0, 80, 11 ]),
+    (1, [ 65, 42, 2, 64, 1, 11, 11 ]),
+    (0, [ 65, 42, 2, 64, 26, 11, 11 ]),
+    (1, [ 2, 127, 3, 127, 65, 42, 65, 0, 14, 2, 1, 2, 1, 11, 11, 11 ]),
+    (0, [ 2, 127, 3, 127, 65, 42, 65, 0, 14, 2, 1, 0, 1, 11, 11, 11 ]),
+    (1, [ 2, 127, 0, 14, 1, 0, 1, 11, 11 ]),
+    (0, [ 2, 127, 0, 14, 1, 0, 2, 11, 11 ])
 ]
 
 -- One exported function. All body and section lengths fit in one byte.

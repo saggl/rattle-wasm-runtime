@@ -47,8 +47,8 @@ def proof_table(name, module="WasmCert"):
 
 def function_examples():
     rows = proof_table("examples", "FunctionTyping")
-    if [expected for expected, _ in rows] != [1, 0] * 12:
-        raise SystemExit("Expected 12 pairs of accepted and rejected function bodies")
+    if [expected for expected, _ in rows] != [1, 0] * 15:
+        raise SystemExit("Expected 15 pairs of accepted and rejected function bodies")
     return [(bool(expected), bytes(body)) for expected, body in rows]
 
 

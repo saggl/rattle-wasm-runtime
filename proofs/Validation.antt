@@ -150,65 +150,72 @@ leave s alt =
             grind only (auto, hit, found, closed s, parent a.2 f found, length-reverse a.0, push old a.1.1)))
 
 -- The label of a loop has no arguments in Core 1.0.
-abbrev label : State → ℕ → Option ℕ
-label s depth =
-    elim (get_elem? (s.1 ∷ s.2) depth) [
-        None ↦ None
-      | Some f ↦ Some (cond (eqb f.0 3) 64 f.1)
-    ]
+abbrev label_type : Frame → ℕ
+label_type f = cond (eqb f.0 3) 64 f.1
 
-pub target : (s : State) (depth : ℕ) → W.label s depth ≡ label (view s) depth
+abbrev pub labels : State → List ℕ
+labels s = map label_type (s.1 ∷ reverse s.2)
+
+label_at : (fs : List Frame) (depth : ℕ) →
+    get_elem? (map label_type fs) depth ≡ elim (get_elem? fs depth) [
+        None ↦ None | Some f ↦ Some (label_type f)
+    ]
+label_at [] depth = grind auto
+label_at (f ∷ fs) zero = refl
+label_at (f ∷ fs) (suc depth) = label_at fs depth
+
+pub target : (s : State) (depth : ℕ) → W.label s depth ≡ get_elem? (labels s) depth
 target s zero = grind auto
 target s (suc d) =
-    let in_range : d < length s.2 → W.label s (suc d) ≡ label (view s) (suc d) = λ h.
-        grind (auto, get_or-reverse s.2 d s.1 h, length-reverse s.2,
+    let in_range : d < length s.2 → W.label s (suc d) ≡ get_elem? (labels s) (suc d) = λ h.
+        grind (auto, label_at (reverse s.2) d, get_or-reverse s.2 d s.1 h, length-reverse s.2,
             get_elem?-eq-get_or s.2 s.1 {n = length s.2 - d - 1},
             get_elem?-eq-get_or (reverse s.2) s.1 {n = d}) in
-    grind only (auto, in_range, length-reverse s.2, elements)
+    grind only (auto, in_range, label_at (reverse s.2) d, length-reverse s.2, elements)
 
-abbrev uniform : ℕ → State → ℕ → List ℕ → Bool
+abbrev uniform : ℕ → List ℕ → ℕ → List ℕ → Bool
 uniform zero _ _ xs = eqb (length xs) 0
-uniform (suc n) s t xs =
+uniform (suc n) ls t xs =
     elim (B.read xs) [
         None ↦ false
-      | Some (i, rest) ↦ elim (label s i) [
+      | Some (i, rest) ↦ elim (get_elem? ls i) [
             None ↦ false
-          | Some u ↦ eqb t u && uniform n s t rest
+          | Some u ↦ eqb t u && uniform n ls t rest
         ]
     ]
 
-abbrev table : State → List ℕ → Option ℕ
-table s xs =
+abbrev table : List ℕ → List ℕ → Option ℕ
+table ls xs =
     elim (B.read xs) [
         None ↦ None
       | Some (count, rest) ↦ elim (B.read rest) [
             None ↦ None
-          | Some (depth, tail) ↦ elim (label s depth) [
+          | Some (depth, tail) ↦ elim (get_elem? ls depth) [
                 None ↦ None
-              | Some t ↦ cond (uniform count s t tail) (Some t) None
+              | Some t ↦ cond (uniform count ls t tail) (Some t) None
             ]
         ]
     ]
 
 pub consistent : (n : ℕ) (s : State) (t : ℕ) (bs : List ℕ) →
-    W.same_labels n s t bs ≡ uniform n (view s) t bs
+    W.same_labels n s t bs ≡ uniform n (labels s) t bs
 consistent zero s t bs = refl
 consistent (suc n) s t bs = grind (auto, B.prefix bs, target s, consistent n s t)
 
-abbrev exit_type : State → ℕ → List ℕ → ℕ → Option ℕ
-exit_type s op bs ret =
+abbrev pub exit_type : List ℕ → ℕ → List ℕ → ℕ → Option ℕ
+exit_type ls op bs ret =
     cond (eqb op 15) (Some ret)
-    (cond (eqb op 14) (table s bs)
-        (elim (B.read bs) [ None ↦ None | Some (i, _) ↦ label s i ]))
+    (cond (eqb op 14) (table ls bs)
+        (elim (B.read bs) [ None ↦ None | Some (i, _) ↦ get_elem? ls i ]))
 
 pub exits : (s : State) (op : ℕ) (bs : List ℕ) (ret : ℕ) →
-    W.branch_label s op bs ret ≡ exit_type (view s) op bs ret
+    W.branch_label s op bs ret ≡ exit_type (labels s) op bs ret
 exits s op bs ret = grind (auto, B.prefix bs, B.prefix, target s, λ (n : ℕ). consistent n s)
 
 abbrev jump : State → ℕ → List ℕ → ℕ → Option State
 jump s op bs ret =
     let selector = cond (eqb op 13 || eqb op 14) 127 64 in
-    elim (exit_type s op bs ret) [
+    elim (exit_type (map label_type (s.1 ∷ s.2)) op bs ret) [
         None ↦ None
       | Some t ↦ cond (eqb op 13) (effect s selector t t)
             (elim (effect s selector t 64) [ None ↦ None | Some a ↦ Some (dead a) ])
@@ -246,7 +253,7 @@ arguments params (suc n) s bound =
 
 -- Expand the specification's index spaces. These lists exist only in
 -- the proof. Runtime local lookup stays proportional to the group count.
-abbrev expand : List Local → List ℕ
+abbrev pub expand : List Local → List ℕ
 expand [] = []
 expand ((count, t) ∷ groups) = replicate count t ++ expand groups
 
@@ -267,7 +274,7 @@ local [] groups i = grind (auto, group groups i)
 local (t ∷ ps) groups zero = grind auto
 local (t ∷ ps) groups (suc i) = grind (auto, local ps groups i)
 
-abbrev vars : List W.Import → List W.Definition → List (ℕ × Bool)
+abbrev pub vars : List W.Import → List W.Definition → List (ℕ × Bool)
 vars [] gs = map (λ (d : W.Definition). (d.0, d.1)) gs
 vars (item ∷ rest) gs =
     elim item.2 [
@@ -315,20 +322,27 @@ function ctx s indirect bs =
         λ ps a. grind only (auto, arguments ps (length ps) a (grind auto), take-length ps) in
     grind only (auto, B.prefix bs, pop s (cond indirect 127 64), args, result, push, lookup ctx.types ctx.imports ctx.functions)
 
-abbrev variable : Context → List ℕ → List Local → State → ℕ → List ℕ → Option State
-variable ctx ps groups s op bs =
+-- Variable instructions have at most one input and one output.
+abbrev pub variable_effect : List ℕ → List (ℕ × Bool) → ℕ → List ℕ → Option (ℕ × ℕ)
+variable_effect locals globals op bs =
     elim (B.read bs) [
         None ↦ None
       | Some (i, _) ↦
-            let info : Option (ℕ × Bool) = cond (leb op 34)
-                (elim (get_elem? (ps ++ expand groups) i) [ None ↦ None | Some t ↦ Some (t, true) ])
-                (get_elem? (vars ctx.imports ctx.globals) i) in
-            elim info [
-                None ↦ None
-              | Some (t, writable) ↦
-                    cond (eqb op 32 || eqb op 35) (Some (produce s t))
-                        (cond writable (effect s t 64 (cond (eqb op 34) t 64)) None)
-            ]
+        let info : Option (ℕ × Bool) = cond (leb op 34)
+            (elim (get_elem? locals i) [ None ↦ None | Some t ↦ Some (t, true) ])
+            (get_elem? globals i) in
+        elim info [
+            None ↦ None
+          | Some (t, writable) ↦
+            cond (eqb op 32 || eqb op 35) (Some (64, t))
+                (cond writable (Some (t, cond (eqb op 34) t 64)) None)
+        ]
+    ]
+
+abbrev variable : Context → List ℕ → List Local → State → ℕ → List ℕ → Option State
+variable ctx ps groups s op bs =
+    elim (variable_effect (ps ++ expand groups) (vars ctx.imports ctx.globals) op bs) [
+        None ↦ None | Some (want, out) ↦ effect s want 64 out
     ]
 
 pub variable_type : (ctx : Context) (ps : List ℕ) (groups : List Local) (s : State) (op : ℕ) (bs : List ℕ) →
