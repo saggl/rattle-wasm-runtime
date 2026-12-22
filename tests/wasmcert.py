@@ -39,13 +39,19 @@ def fixtures():
                     yield name, export, result, binary
 
 
-def signatures():
+def proof_table(name):
     proof = Path(__file__).resolve().parents[1] / "proofs/WasmCert.antt"
-    table, = re.findall(r"^rows = (\[[0-9(), \n]+\n\])$", proof.read_text(), re.M)
-    rows = ast.literal_eval(table)
+    table, = re.findall(rf"^{name} = (\[[0-9(), \n]+\n\])$", proof.read_text(), re.M)
+    return ast.literal_eval(table)
+
+
+def signatures():
+    rows = proof_table("rows")
     tags = range(124, 128)
-    if len(rows) != 0xC0 - 0x45 or any(
-        top not in tags or out not in tags or second not in (64, top) for top, second, out in rows
+    if len(rows) != 0xC0 - 0x41 or rows[:4] != [(64, 64, t) for t in reversed(tags)]:
+        raise SystemExit("Expected four constant types followed by 123 numeric effects")
+    if any(
+        top not in tags or out not in tags or second not in (64, top) for top, second, out in rows[4:]
     ):
         raise SystemExit("Expected one Core 1.0 signature per numeric opcode")
     return rows
@@ -124,7 +130,7 @@ def numeric_module(op, inputs, output, prefix=False):
 
 def numeric(runtime, interpreter, path):
     rejected = 0
-    for op, (top, second, out) in enumerate(signatures(), 0x45):
+    for op, (top, second, out) in enumerate(signatures()[4:], 0x45):
         label = f"opcode {op:#x}"
         inputs = [top] if second == 64 else [second, top]
         binary = numeric_module(op, inputs, out)

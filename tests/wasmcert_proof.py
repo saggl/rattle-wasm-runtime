@@ -1,11 +1,25 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Check the AnTT signature table against a fresh build of WasmCert-Coq v1.0."""
+"""Check the AnTT signature tables against a fresh build of WasmCert-Coq v1.0."""
 
 from pathlib import Path
 import subprocess
 import tempfile
 
-from wasmcert import REV, SHA256, signatures, source
+from wasmcert import REV, SHA256, proof_table, signatures, source
+
+
+def stack_proof():
+    # Coq checks the explicit rows by conversion without parsing pretty-printed terms.
+    numeric = "; ".join(map(str, signatures()))
+    memory = "; ".join(map(str, proof_table("memory_rows")))
+    return Path(__file__).with_name("StackTyping.v").read_text() + f"""
+Example shared_numeric :
+  List.map constant_effect constants ++ List.map effect instructions = [:: {numeric}].
+Proof. vm_compute. reflexivity. Qed.
+
+Example shared_memory : List.map memory_row accesses = [:: {memory}].
+Proof. vm_compute. reflexivity. Qed.
+"""
 
 
 def prove(work):
@@ -40,20 +54,14 @@ def prove(work):
                 if not path.name.endswith("_itree.v") and path.name != "Builtins.v":
                     files.append(str(path))
 
-    # Coq checks the explicit rows by conversion without parsing pretty-printed terms.
-    rows = "; ".join(map(str, signatures()))
-    proof = Path(__file__).with_name("Numeric.v").read_text()
     (work / "proof").mkdir()
-    (work / "proof/Numeric.v").write_text(proof + f"""
-Example shared : List.map effect instructions = [:: {rows}].
-Proof. vm_compute. reflexivity. Qed.
-""")
-    subprocess.run(["coq_makefile", "-docroot", "Wasm", *paths, *files, "proof/Numeric.v",
+    (work / "proof/StackTyping.v").write_text(stack_proof())
+    subprocess.run(["coq_makefile", "-docroot", "Wasm", *paths, *files, "proof/StackTyping.v",
                     "-arg", "-w", "-arg", "-notation-overridden,-abstract-large-number",
                     "-o", "Makefile"], cwd=work, check=True)
-    subprocess.run(["make", "-j2", "proof/Numeric.vo"], cwd=work, check=True)
-    subprocess.run(["coqchk", "-silent", *paths, "Proof.Numeric"], cwd=work, check=True)
-    print("WasmCert-Coq verified all 123 numeric signatures from proofs/WasmCert.antt")
+    subprocess.run(["make", "-j2", "proof/StackTyping.vo"], cwd=work, check=True)
+    subprocess.run(["coqchk", "-silent", *paths, "Proof.StackTyping"], cwd=work, check=True)
+    print("Checked 127 numeric and 25 memory typing rules against WasmCert-Coq")
 
 
 if __name__ == "__main__":

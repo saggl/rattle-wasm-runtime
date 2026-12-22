@@ -1187,6 +1187,13 @@ for (case, data), (op, alignment) in zip(modules, accesses):
     if ".store" in op:
         value_type = op[:3]
         access = f"({value_type}.const {ones[value_type]}) {access}"
+        # Narrow i64 stores still consume an i64. Changing just the
+        # constant's type must leave a decodable but ill-typed body.
+        if value_type == "i64":
+            wrong = data.replace(b"\x42\x01", b"\x41\x01", 1)
+            changed = access.replace("i64.const", "i32.const")
+            check_declarations("--code", wrong, f"(code (i32.const 00) {changed} (end))\n".encode())
+            run(wrong, 1, b"", "--validate")
     else:
         access += " (drop)"
     check_declarations("--code", data, f"(code (i32.const 00) {access} (end))\n".encode())

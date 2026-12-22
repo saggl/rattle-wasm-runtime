@@ -10,15 +10,16 @@ from Rattle.wasm.crate.proofs.Arguments use parameter
 from Rattle.wasm.crate.proofs.Preservation use rest, split
 from Rattle.wasm.crate.proofs.Operands use stack_top, stack_rest
 from RattleGenerated.Prelude use
-    List, Some, ℕ, refl, length, cond, eqb, ◌≡◌, ◌<◌, ◌≤◌, ◌+◌, ◌-◌
+    List, Option, Some, None, ℕ, refl, length, cond, eqb, leb, ◌&&◌, ◌≡◌, ◌<◌, ◌≤◌, ◌+◌, ◌-◌
 from std.List use [], ◌∷◌, ◌++◌, append_assoc
 from std.Bool use false, true
 from native.List use get_elem?, get_or, get_elem?-eq-get_or, lengths, elements
 from Prim.Native.Nat use zero, suc
 
--- Top operand, next operand (64 if absent), result. Row zero is opcode 0x45.
+-- Top operand, next operand, result. Type 64 means absent. Row zero is opcode 0x41.
 unfoldable pub rows : List Effect
 rows = [
+    (64, 64, 127), (64, 64, 126), (64, 64, 125), (64, 64, 124),
     (127, 64, 127), (127, 127, 127), (127, 127, 127), (127, 127, 127), (127, 127, 127), (127, 127, 127),
     (127, 127, 127), (127, 127, 127), (127, 127, 127), (127, 127, 127), (127, 127, 127), (126, 64, 127),
     (126, 126, 127), (126, 126, 127), (126, 126, 127), (126, 126, 127), (126, 126, 127), (126, 126, 127),
@@ -42,28 +43,28 @@ rows = [
     (124, 64, 126), (127, 64, 125), (126, 64, 124)
 ]
 
-abbrev effects : ℕ → ℕ → List Effect
-effects _ zero = []
-effects op (suc n) = W.numeric_effect op ∷ effects (suc op) n
+abbrev tabulate : {A : Type 0} → (ℕ → A) → ℕ → ℕ → List A
+tabulate _ _ zero = []
+tabulate f op (suc n) = f op ∷ tabulate f (suc op) n
 
-pub certificate : effects 69 123 ≡ rows
+pub certificate : tabulate W.numeric_effect 65 127 ≡ rows
 unfolding rows
 certificate = refl
 
-pub lookup : (op n i : ℕ) → i < n →
-    get_elem? (effects op n) i ≡ Some (W.numeric_effect (op + i))
-lookup op zero i h = grind auto
-lookup op (suc n) zero h = grind auto
-lookup op (suc n) (suc i) h = grind (auto, lookup (suc op) n i)
+pub lookup : {A : Type 0} (f : ℕ → A) (op n i : ℕ) → i < n →
+    get_elem? (tabulate f op n) i ≡ Some (f (op + i))
+lookup f op zero i h = grind auto
+lookup f op (suc n) zero h = grind auto
+lookup f op (suc n) (suc i) h = grind (auto, lookup f (suc op) n i)
 
 pub immediate : (op : ℕ) (bs : List ℕ) (limit : ℕ) → 69 ≤ op → op ≤ 191 →
     W.immediate op bs limit ≡ Some 0
 unfolding W.immediate
 immediate op bs limit lo hi = grind auto
 
-pub row : (op : ℕ) → 69 ≤ op → op ≤ 191 →
-    get_elem? rows (op - 69) ≡ Some (W.numeric_effect op)
-row op lo hi = grind only (auto, lo, hi, certificate, lookup 69 123 (op - 69))
+pub row : (op : ℕ) → 65 ≤ op → op ≤ 191 →
+    get_elem? rows (op - 65) ≡ Some (W.numeric_effect op)
+row op lo hi = grind only (auto, lo, hi, certificate, lookup W.numeric_effect 65 127 (op - 65))
 
 abbrev operands : Effect → List ℕ
 operands e = cond (eqb e.1 64) [ e.0 ] [ e.1, e.0 ]
@@ -75,14 +76,27 @@ prefix xs e = cond (eqb e.1 64) (rest xs) (rest (rest xs))
 abbrev stack : List ℕ → ℕ → W.State
 stack xs ret = (xs, (0, ret, 0, false), [])
 
+-- The immediate of a decoded constant chooses the value, never its type.
+pub constant : (ctx : W.Context) (ps : List ℕ) (groups : List W.Local) (ret op : ℕ)
+    (bytes xs : List ℕ) (e : Effect) → 65 ≤ op → op ≤ 68 → get_elem? rows (op - 65) ≡ Some e →
+    (e.0 ≡ 64) × (e.1 ≡ 64) ×
+    (W.step ctx ps groups ret (stack xs ret) (op, bytes) ≡ Some (stack (xs ++ [ e.2 ]) ret))
+unfolding W.step
+constant ctx ps groups ret op bytes xs e lo hi found =
+    let same : W.numeric_effect op ≡ e = grind (auto, row op lo (grind auto)) in
+    (grind auto, grind auto, grind auto)
+
+abbrev result : List ℕ → Effect → List ℕ
+result xs e = cond (eqb e.2 64) xs (xs ++ [ e.2 ])
+
 abbrev Valid : Effect → Type 0
-Valid e = (64 < e.0) × (64 ≤ e.1) × (64 < e.2)
+Valid e = (64 < e.0) × (64 ≤ e.1) × (64 ≤ e.2)
 
 pub valid : (op : ℕ) → 69 ≤ op → op ≤ 191 → Valid (W.numeric_effect op)
 valid op lo hi = (grind auto, grind auto, grind auto)
 
 pub accepts : (e : Effect) (ret : ℕ) (xs : List ℕ) → Valid e →
-    W.apply (stack (xs ++ operands e) ret) e.0 e.1 e.2 ≡ Some (stack (xs ++ [ e.2 ]) ret)
+    W.apply (stack (xs ++ operands e) ret) e.0 e.1 e.2 ≡ Some (stack (result xs e) ret)
 accepts e ret xs h =
     grind (auto, stack_top xs e.0, stack_rest xs e.0, stack_top xs e.1, stack_rest xs e.1,
         stack_top (xs ++ [ e.1 ]) e.0, stack_rest (xs ++ [ e.1 ]) e.0,
@@ -90,7 +104,7 @@ accepts e ret xs h =
 
 pub requires : (e : Effect) (ret : ℕ) (xs : List ℕ) (s : W.State) →
     Valid e → W.value_types xs ≡ true → W.apply (stack xs ret) e.0 e.1 e.2 ≡ Some s →
-    (xs ≡ prefix xs e ++ operands e) × (s ≡ stack (prefix xs e ++ [ e.2 ]) ret)
+    (xs ≡ prefix xs e ++ operands e) × (s ≡ stack (result (prefix xs e) e) ret)
 requires e ret xs s h types ok =
     let i = length xs - 1 in
     let j = length (rest xs) - 1 in
@@ -108,15 +122,76 @@ requires e ret xs s h types ok =
 
 -- Both directions of the singleton typing rule. Successful validation
 -- determines the prefix even when the caller supplied no decomposition.
-pub exact : (ctx : W.Context) (ps : List ℕ) (groups : List W.Local) (ret op : ℕ) (e : Effect) →
-    69 ≤ op → op ≤ 191 → get_elem? rows (op - 69) ≡ Some e →
-    let check = λ (xs : List ℕ). W.step ctx ps groups ret (stack xs ret) (op, []) in
-    ((base : List ℕ) → check (base ++ operands e) ≡ Some (stack (base ++ [ e.2 ]) ret)) ×
+abbrev pub Exact : (List ℕ → Option W.State) → ℕ → Effect → Type 0
+Exact check ret e =
+    ((base : List ℕ) → check (base ++ operands e) ≡ Some (stack (result base e) ret)) ×
     ((xs : List ℕ) (s : W.State) → W.value_types xs ≡ true → check xs ≡ Some s →
-        (xs ≡ prefix xs e ++ operands e) × (s ≡ stack (prefix xs e ++ [ e.2 ]) ret))
+        (xs ≡ prefix xs e ++ operands e) × (s ≡ stack (result (prefix xs e) e) ret))
+
+pub update : (check : List ℕ → Option W.State) (ret : ℕ) (e : Effect) → Valid e →
+    ((xs : List ℕ) → check xs ≡ W.apply (stack xs ret) e.0 e.1 e.2) → Exact check ret e
+update check ret e h rule =
+    (λ base. grind (auto, rule (base ++ operands e), accepts e ret base h),
+     λ xs s types ok. requires e ret xs s h types (grind (auto, rule xs)))
+
+pub exact : (ctx : W.Context) (ps : List ℕ) (groups : List W.Local) (ret op : ℕ) (e : Effect) →
+    69 ≤ op → op ≤ 191 → get_elem? rows (op - 65) ≡ Some e →
+    Exact (λ xs. W.step ctx ps groups ret (stack xs ret) (op, [])) ret e
 unfolding W.step
 exact ctx ps groups ret op e lo hi found =
-    let same : W.numeric_effect op ≡ e = grind (auto, row op lo hi) in
-    let h : Valid e = grind (auto, valid op lo hi) in
-    (λ base. grind (auto, accepts e ret base h),
-     λ xs s types ok. requires e ret xs s h types (grind auto))
+    let same : W.numeric_effect op ≡ e = grind (auto, row op (grind auto) hi) in
+    update _ ret e (grind (auto, valid op lo hi)) (λ xs. grind auto)
+
+-- Maximum alignment exponent and stack effect for 0x28 through 0x3e.
+unfoldable pub memory_rows : List (ℕ × Effect)
+memory_rows = [
+    (2, (127, 64, 127)), (3, (127, 64, 126)), (2, (127, 64, 125)), (3, (127, 64, 124)),
+    (0, (127, 64, 127)), (0, (127, 64, 127)), (1, (127, 64, 127)), (1, (127, 64, 127)),
+    (0, (127, 64, 126)), (0, (127, 64, 126)), (1, (127, 64, 126)), (1, (127, 64, 126)),
+    (2, (127, 64, 126)), (2, (127, 64, 126)), (2, (127, 127, 64)), (3, (126, 127, 64)),
+    (2, (125, 127, 64)), (3, (124, 127, 64)), (0, (127, 127, 64)), (1, (127, 127, 64)),
+    (0, (126, 127, 64)), (1, (126, 127, 64)), (2, (126, 127, 64))
+]
+
+abbrev access : ℕ → ℕ × Effect
+access op = (W.alignment op, elim (W.access op 0) [ None ↦ (0, 0, 0) | Some e ↦ e ])
+
+pub memory_certificate : tabulate access 40 23 ≡ memory_rows
+unfolding memory_rows
+memory_certificate = refl
+
+pub memory_row : (op : ℕ) → 40 ≤ op → op ≤ 62 →
+    get_elem? memory_rows (op - 40) ≡ Some (access op)
+memory_row op lo hi = grind only (auto, lo, hi, memory_certificate, lookup access 40 23 (op - 40))
+
+pub allowed : (op align : ℕ) → 40 ≤ op → op ≤ 62 →
+    let r = access op in
+    Valid r.1 × (W.access op align ≡ cond (leb align r.0) (Some r.1) None)
+allowed op align lo hi = ((grind auto, grind auto, grind auto), grind auto)
+
+-- Validation reads the alignment of a decoded memarg. The offset has
+-- no effect on typing. The decoder checks both u32 encodings separately.
+pub memory : (ctx : W.Context) (ps : List ℕ) (groups : List W.Local) (ret op align : ℕ)
+    (bytes tail : List ℕ) (r : ℕ × Effect) → 40 ≤ op → op ≤ 62 →
+    W.read_u32 bytes ≡ Some (align, tail) → get_elem? memory_rows (op - 40) ≡ Some r →
+    let check = λ (xs : List ℕ). W.step ctx ps groups ret (stack xs ret) (op, bytes) in
+    let ok = ctx.memory && leb align r.0 in
+    (ok ≡ true → Exact check ret r.1) × (ok ≡ false → (xs : List ℕ) → check xs ≡ None)
+unfolding W.step
+memory ctx ps groups ret op align bytes tail r lo hi parsed found =
+    let same : access op ≡ r = grind (auto, memory_row op lo hi) in
+    let h = allowed op align lo hi in
+    (λ ok. update _ ret r.1 (grind auto) (λ xs. grind (auto, h.1)),
+     λ bad xs. grind (auto, h.1))
+
+pub size_and_grow : (ctx : W.Context) (ps : List ℕ) (groups : List W.Local) (ret : ℕ) →
+    let size = λ (xs : List ℕ). W.step ctx ps groups ret (stack xs ret) (63, [ 0 ]) in
+    let grow = λ (xs : List ℕ). W.step ctx ps groups ret (stack xs ret) (64, [ 0 ]) in
+    (ctx.memory ≡ true →
+        ((xs : List ℕ) → size xs ≡ Some (stack (xs ++ [ 127 ]) ret)) × Exact grow ret (127, 64, 127)) ×
+    (ctx.memory ≡ false → (xs : List ℕ) → (size xs ≡ None) × (grow xs ≡ None))
+unfolding W.step
+size_and_grow ctx ps groups ret =
+    (λ yes. (λ xs. grind auto,
+        update _ ret (127, 64, 127) (grind auto, grind auto, grind auto) (λ xs. grind auto)),
+     λ no xs. (grind auto, grind auto))

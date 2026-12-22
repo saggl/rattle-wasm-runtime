@@ -1215,23 +1215,36 @@ exhaustion.
 
 ### Independent comparison with WasmCert
 
-#### Numeric instruction types
+#### Numeric and memory instruction types
 
-Two proofs check the same table of 123 Core 1.0 numeric opcodes from
-`0x45` through `0xbf`. Each row gives the top operand, the second
-operand (`64` means absent) and the result type. For example, `i64.eq`
+[AnTT](proofs/WasmCert.antt) and [Coq](tests/StackTyping.v) check
+the stack typing of all 152 Core 1.0 instructions from `0x28` through
+`0xbf`. AnTT checks the validator's `step` on a reachable frame with
+base height zero. Coq uses WasmCert-Coq v1.0's type checker reflection
+theorem to prove the rules for its declarative `be_typing` judgment.
+
+Each signature lists the top operand, second operand and result type.
+Type `64` marks an absent operand or result. For example, `i64.eq`
 consumes two `i64` values and produces one `i32`. Both proofs cover
-arbitrary concrete stack prefixes and both directions of the rule.
-Validation succeeds with exactly the declared operands above a prefix
-and leaves that prefix followed by the result. A successful step also
-determines such a split of the input.
+arbitrary concrete stack prefixes. They show that a matching stack
+in a permitted context succeeds and that every successful step
+consumes exactly the required operands and preserves the prefix.
 
-- [AnTT](proofs/WasmCert.antt) checks the immediate width, the entire
-  table against `numeric_effect` and the validator's `step` on a
-  reachable frame with base height zero.
-- [Coq](tests/Numeric.v) passes each byte to WasmCert-Coq v1.0's
-  `run_parse_be` and proves the rule for its declarative `be_typing`
-  judgment using the upstream type checker reflection theorem.
+| Instructions | What the proofs check |
+|---|---|
+| 123 numeric operators | The same signature table agrees with AnTT's `numeric_effect` and the rules for the instructions parsed by WasmCert from each opcode byte. |
+| Four constants | Each decoded constant pushes its own type. Coq checks the opcode mapping with a zero literal of each type and proves the typing rule for every value. |
+| 23 loads and stores | A second table gives the stack effect and maximum alignment exponent. The proofs require memory, reject excessive alignment and cover arbitrary decoded offsets. |
+| `memory.size` and `memory.grow` | Both require memory. Size pushes an `i32`. Grow replaces an `i32` with an `i32`. Both proofs use the reserved zero byte. |
+
+**Three parser differences matter.** For zero alignment and offset,
+Coq checks the bytes of all 23 loads and stores. The [v1.0 parser](https://github.com/WasmCert/WasmCert-Rocq/blob/1fda06ea0d52caae1ece83af109b48a9838b3869/theories/binary_format_parser.v#L260-L267)
+decodes `i64.store8`, `i64.store16` and `i64.store32` with an `i32`
+value operand. The proof records that result separately. The typing
+comparison uses the Core `i64` constructors for these stores. The
+[native tests](tests/decoder.py) change the value to `i32` in the
+official `align.wast` examples and check that decoding succeeds and
+validation fails.
 
 The [separate CI job](tests/wasmcert_proof.py) checks archive digests,
 builds the required theories, copies the literal AnTT rows into an
@@ -1261,7 +1274,7 @@ It checks validation separately so an absent export cannot be confused
 with a rejected module. Thirteen examples agree. WasmCert completes
 the million-call example, while this runtime returns status 4 at its
 1,024-frame limit. Two calls check the exact boundary. CI also builds
-a well-typed module for every numeric signature, executes 123 cases
+a well-typed module for every immediate-free numeric operator, executes 123 cases
 that preserve a stack prefix and checks 445 rejections for missing
 operands, incorrect operand types or incorrect result types.
 
@@ -1280,7 +1293,7 @@ python3 tests/wasmcert.py "$HOME/tmp/rattle-wasm-runtime/leb128" \
 ```
 
 The live comparison matched the exact result bits for one typed
-input per numeric opcode. It also substitutes all 123 opcodes and
+input per immediate-free operator. It also substitutes all 123 operators and
 `unreachable` into the upstream addition example. With two `i32`
 operands and an `i32` result, the interpreters agreed on 98 invalid
 modules, 25 returns and one trap. These executions give evidence
