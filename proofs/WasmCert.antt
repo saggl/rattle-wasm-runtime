@@ -6,6 +6,9 @@ mod WasmCert ⦃this_target : ThisTarget⦄ where
 from Rattle.core.specs.Lemmas.Auto use auto
 use Rattle.wasm.specs as W
 from Rattle.wasm.specs.Operators use Effect
+pub from Rattle.wasm.crate.proofs.FrameRules use
+    Active, frame_pop, frame_push, frame_update, frame_close, frame_signature, frame_reset, frame_branch, actual
+from Rattle.wasm.crate.proofs.FrameRules use frame_empty, frame_arguments, selector
 from Rattle.wasm.crate.proofs.Arguments use parameter
 from Rattle.wasm.crate.proofs.Reduction use snoc
 from Rattle.wasm.crate.proofs.Fuel use cases
@@ -160,25 +163,6 @@ exact ctx ps groups ret op e lo hi found =
     let same : W.numeric_effect op ≡ e = grind (auto, row op (grind auto) hi) in
     update _ ret e (grind (auto, valid op lo hi)) (λ xs. grind auto)
 
--- Compare just the active frame with WasmCert's checker_type. The Boolean
--- records whether missing operands are allowed. The top operand comes first.
-abbrev pub Active : Type 0
-Active = Option (Bool × List ℕ)
-
-abbrev pub frame_pop : Active → ℕ → Active
-frame_pop None want = None
-frame_pop (Some (dead, [])) want = cond (eqb want 64 || dead) (Some (dead, [])) None
-frame_pop (Some (dead, t ∷ ts)) want =
-    cond (eqb want 64) (Some (dead, t ∷ ts))
-        (cond (eqb t 0 || eqb want 0 || eqb want t) (Some (dead, ts)) None)
-
-abbrev pub frame_push : Active → ℕ → Active
-frame_push None out = None
-frame_push (Some (dead, ts)) out = Some (dead, cond (eqb out 64) ts (out ∷ ts))
-
-abbrev pub frame_update : Active → Effect → Active
-frame_update st e = frame_push (frame_pop (frame_pop st e.0) e.1) e.2
-
 -- The saved state supplies the untouched lower operands and outer frames.
 abbrev pub with_operands : W.State → Bool × List ℕ → W.State
 with_operands s (dead, ts) = (s.0 ++ reverse ts, (s.1.0, s.1.1, length s.0, dead), s.2)
@@ -199,12 +183,6 @@ pub restore_view : (s : W.State) → s.1.2 ≤ length s.0 →
     restore (take s.1.2 s.0, s.1, s.2) (frame_view (Some s)) ≡ Some s
 restore_view s fits =
     grind (auto, reverse-reverse (drop s.1.2 s.0), take-append-drop s.1.2 s.0, lengths)
-
--- A pop with an unknown operand returns the requested type. Select
--- needs that type to merge its two candidates, including two unknowns.
-abbrev pub actual : Active → ℕ → ℕ
-actual (Some (_, t ∷ _)) want = cond (eqb want 64 || eqb t 0) want t
-actual _ want = want
 
 pub actual_top : (s a : W.State) (st : Active) (want : ℕ) → restore s st ≡ Some a →
     W.pop a want ≡ elim (restore s (frame_pop st want)) [
@@ -263,13 +241,6 @@ unfolding W.step
 numeric_frame ctx ps groups ret op bytes s st e lo hi found =
     let same : W.numeric_effect op ≡ e = grind (auto, row op lo hi) in
     grind (auto, frame_effect s st e)
-
-abbrev frame_empty : Active → Bool
-frame_empty (Some (_, [])) = true
-frame_empty _ = false
-
-abbrev pub frame_close : Active → ℕ → Bool
-frame_close st result = frame_empty (frame_pop st result)
 
 abbrev at_base : Option W.State → Bool
 at_base None = false
@@ -488,10 +459,6 @@ abbrev inputs : List ℕ → Bool → List ℕ
 inputs ps indirect = cond indirect (ps ++ [ 127 ]) ps
 
 -- Pop arbitrarily many call parameters in reverse declaration order.
-abbrev frame_arguments : Active → List ℕ → Active
-frame_arguments st [] = st
-frame_arguments st (t ∷ ts) = frame_arguments (frame_pop st t) ts
-
 abbrev arguments_at : Option W.State → ℕ → List ℕ → Option W.State
 arguments_at None n ps = None
 arguments_at (Some a) n ps = W.arguments n a ps
@@ -506,9 +473,6 @@ arguments_frame s st ps (suc n) bound =
             arguments_at (remove_top (restore s st) t) n ps =
         grind (auto, get_elem?-eq-get_or ps 0 {n = n}) in
     grind only (auto, bound, one, pop_one s st t, tail, take-suc ps n 0, snoc (take n ps) t)
-
-abbrev pub frame_signature : Active → List ℕ → List ℕ → Active
-frame_signature st ps rs = frame_push (frame_arguments st (reverse ps)) (W.result_type rs)
 
 pub call_frame : (ctx : W.Context) (indirect : Bool) (i : ℕ) (bytes tail : List ℕ)
     (s : W.State) (st : Active) → W.read_u32 bytes ≡ Some (i, tail) →
@@ -580,27 +544,14 @@ remaining s t types fit = grind (auto, split s.0, below (rest s.0) (last s.0))
 pub restored : (s : W.State) (t : ℕ) → fits s t ≡ true → W.push (remove s t) t ≡ s
 restored s t fit = grind (auto, split s.0)
 
-abbrev selector : ℕ → ℕ
-selector op = cond (eqb op 13 || eqb op 14) 127 64
-
 abbrev reset : Option W.State → Option W.State
 reset None = None
 reset (Some s) = Some (W.unreachable s)
-
-abbrev pub frame_reset : Active → Active
-frame_reset None = None
-frame_reset (Some _) = Some (true, [])
 
 pub reset_frame : (s : W.State) (st : Active) →
     reset (restore s st) ≡ restore s (frame_reset st)
 reset_frame s None = refl
 reset_frame s (Some (dead, ts)) = grind (auto, take-append_of_le, take-length s.0, append-nil s.0)
-
--- An unknown operand on br_if fallthrough takes the label's declared type.
-abbrev pub frame_branch : Active → ℕ → ℕ → Active
-frame_branch st op t =
-    let after = frame_pop (frame_pop st (selector op)) t in
-    cond (eqb op 13) (frame_push after t) (frame_reset after)
 
 pub branch_frame : (s a : W.State) (st : Active) (op : ℕ) (bytes : List ℕ) (ret : ℕ) →
     restore s st ≡ Some a →

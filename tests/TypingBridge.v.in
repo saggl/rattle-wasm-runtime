@@ -1,0 +1,318 @@
+(* SPDX-License-Identifier: Apache-2.0 *)
+(* wasmcert_proof.py fills the propositions below from the AnTT checker. *)
+From Coq Require Import List Strings.Byte.
+From mathcomp Require Import ssreflect ssrfun ssrbool ssrnat eqtype seq.
+From Wasm Require Import datatypes datatypes_properties operations typing type_checker binary_format_parser.
+From Proof Require Import StackTyping FunctionTyping.
+
+(* Parse each possible byte using WasmCert's actual value and block
+   parsers. The vector theorem concerns tags after decoding the length. *)
+Module TypeTags.
+
+Definition parse (b : Byte.byte) : option datatypes.value_type :=
+  binary_format_parser.run [:: b] (fun n => parse_value_type).
+Definition block (b : Byte.byte) : option function_type :=
+  binary_format_parser.run [:: b] (fun n => parse_block_type_as_function_type).
+Definition leb (a b : nat) := a <= b.
+Definition value_type n := if Byte.of_nat n is Some b then isSome (parse b) else false.
+Definition value_types := seq.all value_type.
+
+Lemma parsed b :
+  option_map tag (parse b) =
+    if (124 <= Byte.to_nat b) && (Byte.to_nat b <= 127) then Some (Byte.to_nat b) else None.
+Proof. by case: b; vm_compute. Qed.
+
+Theorem shared_tags byte rest :
+  (@value_type byte@) /\
+  (@value_types []@) /\
+  (@value_types (byte ∷ rest)@).
+Proof.
+  split; last by split. rewrite /value_type /leb.
+  case E: (Byte.of_nat byte)=> [b|].
+  - have h := parsed b. rewrite (Byte.to_of_nat _ E) in h.
+    by case: (parse b) h; case: (_ && _).
+  - move/Byte.of_nat_None_iff/ltP: E=> bound.
+    have gt : 127 < byte := leq_trans (isT : 127 < 256) bound.
+    by rewrite [byte <= 127]leqNgt gt andbF.
+Qed.
+
+Lemma parsed_block b :
+  block b =
+    if Byte.to_nat b == 64 then Some (Tf nil nil)
+    else option_map (fun t => Tf nil [:: t]) (parse b).
+Proof. by case: b; vm_compute. Qed.
+
+Definition eqb (x y : nat) := x == y.
+Definition block_tag n := if Byte.of_nat n is Some b then isSome (block b) else false.
+
+Theorem valid_block byte : @block_tag byte@.
+Proof.
+  rewrite /block_tag /value_type /eqb. case E: (Byte.of_nat byte)=> [b|].
+  - by rewrite parsed_block (Byte.to_of_nat _ E); case: (byte == 64); case: parse.
+  - by case: eqP E=> [->|].
+Qed.
+
+Theorem tags ns :
+  value_types ns <-> exists ts, map tag ts = ns.
+Proof.
+  elim: ns=> [|n ns ih].
+  - split=> // _. by exists nil.
+  split.
+  - move=> /andP [ok /ih [ts eq]].
+    rewrite /value_type in ok. case E: (Byte.of_nat n) ok=> [b|] //.
+    have code := parsed b. rewrite (Byte.to_of_nat _ E) in code.
+    case: (parse b) code=> [t|] //=. case: (_ && _)=> //= [[hit]] _.
+    by exists (t :: ts); rewrite /= eq hit.
+  - move=> [ts <-]. elim: ts=> [|[] ts step] //=.
+Qed.
+
+End TypeTags.
+
+(* Interpret the equations from FrameRules.antt over the very operations
+   used by StackTyping. AnTT passes numeric tags and opcodes here, whereas WasmCert
+   uses value types and separates the two branch flags. *)
+Module FrameRules.
+
+Definition cond {A : Type} (b : bool) (x y : A) := if b then x else y.
+Definition eqb (x y : nat) := x == y.
+Definition reverse (ts : seq nat) := rev ts.
+Definition result_type (ts : seq nat) := head 64 ts.
+Definition frame_empty (st : active) := if st is Some (_, nil) then true else false.
+Definition frame_reset (st : active) : active := if st is Some _ then Some (true, nil) else None.
+Definition frame_arguments := foldl frame_pop.
+Definition frame_signature st (ps rs : seq nat) :=
+  frame_push (foldl frame_pop st (rev ps)) (head 64 rs).
+
+Lemma typed_signature st ps rs :
+  frame_signature st (map tag ps) (map tag rs) = StackTyping.frame_signature st ps rs.
+Proof. by case: rs. Qed.
+
+Definition selector op := if (op == 13) || (op == 14) then 127 else 64.
+Definition frame_branch st op :=
+  StackTyping.frame_branch st ((op == 13) || (op == 14)) (op == 13).
+
+Section Equations.
+Variables (st : active) (dead : bool) (ts ps rs : seq nat).
+Variables (t want out top next result op : nat).
+
+Theorem shared_frames :
+  (@result_type []@) /\
+  (@result_type (t ∷ ts)@) /\
+  (@frame_pop None want@) /\
+  (@frame_pop (Some (dead, [])) want@) /\
+  (@frame_pop (Some (dead, t ∷ ts)) want@) /\
+  (@frame_push None out@) /\
+  (@frame_push (Some (dead, ts)) out@) /\
+  (@frame_update st (top, next, out)@) /\
+  (@actual None want@) /\
+  (@actual (Some (dead, [])) want@) /\
+  (@actual (Some (dead, t ∷ ts)) want@) /\
+  (@frame_select st@) /\
+  (@frame_empty None@) /\
+  (@frame_empty (Some (dead, []))@) /\
+  (@frame_empty (Some (dead, t ∷ ts))@) /\
+  (@frame_close st result@) /\
+  (@frame_arguments st []@) /\
+  (@frame_arguments st (t ∷ ts)@) /\
+  (@frame_signature st ps rs@) /\
+  (@selector op@) /\
+  (@frame_reset None@) /\
+  (@frame_reset (Some (dead, ts))@) /\
+  (@frame_branch st op t@).
+Proof.
+  repeat split; try reflexivity; rewrite /frame_pop /cond /eqb;
+    by case: (want == 64).
+Qed.
+
+End Equations.
+Print Assumptions shared_frames.
+End FrameRules.
+
+(* Interpret AnTT's body constructors as WasmCert code. In particular,
+   a conditional without else has an empty second arm in WasmCert. *)
+Module BodyRules.
+Import FrameRules.
+Import StackTyping.
+
+Definition block_result (t : nat) :=
+  match t with
+  | 127 => [:: T_i32] | 126 => [:: T_i64]
+  | 125 => [:: T_f32] | 124 => [:: T_f64]
+  | _ => nil
+  end.
+
+Theorem parsed_result b :
+  let n := Byte.to_nat b in
+  TypeTags.block b =
+  if TypeTags.block_tag n then Some (Tf nil (block_result n)) else None.
+Proof. by case: b; vm_compute. Qed.
+
+Lemma inverse rs : small rs -> block_result (result_tag rs) = rs.
+Proof. by case: rs=> [|[] [|u us]]. Qed.
+
+Definition Done : seq basic_instruction := nil.
+Definition Plain (item : basic_instruction) rest := item :: rest.
+Definition Scope op t body rest :=
+  let tf := Tf nil (block_result t) in
+  (match op with
+   | 3 => BI_loop tf body
+   | 4 => BI_if tf body nil
+   | _ => BI_block tf body
+   end) :: rest.
+Definition Choice t yes no rest := BI_if (Tf nil (block_result t)) yes no :: rest.
+
+Section Equations.
+Variable ret : option nat.
+Definition check E L code := steps (List.map scoped code) E L ret.
+Definition leaf E L st i := FunctionTyping.leaf E L ret st i.
+Definition fresh : active := Some (false, nil).
+
+Lemma failed E L code : check E L code None = None.
+Proof.
+  have fixed args results : apply_types None args results = None.
+  { rewrite /apply_types.
+    have pop ts : foldl frame_pop None ts = None.
+    { elim: ts=> [|x xs ih] //=. by rewrite /frame_pop; case: (x == 64). }
+    rewrite pop. by elim: (map tag results)=> [|x xs ih].
+  }
+  have bad op : scoped op E L ret None = None.
+  { have ordinary i : update E None i = None.
+    { rewrite /update. by case: (FunctionTyping.signature _ _)=> [[args rs]|] //; apply: fixed. }
+    have jump sel cond target : branch None sel cond target = None.
+    { by case: target=> [u|] //; rewrite /branch /StackTyping.frame_branch /frame_pop;
+        case: sel; case: cond; case: (u == 64). }
+    case: op=> //; try by intros; apply: ordinary.
+    all: try by intros; apply: jump.
+    all: move=> [args rs] *; rewrite /scoped -/scoped; by case: ifP.
+  }
+  rewrite /check /steps. by elim: code=> [|op rest ih] //=; rewrite bad.
+Qed.
+
+Lemma guard E L code (valid : bool) st :
+  check E L code (if valid then st else None) =
+  cond valid (check E L code st) None.
+Proof. by case: valid; last apply: failed. Qed.
+
+Lemma empty_arm E L u :
+  FunctionTyping.arm nil E L ret u u = eqb u 64.
+Proof. by rewrite /FunctionTyping.arm /frame_close /frame_pop /eqb /=; case: (u == 64). Qed.
+
+(* A different checker can use any representation internally. To compare
+   its results here, it must implement the same equations at this boundary. *)
+Definition runner := env -> seq nat -> seq basic_instruction -> active -> active.
+Record laws (check : runner) : Prop := {
+  start : @fresh@;
+  invalid : forall env ls body, @check env ls body None@;
+  done : forall env ls st, @check env ls Done (Some st)@;
+  plain : forall env ls item rest st, ordinary item -> @check env ls (Plain item rest) (Some st)@;
+  enter : forall env ls op rs body rest st,
+    (op = 2 \/ op = 3 \/ op = 4) -> small rs ->
+    let t := result_tag rs in @check env ls (Scope op t body rest) (Some st)@;
+  choice : forall env ls rs left right rest st,
+    small rs -> let t := result_tag rs in @check env ls (Choice t left right rest) (Some st)@
+}.
+
+Theorem shared_bodies : laws check.
+Proof.
+  constructor.
+  - reflexivity.
+  - exact: failed.
+  - reflexivity.
+  - by move=> E L item rest st; case: item.
+  - move=> E L op rs body rest st opens arity.
+    have tail := guard E L rest. rewrite /check /steps in tail.
+    case: opens=> [->|[->|->]]; rewrite /Scope /= (inverse _ arity) /check /steps /=;
+      by rewrite tail ?empty_arm ?andbT.
+  - move=> E L rs left right rest st arity.
+    have tail := guard E L rest. rewrite /check /steps in tail.
+    by rewrite /Choice /= (inverse _ arity) /check /steps /= tail.
+Qed.
+
+Section Unique.
+Variable run : runner.
+Hypothesis rules : laws run.
+
+Definition same body :=
+  forall E L st, run E L body st = check E L body st.
+Definition extends op :=
+  core op -> forall rest, same rest -> same (op :: rest).
+
+Lemma sequence code (ih : common.TProp.Forall extends code) :
+  seq.all core code -> same code.
+Proof.
+  induction ih as [|op rest step _ tail].
+  - move=> _ E L [st|]; first exact: (done _ rules).
+    exact: (invalid _ rules).
+  - move=> /andP [one more]. exact: (step one rest (tail more)).
+Qed.
+
+Lemma simple i : ordinary i -> extends i.
+Proof.
+  move=> plain_i _ rest tail E L [st|]; last by rewrite (invalid _ rules) failed.
+  by rewrite (plain _ rules E L i rest st plain_i) tail
+    (plain _ shared_bodies E L i rest st plain_i).
+Qed.
+
+Lemma nested op rs body rest :
+  (op = 2 \/ op = 3 \/ op = 4) -> small rs -> same body -> same rest ->
+  same (Scope op (result_tag rs) body rest).
+Proof.
+  move=> opens arity inner tail E L [st|]; last by rewrite (invalid _ rules) failed.
+  by rewrite (enter _ rules E L op rs body rest st opens arity)
+    (enter _ shared_bodies E L op rs body rest st opens arity) /= inner tail.
+Qed.
+
+Lemma one op : extends op.
+Proof.
+  induction op using basic_instruction_ind'; try by apply: simple.
+  - destruct f as [[|a args] rs]; last by move=> bad.
+    move=> /and3P [_ arity shape] rest tail.
+    have rule := nested 2 rs l rest (or_introl erefl) arity (sequence _ X shape) tail.
+    by rewrite /Scope (inverse _ arity) in rule.
+  - destruct f as [[|a args] rs]; last by move=> bad.
+    move=> /and3P [_ arity shape] rest tail.
+    have rule := nested 3 rs l rest (or_intror (or_introl erefl)) arity (sequence _ X shape) tail.
+    by rewrite /Scope (inverse _ arity) in rule.
+  - destruct f as [[|a args] rs]; last by move=> bad.
+    move=> /and4P [_ arity yes no] rest tail E L [st|]; last by rewrite (invalid _ rules) failed.
+    have left := choice _ rules E L rs l l0 rest st arity.
+    have right := choice _ shared_bodies E L rs l l0 rest st arity.
+    rewrite /Choice (inverse _ arity) in left right.
+    by rewrite left right /= (sequence _ X yes) (sequence _ X0 no) tail.
+Qed.
+
+Theorem unique body : seq.all core body -> same body.
+Proof.
+  apply: sequence. apply common.TProp.List_Forall_Forall.
+  by apply List.Forall_forall=> op _; apply one.
+Qed.
+End Unique.
+
+End Equations.
+
+(* The implicit outer label and return both use the function result. *)
+Definition entry (check : runner) (check_function : env -> nat -> seq basic_instruction -> bool) :=
+  forall env t body, @check_function env t body@.
+
+Definition accepted ret E t body :=
+  frame_close (steps (List.map scoped body) E [:: t] ret (Some (false, nil))) t.
+
+Theorem shared_entry ret : entry (check ret) (accepted ret).
+Proof. by move=> E t body. Qed.
+
+Theorem function_body C args locals rs body run finish :
+  laws (Some (result_tag rs)) run -> entry run finish ->
+  seq.all core body -> small rs ->
+  let ctx := function_context C args locals rs in
+  finish (base ctx) (result_tag rs) body <-> be_typing ctx body (Tf nil rs).
+Proof.
+  move=> rules start_rule shape arity ctx.
+  have bounded : narrow (tc_label ctx) by constructor.
+  have ret : single ctx by move=> _ [<-].
+  rewrite (start_rule _ _ _) (unique _ run rules body shape).
+  exact: (scoped_typing ctx body rs bounded ret shape arity).
+Qed.
+
+Print Assumptions unique.
+Print Assumptions function_body.
+End BodyRules.

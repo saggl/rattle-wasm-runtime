@@ -14,8 +14,9 @@ use Rattle.wasm.crate.proofs.Validation as V
 use Rattle.wasm.crate.proofs.Declarations as Decl
 from Rattle.wasm.crate.proofs.Binary use read, prefix
 from Rattle.wasm.crate.proofs.Fuel use cases
-from Rattle.wasm.crate.proofs.WasmCert use
-    Active, actual, actual_top, restore, frame_pop, frame_push, frame_close, frame_update
+from Rattle.wasm.crate.proofs.WasmCert use actual_top, restore
+from Rattle.wasm.crate.proofs.FrameRules use
+    Active, actual, frame_pop, frame_push, frame_close, frame_update, frame_select
 from Rattle.wasm.crate.proofs.FunctionTyping use Body, Done, Plain, Scope, Choice
 from Rattle.wasm.specs use Context, Instruction, Local, State
 from RattleGenerated.Prelude use
@@ -45,15 +46,8 @@ project f = record {
     locals = f.params ++ V.expand f.groups; ret = f.ret;
 }
 
-abbrev select : Active → Active
-select st =
-    let a = frame_pop st 127 in
-    let t = actual a 0 in
-    let b = frame_pop a 0 in
-    frame_push (frame_pop b t) (actual b t)
-
 selected : (s a : State) (st : Active) → restore s st ≡ Some a →
-    W.select a ≡ restore s (select st)
+    W.select a ≡ restore s (frame_select st)
 selected s a st ok =
     let x = frame_pop st 127 in
     let y = frame_pop x 0 in
@@ -138,7 +132,7 @@ leaf env ls st (op, bs) =
     (cond (leb op 15) (jump env ls st op bs)
     (cond (leb op 17) (call env st (eqb op 17) bs)
     (cond (eqb op 26) (frame_update st (0, 64, 64))
-    (cond (eqb op 27) (select st)
+    (cond (eqb op 27) (frame_select st)
     (cond (leb op 36) (variable env st op bs)
     (cond (leb op 64) (memory env.memory st op bs)
         (frame_update st (W.numeric_effect op)))))))))
@@ -160,7 +154,7 @@ abbrev fresh : Active
 fresh = Some (false, [])
 
 abbrev pub check : Env → List ℕ → Body → Active → Active
-check env ls _ None = None
+check env ls body None = None
 check env ls Done (Some st) = Some st
 check env ls (Plain item rest) (Some st) =
     check env ls rest (leaf env ls (Some st) item)
@@ -175,6 +169,10 @@ check env ls (Choice t left right rest) (Some st) =
     let no = check env (t ∷ ls) right fresh in
     cond (frame_close yes t && frame_close no t)
         (check env ls rest (frame_push before t)) None
+
+-- Function entry has a single label with the declared return type.
+abbrev check_function : Env → ℕ → Body → Bool
+check_function env t body = frame_close (check env (t ∷ []) body fresh) t
 
 abbrev Agrees : D.Function → Body → State → Active → Type 0
 Agrees f body s st =
@@ -225,11 +223,10 @@ scoped f (Choice t left right rest) s (Some st) shape =
             let no = arm f right p.0 5 t (scoped f right (F.child p.0 5 t) fresh (grind auto)) in
             grind only (auto, hit, pop, push, labels, yes, no, tail))
 
--- Function entry has a single label with the declared return type.
 abbrev pub accepts : Context → List ℕ → List ℕ → List Local → Body → Bool
 accepts ctx ps rs groups body =
     let f : D.Function = record { ctx = ctx; params = ps; groups = groups; ret = W.result_type rs; } in
-    frame_close (check (project f) [ f.ret ] body fresh) f.ret
+    check_function (project f) f.ret body
 
 pub agrees : (code : List Instruction) (a : F.Decoded code) →
     (ctx : Context) (ps rs : List ℕ) (groups : List Local) →

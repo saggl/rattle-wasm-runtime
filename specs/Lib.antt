@@ -163,6 +163,9 @@ abbrev pub value_types : List ℕ → Bool
 value_types [] = true
 value_types (byte ∷ rest) = value_type byte && value_types rest
 
+abbrev pub block_tag : ℕ → Bool
+block_tag byte = eqb byte 64 || value_type byte
+
 abbrev pub vector : List ℕ → Option (List ℕ × List ℕ)
 vector input =
     elim (byte_vector input) [
@@ -985,7 +988,7 @@ immediate_rule opcode bytes limit =
       (cond (leb 2 opcode && leb opcode 4)
         (elim bytes [
           | [] ↦ None
-          | tag ∷ _ ↦ cond (eqb tag 64 || value_type tag) (Some 1) None
+          | tag ∷ _ ↦ cond (block_tag tag) (Some 1) None
         ])
         (cond (eqb opcode 14) (branch_table bytes)
           (cond (has_index opcode) (index_width opcode bytes limit)
@@ -1193,7 +1196,7 @@ global_type (item ∷ rest) globs index =
 
 abbrev pub result_type : List ℕ → ℕ
 result_type [] = 64
-result_type (t ∷ _) = t
+result_type (t ∷ ts) = t
 
 abbrev pub arguments : ℕ → State → List ℕ → Option State
 arguments zero s _ = Some s

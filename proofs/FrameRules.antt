@@ -1,0 +1,73 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod FrameRules ⦃this_target : ThisTarget⦄ where
+
+from Rattle.wasm.specs use result_type
+from Rattle.wasm.specs.Operators use Effect
+from RattleGenerated.Prelude use List, Option, Some, None, ℕ, cond, eqb, ◌||◌
+from std.List use [], ◌∷◌, reverse
+from std.Bool use Bool, false, true
+
+-- The Coq proof checks these defining equations with universally
+-- quantified variables. Keep the patterns explicit and disjoint.
+-- Compare just the active frame with WasmCert's checker_type. The Boolean
+-- records whether missing operands are allowed. The top operand comes first.
+abbrev pub Active : Type 0
+Active = Option (Bool × List ℕ)
+
+abbrev pub frame_pop : Active → ℕ → Active
+frame_pop None want = None
+frame_pop (Some (dead, [])) want = cond (eqb want 64 || dead) (Some (dead, [])) None
+frame_pop (Some (dead, t ∷ ts)) want =
+    cond (eqb want 64) (Some (dead, t ∷ ts))
+        (cond (eqb t 0 || eqb want 0 || eqb want t) (Some (dead, ts)) None)
+
+abbrev pub frame_push : Active → ℕ → Active
+frame_push None out = None
+frame_push (Some (dead, ts)) out = Some (dead, cond (eqb out 64) ts (out ∷ ts))
+
+abbrev pub frame_update : Active → Effect → Active
+frame_update st (top, next, out) = frame_push (frame_pop (frame_pop st top) next) out
+
+-- A pop with an unknown operand returns the requested type. Select
+-- needs that type to merge its two candidates, including two unknowns.
+abbrev pub actual : Active → ℕ → ℕ
+actual None want = want
+actual (Some (dead, [])) want = want
+actual (Some (dead, t ∷ ts)) want = cond (eqb want 64 || eqb t 0) want t
+
+abbrev pub frame_select : Active → Active
+frame_select st =
+    let a = frame_pop st 127 in
+    let t = actual a 0 in
+    let b = frame_pop a 0 in
+    frame_push (frame_pop b t) (actual b t)
+
+abbrev pub frame_empty : Active → Bool
+frame_empty None = false
+frame_empty (Some (dead, [])) = true
+frame_empty (Some (dead, t ∷ ts)) = false
+
+abbrev pub frame_close : Active → ℕ → Bool
+frame_close st result = frame_empty (frame_pop st result)
+
+abbrev pub frame_arguments : Active → List ℕ → Active
+frame_arguments st [] = st
+frame_arguments st (t ∷ ts) = frame_arguments (frame_pop st t) ts
+
+abbrev pub frame_signature : Active → List ℕ → List ℕ → Active
+frame_signature st ps rs = frame_push (frame_arguments st (reverse ps)) (result_type rs)
+
+abbrev pub selector : ℕ → ℕ
+selector op = cond (eqb op 13 || eqb op 14) 127 64
+
+abbrev pub frame_reset : Active → Active
+frame_reset None = None
+frame_reset (Some (dead, ts)) = Some (true, [])
+
+-- An unknown operand on br_if fallthrough takes the label's declared type.
+abbrev pub frame_branch : Active → ℕ → ℕ → Active
+frame_branch st op t =
+    let after = frame_pop (frame_pop st (selector op)) t in
+    cond (eqb op 13) (frame_push after t) (frame_reset after)

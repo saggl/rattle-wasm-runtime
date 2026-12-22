@@ -2,10 +2,52 @@
 """Check instruction and function typing against a fresh build of WasmCert-Coq v1.0."""
 
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 
 from wasmcert import REV, SHA256, function_examples, proof_table, signatures, source
+
+
+def equations(path, first, last=None):
+    """Read both sides of each AnTT equation, preserving its free variables."""
+    _, text = path.read_text().split(first)
+    _, text = text.split("\n", 1)
+    if last:
+        text, _ = text.split(last)
+    rules = []
+    for line in text.splitlines():
+        if not line or line.startswith("--") or re.fullmatch(r"abbrev (pub )?\w+ : [^=]+", line):
+            continue
+        if not re.fullmatch(r"[a-zA-Z0-9_ (),=∷\[\]|&]+", line):
+            raise ValueError(f"Unsupported equation in {path}: {line}")
+        if line.startswith(" ") and rules:
+            rules[-1] += "\n" + line
+        else:
+            rules.append(line)
+    return rules
+
+
+def bridge_proof():
+    # Match the entire left-hand side exactly once so missing, duplicated
+    # or unrecognised cases fail before Coq checks the propositions.
+    root = Path(__file__).resolve().parents[1]
+    specs = root / "specs/Lib.antt"
+    rules = equations(specs, "abbrev pub value_type :", "abbrev pub vector :")
+    rules += equations(specs, "abbrev pub result_type :", "abbrev pub arguments :")
+    rules += equations(root / "proofs/FrameRules.antt", "Active = Option (Bool × List ℕ)")
+    rules += equations(root / "proofs/ScopedTyping.antt", "abbrev fresh : Active", "abbrev Agrees :")
+    proof = Path(__file__).with_name("TypingBridge.v.in").read_text()
+    for rule in rules:
+        lhs, _ = rule.split(" =", 1)
+        marker = f"@{lhs}@"
+        if proof.count(marker) != 1:
+            raise ValueError(f"Unexpected or duplicate AnTT equation for {lhs}")
+        rule = rule.replace("∷", "::").replace("[]", "nil")
+        proof = proof.replace(marker, re.sub(r"let (\w+) =", r"let \1 :=", rule))
+    if "@" in proof:
+        raise ValueError("Missing AnTT equation for TypingBridge")
+    return proof
 
 
 def stack_proof():
@@ -68,7 +110,11 @@ def prove(work):
                     files.append(str(path))
 
     (work / "proof").mkdir()
-    proofs = {"StackTyping": stack_proof(), "FunctionTyping": function_proof()}
+    proofs = {
+        "StackTyping": stack_proof(),
+        "FunctionTyping": function_proof(),
+        "TypingBridge": bridge_proof(),
+    }
     for name, text in proofs.items():
         path = f"proof/{name}.v"
         (work / path).write_text(text)
@@ -79,6 +125,7 @@ def prove(work):
     subprocess.run(["make", "-j2", *[f"proof/{p}.vo" for p in proofs]], cwd=work, check=True)
     subprocess.run(["coqchk", "-silent", *paths, *[f"Proof.{p}" for p in proofs]], cwd=work, check=True)
     print("Checked 159 non-control and 11 control instruction typing rules and whole-function typing")
+    print("Checked the shared AnTT equations for type tags, operand frames and function bodies")
 
 
 if __name__ == "__main__":

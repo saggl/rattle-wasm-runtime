@@ -30,9 +30,9 @@ gets an error and no partial results.
 
 **Where the proofs stop.** The comparison starts with in-memory bytes and
 parsed requests. The reference rules are handwritten and share some
-definitions with the runtime contracts. [WasmCert-Coq](#whole-function-typing)
-provides a separate check on typing. We still need a proof connecting
-the two models and establishing agreement with the W3C specification.
+definitions with the runtime contracts. [WasmCert-Coq](#shared-typing-equations)
+checks equations taken directly from the AnTT validator proofs. Agreement
+on all modules and executions with the W3C specification remains open.
 The comparison excludes file handling, CLI formatting and the behavior
 of the physical processor and operating system.
 
@@ -1366,10 +1366,10 @@ with WasmCert's `check_single` for every ordinary instruction. The checker
 uses WasmCert's instruction constructors and predicates for conversions
 and memory alignments.
 
-In Core 1.0, structured instructions take no parameters. They and
-functions return at most one value. Under these restrictions,
-`scoped_function_typing` proves that
-the checker accepts exactly the functions satisfying `module_func_typing`
+In Core 1.0, structured instructions take no parameters. Both structured
+instructions and functions return at most one value. Under these restrictions,
+`scoped_function_typing` proves that the checker accepts exactly the
+functions satisfying `module_func_typing`
 for a given signature. The `scoped_functions` theorem connects the list of
 checks to WasmCert's executable function checker when the enclosing locals
 and labels are empty, as they are at module scope.
@@ -1388,9 +1388,30 @@ that both checkers agree. AnTT and the CLI decode a module containing the
 expression. A parse failure fails the comparison even when the expected
 typing result is rejection.
 
-The [separate CI job](tests/wasmcert_proof.py) checks archive digests,
-builds the required theories, copies the signature tables and expressions
-into equalities checked by Coq and rechecks both proofs with `coqchk`.
+#### Shared typing equations
+
+The [Coq proof](tests/TypingBridge.v.in) checks 34 equations taken from
+the AnTT sources. For example, the loop rule puts an empty label on the
+label stack even when the loop returns a value. Coq checks that equation
+for arbitrary loop bodies, enclosing labels and parent stacks.
+
+| AnTT source | What Coq checks |
+|---|---|
+| [Type tags](specs/Lib.antt) | WasmCert's value and block type parsers agree with the tag rules for all 256 bytes. The accepted lists of value tags are exactly the encodings of lists of WasmCert value types. This assumes the vector length has already been decoded. |
+| [Operand frames](proofs/FrameRules.antt) | The top-first stack operations satisfy the equations for popping, pushing, `select`, calls, branches and closing a frame, including failed and unreachable states. |
+| [Function bodies](proofs/ScopedTyping.antt) | The scoped Coq checker satisfies the equations for function entry, instruction sequences, nested arms and failure. An omitted `else` corresponds to an empty second arm. |
+
+`BodyRules.unique` proves that these body equations determine a unique
+result **given the same ordinary instruction rules**. Under that condition,
+`BodyRules.function_body` relates any checker satisfying the equations to
+WasmCert's declarative `be_typing` judgment for Core 1.0 function bodies.
+
+The [CI script](tests/wasmcert_proof.py) reads both sides of each equation.
+It matches the left side to a slot in the Coq proof and translates list
+and `let` syntax. Missing, duplicate or unexpected cases fail the build.
+The script also checks archive digests, builds the required theories,
+copies the signature tables and examples into equalities checked by Coq,
+and rechecks all three proof files with `coqchk`.
 To reproduce it on Debian 12 with `ca-certificates`, `make`, `python3`,
 `coq`, `libcoq-mathcomp-ssreflect`, `libcoq-ext-lib` and `libcoq-flocq`
 installed, run
@@ -1399,13 +1420,14 @@ installed, run
 python3 -B tests/wasmcert_proof.py
 ```
 
-The two kernels check separate theorems. Universal agreement between
-Rattle and WasmCert still requires a proof relating their parsers,
-instruction rules, type tags, contexts and stack representations.
-The transfer of the example bytes and tables also needs review. The Coq
-proofs inherit classical and functional extensionality assumptions printed
-in the build log. WasmCert's v1.0 parser is experimental. Equivalence of
-whole modules and execution, including traps, remains open.
+**What remains open.** The two kernels check separate theorems. The
+translation script and the interpretation of AnTT terms in Coq still
+require review. We have yet to prove that arbitrary input bytes give
+corresponding instructions, typing contexts and ordinary instruction
+updates in both systems. The Coq proofs inherit classical and functional
+extensionality assumptions printed in the build log. WasmCert's v1.0
+parser is experimental. Equivalence of whole modules and execution,
+including traps, remains open.
 
 #### Executable comparisons
 
