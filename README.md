@@ -1215,15 +1215,16 @@ exhaustion.
 
 ### Independent comparison with WasmCert
 
-#### Numeric and memory instruction types
+#### Stack typing for non-control instructions
 
 [AnTT](proofs/WasmCert.antt) and [Coq](tests/StackTyping.v) check
-the stack typing of all 152 Core 1.0 instructions from `0x28` through
-`0xbf`. AnTT checks the validator's `step` on a reachable frame with
-base height zero. Coq uses WasmCert-Coq v1.0's type checker reflection
-theorem to prove the rules for its declarative `be_typing` judgment.
+the stack typing of all 159 non-control instructions in Core 1.0.
+AnTT checks the validator's `step` on a reachable frame with base
+height zero. Coq uses WasmCert-Coq v1.0's type checker reflection
+theorem and typing inversion lemmas to prove the rules for its
+declarative `be_typing` judgment.
 
-Each signature lists the top operand, second operand and result type.
+Each table entry lists the top operand, second operand and result type.
 Type `64` marks an absent operand or result. For example, `i64.eq`
 consumes two `i64` values and produces one `i32`. Both proofs cover
 arbitrary concrete stack prefixes. They show that a matching stack
@@ -1232,6 +1233,8 @@ consumes exactly the required operands and preserves the prefix.
 
 | Instructions | What the proofs check |
 |---|---|
+| `drop` and `select` | Drop removes one operand of any value type. Select requires two values of the same type and an `i32` condition, leaving one value of the common type. |
+| Three local and two global instructions | The index must exist and the stack must match the declared type. Global writes require mutability. A local tee preserves the assigned operand. The Coq parser check uses index zero. The typing proofs allow any decoded index. |
 | 123 numeric operators | The same signature table agrees with AnTT's `numeric_effect` and the rules for the instructions parsed by WasmCert from each opcode byte. |
 | Four constants | Each decoded constant pushes its own type. Coq checks the opcode mapping with a zero literal of each type and proves the typing rule for every value. |
 | 23 loads and stores | A second table gives the stack effect and maximum alignment exponent. The proofs require memory, reject excessive alignment and cover arbitrary decoded offsets. |
@@ -1247,8 +1250,9 @@ official `align.wast` examples and check that decoding succeeds and
 validation fails.
 
 The [separate CI job](tests/wasmcert_proof.py) checks archive digests,
-builds the required theories, copies the literal AnTT rows into an
-equality checked by Coq and rechecks the compiled proof with `coqchk`.
+builds the required theories, copies the numeric and memory access
+tables into equalities checked by Coq and rechecks the compiled
+proof with `coqchk`.
 To reproduce it on Debian 12 with `ca-certificates`, `make`, `python3`,
 `coq`, `libcoq-mathcomp-ssreflect`, `libcoq-ext-lib` and `libcoq-flocq`
 installed, run
@@ -1257,12 +1261,12 @@ installed, run
 python3 -B tests/wasmcert_proof.py
 ```
 
-The two kernels check separate theorems. The transfer of the table,
-the interpretation of type tags and the correspondence of stack models
-still need review. The Coq proof inherits classical and functional
+The two kernels check separate theorems. The transfer of the tables,
+the interpretation of type tags and the correspondence of contexts
+and stack models still need review. The Coq proof inherits classical and functional
 extensionality assumptions printed in the build log. WasmCert's v1.0
-parser is experimental. Equivalence of numeric results, traps,
-unreachable code and whole modules remains open.
+parser is experimental. Equivalence of control flow, numeric results,
+traps, unreachable code and whole modules remains open.
 
 #### Executable comparisons
 

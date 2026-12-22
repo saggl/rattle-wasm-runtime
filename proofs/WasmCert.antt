@@ -7,13 +7,13 @@ from Rattle.core.specs.Lemmas.Auto use auto
 use Rattle.wasm.specs as W
 from Rattle.wasm.specs.Operators use Effect
 from Rattle.wasm.crate.proofs.Arguments use parameter
-from Rattle.wasm.crate.proofs.Preservation use rest, split
+from Rattle.wasm.crate.proofs.Preservation use last, rest, split
 from Rattle.wasm.crate.proofs.Operands use stack_top, stack_rest
 from RattleGenerated.Prelude use
     List, Option, Some, None, ℕ, refl, length, cond, eqb, leb, ◌&&◌, ◌≡◌, ◌<◌, ◌≤◌, ◌+◌, ◌-◌
 from std.List use [], ◌∷◌, ◌++◌, append_assoc
-from std.Bool use false, true
-from native.List use get_elem?, get_or, get_elem?-eq-get_or, lengths, elements
+from std.Bool use Bool, false, true
+from native.List use get_elem?, get_elem?-eq-get_or
 from Prim.Native.Nat use zero, suc
 
 -- Top operand, next operand, result. Type 64 means absent. Row zero is opcode 0x41.
@@ -102,22 +102,36 @@ accepts e ret xs h =
         stack_top (xs ++ [ e.1 ]) e.0, stack_rest (xs ++ [ e.1 ]) e.0,
         append_assoc xs [ e.1 ] [ e.0 ])
 
+pub below : (xs : List ℕ) (t : ℕ) → W.value_types (xs ++ [ t ]) ≡ true → W.value_types xs ≡ true
+below [] t valid = refl
+below (x ∷ xs) t valid = grind (auto, below xs t)
+
+-- A reachable, concrete stack has no unknown operands. A pop with type
+-- zero asks for the actual top type, as used by drop and select.
+pub consume : (xs : List ℕ) (ret t : ℕ) → W.value_types xs ≡ true → eqb t 64 ≡ false →
+    (W.pop (stack xs ret) t ≡ None → ⊥) →
+    (xs ≡ rest xs ++ [ last xs ]) × (W.value_types (rest xs) ≡ true) ×
+    (W.value_type (last xs) ≡ true) × (0 < t → last xs ≡ t) ×
+    (W.pop (stack xs ret) t ≡ Some (stack (rest xs) ret, last xs))
+consume xs ret t types real ok =
+    let i = length xs - 1 in
+    let enough : 0 < length xs = grind auto in
+    let same = split xs enough in
+    let valid = parameter xs i types (grind auto) in
+    let top = get_elem?-eq-get_or xs 0 {n = i} (grind auto) in
+    (same, below (rest xs) (last xs) (grind auto), valid, λ positive. grind auto, grind auto)
+
 pub requires : (e : Effect) (ret : ℕ) (xs : List ℕ) (s : W.State) →
     Valid e → W.value_types xs ≡ true → W.apply (stack xs ret) e.0 e.1 e.2 ≡ Some s →
     (xs ≡ prefix xs e ++ operands e) × (s ≡ stack (result (prefix xs e) e) ret)
 requires e ret xs s h types ok =
-    let i = length xs - 1 in
-    let j = length (rest xs) - 1 in
-    let enough : 0 < length xs = grind auto in
-    let top : xs ≡ rest xs ++ [ e.0 ] =
-        grind (auto, split xs enough, parameter xs i types, get_elem?-eq-get_or xs 0 {n = i}) in
-    let popped : W.pop (stack xs ret) e.0 ≡ Some (stack (rest xs) ret, e.0) =
-        grind (auto, stack_top (rest xs) e.0, stack_rest (rest xs) e.0) in
+    let top = consume xs ret e.0 types (grind auto) (λ fail. grind auto) in
     let more : 64 < e.1 → rest xs ≡ rest (rest xs) ++ [ e.1 ] =
-        λ need. grind (auto, lengths, elements, split (rest xs), parameter xs j types,
-            get_elem?-eq-get_or (rest xs) 0 {n = j}) in
+        λ need.
+            let second = consume (rest xs) ret e.1 top.1 (grind auto) (λ fail. grind auto) in
+            grind (auto, second.3 (grind auto)) in
     let same : xs ≡ prefix xs e ++ operands e =
-        grind (auto, more, append_assoc (rest (rest xs)) [ e.1 ] [ e.0 ]) in
+        grind (auto, top.3 (grind auto), more, append_assoc (rest (rest xs)) [ e.1 ] [ e.0 ]) in
     (same, grind only (auto, same, ok, accepts e ret (prefix xs e) h))
 
 -- Both directions of the singleton typing rule. Successful validation
@@ -195,3 +209,72 @@ size_and_grow ctx ps groups ret =
     (λ yes. (λ xs. grind auto,
         update _ ret (127, 64, 127) (grind auto, grind auto, grind auto) (λ xs. grind auto)),
      λ no xs. (grind auto, grind auto))
+
+-- Validation.local and Validation.global identify these lookups with
+-- indexing expanded parameter/local and imported/defined global lists.
+pub locals : (ctx : W.Context) (ps : List ℕ) (groups : List W.Local) (ret i : ℕ)
+    (bytes tail : List ℕ) → W.read_u32 bytes ≡ Some (i, tail) →
+    let check = λ (op : ℕ) (xs : List ℕ). W.step ctx ps groups ret (stack xs ret) (op, bytes) in
+    (W.local_type ps groups i ≡ None → (xs : List ℕ) →
+        (check 32 xs ≡ None) × (check 33 xs ≡ None) × (check 34 xs ≡ None)) ×
+    ((t : ℕ) → W.local_type ps groups i ≡ Some t → W.value_type t ≡ true →
+        ((xs : List ℕ) → check 32 xs ≡ Some (stack (xs ++ [ t ]) ret)) ×
+        Exact (check 33) ret (t, 64, 64) × Exact (check 34) ret (t, 64, t))
+unfolding W.step
+locals ctx ps groups ret i bytes tail parsed =
+    (λ miss xs. (grind auto, grind auto, grind auto),
+     λ t hit valid. (λ xs. grind auto,
+        update _ ret (t, 64, 64) (grind auto, grind auto, grind auto) (λ xs. grind auto),
+        update _ ret (t, 64, t) (grind auto, grind auto, grind auto) (λ xs. grind auto)))
+
+pub globals : (ctx : W.Context) (ps : List ℕ) (groups : List W.Local) (ret i : ℕ)
+    (bytes tail : List ℕ) → W.read_u32 bytes ≡ Some (i, tail) →
+    let check = λ (op : ℕ) (xs : List ℕ). W.step ctx ps groups ret (stack xs ret) (op, bytes) in
+    let info = W.global_type ctx.imports ctx.globals i in
+    (info ≡ None → (xs : List ℕ) → (check 35 xs ≡ None) × (check 36 xs ≡ None)) ×
+    ((t : ℕ) (mut : Bool) → info ≡ Some (t, mut) → W.value_type t ≡ true →
+        ((xs : List ℕ) → check 35 xs ≡ Some (stack (xs ++ [ t ]) ret)) ×
+        (mut ≡ true → Exact (check 36) ret (t, 64, 64)) ×
+        (mut ≡ false → (xs : List ℕ) → check 36 xs ≡ None))
+unfolding W.step
+globals ctx ps groups ret i bytes tail parsed =
+    (λ miss xs. (grind auto, grind auto),
+     λ t mut hit valid. (λ xs. grind auto,
+        λ yes. update _ ret (t, 64, 64) (grind auto, grind auto, grind auto) (λ xs. grind auto),
+        λ no xs. grind auto))
+
+pub drop_rule : (ctx : W.Context) (ps : List ℕ) (groups : List W.Local) (ret : ℕ) →
+    let check = λ (xs : List ℕ). W.step ctx ps groups ret (stack xs ret) (26, []) in
+    ((xs : List ℕ) (t : ℕ) → W.value_type t ≡ true → check (xs ++ [ t ]) ≡ Some (stack xs ret)) ×
+    ((xs : List ℕ) (s : W.State) → W.value_types xs ≡ true → check xs ≡ Some s →
+        (xs ≡ rest xs ++ [ last xs ]) × (s ≡ stack (rest xs) ret))
+unfolding W.step
+drop_rule ctx ps groups ret =
+    (λ xs t valid. grind (auto, stack_top xs t, stack_rest xs t),
+     λ xs s types ok.
+        let top = consume xs ret 0 types refl (λ fail. grind auto) in
+        (top.0, grind auto))
+
+pub select_rule : (ctx : W.Context) (ps : List ℕ) (groups : List W.Local) (ret : ℕ) →
+    let check = λ (xs : List ℕ). W.step ctx ps groups ret (stack xs ret) (27, []) in
+    ((xs : List ℕ) (t : ℕ) → W.value_type t ≡ true →
+        check (xs ++ [ t, t, 127 ]) ≡ Some (stack (xs ++ [ t ]) ret)) ×
+    ((xs : List ℕ) (s : W.State) → W.value_types xs ≡ true → check xs ≡ Some s →
+        let base = rest (rest (rest xs)) in
+        let t = last (rest xs) in
+        (xs ≡ base ++ [ t, t, 127 ]) × (s ≡ stack (base ++ [ t ]) ret))
+unfolding W.step
+select_rule ctx ps groups ret =
+    (λ xs t valid.
+        let one = xs ++ [ t ] in
+        let two = one ++ [ t ] in
+        grind (auto, stack_top two 127, stack_rest two 127, stack_top one t, stack_rest one t,
+            stack_top xs t, stack_rest xs t, append_assoc xs [ t ] [ t, 127 ], append_assoc one [ t ] [ 127 ]),
+     λ xs s types ok.
+        let test = consume xs ret 127 types refl (λ fail. grind auto) in
+        let rhs = consume (rest xs) ret 0 test.1 refl (λ fail. grind auto) in
+        let t = last (rest xs) in
+        let lhs = consume (rest (rest xs)) ret t rhs.1 (grind auto) (λ fail. grind auto) in
+        let base = rest (rest (rest xs)) in
+        (grind (auto, test.3 (grind auto), lhs.3 (grind auto), append_assoc base [ t ] [ t, 127 ],
+            append_assoc (base ++ [ t ]) [ t ] [ 127 ]), grind (auto, lhs.3 (grind auto))))

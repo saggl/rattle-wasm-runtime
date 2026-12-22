@@ -2,7 +2,7 @@
 From Coq Require Import List Strings.Byte NArith PeanoNat.
 From mathcomp Require Import ssreflect ssrfun ssrbool ssrnat eqtype seq.
 From Wasm Require Import datatypes operations typing type_checker
-  binary_format_parser type_checker_reflects_typing.
+  binary_format_parser type_checker_reflects_typing typing_inversion.
 
 Definition decode (n : nat) :=
   match Byte.of_nat n with
@@ -188,3 +188,83 @@ Proof.
   move=> C. split; apply memory_update; move=> ts; by rewrite /permitted andbT.
 Qed.
 Print Assumptions verified_accesses.
+
+(* Parametric and variable instructions. The parser check uses index zero.
+   Each typing theorem quantifies over all contexts, indices and stacks. *)
+Example parsed_stack_ops :
+  List.map run_parse_be [:: [:: x1a]; [:: x1b]; [:: x20; x00]; [:: x21; x00];
+    [:: x22; x00]; [:: x23; x00]; [:: x24; x00]] =
+  List.map (@Some basic_instruction) [:: BI_drop; BI_select; BI_get_local 0;
+    BI_set_local 0; BI_tee_local 0; BI_get_global 0; BI_set_global 0].
+Proof. vm_compute. reflexivity. Qed.
+
+Theorem drop_rule C ts us :
+  be_typing C [:: BI_drop] (Tf ts us) <-> exists t, ts = us ++ [:: t].
+Proof.
+  split; first by apply Drop_typing.
+  move=> [t ->]. rewrite -[us in Tf _ us]cats0.
+  by apply bet_weakening, bet_drop.
+Qed.
+
+Theorem select_rule C ts us :
+  be_typing C [:: BI_select] (Tf ts us) <->
+    exists prefix t, ts = prefix ++ [:: t; t; T_i32] /\ us = prefix ++ [:: t].
+Proof.
+  split; first by apply Select_typing.
+  move=> [prefix [t [-> ->]]]. by apply bet_weakening, bet_select.
+Qed.
+
+Lemma in_bounds A (xs : seq A) i x : List.nth_error xs i = Some x -> i < length xs.
+Proof. move=> hit. apply/ltP. by rewrite -List.nth_error_Some hit. Qed.
+
+Theorem local_get C i ts us :
+  be_typing C [:: BI_get_local i] (Tf ts us) <->
+  exists t, List.nth_error (tc_local C) i = Some t /\ us = ts ++ [:: t].
+Proof.
+  split.
+  - move/Get_local_typing=> [t [hit [same _]]]. by exists t.
+  - move=> [t [hit ->]]. rewrite -[ts in Tf ts _]cats0.
+    apply bet_weakening, bet_get_local=> //. by eapply in_bounds; eauto.
+Qed.
+
+Theorem local_set C i ts us :
+  be_typing C [:: BI_set_local i] (Tf ts us) <->
+  exists t, List.nth_error (tc_local C) i = Some t /\ ts = us ++ [:: t].
+Proof.
+  split.
+  - move/Set_local_typing=> [t [hit [same _]]]. by exists t.
+  - move=> [t [hit ->]]. rewrite -[us in Tf _ us]cats0.
+    apply bet_weakening, bet_set_local=> //. by eapply in_bounds; eauto.
+Qed.
+
+Theorem local_tee C i ts us :
+  be_typing C [:: BI_tee_local i] (Tf ts us) <->
+  exists prefix t, List.nth_error (tc_local C) i = Some t /\ ts = prefix ++ [:: t] /\ us = ts.
+Proof.
+  split.
+  - move/Tee_local_typing=> [p [t [same [stack [_ hit]]]]]. by exists p, t.
+  - move=> [p [t [hit [stack ->]]]]. rewrite stack.
+    apply bet_weakening, bet_tee_local=> //. by eapply in_bounds; eauto.
+Qed.
+
+Theorem global_get C i ts us :
+  be_typing C [:: BI_get_global i] (Tf ts us) <->
+  exists g, List.nth_error (tc_global C) i = Some g /\ us = ts ++ [:: tg_t g].
+Proof.
+  split.
+  - move/Get_global_typing=> [t [hit [same _]]].
+    case E: (List.nth_error _ _) hit=> [g|] //= [eq]. by exists g; rewrite eq.
+  - move=> [g [hit ->]]. rewrite -[ts in Tf ts _]cats0.
+    apply bet_weakening, bet_get_global; last by rewrite hit.
+    by eapply in_bounds; eauto.
+Qed.
+
+Theorem global_set C i ts us :
+  be_typing C [:: BI_set_global i] (Tf ts us) <->
+  exists g, List.nth_error (tc_global C) i = Some g /\ is_mut g /\ ts = us ++ [:: tg_t g].
+Proof.
+  split.
+  - move/Set_global_typing=> [g [t [hit [<- [mut [same _]]]]]]. by exists g.
+  - move=> [g [hit [mut ->]]]. rewrite -[us in Tf _ us]cats0.
+    apply bet_weakening. apply (@bet_set_global C i g (tg_t g))=> //. by eapply in_bounds; eauto.
+Qed.
