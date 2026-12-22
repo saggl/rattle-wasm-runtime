@@ -47,8 +47,8 @@ def proof_table(name, module="WasmCert"):
 
 def function_examples():
     rows = proof_table("examples", "FunctionTyping")
-    if len(rows) != 20 or {expected for expected, _ in rows} != {0, 1}:
-        raise SystemExit("Expected 20 positive and negative function cases")
+    if [expected for expected, _ in rows] != [1, 0] * 12:
+        raise SystemExit("Expected 12 pairs of accepted and rejected function bodies")
     return [(bool(expected), bytes(body)) for expected, body in rows]
 
 
@@ -151,7 +151,7 @@ def functions(runtime, interpreter, path):
             validate(runtime, binary, label, valid)
     print(f"Matched {len(rows)} decoded function bodies with AnTT and Coq expectations")
     if interpreter:
-        print(f"Live functions matched ({rejected} invalid, {traps} trap, {len(rows) - traps - rejected} returns)")
+        print(f"Live functions matched ({rejected} invalid, traps={traps}, {len(rows) - traps - rejected} returns)")
 
 
 def numeric_module(op, inputs, output, prefix=False):

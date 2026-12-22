@@ -3,6 +3,7 @@ From Coq Require Import List Strings.Byte.
 From mathcomp Require Import ssreflect ssrfun ssrbool ssrnat eqtype seq.
 From Wasm Require Import datatypes datatypes_properties operations typing
   type_checker type_checker_reflects_typing instantiation_spec instantiation_func binary_format_parser.
+From Proof Require StackTyping.
 
 (* A control stack for the flat instruction stream. Normalize every if to
    have an explicit else, including when its second arm is empty. *)
@@ -122,6 +123,20 @@ Proof.
   rewrite /accepts body_correct /=.
   by split; [apply: (elimT (b_e_type_checker_reflects_typing C body (Tf nil rs))) |
              apply: (introT (b_e_type_checker_reflects_typing C body (Tf nil rs)))].
+Qed.
+
+(* Read the result of the flat traversal using the same top-first frame
+   convention as the AnTT body theorem. Core 1.0 admits at most one result. *)
+Theorem body_frame C body rs :
+  size rs <= 1 ->
+  let final := run (List.flat_map flatten body) (State C (CT_type nil) nil) in
+  StackTyping.frame_close (StackTyping.frame_view (operands final)) (StackTyping.result_tag rs) <->
+  be_typing C body (Tf nil rs).
+Proof.
+  move=> arity final. rewrite /final -body_typing /accepts body_correct /=.
+  case: rs arity=> [|t [|u us]] // _.
+  - by rewrite (StackTyping.ends_frame _ None).
+  - by rewrite (StackTyping.ends_frame _ (Some t)).
 Qed.
 
 Definition function_context C args locals rs :=

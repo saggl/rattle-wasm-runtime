@@ -1270,8 +1270,7 @@ validator's `step`. Coq uses WasmCert-Coq v1.0's type checker reflection
 theorem and typing inversion lemmas to prove rules for the declarative
 `be_typing` judgment.
 
-For calls and non-control instructions the AnTT proofs use a reachable
-frame with base height zero. Both proofs cover arbitrary concrete stack
+The single-instruction typing proofs cover arbitrary concrete stack
 prefixes. For example, `i64.eq` consumes two `i64` values and produces
 one `i32`. The shared tables list the top operand, second operand and
 result type. Type `64` marks an absent operand or result.
@@ -1293,12 +1292,12 @@ The control proofs use different representations. Coq checks structured
 instructions given typing judgments for their bodies. AnTT checks entry,
 `else` and `end` on a flat instruction stream. It checks closing an arm
 with concrete or polymorphic operands, including an omitted result in
-unreachable code. The entry and branch proofs assume reachable frames
-with concrete operands and allow arbitrary frame heights. Branch targets
+unreachable code. The `entry` and `branches` lemmas assume reachable
+frames with concrete operands and allow arbitrary frame heights. Branch targets
 come from the [label and table proofs](proofs/Validation.antt).
 
-For calls the proofs cover arbitrary parameter lists. AnTT assumes
-valid Core 1.0 signatures with at most one result. Coq checks the
+For calls the proofs cover arbitrary parameter lists and Core 1.0
+signatures with at most one result. Coq checks the
 binary forms at index zero, including rejection of a nonzero reserved
 byte for `call_indirect`. The typing rules allow arbitrary decoded
 indices. Table contents and dynamic signature checks belong to execution.
@@ -1311,6 +1310,28 @@ comparison uses the Core `i64` constructors for these stores. The
 [native tests](tests/decoder.py) change the value to `i32` in the
 official `align.wast` examples and check that decoding succeeds and
 validation fails.
+
+#### Operand stacks in reachable and unreachable code
+
+[AnTT](proofs/WasmCert.antt) and [Coq](tests/StackTyping.v) each define
+`frame_view`. It lists the operands above the current frame boundary,
+top first. A flag records whether missing operands are allowed. The tag
+`0` means an unknown operand. A failed check has its own representation.
+AnTT proves that restoring the saved lower stack recovers the original
+state for every valid frame height. Coq proves that distinct WasmCert
+checker states have distinct views.
+
+Both kernels check stack updates in this representation for constants,
+the 123 numeric operators, direct and indirect calls, branches and returns.
+Calls pop the selector first for `call_indirect`, then the parameters in
+reverse order. The frame may supply missing operands in unreachable code,
+but a known operand of the wrong type still fails.
+
+For example, when `br_if` targets an `i32` label, its fallthrough path
+must put an `i32` back on the stack even if the operand was unknown.
+Two [shared examples](proofs/FunctionTyping.antt) check that `i32.eqz`
+then passes and `i64.eqz` fails. These are typing checks. The branch
+itself is in unreachable code.
 
 #### Whole-function typing
 
@@ -1333,8 +1354,12 @@ given signature. The `functions_agree` theorem connects the list of checks
 to WasmCert's executable function checker when the enclosing locals and
 labels are empty, as they are at module scope.
 
-Both kernels and the native CLI check the same 20 encoded expressions.
-Ten must pass and ten must fail type checking. They include branches
+AnTT's `function_typing` and Coq's `body_frame` each use `frame_close`
+to check the final stack against the declared result. The two definitions
+of the frame operations still require a cross-system comparison.
+
+Both kernels and the native CLI check the same 24 encoded expressions.
+Twelve must pass and twelve must fail type checking. They include branches
 across nested frames, missing `else` arms, recursion and unreachable code.
 Coq parses each expression in a fixed single-function context. AnTT and
 the CLI decode a module containing the expression. A parse failure fails
@@ -1387,9 +1412,9 @@ python3 tests/wasmcert.py "$HOME/tmp/rattle-wasm-runtime/leb128" \
   --reference /path/to/wasm_rocq_interpreter.exe
 ```
 
-The live comparison runs the 20 [function examples](#whole-function-typing)
-as complete modules. The interpreters agreed on ten validation rejections,
-nine return values and one trap. They also matched the exact result bits
+The live comparison runs the 24 [function examples](#whole-function-typing)
+as complete modules. The interpreters agreed on twelve validation rejections,
+nine return values and three traps. They also matched the exact result bits
 for one typed input per immediate-free operator.
 
 The script also substitutes all 123 operators and

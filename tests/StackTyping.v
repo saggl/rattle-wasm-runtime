@@ -19,12 +19,173 @@ Definition signature (top : value_type) (next : option value_type) (out : value_
 Definition operands (top : value_type) (next : option value_type) :=
   match next with Some t => [:: t; top] | None => [:: top] end.
 
+(* Only the current control frame is visible. Its top operand comes first.
+   Tag 0 is an unknown operand. Tag 64 means no operand is requested. *)
+Definition aux_tag (a : checker_type_aux) :=
+  match a with CTA_any => 0 | CTA_some t => tag t end.
+
+Definition frame_view (st : checker_type) : option (bool * seq nat) :=
+  match st with
+  | CT_type ts => Some (false, rev (map tag ts))
+  | CT_top_type ts => Some (true, rev (map aux_tag ts))
+  | CT_bot => None
+  end.
+
+Lemma frame_view_injective : injective frame_view.
+Proof.
+  have types : injective tag by move=> [] [].
+  have operands : injective aux_tag by move=> [|[]] [|[]].
+  move=> [xs|xs|] [ys|ys|] //= [eq].
+  - by congr CT_top_type; apply: (inj_map operands); apply: (can_inj revK).
+  - by congr CT_type; apply: (inj_map types); apply: (can_inj revK).
+Qed.
+
+Definition frame_pop (st : option (bool * seq nat)) (want : nat) :=
+  if want == 64 then st else
+  match st with
+  | None => None
+  | Some (dead, [::]) => if dead then st else None
+  | Some (dead, t :: ts) =>
+      if (t == 0) || (want == 0) || (want == t) then Some (dead, ts) else None
+  end.
+
+Lemma suffix_last xs ys x y :
+  ct_suffix (rcons xs x) (rcons ys y) = (ct_compat x y && ct_suffix xs ys).
+Proof.
+  by apply/idP/andP; move/ct_suffix_rcons.
+Qed.
+
+Lemma compatible x y :
+  ct_compat x y = ((aux_tag y == 0) || (aux_tag x == 0) || (aux_tag x == aux_tag y)).
+Proof. by case: x=> [|[]]; case: y=> [|[]]. Qed.
+
+Lemma compat_sym x t : ct_compat x t = ct_compat t x.
+Proof. by apply/idP/idP; apply ct_compat_symmetry. Qed.
+
+Lemma take_prefix A (xs : seq A) x : take (size xs) (rcons xs x) = xs.
+Proof. by rewrite -cats1 take_size_cat. Qed.
+
+Lemma pop_one st t :
+  frame_view (consume st [:: t]) = frame_pop (frame_view st) (aux_tag t).
+Proof.
+  have nonempty : (aux_tag t == 64) = false by case: t=> [|[]].
+  rewrite /frame_pop nonempty. clear nonempty. case: st=> [ts|ts|] //.
+  - case/lastP: ts=> [|xs x]; first by rewrite CT_top_empty_consume.
+    rewrite /consume -[[:: t]]/(rcons nil t) !suffix_last ct_suffix_empty.
+    rewrite size_rcons subn1 /= take_prefix.
+    rewrite map_rcons rev_rcons -compatible andbT.
+    rewrite (compat_sym x t). by case: (ct_compat t x).
+  - case/lastP: ts=> [|xs x] //.
+    rewrite /consume /to_ct_list map_rcons -[[:: t]]/(rcons nil t) suffix_last ct_suffix_empty.
+    rewrite size_rcons subn1 /= take_prefix.
+    rewrite map_rcons rev_rcons andbT. by case: t=> [|[]]; case: x.
+Qed.
+
+(* WasmCert consumes the whole suffix at once. Peeling off the last
+   argument first costs one pop even when the frame is polymorphic. *)
+Lemma consume_last st args t :
+  consume st (rcons args t) = consume (consume st [:: t]) args.
+Proof.
+  case: st=> [ts|ts|] //.
+  - case/lastP: ts=> [|xs x]; first by rewrite !CT_top_empty_consume.
+    rewrite /consume -[[:: t]]/(rcons nil t) !suffix_last ct_suffix_empty.
+    rewrite !size_rcons subSS subn1 /= take_prefix andbT.
+    rewrite (compat_sym x t). case: (ct_compat t x)=> //=.
+    by rewrite -cats1 takel_cat // leq_subr.
+  - case/lastP: ts=> [|xs x].
+    + rewrite /consume /ct_suffix size_rcons //.
+    rewrite /consume /to_ct_list map_rcons -[[:: t]]/(rcons nil t) !suffix_last ct_suffix_empty.
+    rewrite !size_rcons subSS subn1 /= take_prefix andbT.
+    case: (ct_compat t (CTA_some x))=> //=.
+    by rewrite -cats1 takel_cat // leq_subr.
+Qed.
+
+Definition frame_push (st : option (bool * seq nat)) (out : nat) :=
+  match st with
+  | None => None
+  | Some (dead, ts) => Some (dead, if out == 64 then ts else out :: ts)
+  end.
+
+Definition frame_update st (row : nat * nat * nat) :=
+  let '(top, next, out) := row in
+  frame_push (frame_pop (frame_pop st top) next) out.
+
+Lemma push_one st out :
+  frame_view (produce st (CT_type [:: out])) = frame_push (frame_view st) (tag out).
+Proof.
+  have nonempty : (tag out == 64) = false by case: out.
+  by case: st=> [ts|ts|] //=; rewrite nonempty cats1 map_rcons rev_rcons.
+Qed.
+
+Lemma arguments_frame st args :
+  frame_view (consume st (to_ct_list args)) =
+  foldl frame_pop (frame_view st) (rev (map tag args)).
+Proof.
+  move: st. elim/last_ind: args=> [|args t ih] st; first by rewrite consume_empty.
+  by rewrite /to_ct_list !map_rcons rev_rcons consume_last -/(to_ct_list args) ih pop_one.
+Qed.
+
+Definition result_tag (ts : seq value_type) := if ts is t :: _ then tag t else 64.
+
+Definition frame_signature st args results :=
+  frame_push (foldl frame_pop st (rev (map tag args))) (result_tag results).
+
+Theorem signature_frame st args results :
+  size results <= 1 ->
+  frame_view (type_update st (to_ct_list args) (CT_type results)) =
+  frame_signature (frame_view st) args results.
+Proof.
+  rewrite /type_update /frame_signature -arguments_frame.
+  case: results=> [|t [|u us]] //=.
+  - rewrite produce_empty. by case: (frame_view _) => [[dead ts]|].
+  - by rewrite push_one.
+Qed.
+
+Lemma update_frame st top next out :
+  frame_view (type_update st (to_ct_list (operands top next)) (CT_type [:: out])) =
+  frame_update (frame_view st) (signature top next out).
+Proof. rewrite signature_frame //. by case: next. Qed.
+
+Definition frame_close st result :=
+  match frame_pop st result with
+  | Some (_, [::]) => true
+  | _ => false
+  end.
+
+(* Core 1.0 blocks return either no value or one value. A polymorphic
+   frame may supply a missing result but cannot hide leftover operands. *)
+Theorem ends_frame st (result : option value_type) :
+  c_types_agree st (if result is Some t then [:: t] else nil) =
+  frame_close (frame_view st) (if result is Some t then tag t else 64).
+Proof.
+  case: result=> [t|]; last first.
+  - case: st=> [ts|ts|] //; case/lastP: ts=> [|xs x] //;
+      rewrite /frame_close /frame_pop /frame_view map_rcons rev_rcons eqxx;
+      by rewrite /c_types_agree /ct_suffix ?size_rcons //=; case: xs.
+  have nonempty : (tag t == 64) = false by case: t.
+  rewrite /frame_close /frame_pop nonempty. clear nonempty.
+  case: st=> [ts|ts|] //; case/lastP: ts=> [|xs x] //.
+  - rewrite /frame_view map_rcons rev_rcons /c_types_agree /to_ct_list.
+    rewrite -[[:: t]]/(rcons nil t) map_rcons suffix_last /=.
+    case/lastP: xs=> [|ys y].
+    + by case: x=> [|[]]; case: t.
+    rewrite map_rcons rev_rcons /ct_suffix size_rcons.
+    by case: x=> [|[]]; case: t.
+  - rewrite /frame_view map_rcons rev_rcons /c_types_agree.
+    rewrite -[[:: t]]/(rcons nil t) eqseq_rcons.
+    case/lastP: xs=> [|ys y].
+    + by case: x; case: t.
+    rewrite map_rcons rev_rcons.
+    by case: x; case: t; case: ys.
+Qed.
+
 (* The split is forced on every accepted stack, including the empty prefix. *)
 Definition exact (parsed : option basic_instruction) (row : nat * nat * nat) :=
   exists i top next out,
     parsed = Some i /\ row = signature top next out /\
-    forall C ts us, be_typing C [:: i] (Tf ts us) <->
-      exists prefix, ts = prefix ++ operands top next /\ us = prefix ++ [:: out].
+    (forall C st, frame_view (check_single C st i) = frame_update (frame_view st) row) /\
+    (forall C ts us, be_typing C [:: i] (Tf ts us) <->
+      exists prefix, ts = prefix ++ operands top next /\ us = prefix ++ [:: out]).
 
 Lemma update_typing C i inputs outputs :
   (forall ts, check_single C (CT_type ts) i =
@@ -44,12 +205,14 @@ Proof.
 Qed.
 
 Lemma numeric i top next out :
-  (forall C ts, check_single C (CT_type ts) i =
-    type_update (CT_type ts) (to_ct_list (operands top next)) (CT_type [:: out])) ->
+  (forall C st, check_single C st i =
+    type_update st (to_ct_list (operands top next)) (CT_type [:: out])) ->
   exact (Some i) (signature top next out).
 Proof.
   move=> H. exists i, top, next, out. split=> //; split=> //.
-  move=> C. by apply update_typing.
+  split.
+  - move=> C st. by rewrite H update_frame.
+  - move=> C. by apply update_typing.
 Qed.
 
 (* Parse one zero literal per opcode. The typing rule covers every value. *)
@@ -74,6 +237,15 @@ Proof.
   - by move=> ->; exists ts; rewrite cats0.
 Qed.
 
+Theorem constant_frame C st v :
+  frame_view (check_single C st (BI_const v)) =
+  frame_update (frame_view st) (64, 64, tag (typeof v)).
+Proof.
+  have rule : check_single C st (BI_const v) = type_update st nil (CT_type [:: typeof v]).
+  { by case: st. }
+  by rewrite rule /type_update consume_empty push_one.
+Qed.
+
 (* Decode every one-byte numeric operator in Core 1.0, in byte order. *)
 Definition instructions := List.map decode (List.seq 69 123).
 Definition effect (parsed : option basic_instruction) :=
@@ -91,7 +263,7 @@ Theorem verified : Forall2 exact instructions (List.map effect instructions).
 Proof.
   let decoded := eval vm_compute in instructions in
   change (Forall2 exact decoded (List.map effect decoded)).
-  repeat (apply Forall2_cons; [apply numeric; reflexivity | ]).
+  repeat (apply Forall2_cons; [apply numeric; move=> C [ts|ts|]; reflexivity | ]).
   apply Forall2_nil.
 Qed.
 Print Assumptions verified.
@@ -299,6 +471,99 @@ Proof.
   - move/Call_indirect_typing=> [a [r [p [table [_ rest]]]]]. by exists p, a, r.
   - move=> [p [a [r [table [hit [-> ->]]]]]].
     apply bet_weakening, bet_call_indirect=> //. by eapply in_bounds; eauto.
+Qed.
+
+(* For indirect calls the i32 selector is consumed before any arguments.
+   An absent table or out-of-range index rejects even in unreachable code. *)
+Definition call_target C (indirect : bool) i :=
+  if indirect then
+    if 1 <= length (tc_table C) then List.nth_error (tc_types_t C) i else None
+  else List.nth_error (tc_func_t C) i.
+
+Theorem call_frame C indirect i st :
+  let target := call_target C indirect i in
+  (forall args rs, target = Some (Tf args rs) -> size rs <= 1) ->
+  frame_view (check_single C st (if indirect then BI_call_indirect i else BI_call i)) =
+  match target with
+  | Some (Tf args rs) =>
+      frame_signature (frame_view st) (if indirect then args ++ [:: T_i32] else args) rs
+  | None => None
+  end.
+Proof.
+  have rule :
+    check_single C st (if indirect then BI_call_indirect i else BI_call i) =
+    match call_target C indirect i with
+    | Some (Tf args rs) =>
+        type_update st (to_ct_list (if indirect then args ++ [:: T_i32] else args)) (CT_type rs)
+    | None => CT_bot
+    end.
+  { rewrite /call_target. case: indirect=> /=.
+    - case T: (1 <= length (tc_table C)); last by case: st.
+      case E: (List.nth_error _ i)=> [[args rs]|].
+      + have ok := in_bounds _ _ _ _ E.
+        by rewrite ok; case: st.
+      + by rewrite /=; case: (_ < _); case: st.
+    - case E: (List.nth_error _ i)=> [[args rs]|].
+      + have ok := in_bounds _ _ _ _ E.
+        by rewrite ok; case: st.
+      + by case: (_ < _); case: st. }
+  rewrite rule. case: (call_target _ _ _)=> [[args rs]|] //= arity.
+  by rewrite signature_frame //; apply arity with args.
+Qed.
+
+(* Only br_if has a fallthrough. It pushes the declared label type
+   back after consuming it, even if the operand was unknown. *)
+Definition frame_branch st (selector conditional : bool) (t : nat) :=
+  let rest := frame_pop (frame_pop st (if selector then 127 else 64)) t in
+  if conditional then frame_push rest t
+  else if rest is Some _ then Some (true, [::]) else None.
+
+Definition branch_info C i :=
+  match i with
+  | BI_br n => Some (false, false, List.nth_error (tc_label C) n)
+  | BI_br_if n => Some (true, true, List.nth_error (tc_label C) n)
+  | BI_br_table ns n => Some (true, false, same_lab (ns ++ [:: n]) (tc_label C))
+  | BI_return => Some (false, false, tc_return C)
+  | _ => None
+  end.
+
+Theorem branch_frame C i st sel conditional target :
+  branch_info C i = Some (sel, conditional, target) ->
+  (forall rs, target = Some rs -> size rs <= 1) ->
+  frame_view (check_single C st i) =
+  match target with
+  | Some rs => frame_branch (frame_view st) sel conditional (result_tag rs)
+  | None => None
+  end.
+Proof.
+  move=> info.
+  have rule :
+    check_single C st i =
+    match target with
+    | Some rs =>
+        type_update st (to_ct_list (if sel then rs ++ [:: T_i32] else rs))
+          (if conditional then CT_type rs else CT_top_type nil)
+    | None => CT_bot
+    end.
+  { case: i info=> //=.
+    - move=> n [<- <- <-]. case E: (List.nth_error _ n)=> [rs|].
+      + by rewrite (in_bounds _ _ _ _ E); case: st.
+      + by case: (_ < _); case: st.
+    - move=> n [<- <- <-]. case E: (List.nth_error _ n)=> [rs|].
+      + by rewrite (in_bounds _ _ _ _ E); case: st.
+      + by case: (_ < _); case: st.
+    - move=> ns n [<- <- <-]. by case: (same_lab _ _); case: st.
+    - move=> [<- <- <-]. by case: (tc_return C); case: st. }
+  rewrite rule. clear info rule. case: target=> [rs|] // arity.
+  have small := arity rs erefl. clear arity.
+  rewrite /frame_branch. case: conditional.
+  - rewrite signature_frame // /frame_signature.
+    by case: rs small=> [|t [|u us]] // _; case: sel.
+  - rewrite /type_update.
+    have finish a : frame_view (produce a (CT_top_type nil)) =
+        if frame_view a is Some _ then Some (true, [::]) else None by case: a.
+    rewrite finish arguments_frame.
+    by case: rs small=> [|t [|u us]] // _; case: sel.
 Qed.
 
 Example parsed_branches :

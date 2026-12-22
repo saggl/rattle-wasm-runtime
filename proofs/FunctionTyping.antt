@@ -6,6 +6,7 @@ mod FunctionTyping ⦃this_target : ThisTarget⦄ where
 from Rattle.core.specs.Lemmas.Auto use auto
 use Rattle.wasm.specs as W
 use Rattle.wasm.crate.proofs.Delimiters as D
+use Rattle.wasm.crate.proofs.WasmCert as C
 use Rattle.wasm.crate.proofs.Instructions as I
 use Rattle.wasm.crate.proofs.Module as M
 use Rattle.wasm.crate.proofs.Binary as B
@@ -224,7 +225,7 @@ accepts ctx ps rs groups body =
     let t = W.result_type rs in
     let f : D.Function = record { ctx = ctx; params = ps; groups = groups; ret = t; } in
     let initial : State = ([], (0, t, 0, false), []) in
-    complete (tree f (explicit body) (Some initial))
+    C.frame_close (C.frame_view (tree f (explicit body) (Some initial))) t
 
 pub function_typing : (ctx : Context) (ps rs : List ℕ) (groups : List Local) (body : Body) →
     shaped body ≡ true →
@@ -238,7 +239,9 @@ function_typing ctx ps rs groups body shape =
     let normal = normalized f body (Some initial) in
     cases (eval f body (Some initial))
         (λ miss. grind only (auto, flat, normal, same.0, miss))
-        (λ a hit. grind only (auto, flat, normal, same.0, hit, same.1 a hit))
+        (λ a hit.
+            let keep = same.1 a hit in
+            grind only (auto, flat, normal, same.0, hit, keep, C.ends_frame a keep.5))
 
 -- Reconstruct the tree backwards from a successful parse. Each open
 -- frame still needs an end, and only an if can still have an else.
@@ -413,7 +416,9 @@ function_section bytes m raw ok =
 -- The same encoded expressions are checked in Coq and the native CLI.
 -- Each pair tests acceptance then rejection. In order they cover result
 -- type, block, loop, explicit and omitted else, br_table, branch depth,
--- return, recursive call and polymorphic operands.
+-- return, recursive call and polymorphic operands. The final two pairs
+-- exercise i32.add with an unknown operand and br_if fallthrough after
+-- select. The latter must restore i32, so i32.eqz passes and i64.eqz fails.
 -- Each function has type [] -> [i32], with no local declarations.
 abbrev pub examples : List (ℕ × List ℕ)
 examples = [
@@ -436,7 +441,11 @@ examples = [
     (1, [ 65, 1, 4, 127, 65, 42, 5, 16, 0, 11, 11 ]),
     (0, [ 65, 1, 4, 127, 65, 42, 5, 16, 1, 11, 11 ]),
     (1, [ 0, 27, 26, 11 ]),
-    (0, [ 0, 2, 64, 26, 11, 11 ])
+    (0, [ 0, 2, 64, 26, 11, 11 ]),
+    (1, [ 0, 27, 65, 1, 106, 11 ]),
+    (0, [ 0, 27, 66, 1, 106, 11 ]),
+    (1, [ 0, 27, 65, 0, 13, 0, 69, 11 ]),
+    (0, [ 0, 27, 65, 0, 13, 0, 80, 11 ])
 ]
 
 -- One exported function. All body and section lengths fit in one byte.
