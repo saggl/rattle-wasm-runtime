@@ -1,0 +1,212 @@
+(* SPDX-License-Identifier: Apache-2.0 *)
+From Coq Require Import List Strings.Byte Arith Lia.
+From Wasm Require Import datatypes operations type_checker instantiation_spec instantiation_func.
+From Proof Require Import IndexDecoding FunctionBridge BodyStream CodeSection FunctionSections
+  ModuleFraming ContextDecoding.
+Import ListNotations.
+Local Open Scope bool_scope.
+
+(* Global initializers are checked in the context of imported globals
+   only. Even preceding definitions are unavailable to global.get. *)
+Definition @width types t op bs@.
+Definition constant types t input :=
+  match input with
+  | nil => @constant _ _ []@
+  | op :: bs => @constant types t (op ∷ bs)@
+  end.
+Definition @init types bs@.
+
+Definition initial_context gs := Build_t_context nil nil gs nil nil nil nil None.
+Definition global := (nat * bool * nat * list nat)%type.
+Definition corresponds gs (x : global) g :=
+  let '(t, w, op, raw) := x in
+  I.global_info (modglob_type g) = (t,w) /\
+  (exists instr, modglob_init g = [instr] /\ instruction op (unpack raw) instr) /\
+  module_glob_type_checker (initial_context gs) g = true.
+
+Lemma reference gs i ty : nth_error gs i = Some (Build_global_type MUT_immut ty) ->
+  module_glob_type_checker (initial_context gs)
+    (Build_module_glob (Build_global_type MUT_immut ty) [BI_get_global i]) = true.
+Proof.
+  intros found. assert (i < length gs) as bound.
+  { apply nth_error_Some. now rewrite found. }
+  pose proof (ssrbool.introT ssrnat.ltP bound) as lt. unfold is_true in lt.
+  unfold module_glob_type_checker, const_exprs, b_e_type_checker.
+  cbn [seq.all const_expr fold_left check_single initial_context tc_global].
+  rewrite found, lt. destruct ty; reflexivity.
+Qed.
+
+Lemma initializer_valid gs t w op bs n :
+  width (map source_tag gs) t op (bytes bs) = Some n -> n <= length bs ->
+  exists g, corresponds gs (t,w,op,bytes (firstn n bs)) g.
+Proof.
+  unfold width, cond. destruct (eqb op 35) eqn:get.
+  - apply Nat.eqb_eq in get. subst op. rewrite nth_error_map.
+    destruct (nth_error gs (IndexDecoding.index (bytes bs))) as [[m ty]|] eqn:found;
+      [|discriminate].
+    cbn [option_map]. destruct m; [|destruct (eqb _ _); discriminate].
+    change (source_tag (Build_global_type MUT_immut ty)) with (StackTyping.tag ty).
+    destruct (eqb t (StackTyping.tag ty) && ltb 0 (StackTyping.tag ty)) eqn:ok;
+      [|discriminate].
+    apply Bool.andb_true_iff in ok as [tag _]. apply Nat.eqb_eq in tag. subst t.
+    intros hit _. pose proof (proj2 (field_cut _ _ hit) nil) as index_ok.
+    rewrite app_nil_r in index_ok.
+    exists (Build_module_glob (Build_global_type (if w then MUT_mut else MUT_immut) ty)
+              [BI_get_global (IndexDecoding.index (bytes bs))]).
+    cbn [corresponds]. rewrite unpack_bytes. split; [destruct w; reflexivity|].
+    split.
+    + eexists. split; [reflexivity|]. eapply VarOp; [exact index_ok|].
+      cbn [row seq combine In]. auto 6.
+    + exact (reference _ _ _ found).
+  - destruct (eqb op 65 && eqb t 127) eqn:i32.
+    { apply Bool.andb_true_iff in i32 as [a b]. apply Nat.eqb_eq in a,b. subst op t.
+      intros hit _. destruct (cut_width _ _ _ _ hit) as [_ [encoded _]].
+      refine (ex_intro _ (Build_module_glob (global_type_of 127 w) _) _).
+      cbn [corresponds]. rewrite unpack_bytes. split; [destruct w; reflexivity|].
+      split; [eexists; split; [reflexivity|now apply Integer32]|reflexivity]. }
+    destruct (eqb op 66 && eqb t 126) eqn:i64.
+    { apply Bool.andb_true_iff in i64 as [a b]. apply Nat.eqb_eq in a,b. subst op t.
+      intros hit _. destruct (cut_width _ _ _ _ hit) as [_ [encoded _]].
+      refine (ex_intro _ (Build_module_glob (global_type_of 126 w) _) _).
+      cbn [corresponds]. rewrite unpack_bytes. split; [destruct w; reflexivity|].
+      split; [eexists; split; [reflexivity|now apply Integer64]|reflexivity]. }
+    destruct (eqb op 67 && eqb t 125) eqn:f32.
+    { apply Bool.andb_true_iff in f32 as [a b]. apply Nat.eqb_eq in a,b. subst op t.
+      intros [= <-] room. refine (ex_intro _ (Build_module_glob (global_type_of 125 w) _) _).
+      cbn [corresponds]. rewrite unpack_bytes. split; [destruct w; reflexivity|].
+      split; [eexists; split; [reflexivity|apply Float32; now rewrite firstn_length, Nat.min_l]|reflexivity]. }
+    destruct (eqb op 68 && eqb t 124) eqn:f64; [|discriminate].
+    apply Bool.andb_true_iff in f64 as [a b]. apply Nat.eqb_eq in a,b. subst op t.
+    intros [= <-] room. refine (ex_intro _ (Build_module_glob (global_type_of 124 w) _) _).
+    cbn [corresponds]. rewrite unpack_bytes. split; [destruct w; reflexivity|].
+    split; [eexists; split; [reflexivity|apply Float64; now rewrite firstn_length, Nat.min_l]|reflexivity].
+Qed.
+
+Lemma init_valid gs :
+  reads_valid (init (map source_tag gs)) (fun x => exists g, corresponds gs x g).
+Proof.
+  intros bs x suffix. unfold init.
+  destruct (descriptor (3 :: bytes bs)) as [[d rs]|] eqn:desc_ok; [|discriminate].
+  destruct (descriptor_valid (x03 :: bs) _ _ desc_ok) as [_ [rest ->]].
+  destruct d as [i|lo hi|lo hi|t w]; try discriminate.
+  destruct rest as [|op rest]; [discriminate|].
+  change (bytes (op :: rest)) with (Byte.to_nat op :: bytes rest).
+  unfold constant, cond.
+  destruct (width _ _ _ _) as [n|] eqn:found; [|discriminate].
+  destruct (nth_error (bytes rest) n) as [delimiter|] eqn:hit; [|discriminate].
+  destruct (eqb delimiter 11); [|discriminate].
+  intros [= <- <-]. unfold take, drop, bytes. rewrite firstn_map, skipn_map. split.
+  - apply initializer_valid; [exact found|].
+    assert (n < length (bytes rest)) by (apply nth_error_Some; rewrite hit; discriminate).
+    unfold bytes in H. rewrite map_length in H. lia.
+  - now exists (skipn (n + 1) rest).
+Qed.
+
+Lemma globals_valid gs input raw :
+  Functions.vector (init (map source_tag gs)) (option_map bytes input) = Some raw ->
+  exists defs, Forall2 (corresponds gs) raw defs /\
+    seq.all (module_glob_type_checker (initial_context gs)) defs = true.
+Proof.
+  intros hit. pose proof (vector_valid _ _ _ _ (init_valid gs) hit) as all.
+  clear hit. induction all as [|[[[t w] op] immediate] xs [g ok] _ ih].
+  - exists nil. auto.
+  - destruct ih as [defs [related passed]]. exists (g :: defs).
+    split; [now constructor|]. cbn [seq.all]. now rewrite (proj2 (proj2 ok)), passed.
+Qed.
+
+(* Specialize the assembly step of Sections.decode to the fields used for
+   function typing. Other consumers also check exports, start and segments. *)
+Record decoded := Decoded {
+  signatures : list I.tags;
+  linked : list item_type;
+  declarations : list I.declaration;
+  table : option desc;
+  memory : option desc;
+  variables : list global;
+  bodies : list entry
+}.
+Definition assemble s ts xs funcs tab mem gs :=
+  match funcs, tab, mem, gs with
+  | Some ds, Some t, Some m, Some vs =>
+    option_map (Decoded ts xs ds t m vs) (CodeSection.code (ModuleFraming.code s) ds)
+  | _, _, _, _ => None
+  end.
+
+Section Decoder.
+Variable is_utf8 : list nat -> bool.
+Local Notation vector := Functions.vector.
+Local Notation function := Functions.function.
+Local Notation external := (ContextDecoding.external is_utf8).
+Definition @decode bytes@.
+End Decoder.
+
+(* Identify each context input by its section ID independently of the
+   record projections in Sections.decode. *)
+Definition context_sections check xs m :=
+  Functions.vector (external check (length (signatures m))) (option_map bytes (lookup 2 xs))
+    = Some (linked m) /\
+  definition Tables (option_map bytes (lookup 4 xs)) (linked m) = Some (table m) /\
+  definition Memories (option_map bytes (lookup 5 xs)) (linked m) = Some (memory m) /\
+  Functions.vector (init (sources (linked m))) (option_map bytes (lookup 6 xs))
+    = Some (variables m).
+
+Definition agreement check input m :=
+  exists xs tfs fts fs defs exts gs,
+    format check true input xs /\
+    context_sections check xs m /\
+    counted type_entries (lookup 1 xs) tfs /\ signatures m = map I.tags_of tfs /\
+    counted indices (lookup 3 xs) (map fst (declarations m)) /\
+    I.declarations fs fts = declarations m /\ gather_m_f_types tfs fs = Some fts /\
+    section (declarations m) (lookup 10 xs) defs /\ bodies m = map flatten defs /\
+    Forall2 same_function defs fs /\
+    Forall (well_formed check (length tfs)) (linked m) /\
+    module_imports_typer tfs (map import_of (linked m)) = Some exts /\
+    length (ext_t_tabs exts ++ map modtab_type (local_tables (table m))) <= 1 /\
+    length (ext_t_mems exts ++ local_memories (memory m)) <= 1 /\
+    seq.all module_tab_type_checker (local_tables (table m)) = true /\
+    seq.all module_memory_type_checker (local_memories (memory m)) = true /\
+    Forall2 (corresponds (ext_t_globs exts)) (variables m) gs /\
+    seq.all (module_glob_type_checker (initial_context (ext_t_globs exts))) gs = true /\
+    let tabs := local_tables (table m) in
+    let mems := local_memories (memory m) in
+    seq.all (validate tfs fs gs (map import_of (linked m)) tabs mems fts) defs =
+    seq.all (module_func_type_checker (context tfs gs tabs mems fts exts)) fs.
+
+Theorem context_from_bytes check input m :
+  decode check (bytes input) = Some m -> agreement check input m.
+Proof.
+  unfold decode. destruct (container _ _ _) as [s|] eqn:frame; [|discriminate].
+  apply container_exact in frame as [xs [framed ->]].
+  cbn [selected types imports functions ModuleFraming.tables ModuleFraming.memories globals].
+  destruct (type_section _) as [ts|] eqn:types_ok; [|discriminate].
+  destruct (Functions.vector (external _ _) _) as [xs'|] eqn:imported; [|discriminate].
+  unfold assemble. destruct (Functions.vector (Functions.function _) _) as [ds|] eqn:functions_ok;
+    [|discriminate].
+  destruct (definition Tables _ _) as [tab|] eqn:tab_ok; [|discriminate].
+  destruct (definition Memories _ _) as [mem|] eqn:mem_ok; [|discriminate].
+  destruct (Functions.vector (init _) _) as [vs|] eqn:glob_ok; [|discriminate].
+  cbn [ModuleFraming.code selected].
+  destruct (CodeSection.code _ _) as [raw|] eqn:body_ok; [|discriminate].
+  intros [= <-].
+  assert (context_sections check xs (Decoded ts xs' ds tab mem vs raw)) as inputs.
+  { unfold context_sections. repeat split; assumption. }
+  assert (FunctionSections.decode (lookup 1 xs) (lookup 3 xs) (lookup 10 xs) =
+            Some (ts, ds, raw)) as funcs.
+  { unfold FunctionSections.decode, decode_payloads. now rewrite types_ok, functions_ok, body_ok. }
+  destruct (functions_from_bytes _ _ _ _ _ _ funcs) as
+    [tfs [fts [defs [fs [ty [-> [idx [decl [gather [layout [encoded [paired agree]]]]]]]]]]]].
+  rewrite map_length in imported.
+  pose proof (vector_valid _ _ _ _ (external_valid _ _) imported) as items_ok.
+  destruct (import_types _ _ _ items_ok) as [exts [resolved [nt [nm sources_ok]]]].
+  destruct (table_section _ _ _ tab_ok) as [tab_limit tab_typed].
+  destruct (memory_section _ _ _ mem_ok) as [mem_limit mem_typed].
+  rewrite sources_ok in glob_ok.
+  destruct (globals_valid _ _ _ glob_ok) as [gs [globals_ok globals_typed]].
+  exists xs, tfs, fts, fs, defs, exts, gs.
+  cbn [signatures declarations linked bodies table memory variables].
+  split; [exact framed|]. split; [exact inputs|]. repeat split; try assumption.
+  - now rewrite app_length, map_length, nt.
+  - now rewrite app_length, nm.
+  - now apply agree.
+Qed.
+Print Assumptions context_from_bytes.

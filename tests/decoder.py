@@ -9,6 +9,11 @@ import subprocess
 import sys
 from time import perf_counter_ns
 
+from context_cases import (
+    bad_globals, constants, custom, global_get, header, padded_whole, parts,
+    resource_section, resources, small_section, whole,
+)
+
 
 def run(data, status, output, *args, stderr=b""):
     result = subprocess.run([sys.argv[1], *args], input=data, capture_output=True, timeout=5)
@@ -165,8 +170,7 @@ print("Passed prefix, truncation and all 256 fifth-byte checks")
 
 binary = (fixtures / "binary.wast").read_text()
 check_headers(binary)
-header = b"\0asm\x01\0\0\0"
-custom = b"\x00\x01\x00"
+
 types = b"\x01\x01\x00"
 data_section = b"\x0b\x01\x00"
 check_sections(header + custom * 2 + types + custom + data_section + custom, 6)
@@ -264,12 +268,6 @@ for part in ("import-module", "import-field", "custom-section-id"):
 print("Passed 528 malformed UTF-8 import and custom section names from wg-1.0")
 
 
-def small_section(section_id, body):
-    # All callers use short payloads with single-byte lengths.
-    assert len(body) < 128
-    return bytes([section_id, len(body)]) + body
-
-
 cases = (fixtures / "custom.wast").read_text().split("(module binary")[1:]
 if len(cases) != 10:
     raise SystemExit(f"unexpected custom.wast case count {len(cases)}")
@@ -288,14 +286,6 @@ for name in (b"", b"\x80", b"\x02x", b"\x01\xff", b"\x80\x80\x80\x80\x10"):
 check_declarations("--module", header + small_section(0, b"\x81\x00x\xff\xfe") * 2, b"")
 print("Passed custom section names, opaque contents and standard section order")
 
-# One populated section of every kind. The import occupies function index 0.
-payloads = [
-    "01 600000", "01 03656e76 0166 00 00", "01 00", "01 70 00 01", "01 00 01",
-    "01 7f00 41000b", "01 0166 00 01", "01", "01 00 41000b 01 01",
-    "01 04 00 1000 0b", "01 00 41000b 02 4869",
-]
-parts = [small_section(i, bytes.fromhex(payload)) for i, payload in enumerate(payloads, 1)]
-whole = header + custom + custom.join(parts) + custom
 whole_output = (
     b'(func)\n(import "env" "f" (func (type 0)))\n(func (type 0))\n'
     b'(table 1 funcref)\n(memory 1)\ni32 i32.const 00\n'
@@ -305,17 +295,6 @@ whole_output = (
 check_declarations("--module", whole, whole_output)
 run(whole, 0, b"", "--validate")
 run(whole, 2, b"", "--validate", "extra")
-# Every payload starts with either a one-entry vector or start index 1.
-# Use the full five bytes for this field and its enclosing size. The
-# type section additionally ends in two padded zero-length vectors.
-padded_zero = b"\x80\x80\x80\x80\x00"
-padded_parts = []
-for number, part in enumerate(parts, 1):
-    assert part[2] == 1
-    rest = b"\x60" + padded_zero * 2 if number == 1 else part[3:]
-    body = b"\x81" + padded_zero[1:] + rest
-    padded_parts.append(bytes([number, 128 + len(body)]) + padded_zero[1:] + body)
-padded_whole = header + custom + custom.join(padded_parts) + custom
 check_declarations("--module", padded_whole, whole_output)
 run(padded_whole, 0, b"", "--validate")
 for i in range(len(parts)):
@@ -591,14 +570,9 @@ run(header, 2, b"", "--code", "extra")
 print("Passed compressed locals, local indices, instruction immediates and exact body boundaries")
 
 # A local declaration and an import each occupy the sole 1.0 slot for that kind.
-table_import = b"\x00\x00\x01\x70\x00\x00"
-memory_import = b"\x00\x00\x02\x00\x00"
-for mode, section_id, element, imported, other, output in (
-    ("--tables", 4, b"\x70", table_import, memory_import, b"(table 0 1 funcref)\n"),
-    ("--memories", 5, b"", memory_import, table_import, b"(memory 0 1)\n"),
-):
+for mode, section_id, element, imported, other, output in resources:
     entry = element + b"\x01\x00\x01"
-    defined = small_section(section_id, b"\x01" + entry)
+    defined = resource_section(section_id, element)
     check_declarations(mode, header, b"")
     check_declarations(mode, header + custom + defined + custom, output)
     check_declarations(mode, header + small_section(section_id, b"\x81\x00" + entry), output)
@@ -628,10 +602,6 @@ check_declarations("--memories", header + bytes.fromhex("05 06 01 01 00 81 80 04
 print("Passed table and memory declarations, limits and import conflicts")
 
 check_declarations("--globals", header, b"")
-constants = bytes.fromhex(
-    "04 7f 00 41 ff7f 0b 7e 01 42 00 0b "
-    "7d 00 43 0b000080 0b 7c 01 44 010000000000f87f 0b"
-)
 check_declarations(
     "--globals", header + custom + small_section(6, constants) + data_section,
     b"i32 i32.const ff7f\n(mut i64) i64.const 00\n"
@@ -642,18 +612,9 @@ exports = small_section(7, bytes.fromhex("04 01610300 01620301 01630302 01640303
 run(header + small_section(6, constants) + exports, 0,
     b"4294967295\n0\n%d\n%d\n" % (0x8000000B, 0x7FF8000000000001),
     "--get", "a", "--get", "b", "--get", "c", "--get", "d")
-# Ignore non-global imports in the index space. Mutable globals still occupy a slot.
-prefix = header + small_section(2, bytes.fromhex("03 0000037f01 0000020000 0000037e00"))
-check_declarations("--globals", prefix + small_section(6, bytes.fromhex("01 7e01 23 8100 0b")),
-                   b"(mut i64) global.get 1\n")
-for bad in (
-    "", "00 00", "01 7f02 4100 0b", "01 7b00 4100 0b", "01 7f00 4200 0b",
-    "01 7f00 4100", "01 7f00 0b", "01 7f00 4100 4101 0b", "01 7f00 6a 0b",
-    "01 7d00 43000000 0b", "01 7c00 4400000000000000 0b",
-    "01 7f00 2300 0b", "01 7f00 2301 0b", "01 7e00 2302 0b",
-    "02 7f00 4100 0b 7f00 2302 0b", "01 7f00 238080808010 0b",
-):
-    check_declarations("--globals", prefix + small_section(6, bytes.fromhex(bad)) + custom, None)
+check_declarations("--globals", global_get, b"(mut i64) global.get 1\n")
+for data in bad_globals:
+    check_declarations("--globals", data, None)
 
 
 def check_integer_constant(module, instruction, valid):

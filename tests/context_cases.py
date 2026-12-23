@@ -1,0 +1,61 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Module bytes exercised by both the Rattle CLI and the Coq context proof."""
+
+header = b"\0asm\x01\0\0\0"
+custom = b"\x00\x01\x00"
+
+
+def small_section(section_id, body):
+    # All callers use short payloads with single-byte lengths.
+    assert len(body) < 128
+    return bytes([section_id, len(body)]) + body
+
+
+# One populated section of every kind. The import occupies function index 0.
+payloads = [
+    "01 600000", "01 03656e76 0166 00 00", "01 00", "01 70 00 01", "01 00 01",
+    "01 7f00 41000b", "01 0166 00 01", "01", "01 00 41000b 01 01",
+    "01 04 00 1000 0b", "01 00 41000b 02 4869",
+]
+parts = [small_section(i, bytes.fromhex(payload)) for i, payload in enumerate(payloads, 1)]
+whole = header + custom + custom.join(parts) + custom
+
+# Every payload starts with either a one-entry vector or start index 1.
+# Use the full five bytes for this field and its enclosing size. The
+# type section additionally ends in two padded zero-length vectors.
+padded_zero = b"\x80\x80\x80\x80\x00"
+padded_parts = []
+for number, part in enumerate(parts, 1):
+    assert part[2] == 1
+    rest = b"\x60" + padded_zero * 2 if number == 1 else part[3:]
+    body = b"\x81" + padded_zero[1:] + rest
+    padded_parts.append(bytes([number, 128 + len(body)]) + padded_zero[1:] + body)
+padded_whole = header + custom + custom.join(padded_parts) + custom
+
+table_import = b"\x00\x00\x01\x70\x00\x00"
+memory_import = b"\x00\x00\x02\x00\x00"
+resources = (
+    ("--tables", 4, b"\x70", table_import, memory_import, b"(table 0 1 funcref)\n"),
+    ("--memories", 5, b"", memory_import, table_import, b"(memory 0 1)\n"),
+)
+
+
+def resource_section(section_id, element):
+    return small_section(section_id, b"\x01" + element + b"\x01\x00\x01")
+
+
+constants = bytes.fromhex(
+    "04 7f 00 41 ff7f 0b 7e 01 42 00 0b "
+    "7d 00 43 0b000080 0b 7c 01 44 010000000000f87f 0b"
+)
+
+# Ignore non-global imports in the index space. Mutable globals still occupy a slot.
+global_prefix = header + small_section(2, bytes.fromhex("03 0000037f01 0000020000 0000037e00"))
+global_get = global_prefix + small_section(6, bytes.fromhex("01 7e01 23 8100 0b"))
+bad_globals = [global_prefix + small_section(6, bytes.fromhex(bad)) + custom for bad in (
+    "", "00 00", "01 7f02 4100 0b", "01 7b00 4100 0b", "01 7f00 4200 0b",
+    "01 7f00 4100", "01 7f00 0b", "01 7f00 4100 4101 0b", "01 7f00 6a 0b",
+    "01 7d00 43000000 0b", "01 7c00 4400000000000000 0b",
+    "01 7f00 2300 0b", "01 7f00 2301 0b", "01 7e00 2302 0b",
+    "02 7f00 4100 0b 7f00 2302 0b", "01 7f00 238080808010 0b",
+)]

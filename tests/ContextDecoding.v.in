@@ -1,0 +1,336 @@
+(* SPDX-License-Identifier: Apache-2.0 *)
+From Coq Require Import List Strings.Byte Arith NArith Lia.
+From Wasm Require Import datatypes operations instantiation_spec instantiation_func.
+From Proof Require Import IndexDecoding FunctionBridge BodyStream CodeSection FunctionSections.
+Import ListNotations.
+Local Open Scope bool_scope.
+
+(* Keep byte names and natural-number limits until conversion to WasmCert. *)
+Inductive desc :=
+| Func (i : nat)
+| Table (lo : nat) (hi : option nat)
+| Memory (lo : nat) (hi : option nat)
+| Global (t : nat) (writable : bool).
+Definition item_type := (list nat * list nat * desc)%type.
+Definition descriptor_of (item : item_type) := snd item.
+Inductive kind := Tables | Memories.
+Local Notation "'not'" := negb (at level 10).
+
+Definition bounds table (input : list nat) : option (desc * list nat) :=
+  match input with
+  | nil => @bounds _ []@
+  | flag :: bs => @bounds table (flag ∷ bs)@
+  end.
+Definition descriptor (input : list nat) :=
+  match input with
+  | nil => @descriptor []@
+  | tag :: bs => @descriptor (tag ∷ bs)@
+  end.
+Definition valid n d :=
+  match d with
+  | Func i => @valid n (Func i)@
+  | Global _ _ => @valid _ (Global _ _)@
+  | Table _ None => @valid _ (Table _ None)@
+  | Table min (Some max) => @valid _ (Table min (Some max))@
+  | Memory min cap => @valid _ (Memory min cap)@
+  end.
+
+Section Names.
+Variable is_utf8 : list nat -> bool.
+Definition @name bs@.
+Definition @external count bs@.
+End Names.
+
+Definition matches k d :=
+  match k, d with
+  | Tables, Table _ _ => @matches Tables (Table _ _)@
+  | Memories, Memory _ _ => @matches Memories (Memory _ _)@
+  | _, _ => @matches _ _@
+  end.
+Definition resource k bytes :=
+  match k with
+  | Tables => @resource Tables bytes@
+  | Memories => @resource Memories bytes@
+  end.
+Fixpoint count k (xs : list item_type) :=
+  match xs with
+  | nil => @count _ []@
+  | x :: xs => @count k (x ∷ xs)@
+  end.
+Local Notation vector := Functions.vector.
+Definition @definition k input xs@.
+
+(* The vector parser consumes the complete payload, even for an empty
+   vector. Each successful step must preserve a suffix of actual bytes. *)
+Definition reads_valid {A} (parse : list nat -> option (A * list nat)) (P : A -> Prop) :=
+  forall bs x tail, parse (bytes bs) = Some (x, tail) ->
+    P x /\ exists rest, tail = bytes rest.
+
+Lemma vector_valid {A} parse (P : A -> Prop) payload xs :
+  reads_valid parse P ->
+  Functions.vector parse (option_map bytes payload) = Some xs -> Forall P xs.
+Proof.
+  intros step. destruct payload as [bs|]; cbn [option_map Functions.vector].
+  - destruct (read (bytes bs)) as [[n rs]|] eqn:hit; [|discriminate].
+    destruct (read_suffix _ _ _ hit) as [rest ->]. clear hit.
+    revert rest xs. induction n as [|n ih]; intros rest xs.
+    + destruct rest; [|discriminate]. intros [= <-]. constructor.
+    + cbn [Functions.items]. destruct (parse (bytes rest)) as [[x tail]|] eqn:first;
+        [|discriminate].
+      destruct (step _ _ _ first) as [ok [suffix ->]].
+      destruct (Functions.items parse n (bytes suffix)) as [more|] eqn:next; [|discriminate].
+      intros [= <-]. constructor; [assumption|eauto].
+  - intros [= <-]. constructor.
+Qed.
+
+Definition limits_of lo hi := Build_limits (N.of_nat lo) (option_map N.of_nat hi).
+Definition table_of lo hi := Build_table_type (limits_of lo hi) ELT_funcref.
+Definition within_u32 lo hi := lo < 2 ^ 32 /\
+  match hi with None => True | Some top => top < 2 ^ 32 end.
+
+Definition bounded (table : bool) d :=
+  match d with
+  | Table lo hi => table = true /\ within_u32 lo hi
+  | Memory lo hi => table = false /\ within_u32 lo hi
+  | _ => False
+  end.
+
+Lemma read_bound bs n rest : read (bytes bs) = Some (n, rest) -> n < 2 ^ 32.
+Proof. intros hit. destruct (decoded_index _ _ _ hit) as [? [_ [_ [limit _]]]]. exact limit. Qed.
+
+Lemma bounds_valid table : reads_valid (bounds table) (bounded table).
+Proof.
+  intros [|flag bs] d tail; [discriminate|].
+  change (bytes (flag :: bs)) with (Byte.to_nat flag :: bytes bs). unfold bounds.
+  destruct (read (bytes bs)) as [[lo rs]|] eqn:min; [|discriminate].
+  destruct (read_suffix _ _ _ min) as [rest ->].
+  pose proof (read_bound _ _ _ min) as lo32.
+  cbn beta iota zeta. unfold cond. destruct (eqb (Byte.to_nat flag) 0).
+  - intros [= <- <-]. split; [destruct table; cbn [bounded]; unfold within_u32; auto|now exists rest].
+  - cbn beta iota. destruct (read (bytes rest)) as [[hi rs]|] eqn:max; [|discriminate].
+    destruct (eqb (Byte.to_nat flag) 1); [|discriminate].
+    intros [= <- <-]. split; [|eapply read_suffix; eauto].
+    pose proof (read_bound _ _ _ max).
+    destruct table; cbn [bounded]; unfold within_u32; auto.
+Qed.
+
+Lemma n_le a b : a <= b -> (N.of_nat a <= N.of_nat b)%N.
+Proof.
+  rewrite <- N.compare_le_iff, <- Nat2N.inj_compare. apply Nat.compare_le_iff.
+Qed.
+
+(* WasmCert v1.0 uses 2^32 for both resources. Core memory limits are
+   stricter, so this implication is deliberately one-way. *)
+Lemma limit_valid lo hi : within_u32 lo hi ->
+  (forall top, hi = Some top -> lo <= top) ->
+  limit_typing (limits_of lo hi) (2 ^ 32)%N = true.
+Proof.
+  destruct hi as [top|]; [|reflexivity]. intros [_ high] order.
+  unfold limit_typing, limits_of. rewrite N.leb_refl. cbn [option_map andb].
+  apply Bool.andb_true_iff. split; apply N.leb_le.
+  - change (N.of_nat top <= N.of_nat 2 ^ N.of_nat 32)%N.
+    rewrite <- Nat2N.inj_pow. now apply n_le, Nat.lt_le_incl.
+  - apply n_le. now apply order.
+Qed.
+
+Definition shape d :=
+  match d with
+  | Func _ => True
+  | Table lo hi | Memory lo hi => within_u32 lo hi
+  | Global t _ => exists ty, t = StackTyping.tag ty
+  end.
+
+Lemma descriptor_valid : reads_valid descriptor shape.
+Proof.
+  intros [|tag bs] d tail; [discriminate|].
+  change (bytes (tag :: bs)) with (Byte.to_nat tag :: bytes bs).
+  unfold descriptor, cond. destruct (eqb (Byte.to_nat tag) 0).
+  - destruct (read (bytes bs)) as [[i rs]|] eqn:hit; [|discriminate].
+    intros [= <- <-]. split; [exact I|eapply read_suffix; eauto].
+  - destruct (eqb (Byte.to_nat tag) 1).
+    + destruct bs as [|elem rest]; [discriminate|].
+      change (bytes (elem :: rest)) with (Byte.to_nat elem :: bytes rest).
+      cbn beta iota. destruct (eqb (Byte.to_nat elem) 112); [|discriminate].
+      intros hit. destruct (bounds_valid _ _ _ _ hit) as [ok suffix].
+      destruct d; cbn [bounded shape] in *; tauto.
+    + destruct (eqb (Byte.to_nat tag) 2).
+      * intros hit. destruct (bounds_valid _ _ _ _ hit) as [ok suffix].
+        destruct d; cbn [bounded shape] in *; tauto.
+      * destruct (eqb (Byte.to_nat tag) 3); [|discriminate].
+        destruct bs as [|t [|flag rest]]; try discriminate.
+        change (bytes (t :: flag :: rest)) with (Byte.to_nat t :: Byte.to_nat flag :: bytes rest).
+        cbn beta iota. destruct (tags [Byte.to_nat t] &&
+          (eqb (Byte.to_nat flag) 0 || eqb (Byte.to_nat flag) 1)) eqn:test; [|discriminate].
+        intros [= <- <-]. split; [|now exists rest].
+        apply Bool.andb_true_iff in test as [ok _]. pose proof (local_tag t) as ty.
+        rewrite ok in ty. destruct (TypingBridge.TypeTags.parse t); [|discriminate].
+        injection ty as <-. cbn [shape]. eauto.
+Qed.
+
+Definition value t := if eqb t 127 then T_i32 else if eqb t 126 then T_i64
+                      else if eqb t 125 then T_f32 else T_f64.
+Lemma value_tag t : value (StackTyping.tag t) = t.
+Proof. destruct t; reflexivity. Qed.
+
+Definition global_type_of t (w : bool) := Build_global_type (if w then MUT_mut else MUT_immut) (value t).
+Definition convert d :=
+  match d with
+  | Func i => ID_func i
+  | Table lo hi => ID_table (table_of lo hi)
+  | Memory lo hi => ID_mem (limits_of lo hi)
+  | Global t w => ID_global (global_type_of t w)
+  end.
+
+Definition unpack ns := map (fun n => match Byte.of_nat n with Some b => b | None => x00 end) ns.
+Lemma unpack_bytes bs : unpack (bytes bs) = bs.
+Proof.
+  unfold unpack, bytes. induction bs; [reflexivity|]. cbn [map]. now rewrite Byte.of_to_nat, IHbs.
+Qed.
+
+Definition import_of (x : item_type) :=
+  let '(source,key,d) := x in Build_module_import (unpack source) (unpack key) (convert d).
+
+Lemma name_valid check : reads_valid (name check)
+  (fun raw => bytes (unpack raw) = raw /\ check raw = true).
+Proof.
+  intros bs raw tail. unfold name, cond. destruct (CodeSection.vector (bytes bs))
+    as [[text rest]|] eqn:frame; [|discriminate].
+  destruct (vector_sound _ _ _ frame) as [xs [ys [_ [-> ->]]]].
+  destruct (check (bytes xs)) eqn:ok; [|discriminate].
+  intros [= <- <-]. rewrite unpack_bytes. eauto.
+Qed.
+
+Definition well_formed check n (x : item_type) :=
+  let '(source,key,d) := x in
+  bytes (unpack source) = source /\ check source = true /\
+  bytes (unpack key) = key /\ check key = true /\ shape d /\ valid n d = true.
+
+Lemma external_valid check n : reads_valid (external check n) (well_formed check n).
+Proof.
+  intros bs item tail. unfold external, cond.
+  destruct (name check (bytes bs)) as [[source more]|] eqn:src; [|discriminate].
+  destruct (name_valid _ _ _ _ src) as [[source_ok checked] [rest ->]].
+  destruct (name check (bytes rest)) as [[key suffix]|] eqn:field; [|discriminate].
+  destruct (name_valid _ _ _ _ field) as [[key_ok verified] [ds ->]].
+  destruct (descriptor (bytes ds)) as [[d rs]|] eqn:desc_ok; [|discriminate].
+  destruct (descriptor_valid _ _ _ desc_ok) as [form suffix].
+  destruct (valid n d) eqn:ok; [|discriminate].
+  intros [= <- <-]. split; [cbn [well_formed]; tauto|assumption].
+Qed.
+
+Lemma table_valid n lo hi : within_u32 lo hi -> valid n (Table lo hi) = true ->
+  module_tab_typing (Build_module_table (table_of lo hi)) = true.
+Proof.
+  intros size ok. apply limit_valid; [exact size|].
+  intros top ->. cbn [valid] in ok. apply Bool.negb_true_iff, Nat.ltb_ge in ok. assumption.
+Qed.
+
+Lemma memory_valid n lo hi : within_u32 lo hi -> valid n (Memory lo hi) = true ->
+  module_mem_typing (limits_of lo hi) = true /\
+  lo <= 65536 /\ (forall top, hi = Some top -> top <= 65536).
+Proof.
+  intros size ok. destruct hi as [top|]; cbn [valid] in ok;
+    rewrite Bool.andb_true_iff, !Nat.leb_le in ok.
+  - split; [apply limit_valid; [exact size|intros t [= <-]; tauto]|].
+    split; [lia|intros t [= <-]; tauto].
+  - split; [apply limit_valid; [exact size|discriminate]|].
+    split; [tauto|discriminate].
+Qed.
+
+(* Mutable imports retain their indices, but cannot supply initializers. *)
+Fixpoint sources (xs : list item_type) :=
+  match xs with
+  | nil => @sources []@
+  | item :: rest => @sources (item ∷ rest)@
+  end.
+Definition source_tag g := if is_mut g then 0 else StackTyping.tag (tg_t g).
+
+Theorem import_types check tfs xs :
+  Forall (well_formed check (length tfs)) xs ->
+  exists exts, module_imports_typer tfs (map import_of xs) = Some exts /\
+    length (ext_t_tabs exts) = count Tables xs /\
+    length (ext_t_mems exts) = count Memories xs /\
+    sources xs = map source_tag (ext_t_globs exts).
+Proof.
+  unfold module_imports_typer. rewrite <- list_extra.those_those0.
+  intros valid_items. induction valid_items as [|[[source key] d] xs ok _ ih].
+  - exists nil. auto.
+  - destruct ok as [_ [_ [_ [_ [form checked]]]]].
+    destruct ih as [exts [typed [tabs [mems globals]]]].
+    unfold ext_t_tabs, ext_t_mems, ext_t_globs in *.
+    cbn [map import_of imp_desc list_extra.those0]. rewrite typed.
+    destruct d as [i|lo hi|lo hi|t w]; cbn [convert module_import_typer].
+    + apply Nat.ltb_lt in checked. pose proof (ssrbool.introT ssrnat.ltP checked) as lt.
+      unfold is_true in lt. rewrite lt. apply nth_error_Some in checked.
+      destruct (nth_error tfs i) as [ty|]; [|contradiction].
+      exists (ET_func ty :: exts). split; [reflexivity|exact (conj tabs (conj mems globals))].
+    + rewrite (table_valid _ _ _ form checked). exists (ET_tab (table_of lo hi) :: exts).
+      split; [reflexivity|exact (conj (f_equal S tabs) (conj mems globals))].
+    + rewrite (proj1 (memory_valid _ _ _ form checked)). exists (ET_mem (limits_of lo hi) :: exts).
+      split; [reflexivity|exact (conj tabs (conj (f_equal S mems) globals))].
+    + exists (ET_glob (global_type_of t w) :: exts).
+      split; [reflexivity|]. split; [exact tabs|]. split; [exact mems|].
+      destruct form as [ty ->]. unfold global_type_of. rewrite value_tag.
+      destruct w; exact (f_equal (cons _) globals).
+Qed.
+
+Lemma resource_valid k : reads_valid (resource k) (fun d => matches k d = true /\ shape d).
+Proof.
+  intros bs d tail. destruct k.
+  - unfold resource, descriptor, cond. destruct bs as [|elem rest]; [discriminate|].
+    change (bytes (elem :: rest)) with (Byte.to_nat elem :: bytes rest).
+    cbn [eqb Nat.eqb]. destruct (eqb (Byte.to_nat elem) 112); [|discriminate].
+    intros hit. destruct (bounds_valid _ _ _ _ hit) as [ok suffix].
+    destruct d; cbn [bounded matches shape] in *; intuition discriminate.
+  - intros hit. change (bounds false (bytes bs) = Some (d, tail)) in hit.
+    destruct (bounds_valid _ _ _ _ hit) as [ok suffix].
+    destruct d; cbn [bounded matches shape] in *; intuition discriminate.
+Qed.
+
+Definition as_list {A} (x : option A) := match x with Some a => [a] | None => nil end.
+
+Theorem unique_resource k input items found :
+  definition k (option_map bytes input) items = Some found ->
+  count k items + length (as_list found) <= 1 /\
+  Forall (fun d => matches k d = true /\ shape d /\ valid 0 d = true) (as_list found).
+Proof.
+  unfold definition, cond. destruct (Functions.vector _ _) as [ds|] eqn:ok; [|discriminate].
+  destruct (ltb 1 (count k items + length ds)) eqn:limit; [discriminate|].
+  apply Nat.ltb_ge in limit.
+  pose proof (vector_valid _ _ _ _ (resource_valid k) ok) as all.
+  destruct ds as [|d [|other ds]].
+  - intros [= <-]. split; [exact limit|constructor].
+  - destruct (valid 0 d) eqn:value_ok; [|discriminate].
+    intros [= <-]. split; [exact limit|].
+    inversion all. constructor; [tauto|constructor].
+  - cbn [length] in limit. lia.
+Qed.
+
+Definition table_entry d :=
+  match d with Table lo hi => Some (Build_module_table (table_of lo hi)) | _ => None end.
+Definition memory_entry d :=
+  match d with Memory lo hi => Some (limits_of lo hi) | _ => None end.
+Definition local_tables d := seq.pmap table_entry (as_list d).
+Definition local_memories d := seq.pmap memory_entry (as_list d).
+
+Theorem table_section input items d :
+  definition Tables (option_map bytes input) items = Some d ->
+  count Tables items + length (local_tables d) <= 1 /\ seq.all module_tab_typing (local_tables d) = true.
+Proof.
+  intros ok. destruct (unique_resource _ _ _ _ ok) as [size typed].
+  destruct d as [[i|lo hi|lo hi|t w]|]; [| | | |now split];
+    inversion typed as [|x xs [kind [form checked]]]; try discriminate.
+  split; [exact size|]. change (module_tab_typing (Build_module_table (table_of lo hi)) && true = true).
+  now rewrite (table_valid _ _ _ form checked).
+Qed.
+
+Theorem memory_section input items d :
+  definition Memories (option_map bytes input) items = Some d ->
+  count Memories items + length (local_memories d) <= 1 /\ seq.all module_mem_typing (local_memories d) = true.
+Proof.
+  intros ok. destruct (unique_resource _ _ _ _ ok) as [size typed].
+  destruct d as [[i|lo hi|lo hi|t w]|]; [| | | |now split];
+    inversion typed as [|x xs [kind [form checked]]]; try discriminate.
+  split; [exact size|]. change (module_mem_typing (limits_of lo hi) && true = true).
+  now rewrite (proj1 (memory_valid _ _ _ form checked)).
+Qed.

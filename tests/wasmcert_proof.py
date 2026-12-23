@@ -6,6 +6,7 @@ import re
 import subprocess
 import tempfile
 
+import context_cases
 from wasmcert import REV, SHA256, function_examples, proof_table, signatures, source
 
 
@@ -41,7 +42,11 @@ def coq_term(term):
         ("tail.0", "fst tail"), ("tail.1", "snd tail"),
         ("drop 1 flags", "skipn 1 flags"), ("f.1.0", "(fst (snd f))"),
         ("B.width", "width"), ("B.tags", "tags"), ("B.vector", "vector"),
+        ("λ (max : Option ℕ).", "fun max : option nat =>"),
+        ("let max : ℕ =", "let max : nat :="), ("x.2", "(descriptor_of x)"),
         ("I.equal", "equal"), ("W.parts", "Parts"),
+        ("W.matches", "matches"), ("B.container", "container is_utf8"),
+        ("B.type_section", "type_section"),
         ("R.index", "IndexDecoding.index"), ("V.exit_type", "exit_type"),
         ("B.read", "read"), ("get_elem?", "List.nth_error"),
         ("V.variable_effect", "variable_effect"), ("V.expand", "expand"),
@@ -60,6 +65,7 @@ def coq_term(term):
     term = term.replace("Option (ℕ × Bool)", "option (nat * bool)")
     term = re.sub(r"let (\w+(?: : option \(nat \* bool\))?) =", r"let \1 :=", term)
     term = re.sub(r"\belim ", "match ", term)
+    term = re.sub(r"\bend\b", "delimiter", term)
     return term.replace("[", "with").replace("↦", "=>").replace("]", "end")
 
 
@@ -161,6 +167,28 @@ def framing_proof():
     return fill("ModuleFraming", [], definitions, clauses) + shared_functions()
 
 
+def context_proof():
+    root = Path(__file__).resolve().parents[1]
+    decl = root / "proofs/Declarations.antt"
+    definitions = equations(decl, "abbrev pub name :", "pub text :")
+    definitions += equations(decl, "abbrev pub external :", "abbrev pub function :")
+    definitions += equations(decl, "abbrev pub definition :", "pub unique :")
+    clauses = equations(decl, "abbrev bounds :", "pub allowed :")
+    clauses += equations(decl, "abbrev resource :", "abbrev pub definition :")
+    clauses += equations(root / "specs/Lib.antt", "abbrev pub matches :", "abbrev pub unique :")
+    clauses += equations(root / "proofs/Sections.antt", "abbrev sources :", "pub tags :")
+    return fill("ContextDecoding", [], definitions, clauses)
+
+
+def module_context():
+    sections = Path(__file__).resolve().parents[1] / "proofs/Sections.antt"
+    definitions = equations(sections, "abbrev width :", "pub size :")
+    definitions += equations(sections, "abbrev init :", "pub initialized :")
+    definitions += equations(sections, "abbrev pub decode :", "pub decoded :")
+    clauses = equations(sections, "abbrev constant :", "pub expression :")
+    return fill("ModuleContext", [], definitions, clauses) + shared_contexts()
+
+
 def fill(name, rules, definitions, clauses):
     proof = Path(__file__).with_name(f"{name}.v.in").read_text()
     for rule in rules + definitions + clauses:
@@ -192,14 +220,16 @@ Proof. vm_compute. reflexivity. Qed.
 """
 
 
+def byte_list(data):
+    return "[" + "; ".join(f"x{b:02x}" for b in data) + "]"
+
+
 def shared_functions():
     # Check the same AnTT fixtures through the reference parser, the stream
     # scanner and the framed module, including typing failures.
     # Keep the translated checks lazy. vm_compute expands 2^64 in unary.
     cases = function_examples()
-    expressions = ";\n    ".join(
-        "[" + "; ".join(f"x{b:02x}" for b in code) + "]" for _, code in cases
-    )
+    expressions = ";\n    ".join(byte_list(code) for _, code in cases)
     expected = "; ".join("Some true" if valid else "Some false" for valid, _ in cases)
     return f"""
 Example shared_functions :
@@ -210,6 +240,36 @@ Example shared_functions :
   List.map check inputs = expected /\\
   List.map example_module inputs = List.map expected_sections inputs.
 Proof. split; [vm_compute; reflexivity | split; reflexivity]. Qed.
+"""
+
+
+def shared_contexts():
+    # All names in these decoder.py cases are ASCII. The proof itself
+    # quantifies over the name predicate.
+    cases = context_cases
+    conflicts = [
+        cases.header + cases.small_section(2, b"\x01" + item) + cases.resource_section(section_id, element)
+        for _, section_id, element, item, _, _ in cases.resources
+    ]
+    rejected = ";\n    ".join(map(byte_list, conflicts + cases.bad_globals))
+    return f"""
+Definition example_context input := decode (forallb (fun b => Nat.ltb b 128)) (bytes input).
+Example shared_contexts :
+  let full := Decoded [(nil, nil)] [([101;110;118], [102], Func 0)]
+    [(0, (nil, nil))] (Some (Table 1 None)) (Some (Memory 1 None))
+    [(127, false, 65, [0])] [(nil, [(16, [0])])] in
+  let mixed := Decoded nil [(nil,nil,Global 127 true); (nil,nil,Memory 0 None);
+    (nil,nil,Global 126 false)] nil None None [(126, true, 35, [129;0])] nil in
+  let numeric := [(127,false,65,[255;127]); (126,true,66,[0]);
+    (125,false,67,[11;0;0;128]); (124,true,68,[1;0;0;0;0;0;248;127])] in
+  let rejected := [{rejected}] in
+  example_context {byte_list(cases.whole)} = Some full /\\
+  example_context {byte_list(cases.padded_whole)} = Some full /\\
+  example_context {byte_list(cases.global_get)} = Some mixed /\\
+  option_map variables (example_context {byte_list(cases.header + cases.small_section(6, cases.constants))}) =
+    Some numeric /\\
+  List.map example_context rejected = repeat None (length rejected).
+Proof. repeat split. Qed.
 """
 
 
@@ -256,6 +316,8 @@ def prove(work):
         "CodeSection": section_proof(),
         "FunctionSections": function_sections(),
         "ModuleFraming": framing_proof(),
+        "ContextDecoding": context_proof(),
+        "ModuleContext": module_context(),
     }
     for name, text in proofs.items():
         path = f"proof/{name}.v"
@@ -267,7 +329,7 @@ def prove(work):
     subprocess.run(["make", "-j2", *[f"proof/{p}.vo" for p in proofs]], cwd=work, check=True)
     subprocess.run(["coqchk", "-silent", *paths, *[f"Proof.{p}" for p in proofs]], cwd=work, check=True)
     print("Checked 159 non-control and 11 control instruction typing rules and whole-function typing")
-    print("Checked AnTT module framing, type, function and code sections and function validation")
+    print("Checked AnTT module framing, imports, tables, memories, globals and function validation")
 
 
 if __name__ == "__main__":

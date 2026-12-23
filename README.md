@@ -32,9 +32,10 @@ gets an error and no partial results.
 parsed requests. The reference rules are handwritten and share some
 definitions with the runtime contracts. [Coq](#from-module-bytes-to-function-validation)
 connects raw module bytes to WasmCert's function checker through the
-translated AnTT rules. It still takes imports, globals, tables and
-memories from the caller. Agreement on whole-module validation and
-execution with the W3C specification remains open.
+translated AnTT rules. The proof derives the function typing context
+from those bytes, including imports, globals, tables and memories.
+Agreement on whole-module validation and execution with the W3C
+specification remains open.
 The comparison excludes file handling, CLI formatting and the behavior
 of the physical processor and operating system.
 
@@ -1440,8 +1441,25 @@ Standard IDs must increase strictly. Custom sections can appear
 anywhere. When name checking is enabled, the proof passes each custom
 section's length-delimited name to a supplied UTF-8 checker.
 
-`module_function_validation` connects this framing result to the
-function checker using the type, function and code payloads.
+[ModuleContext](tests/ModuleContext.v.in) connects the decoded sections
+in `context_from_bytes`. Whenever the translated context decoder
+succeeds, it constructs a WasmCert typing context and proves that both
+function checkers agree on whether all defined functions pass. A
+well-formed function can still fail typing.
+
+[ContextDecoding](tests/ContextDecoding.v.in) resolves imported functions
+against the decoded type section. It checks that imports and local
+definitions together provide at most one table and one memory. Global
+initializers can use a numeric constant or read an immutable imported
+global of the right type. A mutable import still occupies its index.
+For example, with a mutable `i32` global, a memory and an immutable
+`i64` global imported in that order, `global.get 1` can initialize an
+`i64`. The memory does not count toward the global index.
+
+The [pinned WasmCert limit check](https://github.com/WasmCert/WasmCert-Rocq/blob/1fda06ea0d52caae1ece83af109b48a9838b3869/theories/instantiation_spec.v#L280-L294)
+uses a ceiling of 2³² for memory. Core 1.0 limits memory to 65,536
+pages. Coq proves that the translated decoder enforces the Core bound
+and that accepted limits pass WasmCert's check. The converse fails.
 
 [FunctionSections](tests/FunctionSections.v.in) starts with the payloads
 of the **type**, **function** and **code** sections. Any of the three
@@ -1456,12 +1474,12 @@ total number of declared locals is below 2³². The expression sees only
 the bytes left inside that entry, so it cannot use the next function's
 bytes to finish an operand or supply a missing `end`.
 
-For every successful decode, `functions_from_bytes` constructs
-corresponding WasmCert functions and proves that the translated checker
-and WasmCert's `module_func_type_checker` agree on whether all defined
-functions pass. This includes well-formed expressions that fail typing.
-The theorem takes imports, globals, tables and memories from the caller
-and requires successful import type resolution.
+`functions_from_bytes` constructs the corresponding WasmCert functions.
+`context_from_bytes` supplies the imports, global definitions, tables
+and memories required by that theorem and proves import type resolution.
+The [shared context cases](tests/context_cases.py) exercise the Coq and
+Rattle decoders with padded section sizes, conflicting resources, mixed
+imports and all five initializer forms.
 
 #### From expression bytes to function typing
 
@@ -1487,7 +1505,7 @@ discrepancies described above.
 
 #### Shared typing equations
 
-The Coq proofs use 123 distinct equations from the AnTT sources.
+The Coq proofs use 149 distinct equations from the AnTT sources.
 For example, the loop rule puts an empty label on the label stack even
 when the loop returns a value. Coq checks that equation for arbitrary
 loop bodies, enclosing labels and parent stacks.
@@ -1497,6 +1515,7 @@ loop bodies, enclosing labels and parent stacks.
 | [Module framing](proofs/Binary.antt) and [byte equality](proofs/Imports.antt) | The header, section sizes, order and payload lookups agree with the byte grammar. |
 | [Type tags](specs/Lib.antt) | WasmCert's value and block type parsers agree with the tag rules for all 256 bytes. The accepted lists of value tags are exactly the encodings of lists of WasmCert value types. This assumes the vector length has already been decoded. |
 | [Signatures](proofs/Binary.antt), [type indices](proofs/Declarations.antt) and [code entries](proofs/Instructions.antt) | The three section payloads determine the function signatures, grouped locals and expressions. All vectors consume exactly their declared counts. |
+| [Imports and resources](proofs/Declarations.antt) and [global initializers](proofs/Sections.antt) | Accepted declarations produce a WasmCert context with resolved imports, valid resource limits and well-typed global initializers. |
 | [Numeric and memory operators](specs/Operators.antt) | Coq uses the four AnTT definitions directly to check the stack updates for all four constant types, 123 numeric operators and 23 load and store constructors. The proofs cover arbitrary stacks, memory presence, alignments and offsets. |
 | [Operand frames](proofs/FrameRules.antt) | The top-first stack operations satisfy the equations for popping, pushing, `select`, calls, branches and closing a frame, including failed and unreachable states. |
 | [Declarations](proofs/Declarations.antt) and [validation](proofs/Validation.antt) | Import counts, function indices, global types and mutability, and expanded local groups agree with WasmCert's context after resolving imports and function signatures. |
@@ -1546,7 +1565,7 @@ patterns for recursive cases. Python translates the terms, including matches and
 Missing, duplicate or unexpected cases fail the build.
 The script also checks archive digests, builds the required theories,
 copies the signature tables and examples into equalities checked by Coq,
-and rechecks all nine proof files with `coqchk`.
+and rechecks all eleven proof files with `coqchk`.
 To reproduce it on Debian 12 with `ca-certificates`, `make`, `python3`,
 `coq`, `libcoq-mathcomp-ssreflect`, `libcoq-ext-lib` and `libcoq-flocq`
 installed, run
@@ -1557,9 +1576,11 @@ python3 -B tests/wasmcert_proof.py
 
 **What remains open.** The two kernels check separate theorems. The
 translation script and the interpretation of AnTT terms in Coq still
-require review. The module proof leaves the UTF-8 checker abstract.
-It does not yet derive the remaining context from the other section
-payloads or prove module-wide validation. The Coq proofs inherit
+require review. The proof takes a UTF-8 predicate as a parameter.
+It checks the framing of exports, start, element and data sections
+but leaves their contents out of the function typing proof. It does
+not establish whole-module validation or agreement on every rejected
+declaration. The Coq proofs inherit
 classical and functional extensionality assumptions printed in the build
 log. WasmCert's v1.0 parser is experimental. Equivalence of execution,
 including traps, remains open.
