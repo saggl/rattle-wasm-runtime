@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Check instruction and function typing against a fresh build of WasmCert-Coq v1.0."""
+"""Check instruction, function and module typing against a fresh WasmCert-Coq v1.0 build."""
 
 from pathlib import Path
 import re
@@ -41,12 +41,18 @@ def coq_term(term):
         ("f.ctx.", "f.ctx_"), ("f.ret", "f.result"),
         ("tail.0", "fst tail"), ("tail.1", "snd tail"),
         ("drop 1 flags", "skipn 1 flags"), ("f.1.0", "(fst (snd f))"),
+        ("segment B.vector", "segment CodeSection.vector"),
+        ("Code.code", "CodeSection.code"), ("W.module_value", "module_value"),
+        ("let b : Counts =", "let b : Counts :="),
         ("B.width", "width"), ("B.tags", "tags"), ("B.vector", "vector"),
         ("λ (max : Option ℕ).", "fun max : option nat =>"),
         ("let max : ℕ =", "let max : nat :="), ("x.2", "(descriptor_of x)"),
         ("I.equal", "equal"), ("W.parts", "Parts"),
         ("W.matches", "matches"), ("B.container", "container is_utf8"),
-        ("B.type_section", "type_section"),
+        ("B.type_section", "type_section"), ("Some (zero, rest)", "Some (O, rest)"),
+        ("x.0", "(fst (fst x))"), ("[ x ]", "(x :: nil)"),
+        ("[ counts.0, counts.1, counts.2, counts.3 ]",
+         "(counts.0 :: counts.1 :: counts.2 :: counts.3 :: nil)"),
         ("R.index", "IndexDecoding.index"), ("V.exit_type", "exit_type"),
         ("B.read", "read"), ("get_elem?", "List.nth_error"),
         ("V.variable_effect", "variable_effect"), ("V.expand", "expand"),
@@ -55,7 +61,18 @@ def coq_term(term):
         ("(memory env.memory", "(memory_step env.memory"),
     ):
         term = term.replace(source, target)
+
+    # AnTT's four index spaces form a left-associated tuple in Coq.
+    def count_field(match):
+        name, index = match.groups()
+        projections = ("fst (fst (fst {}))", "snd (fst (fst {}))", "snd (fst {})", "snd {}")
+        return "(" + projections[int(index)].format(name) + ")"
+
+    term = re.sub(r"\b(counts|a|b|c)\.([0-3])\b", count_field, term)
     term = re.sub(r"\b(env|f|s)\.(\w+)", r"\1.(\2)", term)
+    if "module_value" in term:
+        # Section parsers shadow these field names inside the assembly rule.
+        term = re.sub(r"s\.\((exports|start|elements|code)\)", r"s.(ModuleFraming.\1)", term)
     if "record {" in term:
         term = term.replace("record {", "{|").replace("}", "|}").replace(" = ", " := ")
     term = re.sub(r"λ \(d : (W\.Definition|Declaration)\)\.", "fun d =>", term)
@@ -189,6 +206,24 @@ def module_context():
     return fill("ModuleContext", [], definitions, clauses) + shared_contexts()
 
 
+def module_validation():
+    sections = Path(__file__).resolve().parents[1] / "proofs/Sections.antt"
+    definitions = equations(sections, "abbrev count_at :", "pub fits :")
+    definitions += equations(sections, "abbrev exported :", "pub export :")
+    definitions += equations(sections, "abbrev exports :", "pub distinct :")
+    definitions += equations(sections, "abbrev functions_in :", "pub functions_read :")
+    clauses = equations(sections, "abbrev available :", "pub fresh :")
+    clauses += equations(sections, "abbrev names :", "abbrev exports :")
+    clauses += equations(sections, "abbrev start :", "pub startup :")
+    clauses += equations(sections, "abbrev refs :", "pub indices :")
+    clauses += equations(sections, "abbrev segment :", "abbrev read_segment :")
+    clauses += equations(sections, "abbrev counts :", "pub imported :")
+    clauses += equations(sections, "abbrev resource :", "abbrev assemble :")
+    clauses += equations(sections, "Option (List Definition) → Option W.Module", "pub assembled :")
+    definitions += equations(sections, "abbrev pub decode :", "pub decoded :")
+    return fill("ModuleValidation", [], definitions, clauses) + shared_sections()
+
+
 def fill(name, rules, definitions, clauses):
     proof = Path(__file__).with_name(f"{name}.v.in").read_text()
     for rule in rules + definitions + clauses:
@@ -273,6 +308,27 @@ Proof. repeat split. Qed.
 """
 
 
+def shared_sections():
+    cases = context_cases
+    rejected = ";\n    ".join(map(byte_list, cases.bad_sections))
+    return f"""
+(* Check the complete assembly rule with the same modules as decoder.py.
+   The names are ASCII. Data bytes, including 0xff, are opaque. *)
+Definition extra_fields input :=
+  option_map snd (decode (forallb (fun b => Nat.ltb b 128)) (bytes input)).
+Example shared_sections :
+  let local := Extra [([102],0,1)] (Some 1) [(0,65,[0],[1])] [(0,65,[0],[72;105])] in
+  let linked := Extra [([102],0,0); ([116],1,0); ([109],2,0); ([103],3,1)]
+    (Some 0) [(0,35,[0],[0])] [(0,35,[0],[0;255])] in
+  let rejected := [{rejected}] in
+  extra_fields {byte_list(cases.whole)} = Some local /\\
+  extra_fields {byte_list(cases.padded_whole)} = Some local /\\
+  extra_fields {byte_list(cases.imported_context)} = Some linked /\\
+  List.map extra_fields rejected = repeat None (length rejected).
+Proof. repeat split. Qed.
+"""
+
+
 def prove(work):
     # Load only regular .v files from the required theory directories.
     theories = {
@@ -318,6 +374,7 @@ def prove(work):
         "ModuleFraming": framing_proof(),
         "ContextDecoding": context_proof(),
         "ModuleContext": module_context(),
+        "ModuleValidation": module_validation(),
     }
     for name, text in proofs.items():
         path = f"proof/{name}.v"
@@ -330,6 +387,7 @@ def prove(work):
     subprocess.run(["coqchk", "-silent", *paths, *[f"Proof.{p}" for p in proofs]], cwd=work, check=True)
     print("Checked 159 non-control and 11 control instruction typing rules and whole-function typing")
     print("Checked AnTT module framing, imports, tables, memories, globals and function validation")
+    print("Checked exports, start, element and data sections against WasmCert module validation")
 
 
 if __name__ == "__main__":

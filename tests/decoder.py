@@ -10,7 +10,7 @@ import sys
 from time import perf_counter_ns
 
 from context_cases import (
-    bad_globals, constants, custom, global_get, header, padded_whole, parts,
+    bad_globals, bad_sections, constants, custom, global_get, header, imported_context, padded_whole, parts,
     resource_section, resources, small_section, whole,
 )
 
@@ -297,6 +297,18 @@ run(whole, 0, b"", "--validate")
 run(whole, 2, b"", "--validate", "extra")
 check_declarations("--module", padded_whole, whole_output)
 run(padded_whole, 0, b"", "--validate")
+check_declarations(
+    "--module", imported_context,
+    b'(func)\n(import "" "" (func (type 0)))\n(import "" "" (table 1 funcref))\n'
+    b'(import "" "" (memory 1))\n(import "" "" (global i32))\ni32 i32.const 00\n'
+    b'(export "f" (func 0))\n(export "t" (table 0))\n(export "m" (memory 0))\n'
+    b'(export "g" (global 1))\n(start 0)\n(elem 0 (global.get 0) 0)\n'
+    b'(data 0 (global.get 0) "\\00\\ff")\n',
+)
+run(imported_context, 0, b"", "--validate")
+for malformed in bad_sections:
+    check_declarations("--module", malformed, None)
+    run(malformed, 1, b"", "--validate")
 for i in range(len(parts)):
     # Keep the outer framing intact. Neither a trailing byte nor a short
     # final entry may be repaired by borrowing from the next section.

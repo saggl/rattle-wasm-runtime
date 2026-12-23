@@ -30,12 +30,12 @@ gets an error and no partial results.
 
 **Where the proofs stop.** The comparison starts with in-memory bytes and
 parsed requests. The reference rules are handwritten and share some
-definitions with the runtime contracts. [Coq](#from-module-bytes-to-function-validation)
-connects raw module bytes to WasmCert's function checker through the
-translated AnTT rules. The proof derives the function typing context
-from those bytes, including imports, globals, tables and memories.
-Agreement on whole-module validation and execution with the W3C
-specification remains open.
+definitions with the runtime contracts. [Coq](#from-module-bytes-to-module-typing)
+proves that a module accepted by the translated AnTT decoder and
+function checks has a corresponding WasmCert module typing derivation.
+The proof covers all eleven standard sections. It leaves UTF-8 recognition
+as a parameter. Agreement on every rejected byte string and on execution
+with the W3C specification remains open.
 The comparison excludes file handling, CLI formatting and the behavior
 of the physical processor and operating system.
 
@@ -1431,6 +1431,29 @@ sections and checks the decoded declarations and instructions. AnTT
 and the CLI decode a module containing the expression. A parse failure
 fails the comparison even when the expected typing result is rejection.
 
+#### From module bytes to module typing
+
+[ModuleValidation](tests/ModuleValidation.v.in) checks the assembly rule
+from [Sections.antt](proofs/Sections.antt). For every successful decode,
+`module_validation` constructs a corresponding WasmCert module. Its
+`module_type_checker` succeeds exactly when the translated function
+checks pass. On success, WasmCert's
+[soundness theorem](https://github.com/WasmCert/WasmCert-Rocq/blob/1fda06ea0d52caae1ece83af109b48a9838b3869/theories/interp_instantiate_sound.v#L14)
+gives a proof of `module_typing` with the resolved import and export types.
+
+The proof checks that each export refers to an existing function, table,
+memory or global. It also proves that export names are unique, a condition
+the pinned WasmCert checker omits. A start function must take no arguments
+and return no results. Element and data segments must target an existing
+table or memory and have an `i32` offset. Every element function index
+must resolve.
+
+For example, the [shared modules](tests/context_cases.py) include a
+module that uses the same immutable imported global for both segment
+offsets. Adding local globals preserves that reference. Using a local
+global as the offset source fails decoding. Whether a segment fits at
+its computed address is checked during instantiation.
+
 #### From module bytes to function validation
 
 [ModuleFraming](tests/ModuleFraming.v.in) starts at the first byte.
@@ -1505,7 +1528,7 @@ discrepancies described above.
 
 #### Shared typing equations
 
-The Coq proofs use 149 distinct equations from the AnTT sources.
+The Coq proofs use 168 distinct equations from the AnTT sources.
 For example, the loop rule puts an empty label on the label stack even
 when the loop returns a value. Coq checks that equation for arbitrary
 loop bodies, enclosing labels and parent stacks.
@@ -1513,6 +1536,7 @@ loop bodies, enclosing labels and parent stacks.
 | AnTT source | What Coq checks |
 |---|---|
 | [Module framing](proofs/Binary.antt) and [byte equality](proofs/Imports.antt) | The header, section sizes, order and payload lookups agree with the byte grammar. |
+| [Module assembly](proofs/Sections.antt) | Exports, start and both segment kinds type-check in the decoded context. Accepted modules satisfy WasmCert's module typing judgment. |
 | [Type tags](specs/Lib.antt) | WasmCert's value and block type parsers agree with the tag rules for all 256 bytes. The accepted lists of value tags are exactly the encodings of lists of WasmCert value types. This assumes the vector length has already been decoded. |
 | [Signatures](proofs/Binary.antt), [type indices](proofs/Declarations.antt) and [code entries](proofs/Instructions.antt) | The three section payloads determine the function signatures, grouped locals and expressions. All vectors consume exactly their declared counts. |
 | [Imports and resources](proofs/Declarations.antt) and [global initializers](proofs/Sections.antt) | Accepted declarations produce a WasmCert context with resolved imports, valid resource limits and well-typed global initializers. |
@@ -1565,7 +1589,7 @@ patterns for recursive cases. Python translates the terms, including matches and
 Missing, duplicate or unexpected cases fail the build.
 The script also checks archive digests, builds the required theories,
 copies the signature tables and examples into equalities checked by Coq,
-and rechecks all eleven proof files with `coqchk`.
+and rechecks all twelve proof files with `coqchk`.
 To reproduce it on Debian 12 with `ca-certificates`, `make`, `python3`,
 `coq`, `libcoq-mathcomp-ssreflect`, `libcoq-ext-lib` and `libcoq-flocq`
 installed, run
@@ -1576,14 +1600,12 @@ python3 -B tests/wasmcert_proof.py
 
 **What remains open.** The two kernels check separate theorems. The
 translation script and the interpretation of AnTT terms in Coq still
-require review. The proof takes a UTF-8 predicate as a parameter.
-It checks the framing of exports, start, element and data sections
-but leaves their contents out of the function typing proof. It does
-not establish whole-module validation or agreement on every rejected
-declaration. The Coq proofs inherit
-classical and functional extensionality assumptions printed in the build
-log. WasmCert's v1.0 parser is experimental. Equivalence of execution,
-including traps, remains open.
+require review. The proof takes a UTF-8 predicate as a parameter and
+does not establish that every valid Core binary is accepted. It uses
+WasmCert's instruction constructors directly where its experimental
+v1.0 parser differs from Core. The Coq proofs inherit classical and
+functional extensionality assumptions printed in the build log.
+Agreement on instantiation and execution, including traps, remains open.
 
 #### Executable comparisons
 

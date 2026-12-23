@@ -1,0 +1,499 @@
+(* SPDX-License-Identifier: Apache-2.0 *)
+From Coq Require Import List Strings.Byte Arith Lia.
+From Wasm Require Import datatypes operations type_checker instantiation_spec instantiation_func.
+From Wasm Require interp_instantiate_sound.
+From Proof Require Import IndexDecoding FunctionBridge BodyStream CodeSection FunctionSections
+  ModuleFraming ContextDecoding ModuleContext.
+Import ListNotations.
+Local Open Scope bool_scope.
+Local Notation "'not'" := negb (at level 10).
+
+Definition Counts := (nat * nat * nat * nat)%type.
+Definition export := (list nat * nat * nat)%type.
+Definition get_or (xs : list nat) i default := nth i xs default.
+Definition @count_at counts kind@.
+Fixpoint available (xs : list export) label :=
+  match xs with
+  | nil => @available [] _@
+  | x :: xs => @available (x ∷ xs) label@
+  end.
+Fixpoint names acc (xs : list export) :=
+  match xs with
+  | nil => @names acc []@
+  | x :: xs => @names acc (x ∷ xs)@
+  end.
+Section Names.
+Variable check : list nat -> bool.
+Local Notation name := (ContextDecoding.name check).
+Local Notation vector := Functions.vector.
+Definition @exported a b bytes@.
+Definition @exports a b input@.
+End Names.
+
+Definition index types xs := I.index types (map import_of xs).
+Definition start (types : list I.tags) xs ds input :=
+  match input with
+  | None => @start _ _ _ None@
+  | Some bs => @start types xs ds (Some bs)@
+  end.
+
+Fixpoint refs limit n bs : option (list nat * list nat) :=
+  match n with
+  | O => @refs _ zero bs@
+  | S n => @refs limit (suc n) bs@
+  end.
+Definition @functions_in limit bs@.
+Definition segment (entries : list nat -> option (list nat * list nat)) types has bs :=
+  @segment entries types has bs@.
+
+Definition label (x : export) := fst (fst x).
+Lemma fresh xs l : available xs l = true -> ~ In l (map label xs).
+Proof.
+  induction xs as [|x xs ih]; [simpl; tauto|].
+  cbn [available map]. rewrite Bool.andb_true_iff, Bool.negb_true_iff.
+  intros [neq ok] [same|more]; [|now apply (ih ok)].
+  unfold label in same. rewrite (proj2 (equal_exact _ _) same) in neq. discriminate.
+Qed.
+
+Lemma unique acc xs out : names acc xs = Some out ->
+  NoDup (map label acc) -> out = acc ++ xs /\ NoDup (map label out).
+Proof.
+  revert acc. induction xs as [|x xs ih]; intros acc.
+  - intros [= <-]. now rewrite app_nil_r.
+  - cbn [names]. unfold cond. destruct (available acc _) eqn:ok; [|discriminate].
+    intros hit nd. assert (NoDup (map label (acc ++ [x]))) as more.
+    { rewrite map_app, <- (rev_involutive (map label acc ++ _)).
+      apply NoDup_rev. rewrite rev_app_distr. cbn [map rev app].
+      constructor; [rewrite <- in_rev; now apply fresh|now apply NoDup_rev]. }
+    destruct (ih _ hit more) as [eq final]. split; [rewrite eq, <- app_assoc; reflexivity|exact final].
+Qed.
+
+Definition export_of (x : export) :=
+  let '(l,k,i) := x in Build_module_export (unpack l)
+    (match k with
+     | 0 => MED_func (Mk_funcidx i) | 1 => MED_table (Mk_tableidx i)
+     | 2 => MED_mem (Mk_memidx i) | _ => MED_global (Mk_globalidx i)
+     end).
+
+Definition sizes c a b :=
+  length (tc_func_t c) = count_at a 0 + count_at b 0 /\
+  length (tc_table c) = count_at a 1 + count_at b 1 /\
+  length (tc_memory c) = count_at a 2 + count_at b 2 /\
+  length (tc_global c) = count_at a 3 + count_at b 3.
+
+Lemma export_valid check a b c : sizes c a b ->
+  reads_valid (exported check a b) (fun x =>
+    bytes (modexp_name (export_of x)) = label x /\
+    exists ty, module_export_typer c (modexp_desc (export_of x)) = Some ty).
+Proof.
+  intros [f [t [m g]]] bs x suffix. unfold exported.
+  destruct (name check (bytes bs)) as [[l rest]|] eqn:hit; [|discriminate].
+  destruct (name_valid _ _ _ _ hit) as [[same _] [[|k tail] ->]]; [discriminate|].
+  change (bytes (k :: tail)) with (Byte.to_nat k :: bytes tail).
+  cbn beta iota. destruct (read (bytes tail)) as [[i rs]|] eqn:num; [|discriminate].
+  unfold cond. destruct (ltb i _) eqn:bound; [|discriminate].
+  intros [= <- <-]. split; [|eapply read_suffix; eauto]. split; [exact same|].
+  apply Nat.ltb_lt in bound. destruct (Byte.to_nat k) as [|[|[|[|k']]]].
+  1: rewrite <- f in bound.
+  2: rewrite <- t in bound.
+  3: rewrite <- m in bound.
+  4: rewrite <- g in bound.
+  5: destruct k'; change (i < 0) in bound; lia.
+  all: pose proof (ssrbool.introT ssrnat.ltP bound) as lt; unfold is_true in lt;
+    apply nth_error_Some in bound; cbn [export_of modexp_desc module_export_typer];
+    rewrite lt; destruct (nth_error _ _) eqn:at_i; [eauto|contradiction].
+Qed.
+
+Lemma exports_ok check a b c input out :
+  sizes c a b -> exports check a b (option_map bytes input) = Some out ->
+  NoDup (map modexp_name (map export_of out)) /\
+  exists ts, module_exports_typer c (map export_of out) = Some ts.
+Proof.
+  intros size. unfold exports.
+  destruct (Functions.vector _ _) as [xs|] eqn:ok; [|discriminate].
+  intros names_ok. destruct (unique _ _ _ names_ok (NoDup_nil _)) as [-> nd].
+  pose proof (vector_valid _ _ _ _ (export_valid _ _ _ _ size) ok) as all.
+  clear names_ok ok. cbn [app] in *. unfold module_exports_typer.
+  rewrite <- list_extra.those_those0.
+  induction all as [|x xs [eq [ty typed]] rest ih].
+  - split; [constructor|exists nil; reflexivity].
+  - inversion nd as [|l ls absent distinct]; subst.
+    destruct (ih distinct) as [uniq [ts valid]]. split.
+    + cbn [map]. constructor; [|exact uniq]. intros inside.
+      apply in_map_iff in inside as [y [same member]].
+      apply in_map_iff in member as [z [<- member]].
+      apply absent. apply in_map_iff. exists z. split; [|exact member].
+      rewrite <- eq, <- same. symmetry.
+      apply Forall_forall with (x:=z) in rest; [tauto|assumption].
+    + exists (ty :: ts). cbn [map list_extra.those0]. now rewrite typed, valid.
+Qed.
+
+Definition start_of i := Build_module_start (Mk_funcidx i).
+Lemma start_ok c ts items ds input out :
+  I.function_types ts (map import_of items) ds = map (fun tf => Some (I.tags_of tf)) (tc_func_t c) ->
+  start ts items ds input = Some out ->
+  pred_option (module_start_type_checker c) (option_map start_of out) = true.
+Proof.
+  intros types. destruct input as [bs|]; [|intros [= <-]; reflexivity].
+  unfold start, index, I.index. destruct (read bs) as [[i [|b rest]]|]; try discriminate.
+  rewrite types, nth_error_map. destruct (nth_error (tc_func_t c) i) as [[args rs]|] eqn:found;
+    [|discriminate].
+  destruct args,rs; try discriminate. intros [= <-].
+  unfold module_start_type_checker, module_start_typing.
+  cbn [option_map start_of modstart_func pred_option]. rewrite found.
+  assert (i < length (tc_func_t c)) as lt by (apply nth_error_Some; rewrite found; discriminate).
+  pose proof (ssrbool.introT ssrnat.ltP lt) as test. unfold is_true in test. now rewrite test.
+Qed.
+
+Lemma refs_valid limit n : reads_valid (refs limit n) (fun xs => Forall (fun i => i < limit) xs).
+Proof.
+  induction n as [|n ih]; intros bs xs tail.
+  - intros [= <- <-]. split; [constructor|eauto].
+  - cbn [refs]. destruct (read (bytes bs)) as [[i rs]|] eqn:num; [|discriminate].
+    destruct (read_suffix _ _ _ num) as [rest ->]. unfold cond.
+    destruct (ltb i limit) eqn:ok; [|discriminate].
+    destruct (refs limit n _) as [[ys suffix]|] eqn:hit; [|discriminate].
+    intros [= <- <-]. destruct (ih _ _ _ hit) as [valid end_ok].
+    split; [constructor; [now apply Nat.ltb_lt|exact valid]|exact end_ok].
+Qed.
+
+Lemma functions_valid limit : reads_valid (functions_in limit)
+  (fun xs => Forall (fun i => i < limit) xs).
+Proof.
+  intros bs xs tail. unfold functions_in.
+  destruct (read (bytes bs)) as [[n rs]|] eqn:num; [|discriminate].
+  destruct (read_suffix _ _ _ num) as [rest ->]. apply refs_valid.
+Qed.
+
+Lemma data_valid : reads_valid CodeSection.vector (fun xs => bytes (unpack xs) = xs).
+Proof.
+  intros bs xs tail ok. destruct (vector_sound _ _ _ ok) as [payload [rest [_ [-> ->]]]].
+  rewrite unpack_bytes. eauto.
+Qed.
+
+Definition chunk := (nat * nat * list nat * list nat)%type.
+Definition offset gs op raw code :=
+  exists g, corresponds gs (127,false,op,raw) g /\ modglob_init g = code.
+
+Lemma segment_valid entries P gs has : reads_valid entries P ->
+  reads_valid (segment entries (map source_tag gs) has)
+    (fun x => let '(i,op,raw,ys) := x in
+       i = 0 /\ has = true /\ (exists code, offset gs op raw code) /\ P ys).
+Proof.
+  intros step bs x tail. unfold segment, cond.
+  destruct (read (bytes bs)) as [[[|i] rs]|] eqn:num; try discriminate.
+  destruct has; [|discriminate]. destruct (read_suffix _ _ _ num) as [[|op rest] ->]; [discriminate|].
+  change (bytes (op :: rest)) with (Byte.to_nat op :: bytes rest).
+  unfold constant, cond. destruct (ModuleContext.width _ _ _ _) as [n|] eqn:found; [|discriminate].
+  destruct (nth_error (bytes rest) n) as [delimiter|] eqn:hit; [|discriminate].
+  destruct (eqb delimiter 11); [|discriminate].
+  destruct (entries _) as [[ys suffix]|] eqn:body; [|discriminate].
+  intros [= <- <-]. unfold drop, bytes in body. rewrite skipn_map in body.
+  destruct (step _ _ _ body) as [valid end_ok]. split; [|assumption].
+  assert (n < length (bytes rest)) by (apply nth_error_Some; rewrite hit; discriminate).
+  unfold bytes in H. rewrite map_length in H.
+  destruct (initializer_valid _ _ false _ _ _ found (Nat.lt_le_incl _ _ H)) as [g ok].
+  unfold take, bytes. rewrite firstn_map. repeat split; try assumption.
+  exists (modglob_init g), g. auto.
+Qed.
+
+(* WasmCert checks offsets with local globals appended. An accepted
+   global.get already points into the imported prefix. *)
+Lemma offset_checked gs op raw code c more : offset gs op raw code ->
+  tc_global c = gs ++ more ->
+  const_exprs c code && b_e_type_checker c code (Tf nil [T_i32]) = true.
+Proof.
+  intros [[[m ty] init] [[type_ok [[instr [eq leaf]] passed]] same]] g.
+  cbn [modglob_init] in eq, same. subst init code.
+  destruct ty,m; try discriminate.
+  destruct instr; try discriminate;
+    cbn [module_glob_type_checker initial_context const_exprs seq.all const_expr
+        b_e_type_checker fold_left check_single tc_global] in *; try exact passed.
+  destruct (ssrnat.leq (S i) (length gs)) eqn:ok; [|discriminate].
+  assert (i < length gs) as lt by (exact (ssrbool.elimT ssrnat.ltP ok)).
+  assert (i < length (gs ++ more)) as ext by (rewrite app_length; lia).
+  pose proof (ssrbool.introT ssrnat.ltP ext) as test. unfold is_true in test.
+  rewrite g, test, nth_error_app1 by assumption. exact passed.
+Qed.
+
+Definition element_match gs (x : chunk) e :=
+  let '(i,op,raw,ids) := x in exists code, offset gs op raw code /\
+    e = Build_module_element (Mk_tableidx i) code (map Mk_funcidx ids).
+Definition data_match gs (x : chunk) d :=
+  let '(i,op,raw,ys) := x in exists code, offset gs op raw code /\
+    bytes (unpack ys) = ys /\ d = Build_module_data (Mk_memidx i) code (unpack ys).
+
+Lemma elements_ok gs nt nf payload xs :
+  Functions.vector (segment (functions_in nf) (map source_tag gs) (ltb 0 nt))
+    (option_map bytes payload) = Some xs ->
+  exists es, Forall2 (element_match gs) xs es /\
+    forall c more, tc_global c = gs ++ more -> length (tc_table c) = nt -> length (tc_func_t c) = nf ->
+      seq.all (module_elem_type_checker c) es = true.
+Proof.
+  intros hit. pose proof (vector_valid _ _ _ _ (segment_valid _ _ _ _ (functions_valid nf)) hit) as all.
+  clear hit. induction all as [|[[[i op] raw] ids] xs [-> [has [[code shape] valid]]] _ ih].
+  - exists nil. split; [constructor|reflexivity].
+  - destruct ih as [es [related typed]].
+    exists (Build_module_element (Mk_tableidx 0) code (map Mk_funcidx ids) :: es).
+    split; [constructor; [now exists code|assumption]|].
+    intros c more g t f. cbn [seq.all module_elem_type_checker]. rewrite (typed c more g t f), t, f.
+    apply Nat.ltb_lt in has. pose proof (ssrbool.introT ssrnat.ltP has) as test.
+    unfold is_true in test. rewrite test.
+    rewrite (offset_checked _ _ _ _ _ _ shape g). rewrite Bool.andb_true_r.
+    cbn [andb]. clear -valid. induction valid as [|j js lt _ ih]; [reflexivity|].
+    cbn [map seq.all]. rewrite ih, Bool.andb_true_r. exact (ssrbool.introT ssrnat.ltP lt).
+Qed.
+
+Lemma data_ok gs nm payload xs :
+  Functions.vector (segment CodeSection.vector (map source_tag gs) (ltb 0 nm))
+    (option_map bytes payload) = Some xs ->
+  exists ds, Forall2 (data_match gs) xs ds /\
+    forall c more, tc_global c = gs ++ more -> length (tc_memory c) = nm ->
+      seq.all (module_data_type_checker c) ds = true.
+Proof.
+  intros hit. pose proof (vector_valid _ _ _ _ (segment_valid _ _ _ _ data_valid) hit) as all.
+  clear hit. induction all as [|[[[i op] raw] ys] xs [-> [has [[code shape] valid]]] _ ih].
+  - exists nil. split; [constructor|reflexivity].
+  - destruct ih as [ds [related typed]].
+    exists (Build_module_data (Mk_memidx 0) code (unpack ys) :: ds).
+    split; [constructor; [exists code; auto|assumption]|].
+    intros c more g m. cbn [seq.all module_data_type_checker]. rewrite (typed c more g m), m.
+    apply Nat.ltb_lt in has. pose proof (ssrbool.introT ssrnat.ltP has) as test.
+    unfold is_true in test. now rewrite test, (offset_checked _ _ _ _ _ _ shape g).
+Qed.
+
+(* The complete assembly rule from Sections.antt. Keep all four index
+   spaces distinct, including imported functions and immutable globals. *)
+Definition imported m := map import_of (linked m).
+Definition tabs m := local_tables (table m).
+Definition mems m := local_memories (memory m).
+
+Fixpoint counts (xs : list item_type) : Counts :=
+  match xs with
+  | nil => @counts []@
+  | x :: xs => @counts (x ∷ xs)@
+  end.
+Definition resource (d : option desc) :=
+  match d with
+  | None => @resource None@
+  | Some _ => @resource (Some _)@
+  end.
+
+Record remaining := Extra {
+  labels : list export;
+  startup : option nat;
+  elements : list chunk;
+  data : list chunk
+}.
+
+Definition module_value ts xs funcs tab mem gs ls st es code ds :=
+  (Decoded ts xs funcs tab mem gs code, Extra ls st es ds).
+
+Section Decoder.
+Variable is_utf8 : list nat -> bool.
+Local Notation vector := Functions.vector.
+Local Notation function := Functions.function.
+Local Notation external := (ContextDecoding.external is_utf8).
+Local Notation exports := (exports is_utf8).
+
+Definition assemble (s : sections) ts xs (funcs : option (list I.declaration))
+    tab mem (gs : option (list global)) :=
+  match funcs, tab, mem, gs with
+  | Some funcs, Some tab, Some mem, Some gs =>
+    @assemble s ts xs (Some funcs) (Some tab) (Some mem) (Some gs)@
+  | _, _, _, _ => @assemble _ _ _ _ _ _ _@
+  end.
+Definition @decode bytes@.
+End Decoder.
+
+Definition defined_counts m :=
+  (length (declarations m), resource (table m), resource (memory m), length (variables m)).
+Definition total m k := count_at (counts (linked m)) k + count_at (defined_counts m) k.
+
+(* State each payload lookup explicitly. A change to the assembly rule
+   must still select the right section and the right index space. *)
+Definition remaining_sections check s m x :=
+  let types := sources (linked m) in
+  exports check (counts (linked m)) (defined_counts m) (ModuleFraming.exports s) = Some (labels x) /\
+  start (signatures m) (linked m) (declarations m) (ModuleFraming.start s) = Some (startup x) /\
+  Functions.vector (segment (functions_in (total m 0)) types (ltb 0 (total m 1)))
+    (ModuleFraming.elements s) = Some (elements x) /\
+  Functions.vector (segment CodeSection.vector types (ltb 0 (total m 2)))
+    (data_segments s) = Some (data x).
+
+Lemma project_sections check input m x :
+  decode check input = Some (m,x) ->
+  ModuleContext.decode check input = Some m /\
+  forall s, container check true input = Some s -> remaining_sections check s m x.
+Proof.
+  unfold decode, ModuleContext.decode.
+  destruct (container _ _ _) as [s|]; [|discriminate].
+  destruct (type_section _) as [ts|]; [|discriminate].
+  destruct (Functions.vector _ _) as [items|]; [|discriminate].
+  unfold assemble, ModuleContext.assemble.
+  destruct (Functions.vector _ _) as [ds|]; [|discriminate].
+  destruct (definition Tables _ _) as [tab|]; [|discriminate].
+  destruct (definition Memories _ _) as [mem|]; [|discriminate].
+  destruct (Functions.vector _ _) as [gs|]; [|discriminate].
+  cbn beta iota zeta.
+  destruct (exports _ _ _ _) as [ls|] eqn:exp; [|discriminate].
+  destruct (start _ _ _ _) as [st|] eqn:begin; [|discriminate].
+  destruct (Functions.vector _ (ModuleFraming.elements _)) as [es|] eqn:els; [|discriminate].
+  destruct (Functions.vector _ (data_segments _)) as [data_bytes|] eqn:dat; [|discriminate].
+  destruct (CodeSection.code _ _) as [code|]; [|discriminate].
+  intros [= <- <-]. split; [reflexivity|]. intros s' [= <-].
+  repeat split; assumption.
+Qed.
+
+Lemma counts_match xs f t m g :
+  I.import_counts (f,t,m,g) (map import_of xs) =
+    let '(nf,nt,nm,ng) := counts xs in (f+nf,t+nt,m+nm,g+ng).
+Proof.
+  revert f t m g. induction xs as [|[[source key] d] xs ih]; intros f t m g.
+  - cbn [counts map I.import_counts]. now rewrite !Nat.add_0_r.
+  - destruct d; cbn [counts descriptor_of I.import_counts map import_of I.descriptor_of
+                      imp_desc convert]; rewrite ih;
+      destruct (counts xs) as [[[nf nt] nm] ng]; unfold descriptor_of; cbn [fst snd];
+      rewrite <- ssrnat.plusE, Nat.add_assoc; reflexivity.
+Qed.
+
+Lemma defined_sizes check xs m : context_sections check xs m ->
+  resource (table m) = length (tabs m) /\ resource (memory m) = length (mems m).
+Proof.
+  intros [_ [tab [mem _]]].
+  destruct (unique_resource _ _ _ _ tab) as [_ tt].
+  destruct (unique_resource _ _ _ _ mem) as [_ mt].
+  split.
+  - unfold tabs. destruct (table m) as [[| | |]|]; try reflexivity;
+      inversion tt as [|d rest [kind _]]; discriminate.
+  - unfold mems. destruct (memory m) as [[| | |]|]; try reflexivity;
+      inversion mt as [|d rest [kind _]]; discriminate.
+Qed.
+
+Definition build m tfs fs gs es ds x :=
+  Build_module tfs fs (tabs m) (mems m) gs es ds (option_map start_of (startup x))
+    (imported m) (map export_of (labels x)).
+
+Lemma paired_length {A B} (R : A -> B -> Prop) xs ys :
+  Forall2 R xs ys -> length xs = length ys.
+Proof. intros h. induction h; simpl; auto. Qed.
+
+Lemma context_sizes check xs m tfs fs fts gs exts :
+  context_sections check xs m ->
+  I.declarations fs fts = declarations m ->
+  gather_m_f_types tfs fs = Some fts ->
+  module_imports_typer tfs (imported m) = Some exts ->
+  Forall2 (corresponds (ext_t_globs exts)) (variables m) gs ->
+  sizes (context tfs gs (tabs m) (mems m) fts exts) (counts (linked m)) (defined_counts m).
+Proof.
+  intros inputs decl gathered imports globals.
+  destruct (I.import_lists _ _ gs _ _ _ gathered imports) as [imported_counts _].
+  assert (length (declarations m) = length fts) as len.
+  { rewrite <- decl. pose proof (proj2 (I.defined_functions _ _ _ gathered)) as eq.
+    cbn [I.function_types] in eq. apply (f_equal (length (A:=option I.tags))) in eq.
+    now rewrite !map_length in eq. }
+  destruct (defined_sizes _ _ _ inputs) as [table_size mem_size].
+  unfold sizes, defined_counts, context, I.module_context. rewrite table_size, mem_size.
+  specialize (imported_counts 0 0 0 0). unfold imported in imported_counts. rewrite counts_match in imported_counts.
+  destruct (counts (linked m)) as [[[nf nt] nm] ng].
+  rewrite !ssrnat.add0n in imported_counts. cbn [Nat.add] in imported_counts. rewrite imported_counts.
+  cbn [tc_func_t tc_table tc_memory tc_global count_at get_or nth fst snd].
+  rewrite len, (paired_length _ _ _ globals). unfold gather_m_g_types.
+  rewrite !app_length, !map_length. repeat split; reflexivity.
+Qed.
+
+Lemma finish_typed check xs m x tfs fs fts gs exts :
+  context_sections check xs m ->
+  I.declarations fs fts = declarations m ->
+  signatures m = map I.tags_of tfs ->
+  gather_m_f_types tfs fs = Some fts ->
+  module_imports_typer tfs (imported m) = Some exts ->
+  Forall (well_formed check (length tfs)) (linked m) ->
+  Forall2 (corresponds (ext_t_globs exts)) (variables m) gs ->
+  remaining_sections check (selected xs) m x ->
+  let c := context tfs gs (tabs m) (mems m) fts exts in
+  exists es ds outputs,
+    Forall2 (element_match (ext_t_globs exts)) (elements x) es /\
+    Forall2 (data_match (ext_t_globs exts)) (data x) ds /\
+    NoDup (map modexp_name (map export_of (labels x))) /\
+    module_exports_typer c (map export_of (labels x)) = Some outputs /\
+    pred_option (module_start_type_checker c) (option_map start_of (startup x)) = true /\
+    seq.all (module_elem_type_checker c) es = true /\
+    seq.all (module_data_type_checker c) ds = true.
+Proof.
+  intros inputs decl sigs gathered imports well globals.
+  pose proof (context_sizes _ _ _ _ _ _ _ _ inputs decl gathered imports globals) as size.
+  destruct (import_types _ _ _ well) as [ts [typed [_ [_ src]]]].
+  fold (imported m) in typed. rewrite imports in typed. injection typed as <-.
+  intros [labels_ok [st_ok [el_ok dat_ok]]].
+  cbn [selected ModuleFraming.exports ModuleFraming.start ModuleFraming.elements data_segments]
+    in labels_ok, st_ok, el_ok, dat_ok.
+  rewrite src in el_ok, dat_ok.
+  destruct (exports_ok _ _ _ _ _ _ size labels_ok) as [nd [outputs exp]].
+  destruct (elements_ok _ _ _ _ _ el_ok) as [es [related ev]].
+  destruct (data_ok _ _ _ _ dat_ok) as [ds [same dv]].
+  exists es, ds, outputs. cbn [labels startup elements data].
+  destruct size as [f [t [mem _]]]. repeat split; try assumption.
+  - rewrite sigs, <- decl in st_ok. eapply start_ok; [|exact st_ok].
+    exact (proj1 (proj2 (proj2 (I.import_lists _ _ gs _ _ _ gathered imports)))).
+  - eapply ev; [reflexivity|exact t|exact f].
+  - eapply dv; [reflexivity|exact mem].
+Qed.
+
+(* WasmCert's soundness theorem turns the executable comparison into a
+   typing derivation when the translated function checker accepts. *)
+Definition checked wasm (accepted : bool) imports outputs :=
+  module_type_checker wasm = (if accepted then Some (imports, outputs) else None) /\
+  (accepted = true -> module_typing wasm imports outputs).
+
+Lemma checker_sound wasm (accepted : bool) imports outputs :
+  module_type_checker wasm = (if accepted then Some (imports, outputs) else None) ->
+  checked wasm accepted imports outputs.
+Proof.
+  intros eq. split; [assumption|]. intros ->.
+  now apply interp_instantiate_sound.module_type_checker_sound.
+Qed.
+
+Theorem module_validation check input m x :
+  decode check (bytes input) = Some (m,x) ->
+  exists tfs fs gs fts defs exts es ds outputs,
+    signatures m = map I.tags_of tfs /\
+    I.declarations fs fts = declarations m /\
+    gather_m_f_types tfs fs = Some fts /\
+    module_imports_typer tfs (imported m) = Some exts /\
+    bodies m = map flatten defs /\ Forall2 same_function defs fs /\
+    Forall2 (corresponds (ext_t_globs exts)) (variables m) gs /\
+    Forall2 (element_match (ext_t_globs exts)) (elements x) es /\
+    Forall2 (data_match (ext_t_globs exts)) (data x) ds /\
+    NoDup (map modexp_name (map export_of (labels x))) /\
+    checked (build m tfs fs gs es ds x)
+      (seq.all (validate tfs fs gs (imported m) (tabs m) (mems m) fts) defs)
+      exts outputs.
+Proof.
+  intros hit. destruct (project_sections _ _ _ _ hit) as [ok project].
+  rename m into ctx, x into extra_fields.
+  apply context_from_bytes in ok.
+  destruct ok as [xs [tfs [fts [fs [defs [exts [gs
+    [layout [inputs [_ [sigs [_ [decl [gathered [_ [encoded [paired
+    [well [imports [_ [_ [tt [mt [glob [gt agree]]]]]]]]]]]]]]]]]]]]]]]]].
+  assert (container check true (bytes input) = Some (selected xs)) as found.
+  { apply container_exact. exists xs. auto. }
+  specialize (project _ found).
+  destruct (finish_typed _ _ _ _ _ _ _ _ _ inputs decl sigs gathered imports well glob project)
+    as [es [ds [outputs [els [dat [nd [exp [st [et dt]]]]]]]]].
+  exists tfs, fs, gs, fts, defs, exts, es, ds, outputs.
+  repeat (split; [assumption|]).
+  apply checker_sound.
+  unfold build, module_type_checker. fold (imported ctx) in imports.
+  rewrite gathered, imports.
+  cbn beta iota zeta in agree.
+  fold (tabs ctx) (mems ctx) (imported ctx) in agree, tt, mt.
+  match goal with
+  | |- context[seq.all (module_func_type_checker ?c) _] =>
+    change c with (context tfs gs (tabs ctx) (mems ctx) fts exts)
+  end.
+  fold (initial_context (ext_t_globs exts)).
+  rewrite agree, tt, mt, gt, et, dt, st, exp.
+  now repeat rewrite Bool.andb_true_r.
+Qed.
+Print Assumptions module_validation.

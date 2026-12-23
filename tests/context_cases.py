@@ -59,3 +59,30 @@ bad_globals = [global_prefix + small_section(6, bytes.fromhex(bad)) + custom for
     "01 7f00 2300 0b", "01 7f00 2301 0b", "01 7e00 2302 0b",
     "02 7f00 4100 0b 7f00 2302 0b", "01 7f00 238080808010 0b",
 )]
+
+# The imported function, table, memory and immutable global all have index
+# zero. The offsets use that global even with a local global in scope.
+imported_context = (
+    header + parts[0]
+    + small_section(2, bytes.fromhex("04 00000000 000001700001 0000020001 0000037f00"))
+    + parts[5]
+    + small_section(7, bytes.fromhex("04 01660000 01740100 016d0200 01670301"))
+    + small_section(8, b"\x00")
+    + small_section(9, bytes.fromhex("01 00 23000b 01 00"))
+    + small_section(11, bytes.fromhex("01 00 23000b 02 00ff"))
+)
+
+# Keep the enclosing sizes and all unrelated section payloads valid.
+bad_sections = [
+    header + b"".join(parts[:i - 1]) + small_section(i, bytes.fromhex(payload)) + b"".join(parts[i:])
+    for i, payload in (
+        (7, "02 01660000 01660200"),  # Same name across different export kinds.
+        (7, "01 01660400"),           # Unknown export kind.
+        (7, "01 01660002"),           # Function index past the imported and local functions.
+        (8, "02"),                    # Missing start function.
+        (9, "01 00 41000b 01 02"),    # Missing element function.
+        (11, "01 00 23000b 00"),      # Only a locally defined global exists.
+    )
+]
+# A well-formed function with a parameter cannot serve as the start function.
+bad_sections.append(header + small_section(1, bytes.fromhex("01 60017f00")) + parts[1] + b"\x08\x01\x00")
