@@ -4,6 +4,7 @@ From Coq Require Import List Strings.Byte FunctionalExtensionality.
 From mathcomp Require Import ssreflect ssrfun ssrbool ssrnat eqtype seq.
 From Wasm Require Import datatypes datatypes_properties operations typing type_checker binary_format_parser.
 From Wasm Require Import list_extra instantiation_spec instantiation_func.
+From Proof Require IndexDecoding.
 From Proof Require Import StackTyping FunctionTyping.
 
 (* Parse each possible byte using WasmCert's actual value and block
@@ -504,6 +505,102 @@ Qed.
 Print Assumptions indexed_updates.
 Print Assumptions checked_context.
 End Indexed.
+
+(* AnTT reads branch depths from bytes while WasmCert checks a list of
+   decoded indices. The default is the last required field, even when
+   the target vector is empty. *)
+Module Branches.
+Import FrameRules.
+Module C := FrameRules.
+Import Indexed.
+Import IndexDecoding.
+
+Fixpoint uniform (count : nat) (ls : seq nat) (t : nat) (xs : seq nat) :=
+  match count with
+  | 0 => @uniform zero _ _ xs@
+  | S n => @uniform (suc n) ls t xs@
+  end.
+Definition @table ls xs@.
+Definition @exit_type ls op bs ret@.
+Definition @jump env ls st op bs@.
+
+Lemma uniform_depths bs ids ls t :
+  fields bs ids nil ->
+  uniform (length ids) ls t (bytes bs) = FunctionTyping.uniform ids ls t.
+Proof.
+  elim: ids bs=> [|i ids ih] bs h; inversion h as [|? ? mid ? ? hit tail]; subst=> //.
+  rewrite /=. unfold field_at in hit. rewrite hit /=.
+  case: (List.nth_error ls i)=> [u|] //.
+  by rewrite /eqb eq_sym (ih _ tail).
+Qed.
+
+Lemma table_depths bs ids d ls :
+  table_bytes bs ids d -> table ls (bytes bs) = table_target (ids ++ [:: d]) ls.
+Proof.
+  move=> [mid [last [count [targets final]]]].
+  have all : fields mid (ids ++ [:: d]) nil.
+  { clear count. elim: ids mid targets=> [|i ids ih] mid targets;
+      inversion targets as [|? ? next ? ? hit tail]; subst.
+    - by apply: (more_fields _ _ _ _ _ final); constructor.
+    - apply: (more_fields _ _ _ _ _ hit). exact: ih. }
+  rewrite /table. unfold field_at in count. rewrite count.
+  have size_eq : length ids = (length (ids ++ [:: d])).-1.
+  { by rewrite List.app_length; change (length ids = (length ids + 1).-1); rewrite addn1. }
+  have nonempty : ids ++ [:: d] <> nil by case: ids {targets count all size_eq}.
+  rewrite size_eq. move: all nonempty. case: (ids ++ [:: d])=> [|n rest] all ne; first done.
+  inversion all as [|? ? next ? ? hit tail]; subst.
+  unfold field_at in hit. rewrite hit /=. case: (List.nth_error ls n)=> [t|] //.
+  by rewrite (uniform_depths _ rest ls t tail).
+Qed.
+
+Section Checks.
+Variables (ctx : t_context) (st : checker_type) (E : scope).
+Variable mem : bool -> active -> nat -> seq nat -> active.
+Hypothesis bounded : narrow (tc_label ctx).
+Hypothesis arity : FunctionTyping.single ctx.
+Definition run op bs := Indexed.leaf read jump mem E (labels (tc_label ctx)) (frame_view st) op (bytes bs).
+Definition check i := frame_view (check_single ctx st i).
+
+Lemma simple :
+  check BI_unreachable = run 0 nil /\ check BI_nop = run 1 nil /\
+  check BI_drop = run 26 nil /\ check BI_select = run 27 nil.
+Proof.
+  rewrite /check !(leaf_correct _ _ _ _ bounded arity) //.
+  by rewrite /run /Indexed.leaf /FunctionTyping.leaf /= /frame_update Operators.push_void.
+Qed.
+
+Theorem depth_branches bs i :
+  field_at bs i nil ->
+  (run_parse_be (x0c :: bs) = Some (BI_br i) /\ check (BI_br i) = run 12 bs) /\
+  (run_parse_be (x0d :: bs) = Some (BI_br_if i) /\ check (BI_br_if i) = run 13 bs).
+Proof.
+  move=> depth. have [br cond] := decoded_branches _ _ depth.
+  rewrite /check !(leaf_correct _ _ _ _ bounded arity) //.
+  unfold field_at in depth. rewrite /run /Indexed.leaf /jump /exit_type /= depth /=.
+  by case: (List.nth_error _ i).
+Qed.
+
+Theorem branch_table bs ids d :
+  table_bytes bs ids d ->
+  (common_count bs ids -> run_parse_be (x0e :: bs) = Some (BI_br_table ids d)) /\
+  check (BI_br_table ids d) = run 14 bs.
+Proof.
+  move=> h. split; first exact: (decoded_table _ _ _ h).
+  rewrite /check (leaf_correct _ _ _ _ bounded arity) //.
+  rewrite /run /Indexed.leaf /jump /exit_type /= (table_depths _ _ _ _ h).
+  by case: table_target.
+Qed.
+
+Theorem returning : returns ctx = Some (ret E) ->
+  check BI_return = run 15 nil.
+Proof.
+  move=> h. by rewrite /check (leaf_correct _ _ _ _ bounded arity) // /FunctionTyping.leaf h.
+Qed.
+End Checks.
+Print Assumptions depth_branches.
+Print Assumptions branch_table.
+Print Assumptions returning.
+End Branches.
 
 (* Interpret AnTT's body constructors as WasmCert code. In particular,
    a conditional without else has an empty second arm in WasmCert. *)

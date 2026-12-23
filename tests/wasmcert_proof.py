@@ -19,7 +19,7 @@ def equations(path, first, last=None):
     for line in text.splitlines():
         if not line or line.startswith("--") or re.fullmatch(r"abbrev (pub )?\w+ : [^=]+", line):
             continue
-        if not re.fullmatch(r"[a-zA-Z0-9_ (),=∷\[\]|&.?:↦ℕ×+λ{};]+", line):
+        if not re.fullmatch(r"[a-zA-Z0-9_ (),=∷\[\]|&.?:↦ℕ×+λ{};^*\-]+", line):
             raise ValueError(f"Unsupported equation in {path}: {line}")
         if line.startswith((" ", "}")) and rules:
             rules[-1] += "\n" + line
@@ -38,6 +38,7 @@ def coq_term(term):
         ("(conversion op).0", "fst (conversion op)"),
         ("(conversion op).1", "snd (conversion op)"),
         ("f.ctx.", "f.ctx_"), ("f.ret", "f.result"),
+        ("R.index", "index"), ("V.exit_type", "exit_type"),
         ("B.read", "read"), ("get_elem?", "List.nth_error"),
         ("V.variable_effect", "variable_effect"), ("V.expand", "expand"),
         ("V.vars", "vars"), ("Decl.index", "index"),
@@ -72,16 +73,34 @@ def bridge_proof():
     definitions += equations(validation, "abbrev pub variable_effect :", "abbrev variable :")
     definitions += equations(declarations, "abbrev pub index :", "pub lookup :")
     definitions += equations(scoped, "abbrev pub project :", "selected :")
+    definitions += equations(validation, "abbrev table :", "pub consistent :")
+    definitions += equations(validation, "abbrev pub exit_type :", "pub exits :")
+    definitions += equations(scoped, "abbrev jump :", "same_labels :")
     definitions += equations(scoped, "abbrev variable :", "variables :")
     definitions += equations(scoped, "abbrev call :", "calls :")
     # For pattern matching definitions the template supplies the Coq
     # constructor pattern and the AnTT equation supplies its entire body.
     clauses = equations(specs, "abbrev pub import_counts :", "abbrev Export :")
     clauses += equations(scoped, "abbrev leaf :", "leaf_correct :")
+    clauses += equations(validation, "abbrev uniform :", "abbrev table :")
     clauses += equations(validation, "abbrev pub expand :", "pub repeated :")
     clauses += equations(validation, "abbrev pub vars :", "pub global :")
     clauses += equations(declarations, "abbrev function_types :", "abbrev pub index :")
-    proof = Path(__file__).with_name("TypingBridge.v.in").read_text()
+    return fill("TypingBridge", rules, definitions, clauses)
+
+
+def index_proof():
+    proofs = Path(__file__).resolve().parents[1] / "proofs"
+    binary = proofs / "Binary.antt"
+    clauses = equations(binary, "abbrev terminal :", "abbrev pub field :")
+    clauses += equations(binary, "abbrev pub width :", "pub sound :")
+    clauses += equations(proofs / "Reduction.antt", "abbrev pub index :", "abbrev pub skip :")
+    definitions = equations(binary, "abbrev pub read :", "pub value :")
+    return fill("IndexDecoding", [], definitions, clauses)
+
+
+def fill(name, rules, definitions, clauses):
+    proof = Path(__file__).with_name(f"{name}.v.in").read_text()
     for rule in rules + definitions + clauses:
         lhs, rhs = rule.split(" =", 1)
         marker = f"@{lhs}@"
@@ -93,7 +112,7 @@ def bridge_proof():
             rule = rhs.strip()
         proof = proof.replace(marker, coq_term(rule))
     if "@" in proof:
-        raise ValueError("Missing AnTT equation for TypingBridge")
+        raise ValueError(f"Missing AnTT equation for {name}")
     return proof
 
 
@@ -158,6 +177,7 @@ def prove(work):
 
     (work / "proof").mkdir()
     proofs = {
+        "IndexDecoding": index_proof(),
         "StackTyping": stack_proof(),
         "FunctionTyping": function_proof(),
         "TypingBridge": bridge_proof(),
@@ -172,7 +192,7 @@ def prove(work):
     subprocess.run(["make", "-j2", *[f"proof/{p}.vo" for p in proofs]], cwd=work, check=True)
     subprocess.run(["coqchk", "-silent", *paths, *[f"Proof.{p}" for p in proofs]], cwd=work, check=True)
     print("Checked 159 non-control and 11 control instruction typing rules and whole-function typing")
-    print("Checked AnTT type tags, operators, operand frames, typing contexts, variables, calls and bodies")
+    print("Checked AnTT index decoding, type tags, operators, frames, contexts, calls, branches and bodies")
 
 
 if __name__ == "__main__":

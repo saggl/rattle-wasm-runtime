@@ -1,0 +1,424 @@
+(* SPDX-License-Identifier: Apache-2.0 *)
+(* One-way correspondence. WasmCert also accepts overlong encodings. *)
+From Coq Require Import List Strings.Byte NArith ZArith Arith Lia FunctionalExtensionality.
+From parseque Require Import Parseque Success.
+From Wasm Require Import datatypes leb128 binary_format_parser.
+
+Definition parser := Parser (SizedList Byte.byte) Byte.byte option.
+Definition parses {A n} (p : parser A n) (bs : list Byte.byte) (x : A) (rest : list Byte.byte) :=
+  forall (bound : length bs <= n), exists h : length rest < length bs,
+    runParser p bound (mkSizedList bs) = Some (MkSuccess x h (mkSizedList rest)).
+
+(* Expose one recursive parser step independently of the size bound. *)
+Lemma uncons_byte (b : Byte.byte) bs :
+  listUncons (mkSizedList (b :: bs)) = (b, mkSizedList bs).
+Proof.
+  unfold listUncons, mkSizedList. simpl.
+  rewrite (Peano_dec.UIP_nat _ _ (Nat.succ_inj _ _ _) eq_refl). reflexivity.
+Qed.
+
+Lemma fix_same (A : nat -> Type) alg k j n (lt : n < k) (lt' : n < j) :
+  call (FixBox (A:=A) alg k) lt = call (FixBox alg j) lt'.
+Proof.
+  revert j n lt lt'. induction k as [|k ih]; intros [|j] n lt lt'; try lia.
+  cbn [FixBox call]. f_equal. f_equal.
+  extensionality m. extensionality ml. apply ih.
+Qed.
+
+Lemma unroll A alg n :
+  Induction.Fix A alg n =
+  alg n (MkBox (fun m _ => Induction.Fix A alg m)).
+Proof.
+  unfold Induction.Fix, extract. cbn [FixBox call]. f_equal. f_equal.
+  extensionality m. extensionality ml. exact (fix_same A alg n (S m) m _ (le_n _)).
+Qed.
+
+Definition uleb n : parser N n := parse_unsigned n.
+Definition continuation b :=
+  let '(_, (_, (_, (_, (_, (_, (_, msb))))))) := Byte.to_bits b in msb.
+
+Lemma consume b bs n (bound : length (b :: bs) <= n) :
+  runParser (Toks:=SizedList Byte.byte) (M:=option) anyTok bound (mkSizedList (b :: bs)) =
+  Some (MkSuccess b (Nat.le_refl _) (mkSizedList bs)).
+Proof.
+  cbn [anyTok runParser getTok uncons sizedList length].
+  unfold getTok. cbn [uncons sizedList length]. rewrite uncons_byte. reflexivity.
+Qed.
+
+Lemma unroll_uleb n :
+  uleb n = (parse_unsigned_end <|>
+    ((fun lsb rest => (lsb + 128 * rest)%N) <$> parse_unsigned_ctd) <*>
+    (MkBox (A:=parser N) (fun m _ => uleb m))).
+Proof.
+  unfold uleb, parse_unsigned, parse_unsigned_aux.
+  rewrite unroll. reflexivity.
+Qed.
+
+Lemma single b bs n : continuation b = false ->
+  parses (uleb n) (b :: bs) (Byte.to_N b) bs.
+Proof.
+  intros stop bound. exists (Nat.le_refl _). rewrite unroll_uleb.
+  cbn [Combinators.alt runParser parse_unsigned_end Combinators.guardM].
+  rewrite consume. unfold continuation in stop.
+  cbn [Category.bind _bind optionRawMonad option_rect Success.guardM Success.value].
+  unfold Success.guardM. cbn [Success.value].
+  destruct (Byte.to_bits b) as [? [? [? [? [? [? [? high]]]]]]]. subst high. reflexivity.
+Qed.
+
+Lemma multiple b bs n v rest : continuation b = true ->
+  parses (uleb (length bs)) bs v rest ->
+  parses (uleb n) (b :: bs) (Byte.to_N (make_msb_zero b) + 128 * v)%N rest.
+Proof.
+  intros more ih bound. destruct (ih (Nat.le_refl _)) as [h tail].
+  eexists. rewrite unroll_uleb.
+  cbn [Combinators.alt runParser parse_unsigned_end parse_unsigned_ctd
+       Combinators.guardM Combinators.app Combinators.bind Combinators.map andbind].
+  rewrite consume. unfold continuation in more.
+  cbn [Category.bind _bind optionRawMonad option_rect Success.guardM Success.value].
+  unfold Success.guardM. cbn [Success.value].
+  destruct (Byte.to_bits b) as [? [? [? [? [? [? [? high]]]]]]]. subst high.
+  cbn [Category.alt _alt optionRawAlternative option_rect fromOption option_map
+    Category.bind _bind optionRawMonad Category.fmap _fmap optionRawFunctor
+    pure _pure optionRawApplicative Category.fail _fail Success.map Success.value
+    Success.size Success.leftovers Induction.map call Combinators.map runParser].
+  rewrite tail. reflexivity.
+Qed.
+
+(* The same width, value and suffix equations used by Binary.read. *)
+Local Open Scope bool_scope.
+Definition cond {A : Type} (b : bool) (x y : A) := if b then x else y.
+Definition ltb := Nat.ltb.
+Definition leb := Nat.leb.
+Definition take := firstn (A:=nat).
+Definition drop := skipn (A:=nat).
+Definition terminal (signed : bool) bits b :=
+  if signed then @terminal true bits b@ else @terminal false bits b@.
+Fixpoint width signed bits (bs : list nat) :=
+  match bs with
+  | nil => @width _ _ []@
+  | b :: rest => @width signed bits (b ∷ rest)@
+  end.
+Fixpoint index (xs : list nat) :=
+  match xs with
+  | nil => @index []@
+  | b :: bs => @index (b ∷ bs)@
+  end.
+Definition @read bs@.
+Definition bytes := List.map Byte.to_nat.
+
+Lemma octet b :
+  continuation b = negb (ltb (Byte.to_nat b) 128) /\
+  Byte.to_N (make_msb_zero b) = N.of_nat (Byte.to_nat b mod 128).
+Proof. destruct b; split; reflexivity. Qed.
+
+Lemma field bs bits k :
+  width false bits (bytes bs) = Some k ->
+  let v := index (take k (bytes bs)) in
+  v < 2 ^ bits /\ forall n, parses (uleb n) bs (N.of_nat v) (skipn k bs).
+Proof.
+  revert bits k. induction bs as [|b bs ih]; intros bits k; [discriminate|].
+  destruct (octet b) as [high low].
+  cbn [width bytes List.map cond].
+  destruct (ltb (Byte.to_nat b) 128) eqn:flag.
+  - cbn [terminal]. rewrite flag. cbn [andb].
+    destruct (ltb (Byte.to_nat b) (2 ^ bits)) eqn:fits; [|discriminate].
+    intros [= <-]. cbn [take firstn skipn index cond]. rewrite flag.
+    split; [apply Nat.ltb_lt; assumption|].
+    intros n. cbn [cond]. rewrite <- Byte.to_N_via_nat. apply single. exact high.
+  - destruct (ltb 7 bits) eqn:space; [|discriminate].
+    destruct (width false (bits - 7) (bytes bs)) as [m|] eqn:tail; [|discriminate].
+    intros [= <-]. rewrite Nat.add_1_r. cbn [take firstn skipn index cond]. rewrite flag.
+    cbn [cond]. destruct (ih _ _ tail) as [bound parsed].
+    apply Nat.ltb_ge in flag. apply Nat.ltb_lt in space.
+    pose proof (Byte.to_nat_bounded b) as limit.
+    split.
+    + replace (2 ^ bits) with (2 ^ (bits - 7) * 128).
+      * lia.
+      * change 128 with (2 ^ 7). rewrite <- Nat.pow_add_r. f_equal. lia.
+    + intros n. rewrite Nat2N.inj_add, Nat2N.inj_mul.
+      replace (Byte.to_nat b - 128) with (Byte.to_nat b mod 128).
+      * rewrite <- low. apply multiple; auto.
+      * symmetry. apply Nat.mod_unique with (q:=1); lia.
+Qed.
+
+(* A successful read is independent of the bound chosen by a caller. *)
+Definition reads {A} (p : forall n, parser A n) bs x rest :=
+  forall n, parses (p n) bs x rest.
+
+Lemma mapped {A B} (f : A -> B) n (p : parser A n) bs x rest :
+  parses p bs x rest -> parses (f <$> p) bs (f x) rest.
+Proof.
+  intros ok bound. destruct (ok bound) as [h hit].
+  exists h. cbn [Combinators.map runParser]. rewrite hit. reflexivity.
+Qed.
+
+Lemma to_index i : i < 2 ^ 32 ->
+  Wasm_int.nat_of_uint i32m (Wasm_int.Int32.repr (Z.of_N (N.of_nat i))) = i.
+Proof.
+  intros limited. change (Z.to_nat (Wasm_int.Int32.unsigned
+    (Wasm_int.Int32.repr (Z.of_N (N.of_nat i)))) = i).
+  rewrite <- N_nat_Z, Nat2N.id. rewrite Wasm_int.Int32.unsigned_repr.
+  - apply Nat2Z.id.
+  - apply Nat2Z.inj_lt in limited. rewrite Nat2Z.inj_pow in limited.
+    change (0 <= Z.of_nat i <= 4294967295)%Z. lia.
+Qed.
+
+Lemma bytes_inj xs ys : bytes xs = bytes ys -> xs = ys.
+Proof.
+  revert ys. induction xs as [|b xs ih]; intros [|c ys]; try discriminate; auto.
+  intros [= heq tail]. f_equal; [|auto].
+  apply (f_equal Byte.of_nat) in heq. now rewrite !Byte.of_to_nat in heq; inversion heq.
+Qed.
+
+Definition field_at bs i rest := read (bytes bs) = Some (i, bytes rest).
+
+(* Each continuation consumes seven bits. The final group needs at
+   least one remaining bit, even for a padded zero. *)
+Lemma width_limit bs bits k : 0 < bits ->
+  width false bits (bytes bs) = Some k -> 7 * (k - 1) < bits.
+Proof.
+  revert bits k. induction bs as [|b bs ih]; intros bits k pos; [discriminate|].
+  cbn [width bytes List.map cond].
+  destruct (ltb (Byte.to_nat b) 128).
+  - destruct (terminal false bits (Byte.to_nat b)); [intros [= <-]; lia|discriminate].
+  - destruct (ltb 7 bits) eqn:space; [|discriminate].
+    apply Nat.ltb_lt in space.
+    destruct (width false (bits - 7) (bytes bs)) as [m|] eqn:tail; [|discriminate].
+    intros [= <-]. assert (0 < bits - 7) by lia. specialize (ih _ _ H tail). lia.
+Qed.
+
+Theorem decoded_index bs i suffix :
+  read (bytes bs) = Some (i, suffix) ->
+  exists rest, bytes rest = suffix /\ length bs <= length rest + 5 /\
+    i < 2 ^ 32 /\ reads (fun n => parse_u32_as_N) bs (N.of_nat i) rest.
+Proof.
+  unfold read. destruct (width false 32 (bytes bs)) as [k|] eqn:hit; [|discriminate].
+  intros [= <- <-]. exists (skipn k bs).
+  split; [unfold bytes, drop; symmetry; apply skipn_map|].
+  split.
+  - rewrite skipn_length. pose proof (width_limit bs 32 k (Nat.lt_0_succ _) hit). lia.
+  - destruct (field _ _ _ hit) as [bound same]. split; [assumption|].
+    intros n limit. unfold parse_u32_as_N.
+    exact (same (S n) (Nat.le_trans _ _ _ limit (Nat.lt_le_incl _ _ (le_n _)))).
+Qed.
+
+Lemma read_index bs i rest : field_at bs i rest ->
+  i < 2 ^ 32 /\
+  reads (fun n => parse_u32_as_int32) bs (Wasm_int.Int32.repr (Z.of_N (N.of_nat i))) rest.
+Proof.
+  intros hit. destruct (decoded_index _ _ _ hit) as [xs [eq [_ [bound same]]]].
+  apply bytes_inj in eq. subst xs.
+  split; [assumption|]. intros n.
+  exact (mapped (fun v => Wasm_int.Int32.repr (Z.of_N v)) n _ _ _ _ (same n)).
+Qed.
+
+Lemma as_index {A} (f : nat -> A) bs i rest : field_at bs i rest ->
+  reads (fun n => (fun v => f (Wasm_int.nat_of_uint i32m v)) <$> parse_u32_as_int32)
+    bs (f i) rest.
+Proof.
+  intros hit n. destruct (read_index _ _ _ hit) as [bound same].
+  rewrite <- (to_index _ bound).
+  exact (mapped (fun v => f (Wasm_int.nat_of_uint i32m v)) _ _ _ _ _ (same n)).
+Qed.
+
+Lemma bind_parses {A B} n (p : parser A n) (q : A -> parser B n) bs mid rest x y :
+  parses p bs x mid -> parses (q x) mid y rest ->
+  parses (p >>= fun v => box (q v)) bs y rest.
+Proof.
+  intros a b bound. destruct (a bound) as [h hit].
+  cbn [Combinators.bind Combinators.map runParser andbind].
+  rewrite hit. cbn [Category.bind _bind optionRawMonad option_rect
+    Success.size Success.leftovers Success.value box call le_close le_lower runParser].
+  match goal with |- context [runParser (q x) ?le _] =>
+    destruct (b le) as [k tail]; eexists; rewrite tail; reflexivity
+  end.
+Qed.
+
+Lemma apply_parses {A B} n (p : parser (A -> B) n) (q : parser A n) bs mid rest f x :
+  parses p bs f mid -> parses q mid x rest ->
+  parses (p <*> q) bs (f x) rest.
+Proof.
+  intros a b bound. destruct (a bound) as [h hit].
+  cbn [Combinators.app Combinators.bind Combinators.map runParser andbind].
+  rewrite hit. cbn [Category.bind _bind optionRawMonad option_rect
+    Success.size Success.leftovers Success.value box call le_close le_lower
+    runParser Combinators.map Induction.map].
+  match goal with |- context [runParser q ?le _] =>
+    destruct (b le) as [k tail]; eexists; rewrite tail; reflexivity
+  end.
+Qed.
+
+Lemma label_read bs i rest : field_at bs i rest ->
+  reads (fun n => parse_labelidx) bs (Mk_labelidx i) rest.
+Proof.
+  apply (as_index Mk_labelidx).
+Qed.
+
+Inductive fields : list Byte.byte -> list nat -> list Byte.byte -> Prop :=
+| no_fields xs : fields xs nil xs
+| more_fields bs i mid ids rest :
+    field_at bs i mid -> fields mid ids rest -> fields bs (i :: ids) rest.
+
+Lemma labels_read bs ids rest : fields bs ids rest -> ids <> nil ->
+  reads (fun n => parse_vec_aux parse_labelidx (length ids))
+    bs (List.map Mk_labelidx ids) rest.
+Proof.
+  intros relation. induction relation as [|bs i mid ids rest a b ih]; [congruence|].
+  intros _ n. destruct ids as [|j ids].
+  - inversion b; subst. apply (mapped (fun v => v :: nil)). now apply label_read.
+  - refine (apply_parses _ _ _ _ mid _ (cons (Mk_labelidx i)) _ _ _).
+    + apply (mapped cons). now apply label_read.
+    + apply ih. discriminate.
+Qed.
+
+Definition table_bytes bs ids d :=
+  exists mid last, field_at bs (length ids) mid /\
+    fields mid ids last /\ field_at last d nil.
+
+(* WasmCert parses an empty vector only with an initial literal zero. *)
+Definition common_count bs (ids : list nat) :=
+  ids = nil -> exists rest, bs = x00 :: rest.
+
+Lemma vector_read bs ids mid last :
+  field_at bs (length ids) mid -> fields mid ids last -> common_count bs ids ->
+  reads (fun n => parse_vec parse_labelidx) bs (List.map Mk_labelidx ids) last.
+Proof.
+  intros size seq common n bound.
+  destruct bs as [|b bs]; [discriminate|].
+  unfold parse_vec. cbn [Combinators.alt runParser parse_u32_zero_as_int32
+    Combinators.cmap Combinators.map exact_byte Combinators.guardM].
+  rewrite consume. unfold Success.guardM. cbn [Success.value Category.bind _bind optionRawMonad option_rect].
+  unfold datatypes_properties.byte_eqb. destruct (Byte.byte_eq_dec b x00) as [->|nz].
+  - destruct ids; [|discriminate].
+    change (Some (0, bytes bs) = Some (0, bytes mid)) in size.
+    injection size as same. apply bytes_inj in same. subst mid.
+    inversion seq; subst. exists (Nat.le_refl _). reflexivity.
+  - assert (nonempty : ids <> nil) by (intro e; destruct (common e) as [tail bad]; congruence).
+    pose proof (as_index (fun i => i) _ _ _ size) as count.
+    exact (bind_parses n parse_vec_length (fun k => parse_vec_aux parse_labelidx k)
+      _ _ _ _ _ (count n) (labels_read _ _ _ seq nonempty n) bound).
+Qed.
+
+Lemma prefixed b n A (p : parser A n) bs v :
+  parses p bs v nil -> parses (exact_byte b &> p) (b :: bs) v nil.
+Proof.
+  intros rest. apply (bind_parses _ _ (fun _ => p) _ bs _ b); [|assumption].
+  intros bound. exists (Nat.le_refl _).
+  cbn [exact_byte Combinators.guardM runParser]. rewrite consume.
+  unfold Success.guardM. cbn [Success.value Category.bind _bind optionRawMonad option_rect].
+  unfold datatypes_properties.byte_eqb. destruct (Byte.byte_eq_dec b b); congruence || reflexivity.
+Qed.
+
+Lemma complete (v : basic_instruction) bs :
+  reads parse_be bs v nil -> run_parse_be bs = Some v.
+Proof.
+  intros ok. destruct (ok (length bs) (Nat.le_refl _)) as [h hit].
+  unfold run_parse_be, binary_format_parser.run. change (fromText bs) with bs. rewrite hit. reflexivity.
+Qed.
+
+(* Unfold one layer of WasmCert's instruction dispatcher. Earlier
+   alternatives fail on the opcode byte alone. *)
+Ltac dispatch opcode instruction success :=
+  apply complete; intros n bound;
+  destruct (prefixed opcode n _ _ _ _ (success n) bound) as [h a];
+  exists h; unfold parse_be, language; rewrite unroll;
+  cbn [_be parse_variable_instruction Combinators.alt runParser];
+  let p := constr:(instruction n : parser basic_instruction n) in
+  match type of a with runParser _ ?le ?input = ?result =>
+    change (runParser p le input = result) in a
+  end;
+  rewrite a; reflexivity.
+
+Theorem decoded_branches bs i :
+  field_at bs i nil ->
+  run_parse_be (x0c :: bs) = Some (BI_br i) /\
+  run_parse_be (x0d :: bs) = Some (BI_br_if i).
+Proof.
+  intros hit. split.
+  - dispatch x0c
+      (fun n => parse_br (n:=n) (M:=option) (Toks:=SizedList Byte.byte))
+      (fun n => mapped (extract_labelidx BI_br) _ _ _ _ _ (label_read _ _ _ hit n)).
+  - dispatch x0d
+      (fun n => parse_br_if (n:=n) (M:=option) (Toks:=SizedList Byte.byte))
+      (fun n => mapped (extract_labelidx BI_br_if) _ _ _ _ _ (label_read _ _ _ hit n)).
+Qed.
+
+Theorem decoded_table bs ids d :
+  table_bytes bs ids d -> common_count bs ids ->
+  run_parse_be (x0e :: bs) = Some (BI_br_table ids d).
+Proof.
+  intros [mid [last [count [seq final]]]] common.
+  replace (BI_br_table ids d) with
+    (parse_br_table_aux (List.map Mk_labelidx ids) (Mk_labelidx d)).
+  - dispatch x0e (fun n => parse_br_table (n:=n) (M:=option) (Toks:=SizedList Byte.byte))
+     (fun n => apply_parses n _ _ _ _ _ _ _
+       (mapped parse_br_table_aux _ _ _ _ _ (vector_read _ _ _ _ count seq common n))
+       (label_read _ _ _ final n)).
+  - unfold parse_br_table_aux. rewrite List.map_map. simpl. now rewrite List.map_id.
+Qed.
+
+(* All seven indexed instructions use the same conversion. The
+   indirect call must consume the trailing reserved zero as well. *)
+Lemma reserved n : parses (exact_byte (n:=n) x00) (x00 :: nil) x00 nil.
+Proof.
+  intros bound. exists (Nat.le_refl _). cbn [exact_byte Combinators.guardM runParser].
+  rewrite consume. reflexivity.
+Qed.
+
+Theorem decoded_indirect bs i :
+  field_at bs i (x00 :: nil) ->
+  run_parse_be (x11 :: bs) = Some (BI_call_indirect i).
+Proof.
+  intros hit.
+  pose proof (as_index Mk_typeidx _ _ _ hit) as value.
+  assert (body : forall n, parses
+    (extract_typeidx BI_call_indirect <$> parse_typeidx (n:=n) <& exact_byte x00)
+    bs (BI_call_indirect i) nil).
+  { intros n bound.
+    destruct (value n bound) as [h a].
+    fold (parse_typeidx (n:=n) (M:=option) (Toks:=SizedList Byte.byte)) in a.
+    cbn [Combinators.land Combinators.and Combinators.map runParser andbind].
+    rewrite a. cbn [Category.bind _bind optionRawMonad option_rect Category.fmap _fmap
+      optionRawFunctor option_map Success.map Success.size Success.leftovers Success.value
+      box call le_close le_lower runParser].
+    match goal with |- context [runParser _ ?le (mkSizedList (x00 :: nil))] =>
+      destruct (reserved _ le) as [k tail]; eexists; rewrite tail;
+      reflexivity
+    end. }
+  dispatch x11 (fun n => parse_call_indirect (n:=n) (M:=option) (Toks:=SizedList Byte.byte)) body.
+Qed.
+
+Theorem decoded_indices bs i :
+  field_at bs i nil ->
+  run_parse_be (x10 :: bs) = Some (BI_call i) /\
+  run_parse_be (x20 :: bs) = Some (BI_get_local i) /\
+  run_parse_be (x21 :: bs) = Some (BI_set_local i) /\
+  run_parse_be (x22 :: bs) = Some (BI_tee_local i) /\
+  run_parse_be (x23 :: bs) = Some (BI_get_global i) /\
+  run_parse_be (x24 :: bs) = Some (BI_set_global i).
+Proof.
+  intros hit.
+  pose proof (as_index Mk_localidx _ _ _ hit) as local.
+  pose proof (as_index Mk_globalidx _ _ _ hit) as global.
+  repeat split.
+  - dispatch x10 (fun n => parse_call (n:=n) (M:=option) (Toks:=SizedList Byte.byte))
+     (fun n => mapped (extract_funcidx BI_call) _ _ _ _ _
+       (as_index Mk_funcidx _ _ _ hit n)).
+  - dispatch x20 (fun n => parse_local_get (n:=n) (M:=option) (Toks:=SizedList Byte.byte))
+     (fun n => mapped (extract_localidx BI_get_local) _ _ _ _ _ (local n)).
+  - dispatch x21 (fun n => parse_local_set (n:=n) (M:=option) (Toks:=SizedList Byte.byte))
+     (fun n => mapped (extract_localidx BI_set_local) _ _ _ _ _ (local n)).
+  - dispatch x22 (fun n => parse_local_tee (n:=n) (M:=option) (Toks:=SizedList Byte.byte))
+     (fun n => mapped (extract_localidx BI_tee_local) _ _ _ _ _ (local n)).
+  - dispatch x23 (fun n => parse_global_get (n:=n) (M:=option) (Toks:=SizedList Byte.byte))
+     (fun n => mapped (extract_globalidx BI_get_global) _ _ _ _ _ (global n)).
+  - dispatch x24 (fun n => parse_global_set (n:=n) (M:=option) (Toks:=SizedList Byte.byte))
+     (fun n => mapped (extract_globalidx BI_set_global) _ _ _ _ _ (global n)).
+Qed.
+
+Print Assumptions decoded_index.
+Print Assumptions read_index.
+Print Assumptions decoded_indirect.
+Print Assumptions decoded_indices.
+Print Assumptions decoded_branches.
+Print Assumptions decoded_table.

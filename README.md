@@ -1283,7 +1283,7 @@ result type. Type `64` marks an absent operand or result.
 | `br`, `br_if`, `br_table` and `return` | Branches need the target operands. Conditional fallthrough retains those operands. Table targets must agree, including the default. Return requires the function result. |
 | `call` and `call_indirect` | Direct calls look up a function. Indirect calls require a table, a type index and an `i32` selector above the arguments. Both consume the declared parameters and return the declared results. |
 | `drop` and `select` | Drop removes one operand of any value type. Select requires two values of the same type and an `i32` condition, leaving one value of the common type. |
-| Three local and two global instructions | The index must exist and the stack must match the declared type. Global writes require mutability. A local tee preserves the assigned operand. The Coq parser check uses index zero. The typing proofs allow any decoded index. |
+| Three local and two global instructions | The index must exist and the stack must match the declared type. Global writes require mutability. A local tee preserves the assigned operand. The parser and typing proofs cover arbitrary indices. |
 | 123 numeric operators | The same signature table agrees with AnTT's `numeric_effect` and the rules for the instructions parsed by WasmCert from each opcode byte. |
 | Four constants | Each decoded constant pushes its own type. Coq checks the opcode mapping with a zero literal of each type and proves the typing rule for every value. |
 | 23 loads and stores | A second table gives the stack effect and maximum alignment exponent. The proofs require memory, reject excessive alignment and cover arbitrary decoded offsets. |
@@ -1298,16 +1298,41 @@ frames with concrete operands and allow arbitrary frame heights. Branch targets
 come from the [label and table proofs](proofs/Validation.antt).
 
 For calls the proofs cover arbitrary parameter lists and Core 1.0
-signatures with at most one result. Coq checks the
-binary forms at index zero, including rejection of a nonzero reserved
-byte for `call_indirect`. The typing rules allow arbitrary decoded
-indices. Table contents and dynamic signature checks belong to execution.
+signatures with at most one result. Table contents and dynamic signature
+checks belong to execution.
+
+#### From index bytes to instructions
+
+[IndexDecoding](tests/IndexDecoding.v.in) uses the AnTT equations for
+[unsigned field width](proofs/Binary.antt) and [index value](proofs/Reduction.antt).
+For any successful `u32` read on bytes, Coq proves that the field consumes
+at most five bytes, the value fits in 32 bits and WasmCert reads the same
+value with exactly the same bytes left over. The proof covers padded
+encodings and arbitrary suffixes.
+
+For a complete instruction, Coq follows WasmCert's `run_parse_be` through
+opcode dispatch for the five variable instructions, both calls, `br`,
+`br_if` and `br_table`. The indirect call proof requires the index to be
+followed by a single reserved zero byte. The table proof reads a count,
+that many labels and a mandatory default label.
+
+The correspondence runs from successful AnTT reads to WasmCert. Two
+parser differences affect the scope of that claim.
 
 **Index lengths.** WasmCert v1.0 accepts both five and six bytes for a
 padded zero in `local.get` and `call_indirect`. The [Coq examples](tests/StackTyping.v)
 record both results. Core 1.0 limits a `u32` to five bytes. The
 [runtime tests](tests/decoder.py) check that our decoder accepts the
 five-byte form and rejects the six-byte form for both instructions.
+
+**Empty branch tables.** The instruction `0e 80 00 00` has a padded
+target count of zero and a default depth of zero. Our decoder accepts it.
+WasmCert v1.0 requires a single `00` for the empty vector, so the parser
+proof imposes this restriction only for an empty target list. The typing
+proof covers both encodings and checks that every target, including the
+default, exists and has the same label type.
+
+#### Memory instruction decoding
 
 **Narrow stores.** For zero alignment and offset,
 Coq checks the bytes of all 23 loads and stores. The [v1.0 parser](https://github.com/WasmCert/WasmCert-Rocq/blob/1fda06ea0d52caae1ece83af109b48a9838b3869/theories/binary_format_parser.v#L260-L267)
@@ -1396,10 +1421,11 @@ typing result is rejection.
 
 #### Shared typing equations
 
-The [Coq proof](tests/TypingBridge.v.in) checks 52 equations taken from
-the AnTT sources. For example, the loop rule puts an empty label on the
-label stack even when the loop returns a value. Coq checks that equation
-for arbitrary loop bodies, enclosing labels and parent stacks.
+The [typing](tests/TypingBridge.v.in) and [decoding](tests/IndexDecoding.v.in)
+proofs use 64 equations from the AnTT sources. For example, the loop
+rule puts an empty label on the label stack even when the loop returns
+a value. Coq checks that equation for arbitrary loop bodies, enclosing
+labels and parent stacks.
 
 | AnTT source | What Coq checks |
 |---|---|
@@ -1408,6 +1434,7 @@ for arbitrary loop bodies, enclosing labels and parent stacks.
 | [Operand frames](proofs/FrameRules.antt) | The top-first stack operations satisfy the equations for popping, pushing, `select`, calls, branches and closing a frame, including failed and unreachable states. |
 | [Declarations](proofs/Declarations.antt) and [validation](proofs/Validation.antt) | Import counts, function indices, global types and mutability, and expanded local groups agree with WasmCert's context after resolving imports and function signatures. |
 | [Variables and calls](proofs/ScopedTyping.antt) | For any decoded index and checker stack, the five local and global instructions, `call` and `call_indirect` produce the same frame as WasmCert's `check_single`. |
+| [Index fields](proofs/Binary.antt) and [branches](proofs/Validation.antt) | Coq checks unsigned index decoding, branch depths, table targets and return types. The branch proofs cover arbitrary stacks and Core 1.0 label types. |
 | [Function bodies](proofs/ScopedTyping.antt) | The scoped Coq checker satisfies the equations for function entry, instruction sequences, nested arms and failure. An omitted `else` corresponds to an empty second arm. |
 
 The numeric proof uses WasmCert's decoded one-byte instructions. The
@@ -1426,9 +1453,8 @@ per signature and both sides use the same decoded index. It covers
 out-of-range indices, writes to immutable globals and indirect calls
 without a table. For indirect calls the checker consumes the `i32` table
 index before the arguments. If the index reader fails, all seven AnTT
-rules reject. The theorem starts after decoding because the parsers
-disagree on overlong indices. It also assumes the decoder has checked
-the reserved zero byte of `call_indirect`.
+rules reject. The decoding proofs above establish the common index for
+well-formed immediate fields.
 
 `BodyRules.unique` proves that these body equations determine a unique
 result **given the same ordinary instruction rules**. Under that condition,
@@ -1441,7 +1467,7 @@ cases. Python translates the terms, including matches and record fields.
 Missing, duplicate or unexpected cases fail the build.
 The script also checks archive digests, builds the required theories,
 copies the signature tables and examples into equalities checked by Coq,
-and rechecks all three proof files with `coqchk`.
+and rechecks all four proof files with `coqchk`.
 To reproduce it on Debian 12 with `ca-certificates`, `make`, `python3`,
 `coq`, `libcoq-mathcomp-ssreflect`, `libcoq-ext-lib` and `libcoq-flocq`
 installed, run

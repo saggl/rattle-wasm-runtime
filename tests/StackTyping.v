@@ -677,10 +677,12 @@ Qed.
 
 Example parsed_branches :
   List.map run_parse_be [:: [:: x00]; [:: x01]; [:: x0c; x00]; [:: x0d; x00];
-    [:: x0e; x01; x00; x01]; [:: x0f]] =
+    [:: x0e; x01; x00; x01]; [:: x0f]; [:: x0e; x00; x00]] =
   List.map (@Some basic_instruction) [:: BI_unreachable; BI_nop; BI_br 0; BI_br_if 0;
-    BI_br_table [:: 0] 1; BI_return].
-Proof. vm_compute. reflexivity. Qed.
+    BI_br_table [:: 0] 1; BI_return; BI_br_table nil 0] /\
+  (* The pinned parser requires a literal zero for an empty vector. *)
+  run_parse_be [:: x0e; x80; x00; x00] = None.
+Proof. vm_compute. split; reflexivity. Qed.
 
 Theorem simple_rules C ts us :
   be_typing C [:: BI_unreachable] (Tf ts us) /\

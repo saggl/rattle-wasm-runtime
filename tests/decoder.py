@@ -479,6 +479,11 @@ check_declarations(
     "--code", module_bytes(empty_table),
     b"(code (block) (i32.const 01) (if) (i32.const 01) (br_table 2) (end) (end) (end))\n",
 )
+# A zero count can use a padded u32. The default label is still required.
+for count in ("00", "8000", "8080808000"):
+    padded_table = code_module(bytes.fromhex(f"00 4100 0e {count} 00 0b"))
+    check_declarations("--code", padded_table, b"(code (i32.const 00) (br_table 0) (end))\n")
+    run(padded_table, 0, b"", "--validate")
 for case in (too_few, too_many):
     check_declarations("--code", module_bytes(case), None)
 
