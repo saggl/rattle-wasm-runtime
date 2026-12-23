@@ -1390,7 +1390,7 @@ typing result is rejection.
 
 #### Shared typing equations
 
-The [Coq proof](tests/TypingBridge.v.in) checks 38 equations taken from
+The [Coq proof](tests/TypingBridge.v.in) checks 52 equations taken from
 the AnTT sources. For example, the loop rule puts an empty label on the
 label stack even when the loop returns a value. Coq checks that equation
 for arbitrary loop bodies, enclosing labels and parent stacks.
@@ -1400,6 +1400,8 @@ for arbitrary loop bodies, enclosing labels and parent stacks.
 | [Type tags](specs/Lib.antt) | WasmCert's value and block type parsers agree with the tag rules for all 256 bytes. The accepted lists of value tags are exactly the encodings of lists of WasmCert value types. This assumes the vector length has already been decoded. |
 | [Numeric and memory operators](specs/Operators.antt) | Coq uses the four AnTT definitions directly to check the stack updates for all four constant types, 123 numeric operators and 23 load and store constructors. The proofs cover arbitrary stacks, memory presence, alignments and offsets. |
 | [Operand frames](proofs/FrameRules.antt) | The top-first stack operations satisfy the equations for popping, pushing, `select`, calls, branches and closing a frame, including failed and unreachable states. |
+| [Declarations](proofs/Declarations.antt) and [validation](proofs/Validation.antt) | Import counts, function indices, global types and mutability, and expanded local groups agree with WasmCert's context after resolving imports and function signatures. |
+| [Variables and calls](proofs/ScopedTyping.antt) | For any decoded index and checker stack, the five local and global instructions, `call` and `call_indirect` produce the same frame as WasmCert's `check_single`. |
 | [Function bodies](proofs/ScopedTyping.antt) | The scoped Coq checker satisfies the equations for function entry, instruction sequences, nested arms and failure. An omitted `else` corresponds to an empty second arm. |
 
 The numeric proof uses WasmCert's decoded one-byte instructions. The
@@ -1408,14 +1410,28 @@ the three narrow `i64` stores are independent of WasmCert's parser
 discrepancy. Coq also checks the stack effects of `memory.size` and
 `memory.grow` separately against their expected updates.
 
+`Indexed.projection` puts parameters before declared locals and imports
+before definitions. `Indexed.checked_context` shows that a successful
+WasmCert module check supplies the resolved imports and signatures this
+proof needs and uses the same module context to check functions.
+
+`Indexed.indexed_updates` assumes the type section has at most one result
+per signature and both sides use the same decoded index. It covers
+out-of-range indices, writes to immutable globals and indirect calls
+without a table. For indirect calls the checker consumes the `i32` table
+index before the arguments. If the index reader fails, all seven AnTT
+rules reject. Agreement on which bytes decode to an index and the
+reserved zero byte of `call_indirect` remains open.
+
 `BodyRules.unique` proves that these body equations determine a unique
 result **given the same ordinary instruction rules**. Under that condition,
 `BodyRules.function_body` relates any checker satisfying the equations to
 WasmCert's declarative `be_typing` judgment for Core 1.0 function bodies.
 
-The [CI script](tests/wasmcert_proof.py) reads both sides of each equation.
-It matches the left side to a slot in the Coq proof and translates list,
-pair projection and `let` syntax. Missing, duplicate or unexpected cases fail the build.
+The [CI script](tests/wasmcert_proof.py) matches each AnTT left-hand side
+to one template slot. The template supplies Coq patterns for recursive
+cases. Python translates the terms, including matches and record fields.
+Missing, duplicate or unexpected cases fail the build.
 The script also checks archive digests, builds the required theories,
 copies the signature tables and examples into equalities checked by Coq,
 and rechecks all three proof files with `coqchk`.

@@ -1,8 +1,9 @@
 (* SPDX-License-Identifier: Apache-2.0 *)
 (* wasmcert_proof.py fills the propositions below from the AnTT checker. *)
-From Coq Require Import List Strings.Byte.
+From Coq Require Import List Strings.Byte FunctionalExtensionality.
 From mathcomp Require Import ssreflect ssrfun ssrbool ssrnat eqtype seq.
 From Wasm Require Import datatypes datatypes_properties operations typing type_checker binary_format_parser.
+From Wasm Require Import list_extra instantiation_spec instantiation_func.
 From Proof Require Import StackTyping FunctionTyping.
 
 (* Parse each possible byte using WasmCert's actual value and block
@@ -193,6 +194,316 @@ Print Assumptions numeric_updates.
 Print Assumptions memory_updates.
 Print Assumptions size_and_grow_updates.
 End Operators.
+
+(* Use the decoded index as the boundary. The reader is arbitrary, so
+   these equations need no assumptions about padding or trailing bytes. *)
+Module Indexed.
+Import FrameRules TypeTags.
+Module C := FrameRules.
+Module W := Operators.
+
+Definition tags_of (tf : function_type) :=
+  let '(Tf ps rs) := tf in (map tag ps, map tag rs).
+Definition global_info g := (tag (tg_t g), is_mut g).
+Definition tags := (seq nat * seq nat)%type.
+
+Record scope := Scope {
+  types : seq tags;
+  functions : nat -> option tags;
+  globals : seq (nat * bool);
+  table : bool;
+  memory : bool;
+  locals : seq nat;
+  ret : nat
+}.
+
+Definition encode (E : env) r :=
+  Scope (List.map tags_of (FunctionTyping.types E))
+        (fun i => option_map tags_of (List.nth_error (FunctionTyping.functions E) i))
+        (List.map global_info (FunctionTyping.globals E))
+        (FunctionTyping.table E) (FunctionTyping.memory E)
+        (List.map tag (FunctionTyping.locals E)) r.
+
+(* Project decoded declarations onto the fields used for typing.
+   Names, initializers and function bodies play no role in this lookup. *)
+Inductive descriptor :=
+| Func (i : nat)
+| Table (lo : BinNums.N) (hi : option BinNums.N)
+| Memory (lo : BinNums.N) (hi : option BinNums.N)
+| Global (t : nat) (writable : bool).
+Definition descriptor_of item :=
+  match imp_desc item with
+  | ID_func i => Func i
+  | ID_global g => Global (tag (tg_t g)) (is_mut g)
+  | ID_table t => Table (lim_min (tt_limits t)) (lim_max (tt_limits t))
+  | ID_mem m => Memory (lim_min m) (lim_max m)
+  end.
+Definition declaration := (nat * tags)%type.
+Definition group := (nat * datatypes.value_type)%type.
+Definition group_tags (p : group) := (fst p, tag (snd p)).
+Definition replicate (count t : nat) := List.repeat t count.
+
+Fixpoint import_counts (counts : nat * nat * nat * nat) (xs : seq module_import) :=
+  match xs with
+  | nil => @import_counts counts []@
+  | item :: rest =>
+    let '(f, t, m, g) := counts in
+    @import_counts (f, t, m, g) (item ∷ rest)@
+  end.
+Fixpoint expand (xs : seq (nat * nat)) : seq nat :=
+  match xs with
+  | nil => @expand []@
+  | (count, t) :: groups => @expand ((count, t) ∷ groups)@
+  end.
+Fixpoint vars (xs : seq module_import) (gs : seq (nat * bool)) :=
+  match xs with
+  | nil => @vars [] gs@
+  | item :: rest => @vars (item ∷ rest) gs@
+  end.
+Fixpoint function_types (types : seq tags) (xs : seq module_import) (ds : seq declaration) :=
+  match xs with
+  | nil => @function_types _ [] ds@
+  | item :: rest => @function_types types (item ∷ rest) ds@
+  end.
+Definition @index types items ds i@.
+
+Record decoded_function := Decoded {
+  ctx_types : seq tags;
+  ctx_imports : seq module_import;
+  ctx_functions : seq declaration;
+  ctx_globals : seq (nat * bool);
+  ctx_table : bool;
+  ctx_memory : bool;
+  params : seq nat;
+  groups : seq (nat * nat);
+  result : nat
+}.
+Definition @project f@.
+
+(* WasmCert's parse_locals repeats the decoded type count times and
+   parse_code_func concatenates the resulting groups. *)
+Definition flatten_groups (xs : seq group) :=
+  List.concat (List.map (fun p => List.repeat (snd p) (fst p)) xs).
+
+Lemma expanded xs :
+  expand (List.map group_tags xs) = List.map tag (flatten_groups xs).
+Proof.
+  elim: xs=> [|[n t] xs ih] //=.
+  rewrite List.map_app ih /replicate. by elim: n=> [|n h] //=; rewrite h.
+Qed.
+
+Definition declarations fs fts :=
+  List.combine (List.map (fun f => let 'Mk_typeidx i := modfunc_type f in i) fs)
+               (List.map tags_of fts).
+
+Section Rules.
+Variable read : seq nat -> option (nat * seq nat).
+Definition @variable_effect locals globals op bs@.
+Definition @variable env st op bs@.
+Definition @call env st indirect bs@.
+
+(* Keep the other instruction families abstract. These opcodes
+   must reach their respective rules regardless of other handlers. *)
+Variable jump : scope -> seq nat -> active -> nat -> seq nat -> active.
+Variable memory_step : bool -> active -> nat -> seq nat -> active.
+Definition leaf env ls st op bs := @leaf env ls st (op, bs)@.
+
+Lemma missing_index env ls st bs :
+  read bs = None ->
+  Forall (fun op => leaf env ls st op bs = None) [:: 32; 33; 34; 35; 36; 16; 17].
+Proof.
+  move=> miss. rewrite /leaf /call /variable /variable_effect miss.
+  by repeat constructor.
+Qed.
+
+Section Updates.
+Variables (E : env) (r : nat) (st : active) (bs rest : seq nat) (i : nat).
+Hypothesis decoded : read bs = Some (i, rest).
+Definition step := update E st.
+
+Theorem variable_updates :
+  step (BI_get_local i) = variable (encode E r) st 32 bs /\
+  step (BI_set_local i) = variable (encode E r) st 33 bs /\
+  step (BI_tee_local i) = variable (encode E r) st 34 bs /\
+  step (BI_get_global i) = variable (encode E r) st 35 bs /\
+  step (BI_set_global i) = variable (encode E r) st 36 bs.
+Proof.
+  rewrite /variable /variable_effect decoded /step /update /FunctionTyping.signature
+    /when_valid /cond /= !List.nth_error_map.
+  case: (List.nth_error (FunctionTyping.locals E) i)=> [t|];
+    case: (List.nth_error (FunctionTyping.globals E) i)=> [g|];
+    rewrite /= /global_info /=; try case: (is_mut g);
+    repeat split; try reflexivity; by rewrite /frame_update Operators.push_void.
+Qed.
+
+Theorem call_updates indirect :
+  let targets := if indirect then FunctionTyping.types E else FunctionTyping.functions E in
+  (forall ps rs, List.nth_error targets i = Some (Tf ps rs) -> small rs) ->
+  step (if indirect then BI_call_indirect i else BI_call i) =
+  call (encode E r) st indirect bs.
+Proof.
+  rewrite /call decoded /step /update /FunctionTyping.signature /when_valid /cond.
+  case: indirect=> /=.
+  - rewrite List.nth_error_map.
+    case: (List.nth_error (FunctionTyping.types E) i)=> [[ps rs]|] arity;
+      case: (FunctionTyping.table E)=> //=.
+    by rewrite (single_frame _ _ _ (arity ps rs erefl)) -typed_signature map_cat.
+  - case: (List.nth_error (FunctionTyping.functions E) i)=> [[ps rs]|] arity //=.
+    by rewrite (single_frame _ _ _ (arity ps rs erefl)) typed_signature.
+Qed.
+End Updates.
+End Rules.
+
+Section Projection.
+Variables (tfs : seq function_type) (fs : seq module_func) (gs : seq module_glob).
+Variables (items : seq module_import) (tabs : seq module_table) (mems : seq memory_type).
+Variables (fts : seq function_type) (exts : seq extern_t).
+Hypothesis gathered : gather_m_f_types tfs fs = Some fts.
+Hypothesis imported : module_imports_typer tfs items = Some exts.
+
+Lemma defined_functions :
+  List.incl fts tfs /\
+  function_types (List.map tags_of tfs) nil (declarations fs fts) =
+  List.map (fun tf => Some (tags_of tf)) fts.
+Proof.
+  move: gathered. rewrite /gather_m_f_types -those_those0.
+  elim: fs fts=> [|f tail ih] ts /=.
+  - by move=> [<-]; split.
+  rewrite /gather_m_f_type. case: (modfunc_type f)=> i.
+  case: (_ < _)=> //. case hit: (List.nth_error tfs i)=> [tf|] //.
+  case H: (those0 _)=> [rest|] // [<-] /=.
+  have [subset same] := ih rest H.
+  split; last by f_equal.
+  apply: List.incl_cons=> //. exact: (List.nth_error_In _ _ hit).
+Qed.
+
+Definition counts_match (xs : seq module_import) (ts : seq extern_t) :=
+  forall f t m g, import_counts (f, t, m, g) xs =
+    (f + size (ext_t_funcs ts), t + size (ext_t_tabs ts),
+     m + size (ext_t_mems ts), g + size (ext_t_globs ts)).
+
+Lemma import_lists :
+  counts_match items exts /\
+  List.incl (ext_t_funcs exts ++ fts) tfs /\
+  function_types (List.map tags_of tfs) items (declarations fs fts) =
+    List.map (fun tf => Some (tags_of tf)) (ext_t_funcs exts ++ fts) /\
+  vars items (List.map global_info (gather_m_g_types gs)) =
+    List.map global_info (ext_t_globs exts ++ gather_m_g_types gs).
+Proof.
+  move: imported. rewrite /module_imports_typer -those_those0.
+  elim: items exts=> [|[modname name d] tail ih] ts /=.
+  - move=> [<-]. have [subset same] := defined_functions.
+    split; first by move=> f t m g /=; rewrite !addn0.
+    split; first exact subset. split; first exact same.
+    by elim: (gather_m_g_types gs)=> [|g tail h] //=; rewrite h.
+  case H: (those0 _)=> [rest|]; last by case: (module_import_typer _ _).
+  have [counts [subset [funcs globs]]] := ih rest H.
+  rewrite /counts_match in counts.
+  case: d=> [i|t|mt|g] /=.
+  - case: (_ < _)=> //. case hit: (List.nth_error tfs i)=> [tf|] // [<-] /=.
+    split; first by move=> f t m g /=; rewrite counts addn1 addSn addnS.
+    rewrite List.nth_error_map hit funcs globs. split; last done.
+    apply: List.incl_cons=> //. exact: (List.nth_error_In _ _ hit).
+  - case: (module_tab_typing _)=> //. move=> [<-] /=.
+    split; last by rewrite funcs globs.
+    by move=> f u m g /=; rewrite counts addn1 addSn addnS.
+  - case: (module_mem_typing _)=> //. move=> [<-] /=.
+    split; last by rewrite funcs globs.
+    by move=> f t m g /=; rewrite counts addn1 addSn addnS.
+  - move=> [<-] /=. split; last by rewrite funcs globs.
+    by move=> f t m u /=; rewrite counts addn1 addSn addnS.
+Qed.
+
+(* This is the context in module_type_checker before the function
+   parameters and local declarations are added. *)
+Definition module_context :=
+  Build_t_context tfs (ext_t_funcs exts ++ fts)
+    (ext_t_globs exts ++ gather_m_g_types gs)
+    (ext_t_tabs exts ++ List.map modtab_type tabs)
+    (ext_t_mems exts ++ mems) nil nil None.
+
+Definition decoded ps xs rs :=
+  let '(_, nt, nm, _) := import_counts (0, 0, 0, 0) items in
+  Decoded (List.map tags_of tfs) items (declarations fs fts)
+    (List.map global_info (gather_m_g_types gs))
+    ((0 < size tabs) || (0 < nt)) ((0 < size mems) || (0 < nm))
+    (List.map tag ps) (List.map group_tags xs) (result_tag rs).
+
+Theorem projection ps xs rs :
+  project (decoded ps xs rs) =
+  encode (base (function_context module_context ps (flatten_groups xs) rs)) (result_tag rs).
+Proof.
+  have [counts [_ [funcs globs]]] := import_lists.
+  rewrite /project /decoded counts /encode /= expanded globs.
+  have look : index (List.map tags_of tfs) items (declarations fs fts) =
+    (fun i => option_map tags_of (List.nth_error (ext_t_funcs exts ++ fts) i)).
+  { apply functional_extensionality=> i.
+    rewrite /index funcs List.nth_error_map. by case: (List.nth_error _ i). }
+  rewrite look !List.map_app.
+  congr Scope.
+  - by case: (ext_t_tabs exts); case: tabs.
+  - by case: (ext_t_mems exts); case: mems.
+Qed.
+
+(* Variable and call instructions use the same context. In particular,
+   arity is a condition on the type section alone. *)
+Theorem indexed_updates ps xs rs st read bs i rest jump memory_step ls :
+  (forall args results, List.In (Tf args results) tfs -> small results) ->
+  read bs = Some (i, rest) ->
+  let ctx := function_context module_context ps (flatten_groups xs) rs in
+  let env := project (decoded ps xs rs) in
+  let stack := frame_view st in
+  let check op := frame_view (check_single ctx st op) in
+  let run op := leaf read jump memory_step env ls stack op bs in
+  check (BI_get_local i) = run 32 /\
+  check (BI_set_local i) = run 33 /\
+  check (BI_tee_local i) = run 34 /\
+  check (BI_get_global i) = run 35 /\
+  check (BI_set_global i) = run 36 /\
+  check (BI_call i) = run 16 /\
+  check (BI_call_indirect i) = run 17.
+Proof.
+  move=> arity hit ctx. rewrite projection.
+  move=> env stack check run.
+  have compare op (ok : uses_signature op) : check op = update (base ctx) stack op :=
+    update_correct ctx st op ok.
+  repeat match goal with |- context [check ?op] => rewrite (compare op isT) end.
+  have [getL [setL [tee [getG setG]]]] :=
+    variable_updates read (base ctx) (result_tag rs) stack bs rest i hit.
+  split; first exact getL. split; first exact setL. split; first exact tee.
+  split; first exact getG. split; first exact setG.
+  have calls := call_updates read (base ctx) (result_tag rs) stack bs rest i hit.
+  split; [apply: (calls false) | apply: (calls true)]; move=> args results found;
+    apply: arity.
+  - apply: (proj1 (proj2 import_lists)). exact: (List.nth_error_In _ _ found).
+  - exact: (List.nth_error_In _ _ found).
+Qed.
+End Projection.
+
+(* A successful WasmCert module check supplies both premises of
+   projection and checks its functions under exactly this context. *)
+Theorem checked_context m imports exports :
+  module_type_checker m = Some (imports, exports) ->
+  exists fts,
+    gather_m_f_types (mod_types m) (mod_funcs m) = Some fts /\
+    module_imports_typer (mod_types m) (mod_imports m) = Some imports /\
+    seq.all (module_func_type_checker
+      (module_context (mod_types m) (mod_globals m) (mod_tables m)
+                      (mod_mems m) fts imports)) (mod_funcs m).
+Proof.
+  case: m=> tfs fs tabs mems gs els ds start items exps /=.
+  rewrite /module_type_checker /=.
+  case: (gather_m_f_types _ _)=> [fts|]; last by case: (module_imports_typer _ _).
+  case: (module_imports_typer _ _)=> [exts|] //.
+  case valid: (_ && _)=> //.
+  case: (module_exports_typer _ _)=> [out|] // [<- _].
+  exists fts. split=> //; split=> //.
+  by repeat move/andP: valid=> [valid _].
+Qed.
+
+Print Assumptions indexed_updates.
+Print Assumptions checked_context.
+End Indexed.
 
 (* Interpret AnTT's body constructors as WasmCert code. In particular,
    a conditional without else has an empty second arm in WasmCert. *)

@@ -19,15 +19,41 @@ def equations(path, first, last=None):
     for line in text.splitlines():
         if not line or line.startswith("--") or re.fullmatch(r"abbrev (pub )?\w+ : [^=]+", line):
             continue
-        line = line.replace("(conversion op).0", "fst (conversion op)").replace(
-            "(conversion op).1", "snd (conversion op)")
-        if not re.fullmatch(r"[a-zA-Z0-9_ (),=∷\[\]|&]+", line):
+        if not re.fullmatch(r"[a-zA-Z0-9_ (),=∷\[\]|&.?:↦ℕ×+λ{};]+", line):
             raise ValueError(f"Unsupported equation in {path}: {line}")
-        if line.startswith(" ") and rules:
+        if line.startswith((" ", "}")) and rules:
             rules[-1] += "\n" + line
         else:
             rules.append(line)
     return rules
+
+
+def coq_term(term):
+    """Translate the small fragment used by the shared equations."""
+    # Indexed keeps the type-relevant fields of imports and declarations.
+    # Its context fields are flattened, and the index reader is a parameter.
+    for source, target in (
+        ("item.2", "(descriptor_of item)"),
+        ("d.0", "(fst d)"), ("d.1", "(snd d)"),
+        ("(conversion op).0", "fst (conversion op)"),
+        ("(conversion op).1", "snd (conversion op)"),
+        ("f.ctx.", "f.ctx_"), ("f.ret", "f.result"),
+        ("B.read", "read"), ("get_elem?", "List.nth_error"),
+        ("V.variable_effect", "variable_effect"), ("V.expand", "expand"),
+        ("V.vars", "vars"), ("Decl.index", "index"),
+        ("W.Global", "Global"), ("W.Func", "Func"),
+        ("(memory env.memory", "(memory_step env.memory"),
+    ):
+        term = term.replace(source, target)
+    term = re.sub(r"\b(env|f)\.(\w+)", r"\1.(\2)", term)
+    if "record {" in term:
+        term = term.replace("record {", "{|").replace("}", "|}").replace(" = ", " := ")
+    term = re.sub(r"λ \(d : (W\.Definition|Declaration)\)\.", "fun d =>", term)
+    term = term.replace("∷", "::").replace("[]", "nil").replace("[ 127 ]", "(127 :: nil)")
+    term = term.replace("Option (ℕ × Bool)", "option (nat * bool)")
+    term = re.sub(r"let (\w+(?: : option \(nat \* bool\))?) =", r"let \1 :=", term)
+    term = re.sub(r"\belim ", "match ", term)
+    return term.replace("[", "with").replace("↦", "=>").replace("]", "end")
 
 
 def bridge_proof():
@@ -35,22 +61,37 @@ def bridge_proof():
     # or unrecognised cases fail before Coq checks the propositions.
     root = Path(__file__).resolve().parents[1]
     specs = root / "specs/Lib.antt"
+    scoped = root / "proofs/ScopedTyping.antt"
+    validation = root / "proofs/Validation.antt"
+    declarations = root / "proofs/Declarations.antt"
     rules = equations(specs, "abbrev pub value_type :", "abbrev pub vector :")
     rules += equations(specs, "abbrev pub result_type :", "abbrev pub arguments :")
-    operators = equations(root / "specs/Operators.antt", "abbrev pub conversion :")
-    rules += operators
     rules += equations(root / "proofs/FrameRules.antt", "Active = Option (Bool × List ℕ)")
-    rules += equations(root / "proofs/ScopedTyping.antt", "abbrev fresh : Active", "abbrev Agrees :")
+    rules += equations(scoped, "abbrev fresh : Active", "abbrev Agrees :")
+    definitions = equations(root / "specs/Operators.antt", "abbrev pub conversion :")
+    definitions += equations(validation, "abbrev pub variable_effect :", "abbrev variable :")
+    definitions += equations(declarations, "abbrev pub index :", "pub lookup :")
+    definitions += equations(scoped, "abbrev pub project :", "selected :")
+    definitions += equations(scoped, "abbrev variable :", "variables :")
+    definitions += equations(scoped, "abbrev call :", "calls :")
+    # For pattern matching definitions the template supplies the Coq
+    # constructor pattern and the AnTT equation supplies its entire body.
+    clauses = equations(specs, "abbrev pub import_counts :", "abbrev Export :")
+    clauses += equations(scoped, "abbrev leaf :", "leaf_correct :")
+    clauses += equations(validation, "abbrev pub expand :", "pub repeated :")
+    clauses += equations(validation, "abbrev pub vars :", "pub global :")
+    clauses += equations(declarations, "abbrev function_types :", "abbrev pub index :")
     proof = Path(__file__).with_name("TypingBridge.v.in").read_text()
-    for rule in rules:
-        lhs, _ = rule.split(" =", 1)
+    for rule in rules + definitions + clauses:
+        lhs, rhs = rule.split(" =", 1)
         marker = f"@{lhs}@"
         if proof.count(marker) != 1:
             raise ValueError(f"Unexpected or duplicate AnTT equation for {lhs}")
-        if rule in operators:
+        if rule in definitions:
             rule = rule.replace(" =", " :=", 1)
-        rule = rule.replace("∷", "::").replace("[]", "nil")
-        proof = proof.replace(marker, re.sub(r"let (\w+) =", r"let \1 :=", rule))
+        elif rule in clauses:
+            rule = rhs.strip()
+        proof = proof.replace(marker, coq_term(rule))
     if "@" in proof:
         raise ValueError("Missing AnTT equation for TypingBridge")
     return proof
@@ -131,7 +172,7 @@ def prove(work):
     subprocess.run(["make", "-j2", *[f"proof/{p}.vo" for p in proofs]], cwd=work, check=True)
     subprocess.run(["coqchk", "-silent", *paths, *[f"Proof.{p}" for p in proofs]], cwd=work, check=True)
     print("Checked 159 non-control and 11 control instruction typing rules and whole-function typing")
-    print("Checked the shared AnTT equations for type tags, operators, operand frames and function bodies")
+    print("Checked AnTT type tags, operators, operand frames, typing contexts, variables, calls and bodies")
 
 
 if __name__ == "__main__":
