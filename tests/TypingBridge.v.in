@@ -128,6 +128,72 @@ End Equations.
 Print Assumptions shared_frames.
 End FrameRules.
 
+(* Compute stack effects from the AnTT definitions themselves. Indices
+   in each Forall2 are opcodes in increasing binary order. *)
+Module Operators.
+Import FrameRules TypeTags.
+Definition ltb (x y : nat) := x < y.
+Definition @conversion op@.
+Definition @numeric_effect op@.
+Definition @alignment op@.
+Definition @access op align@.
+
+Section Updates.
+Variables (E : env) (ls : seq nat) (ret : option nat) (st : active).
+Definition step := FunctionTyping.leaf E ls ret st.
+
+(* Constant opcodes increase from 65 to 68 as type tags decrease from 127 to 124. *)
+Theorem constants_update v :
+  step (BI_const v) = frame_update st (numeric_effect (192 - tag (typeof v))).
+Proof. by case: v. Qed.
+
+Definition numeric_update op parsed :=
+  match parsed with
+  | Some i => step i = frame_update st (numeric_effect op)
+  | None => False
+  end.
+
+Theorem numeric_updates :
+  Forall2 numeric_update (List.seq 69 123) instructions.
+Proof.
+  let decoded := eval vm_compute in instructions in
+  change (Forall2 numeric_update (List.seq 69 123) decoded).
+  repeat (apply Forall2_cons; [reflexivity | ]).
+  apply Forall2_nil.
+Qed.
+
+Definition memory_update op (f : StackTyping.access) :=
+  forall a off, step (f a off) =
+    if memory E then
+      if access op (nat_of_bin a) is Some row then frame_update st row else None
+    else None.
+
+Lemma push_void s : frame_push s 64 = s.
+Proof. by case: s=> [[d ts]|]. Qed.
+
+Theorem memory_updates :
+  Forall2 memory_update (List.seq 40 23) accesses.
+Proof.
+  repeat apply Forall2_cons; last apply Forall2_nil.
+  all: rewrite /memory_update; move=> a off; rewrite /step /leaf /update
+    /FunctionTyping.signature /when_valid /access /cond /leb /=
+    -(StackTyping.alignment (nat_of_bin a)) ?andbT; case: (memory E)=> //=;
+    case: (_ <= _)=> //; rewrite /frame_update push_void; reflexivity.
+Qed.
+
+Theorem size_and_grow_updates :
+  step BI_current_memory = (if memory E then frame_push st 127 else None) /\
+  step BI_grow_memory = (if memory E then frame_update st (127, 64, 127) else None).
+Proof.
+  by rewrite /step /leaf /update /FunctionTyping.signature /when_valid; case: (memory E).
+Qed.
+End Updates.
+Print Assumptions constants_update.
+Print Assumptions numeric_updates.
+Print Assumptions memory_updates.
+Print Assumptions size_and_grow_updates.
+End Operators.
+
 (* Interpret AnTT's body constructors as WasmCert code. In particular,
    a conditional without else has an empty second arm in WasmCert. *)
 Module BodyRules.

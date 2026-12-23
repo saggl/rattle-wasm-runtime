@@ -1390,7 +1390,7 @@ typing result is rejection.
 
 #### Shared typing equations
 
-The [Coq proof](tests/TypingBridge.v.in) checks 34 equations taken from
+The [Coq proof](tests/TypingBridge.v.in) checks 38 equations taken from
 the AnTT sources. For example, the loop rule puts an empty label on the
 label stack even when the loop returns a value. Coq checks that equation
 for arbitrary loop bodies, enclosing labels and parent stacks.
@@ -1398,8 +1398,15 @@ for arbitrary loop bodies, enclosing labels and parent stacks.
 | AnTT source | What Coq checks |
 |---|---|
 | [Type tags](specs/Lib.antt) | WasmCert's value and block type parsers agree with the tag rules for all 256 bytes. The accepted lists of value tags are exactly the encodings of lists of WasmCert value types. This assumes the vector length has already been decoded. |
+| [Numeric and memory operators](specs/Operators.antt) | Coq uses the four AnTT definitions directly to check the stack updates for all four constant types, 123 numeric operators and 23 load and store constructors. The proofs cover arbitrary stacks, memory presence, alignments and offsets. |
 | [Operand frames](proofs/FrameRules.antt) | The top-first stack operations satisfy the equations for popping, pushing, `select`, calls, branches and closing a frame, including failed and unreachable states. |
 | [Function bodies](proofs/ScopedTyping.antt) | The scoped Coq checker satisfies the equations for function entry, instruction sequences, nested arms and failure. An omitted `else` corresponds to an empty second arm. |
+
+The numeric proof uses WasmCert's decoded one-byte instructions. The
+memory proof starts with Core constructors and decoded immediates, so
+the three narrow `i64` stores are independent of WasmCert's parser
+discrepancy. Coq also checks the stack effects of `memory.size` and
+`memory.grow` separately against their expected updates.
 
 `BodyRules.unique` proves that these body equations determine a unique
 result **given the same ordinary instruction rules**. Under that condition,
@@ -1407,8 +1414,8 @@ result **given the same ordinary instruction rules**. Under that condition,
 WasmCert's declarative `be_typing` judgment for Core 1.0 function bodies.
 
 The [CI script](tests/wasmcert_proof.py) reads both sides of each equation.
-It matches the left side to a slot in the Coq proof and translates list
-and `let` syntax. Missing, duplicate or unexpected cases fail the build.
+It matches the left side to a slot in the Coq proof and translates list,
+pair projection and `let` syntax. Missing, duplicate or unexpected cases fail the build.
 The script also checks archive digests, builds the required theories,
 copies the signature tables and examples into equalities checked by Coq,
 and rechecks all three proof files with `coqchk`.

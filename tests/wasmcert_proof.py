@@ -19,6 +19,8 @@ def equations(path, first, last=None):
     for line in text.splitlines():
         if not line or line.startswith("--") or re.fullmatch(r"abbrev (pub )?\w+ : [^=]+", line):
             continue
+        line = line.replace("(conversion op).0", "fst (conversion op)").replace(
+            "(conversion op).1", "snd (conversion op)")
         if not re.fullmatch(r"[a-zA-Z0-9_ (),=∷\[\]|&]+", line):
             raise ValueError(f"Unsupported equation in {path}: {line}")
         if line.startswith(" ") and rules:
@@ -35,6 +37,8 @@ def bridge_proof():
     specs = root / "specs/Lib.antt"
     rules = equations(specs, "abbrev pub value_type :", "abbrev pub vector :")
     rules += equations(specs, "abbrev pub result_type :", "abbrev pub arguments :")
+    operators = equations(root / "specs/Operators.antt", "abbrev pub conversion :")
+    rules += operators
     rules += equations(root / "proofs/FrameRules.antt", "Active = Option (Bool × List ℕ)")
     rules += equations(root / "proofs/ScopedTyping.antt", "abbrev fresh : Active", "abbrev Agrees :")
     proof = Path(__file__).with_name("TypingBridge.v.in").read_text()
@@ -43,6 +47,8 @@ def bridge_proof():
         marker = f"@{lhs}@"
         if proof.count(marker) != 1:
             raise ValueError(f"Unexpected or duplicate AnTT equation for {lhs}")
+        if rule in operators:
+            rule = rule.replace(" =", " :=", 1)
         rule = rule.replace("∷", "::").replace("[]", "nil")
         proof = proof.replace(marker, re.sub(r"let (\w+) =", r"let \1 :=", rule))
     if "@" in proof:
@@ -125,7 +131,7 @@ def prove(work):
     subprocess.run(["make", "-j2", *[f"proof/{p}.vo" for p in proofs]], cwd=work, check=True)
     subprocess.run(["coqchk", "-silent", *paths, *[f"Proof.{p}" for p in proofs]], cwd=work, check=True)
     print("Checked 159 non-control and 11 control instruction typing rules and whole-function typing")
-    print("Checked the shared AnTT equations for type tags, operand frames and function bodies")
+    print("Checked the shared AnTT equations for type tags, operators, operand frames and function bodies")
 
 
 if __name__ == "__main__":
