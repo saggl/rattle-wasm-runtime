@@ -508,6 +508,10 @@ check_declarations(
 # Only local indices are bounded by the current function. A padded type index
 # in call_indirect still needs its own literal zero before the next opcode.
 check_declarations(
+    "--code", code_module(bytes.fromhex("01 01 7f 20 8080808000 11 8080808000 00 0b")),
+    b"(code (local 1 i32) (local.get 0) (call_indirect (type 0)) (end))\n",
+)
+check_declarations(
     "--code", code_module(bytes.fromhex("00 23 0b 24 ffffffff0f 10 8001 11 8180808000 00 01 0b")),
     b"(code (global.get 11) (global.set 4294967295) (call 128) (call_indirect (type 1)) (nop) (end))\n",
 )
@@ -537,6 +541,7 @@ for bad in (
     "02 ffffffff0f 7f 01 7e 0b", "00 01", "00 0b 0b", "00 0b 00", "00 ff 0b",
     "00 41 0b", "00 42 80", "00 43 00 00 00 0b", "00 44 00000000000000 0b",
     "00 20 00 0b", "01 01 7e 21 01 0b", "01 00 7f 22 00 0b", "00 20 8080808010 0b",
+    "01 01 7f 20 808080808000 0b",  # local 0 exists, but its index exceeds five bytes
     "01 ffffffff0f 7f 20 ffffffff0f 0b", "00 bf",
     "00 28", "00 28 80", "00 36 02", "00 36 02 80", "00 28 00 0b", "00 3f", "00 40",
     "00 10 80", "00 11 00", "00 11 00 0b", "00 11 00 00", "00 23", "00 24 80",

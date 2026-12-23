@@ -384,13 +384,15 @@ Proof.
 Qed.
 Print Assumptions verified_accesses.
 
-(* Parametric and variable instructions. The parser check uses index zero.
-   Each typing theorem quantifies over all contexts, indices and stacks. *)
+(* The pinned parser accepts zero padded to six bytes as well as the
+   legal five. Typing starts from the decoded index in both examples. *)
 Example parsed_stack_ops :
   List.map run_parse_be [:: [:: x1a]; [:: x1b]; [:: x20; x00]; [:: x21; x00];
-    [:: x22; x00]; [:: x23; x00]; [:: x24; x00]] =
+    [:: x22; x00]; [:: x23; x00]; [:: x24; x00];
+    [:: x20; x80; x80; x80; x80; x00]; [:: x20; x80; x80; x80; x80; x80; x00]] =
   List.map (@Some basic_instruction) [:: BI_drop; BI_select; BI_get_local 0;
-    BI_set_local 0; BI_tee_local 0; BI_get_global 0; BI_set_global 0].
+    BI_set_local 0; BI_tee_local 0; BI_get_global 0; BI_set_global 0;
+    BI_get_local 0; BI_get_local 0].
 Proof. vm_compute. reflexivity. Qed.
 
 Theorem drop_rule C ts us :
@@ -551,8 +553,10 @@ Qed.
 Example parsed_calls :
   run_parse_be [:: x10; x00] = Some (BI_call 0) /\
   run_parse_be [:: x11; x00; x00] = Some (BI_call_indirect 0) /\
+  run_parse_be [:: x11; x80; x80; x80; x80; x00; x00] = Some (BI_call_indirect 0) /\
+  run_parse_be [:: x11; x80; x80; x80; x80; x80; x00; x00] = Some (BI_call_indirect 0) /\
   run_parse_be [:: x11; x00; x01] = None.
-Proof. vm_compute. auto. Qed.
+Proof. vm_compute. repeat split. Qed.
 
 Theorem direct_call C i ts us :
   be_typing C [:: BI_call i] (Tf ts us) <->

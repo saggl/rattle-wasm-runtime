@@ -1303,7 +1303,13 @@ binary forms at index zero, including rejection of a nonzero reserved
 byte for `call_indirect`. The typing rules allow arbitrary decoded
 indices. Table contents and dynamic signature checks belong to execution.
 
-**Three parser differences matter.** For zero alignment and offset,
+**Index lengths.** WasmCert v1.0 accepts both five and six bytes for a
+padded zero in `local.get` and `call_indirect`. The [Coq examples](tests/StackTyping.v)
+record both results. Core 1.0 limits a `u32` to five bytes. The
+[runtime tests](tests/decoder.py) check that our decoder accepts the
+five-byte form and rejects the six-byte form for both instructions.
+
+**Narrow stores.** For zero alignment and offset,
 Coq checks the bytes of all 23 loads and stores. The [v1.0 parser](https://github.com/WasmCert/WasmCert-Rocq/blob/1fda06ea0d52caae1ece83af109b48a9838b3869/theories/binary_format_parser.v#L260-L267)
 decodes `i64.store8`, `i64.store16` and `i64.store32` with an `i32`
 value operand. The proof records that result separately. The typing
@@ -1420,8 +1426,9 @@ per signature and both sides use the same decoded index. It covers
 out-of-range indices, writes to immutable globals and indirect calls
 without a table. For indirect calls the checker consumes the `i32` table
 index before the arguments. If the index reader fails, all seven AnTT
-rules reject. Agreement on which bytes decode to an index and the
-reserved zero byte of `call_indirect` remains open.
+rules reject. The theorem starts after decoding because the parsers
+disagree on overlong indices. It also assumes the decoder has checked
+the reserved zero byte of `call_indirect`.
 
 `BodyRules.unique` proves that these body equations determine a unique
 result **given the same ordinary instruction rules**. Under that condition,
