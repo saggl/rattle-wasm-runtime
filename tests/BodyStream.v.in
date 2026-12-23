@@ -1,0 +1,796 @@
+(* SPDX-License-Identifier: Apache-2.0 *)
+From Coq Require Import List Strings.Byte Arith Lia.
+From Wasm Require Import datatypes typing.
+From Proof Require Import IndexDecoding FunctionBridge.
+Import ListNotations.
+Local Open Scope bool_scope.
+
+(* The immediate rules in Instructions.antt inspect the entire remaining
+   stream. The limit counts parameters and expanded locals. *)
+Local Notation zero := 0.
+Definition suc := S.
+Definition eqb := Nat.eqb.
+Local Notation "'not'" := negb (at level 10).
+Fixpoint tags (bs : list nat) :=
+  match bs with
+  | nil => @tags []@
+  | x :: xs => @tags (x ∷ xs)@
+  end.
+Fixpoint fields (count : nat) (bs : list nat) :=
+  match count with
+  | O => @fields zero _@
+  | S n => @fields (suc n) bs@
+  end.
+Definition @table bs@.
+Definition @index op bs limit@.
+Definition @immediate op bs limit@.
+
+Lemma prefix signed xs bits k : width signed bits xs = Some k ->
+  k <= length xs /\ forall tail,
+    width signed bits (xs ++ tail) = Some k /\
+    IndexDecoding.index (xs ++ tail) = IndexDecoding.index (take k xs).
+Proof.
+  revert bits k. induction xs as [|x xs ih]; intros bits k; [discriminate|].
+  cbn [width cond]. destruct (ltb x 128) eqn:stop.
+  - destruct (terminal signed bits x) eqn:ok; [|discriminate].
+    intros [= <-]. split; [simpl; lia|]. intros tail.
+    cbn [app width IndexDecoding.index take firstn cond]. now rewrite stop, ok.
+  - destruct (ltb 7 bits) eqn:more; [|discriminate].
+    destruct (width signed (bits - 7) xs) as [n|] eqn:hit; [|discriminate].
+    intros [= <-]. destruct (ih _ _ hit) as [bound same]. split; [simpl; lia|].
+    intros tail. destruct (same tail) as [w v].
+    rewrite Nat.add_1_r. cbn [app width IndexDecoding.index take firstn cond].
+    rewrite stop, more, w, v, Nat.add_1_r. split; reflexivity.
+Qed.
+
+Lemma field_split xs i rest tail :
+  field_at xs i rest ->
+  exists k, width false 32 (bytes (xs ++ tail)) = Some k /\
+    IndexDecoding.index (bytes (xs ++ tail)) = i /\
+    drop k (bytes (xs ++ tail)) = bytes (rest ++ tail) /\
+    length xs = k + length rest.
+Proof.
+  unfold field_at, read. destruct (width false 32 (bytes xs)) as [k|] eqn:hit; [|discriminate].
+  intros [= <- suffix]. destruct (prefix _ _ _ _ hit) as [limit same].
+  destruct (same (bytes tail)) as [w v]. exists k.
+  unfold bytes, drop in *. rewrite !map_app, skipn_app, suffix.
+  rewrite (proj2 (Nat.sub_0_le _ _) limit). rewrite map_length in limit.
+  apply (f_equal (length (A:=nat))) in suffix. rewrite skipn_length, !map_length in suffix.
+  repeat split; auto; lia.
+Qed.
+
+Lemma many xs ids rest tail : IndexDecoding.fields xs ids rest ->
+  fields (length ids) (bytes (xs ++ tail)) = Some (length xs - length rest) /\
+  length rest <= length xs.
+Proof.
+  induction 1 as [ys|ys i mid ids last hit _ [ih le]].
+  - rewrite Nat.sub_diag. split; auto.
+  - destruct (field_split _ _ _ tail hit) as [k [w [_ [remaining len]]]].
+    cbn [length fields]. rewrite w, remaining, ih. split; [f_equal|]; lia.
+Qed.
+
+Lemma table_length xs ids d tail : table_bytes xs ids d ->
+  table (bytes (xs ++ tail)) = Some (length xs).
+Proof.
+  intros [mid [last [count [labels final]]]].
+  destruct (field_split _ _ _ tail count) as [k [w [v [remaining len]]]].
+  assert (all : IndexDecoding.fields mid (ids ++ [d]) nil).
+  { clear count w v remaining len. induction labels; simpl.
+    - econstructor; [exact final|constructor].
+    - econstructor; eauto. }
+  destruct (many _ _ _ tail all) as [sizes _].
+  rewrite app_length, Nat.add_1_r, Nat.sub_0_r in sizes.
+  unfold table, suc. rewrite w, v, remaining, sizes. now rewrite <- len.
+Qed.
+
+Definition local_ok limit op xs :=
+  (32 <= op <= 34) -> IndexDecoding.index (bytes xs) < limit.
+
+Lemma indexed op xs i tail limit :
+  field_at xs i nil -> op <> 17 -> local_ok limit op xs ->
+  index op (bytes (xs ++ tail)) limit = Some (length xs).
+Proof.
+  intros hit direct bound.
+  destruct (field_split _ _ _ tail hit) as [k [w [v [_ len]]]].
+  destruct (field_split _ _ _ nil hit) as [j [_ [same _]]].
+  rewrite app_nil_r in same. unfold index, cond, eqb, leb, ltb.
+  rewrite w, v. simpl in len.
+  destruct (Nat.eqb op 17) eqn:e; [apply Nat.eqb_eq in e; contradiction|].
+  destruct (Nat.leb 32 op && Nat.leb op 34) eqn:local.
+  - apply Bool.andb_true_iff in local as [lo hi].
+    apply Nat.leb_le in lo, hi. specialize (bound (conj lo hi)).
+    rewrite same in bound. apply Nat.ltb_lt in bound. rewrite bound. simpl. f_equal; lia.
+  - simpl. f_equal; lia.
+Qed.
+
+Lemma indirect xs i tail limit : field_at xs i [x00] ->
+  index 17 (bytes (xs ++ tail)) limit = Some (length xs).
+Proof.
+  intros hit. destruct (field_split _ _ _ tail hit) as [k [w [_ [suffix len]]]].
+  unfold index. rewrite w. cbn [cond eqb Nat.eqb].
+  assert (at_k : nth_error (bytes (xs ++ tail)) k = Some (Byte.to_nat x00)).
+  { clear w len hit. revert suffix. generalize (bytes (xs ++ tail)).
+    intros ys. revert ys. induction k; intros [|y ys]; simpl; try discriminate; auto.
+    intros [= -> _]. reflexivity. } rewrite at_k. now rewrite len.
+Qed.
+
+Lemma access_length xs a off tail : argument xs a off ->
+  fields 2 (bytes (xs ++ tail)) = Some (length xs).
+Proof.
+  intros [mid [align offset]].
+  assert (both : IndexDecoding.fields xs [a; off] nil)
+    by (econstructor; [exact align|econstructor; [exact offset|constructor]]).
+  pose proof (proj1 (many _ _ _ tail both)) as h. now rewrite Nat.sub_0_r in h.
+Qed.
+
+(* Evaluate opcode dispatch on a known interval without enumerating
+   the memory or numeric operators. *)
+Ltac opcode_range :=
+  repeat match goal with
+    | |- context [Nat.eqb ?a ?b] => rewrite (proj2 (Nat.eqb_neq a b) ltac:(lia))
+    | |- context [Nat.leb ?a ?b] =>
+      first [rewrite (proj2 (Nat.leb_le a b) ltac:(lia)) |
+             rewrite (proj2 (Nat.leb_gt a b) ltac:(lia))]
+    | |- context [Nat.ltb ?a ?b] =>
+      first [rewrite (proj2 (Nat.ltb_lt a b) ltac:(lia)) |
+             rewrite (proj2 (Nat.ltb_ge a b) ltac:(lia))]
+    end.
+
+Definition plain op := (op <=? 1) || (12 <=? op).
+Lemma boundary op xs ins limit tail :
+  instruction op xs ins -> local_ok limit op xs ->
+  plain op = true /\ immediate op (bytes (xs ++ tail)) limit = Some (length xs).
+Proof.
+  intros h. destruct h; intros bound; try solve [split; reflexivity].
+  - split; [reflexivity|]. apply (indexed _ _ _ _ _ H); auto; discriminate.
+  - split; [reflexivity|]. apply (indexed _ _ _ _ _ H); auto; discriminate.
+  - split; [reflexivity|]. exact (table_length _ _ _ tail H).
+  - split; [reflexivity|]. apply (indexed _ _ _ _ _ H); auto; discriminate.
+  - split; [reflexivity|]. exact (indirect _ _ tail limit H).
+  - destruct H0 as [eq|[eq|[eq|[eq|[eq|[]]]]]]; inversion eq; subst;
+      (split; [reflexivity|apply (indexed _ _ _ _ _ H); auto; discriminate]).
+  - pose proof (List.in_combine_l _ _ _ _ H0) as hit. apply in_seq in hit.
+    split; [unfold plain; apply Bool.orb_true_iff; right; apply Nat.leb_le; lia|].
+    unfold immediate, cond, eqb, leb.
+    opcode_range.
+    exact (access_length _ _ _ tail H).
+  - split; [reflexivity|]. unfold bytes. rewrite map_app.
+    exact (proj1 (proj2 (prefix _ _ _ _ H) (bytes tail))).
+  - split; [reflexivity|]. unfold bytes. rewrite map_app.
+    exact (proj1 (proj2 (prefix _ _ _ _ H) (bytes tail))).
+  - split; [reflexivity|]. now rewrite H.
+  - split; [reflexivity|]. now rewrite H.
+  - pose proof (List.in_combine_l _ _ _ _ H) as hit. apply in_seq in hit.
+    unfold plain, immediate, cond, eqb, leb, ltb.
+    opcode_range. split; reflexivity.
+Qed.
+
+(* Each recursive descent follows at least one consumed opcode. Only an
+   if may use an else terminator. The outer end must exhaust the input. *)
+Definition block_tag t := eqb t 64 || tags [t].
+Definition opens op := leb 2 op && leb op 4.
+Definition stop op := eqb op 5 || eqb op 11.
+
+Fixpoint scan fuel limit (input : list Byte.byte) : option (body * nat * list Byte.byte) :=
+  match fuel, input with
+  | S n, b :: bs =>
+    let op := Byte.to_nat b in
+    if stop op then Some (Done, op, bs) else
+    if opens op then
+      match bs with
+      | nil => None
+      | tag :: more =>
+        let t := Byte.to_nat tag in
+        if block_tag t then
+          match scan n limit more with
+          | Some (inner, 11, tail) =>
+            match scan n limit tail with
+            | Some (rest, k, suffix) => Some (Scope op t inner rest, k, suffix)
+            | _ => None
+            end
+          | Some (yes, 5, after_else) =>
+            if eqb op 4 then
+              match scan n limit after_else with
+              | Some (no, 11, tail) =>
+                match scan n limit tail with
+                | Some (rest, k, suffix) => Some (Choice t yes no rest, k, suffix)
+                | _ => None
+                end
+              | _ => None
+              end
+            else None
+          | _ => None
+          end
+        else None
+      end
+    else
+      match immediate op (bytes bs) limit with
+      | Some size =>
+        match scan n limit (skipn size bs) with
+        | Some (rest, k, suffix) => Some (Plain (op, firstn size bs) rest, k, suffix)
+        | _ => None
+        end
+      | None => None
+      end
+  | _, _ => None
+  end.
+
+Definition decode_body limit input :=
+  match scan (length input) limit input with
+  | Some (tree, 11, nil) => Some tree
+  | _ => None
+  end.
+
+(* Independent layout relation. The stream includes its terminating
+   delimiter, but no lengths or tree nodes are passed to scan. *)
+Inductive layout (limit : nat) : body -> nat -> list Byte.byte -> Prop :=
+| EndMark : layout limit Done 11 [x0b]
+| ElseMark : layout limit Done 5 [x05]
+| Item b xs i tree k rest :
+    instruction (Byte.to_nat b) xs i -> local_ok limit (Byte.to_nat b) xs ->
+    layout limit tree k rest ->
+    layout limit (Plain (Byte.to_nat b, xs) tree) k (b :: xs ++ rest)
+| Block b tag inner tree k arm rest :
+    opens (Byte.to_nat b) = true -> block_tag (Byte.to_nat tag) = true ->
+    layout limit inner 11 arm -> layout limit tree k rest ->
+    layout limit (Scope (Byte.to_nat b) (Byte.to_nat tag) inner tree)
+      k (b :: tag :: arm ++ rest)
+| IfElse tag yes no tree k left right rest :
+    block_tag (Byte.to_nat tag) = true ->
+    layout limit yes 5 left -> layout limit no 11 right -> layout limit tree k rest ->
+    layout limit (Choice (Byte.to_nat tag) yes no tree)
+      k (x04 :: tag :: left ++ right ++ rest).
+
+Lemma no_marker op : plain op = true -> stop op = false /\ opens op = false.
+Proof.
+  unfold plain, opens, stop, eqb, leb.
+  rewrite Bool.orb_true_iff, !Nat.leb_le, Bool.orb_false_iff,
+    !Nat.eqb_neq, Bool.andb_false_iff, !Nat.leb_gt. lia.
+Qed.
+
+Lemma block_op op : opens op = true -> op = 2 \/ op = 3 \/ op = 4.
+Proof.
+  unfold opens, leb. rewrite Bool.andb_true_iff, !Nat.leb_le. lia.
+Qed.
+
+Theorem scan_layout limit tree k input : layout limit tree k input ->
+  forall tail fuel, length input <= fuel ->
+  scan fuel limit (input ++ tail) = Some (tree, k, tail).
+Proof.
+  induction 1; intros tail [|n] fuel; try solve [simpl in fuel; lia]; try reflexivity.
+  - destruct (boundary _ _ _ limit (rest ++ tail) H H0) as [normal size].
+    destruct (no_marker _ normal) as [a c].
+    cbn [scan app]. rewrite a, c, <- app_assoc, size, firstn_app, skipn_app,
+      firstn_all, skipn_all, Nat.sub_diag, app_nil_r.
+    cbn [firstn skipn app]. rewrite IHlayout; [reflexivity|].
+    simpl in fuel. rewrite app_length in fuel. lia.
+  - assert (s : stop (Byte.to_nat b) = false) by
+      (apply block_op in H; destruct H as [-> | [-> | ->]]; reflexivity).
+    cbn [scan app]. rewrite s, H, H0, <- app_assoc.
+    simpl in fuel. rewrite app_length in fuel.
+    rewrite IHlayout1, IHlayout2 by lia. reflexivity.
+  - cbn [scan app]. change (Byte.to_nat x04) with 4.
+    cbn [stop opens eqb leb Nat.eqb Nat.leb].
+    simpl in fuel. rewrite !app_length in fuel.
+    rewrite H, <- app_assoc, <- app_assoc, IHlayout1, IHlayout2, IHlayout3 by lia. reflexivity.
+Qed.
+
+(* Invert the width equations to recover complete operand fields. *)
+Lemma cut_width signed bits xs n :
+  width signed bits (bytes xs) = Some n ->
+  n <= length xs /\
+  width signed bits (bytes (firstn n xs)) = Some (length (firstn n xs)) /\
+  forall extra, width signed bits (bytes (firstn n xs ++ extra)) = Some n.
+Proof.
+  intros hit. pose proof (proj1 (prefix _ _ _ _ hit)) as le.
+  unfold bytes in le. rewrite map_length in le. split; [assumption|].
+  assert (w : width signed bits (bytes (firstn n xs)) = Some n).
+  { clear le. revert bits n hit. induction xs as [|b xs ih]; intros bits n; [discriminate|].
+    cbn [bytes map width cond].
+    destruct (ltb (Byte.to_nat b) 128) eqn:flag.
+    - destruct (terminal signed bits (Byte.to_nat b)) eqn:last; [|discriminate].
+      intros [= <-]. cbn [firstn bytes map width cond]. now rewrite flag, last.
+    - destruct (ltb 7 bits) eqn:more; [|discriminate].
+      destruct (width signed (bits - 7) (bytes xs)) as [m|] eqn:tailhit; [|discriminate].
+      intros [= <-]. rewrite Nat.add_1_r. cbn [firstn bytes map width cond].
+      now rewrite flag, more, (ih _ _ tailhit), Nat.add_1_r. }
+  split; [now rewrite firstn_length, Nat.min_l|].
+  intros extra. unfold bytes. rewrite map_app.
+  exact (proj1 (proj2 (prefix _ _ _ _ w) (bytes extra))).
+Qed.
+
+Lemma field_cut xs n : width false 32 (bytes xs) = Some n ->
+  n <= length xs /\ forall tail,
+    field_at (firstn n xs ++ tail) (IndexDecoding.index (bytes xs)) tail.
+Proof.
+  intros hit. destruct (cut_width _ _ _ _ hit) as [le [_ w]].
+  split; [assumption|]. intros tail. unfold field_at, read. rewrite w.
+  pose proof (proj2 (proj2 (prefix _ _ _ _ hit) nil)) as val. rewrite app_nil_r in val.
+  unfold bytes, take, drop in *. rewrite val, !map_app, firstn_app, skipn_app,
+    map_length, firstn_length, Nat.min_l by assumption.
+  rewrite Nat.sub_diag. rewrite firstn_all2, skipn_all2 by (rewrite map_length, firstn_length; lia).
+  simpl. now rewrite app_nil_r, firstn_map.
+Qed.
+
+Lemma cut_add {A} (xs : list A) k m :
+  firstn (k + m) xs = firstn k xs ++ firstn m (skipn k xs).
+Proof.
+  rewrite <- (firstn_skipn k (firstn (k + m) xs)) at 1.
+  rewrite firstn_firstn, Nat.min_l, <- firstn_skipn_comm; [reflexivity|lia].
+Qed.
+
+Lemma drop_bytes k xs : drop k (bytes xs) = bytes (skipn k xs).
+Proof. apply skipn_map. Qed.
+
+Lemma fields_cut count xs n : fields count (bytes xs) = Some n ->
+  n <= length xs /\ exists ids, length ids = count /\
+    forall tail, IndexDecoding.fields (firstn n xs ++ tail) ids tail.
+Proof.
+  revert xs n. induction count as [|count ih]; intros xs n.
+  - intros [= <-]. split; [lia|]. exists nil. split; [reflexivity|constructor].
+  - cbn [fields]. destruct (width false 32 (bytes xs)) as [k|] eqn:w; [|discriminate].
+    rewrite drop_bytes.
+    destruct (fields count (bytes (skipn k xs))) as [m|] eqn:f; [|discriminate].
+    intros [= <-]. destruct (ih _ _ f) as [le [ids [len parsed]]].
+    destruct (field_cut _ _ w) as [bound hit].
+    split; [rewrite skipn_length in le; lia|].
+    exists (IndexDecoding.index (bytes xs) :: ids). split; [simpl; lia|].
+    intros tail. rewrite cut_add, <- app_assoc. econstructor; [apply hit|apply parsed].
+Qed.
+
+Lemma split_last xs ids rest :
+  IndexDecoding.fields xs ids rest -> forall prefix d, ids = prefix ++ [d] ->
+  exists last, IndexDecoding.fields xs prefix last /\ field_at last d rest.
+Proof.
+  induction 1; intros [|j prefix] d eq; try discriminate.
+  - injection eq as -> eq. subst ids. inversion H0; subst. eauto using no_fields.
+  - injection eq as -> eq. destruct (IHfields _ _ eq) as [last [a b]].
+    eauto using more_fields.
+Qed.
+
+Lemma table_cut xs n : table (bytes xs) = Some n ->
+  exists ids d, table_bytes (firstn n xs) ids d.
+Proof.
+  unfold table. destruct (width false 32 (bytes xs)) as [k|] eqn:w; [|discriminate].
+  rewrite drop_bytes.
+  destruct (fields (suc (IndexDecoding.index (bytes xs))) (bytes (skipn k xs)))
+    as [m|] eqn:f; [|discriminate].
+  intros [= <-]. destruct (fields_cut _ _ _ f) as [_ [all [len parsed]]].
+  specialize (parsed nil). rewrite app_nil_r in parsed.
+  destruct all as [|d ids] using rev_ind; [discriminate|].
+  rewrite app_length in len. cbn [length suc] in len.
+  destruct (split_last _ _ _ parsed _ _ eq_refl) as [last [labels final]].
+  exists ids, d. rewrite cut_add.
+  exists (firstn m (skipn k xs)), last. split; [|eauto].
+  rewrite Nat.add_1_r in len. injection len as len. rewrite len.
+  apply (proj2 (field_cut _ _ w)).
+Qed.
+
+Lemma memory_cut xs n : fields 2 (bytes xs) = Some n ->
+  exists a off, argument (firstn n xs) a off.
+Proof.
+  intros f. destruct (fields_cut _ _ _ f) as [_ [ids [len parsed]]].
+  specialize (parsed nil). rewrite app_nil_r in parsed.
+  destruct ids as [|a [|off [|extra more]]]; try discriminate.
+  destruct (split_last _ _ _ parsed [a] off eq_refl) as [mid [align final]].
+  exists a, off, mid. split; [|exact final].
+  inversion align as [|? ? ? ? ? first tail]; subst. inversion tail; subst. assumption.
+Qed.
+
+Lemma access_exists op : 40 <= op <= 62 -> exists f, access_at op f.
+Proof.
+  intros range. unfold access_at, row.
+  assert (pair : forall (ops : list nat) (xs : list StackTyping.access),
+    length ops = length xs -> In op ops -> exists f, In (op,f) (combine ops xs)).
+  { induction ops as [|x ops ih]; intros [|f xs] len hit; try discriminate; try contradiction.
+    destruct hit as [->|hit]; [exists f; now left|].
+    destruct (ih xs ltac:(now injection len) hit) as [g h]. exists g. now right. }
+  apply pair; [reflexivity|]. apply in_seq. lia.
+Qed.
+
+Lemma numeric_exists op : 69 <= op < 192 -> exists i, numeric op (Some i).
+Proof.
+  intros range.
+  assert (h : Forall (fun n => exists i, StackTyping.decode n = Some i) (seq 69 123)).
+  { apply Forall_forall. intros n hit.
+    assert (all : forallb (fun v => match v with Some _ => true | _ => false end)
+      StackTyping.instructions = true) by (vm_compute; reflexivity).
+    apply forallb_forall with (x:=StackTyping.decode n) in all;
+      [destruct (StackTyping.decode n); eauto; discriminate | now apply in_map]. }
+  rewrite Forall_forall in h. destruct (h op ltac:(apply in_seq; lia)) as [i same].
+  exists i. rewrite <- same. unfold numeric, row, StackTyping.instructions.
+  assert (hit : In op (seq 69 123)) by (apply in_seq; lia).
+  generalize (seq 69 123) hit. clear hit. intros l. induction l; simpl; [tauto|].
+  intros [->|rest]; eauto.
+Qed.
+
+Definition valid limit op xs := local_ok limit op xs /\ exists i, instruction op xs i.
+
+Lemma zero_next xs n : nth_error (bytes xs) n = Some 0 ->
+  firstn (n + 1) xs = firstn n xs ++ [x00].
+Proof.
+  unfold bytes. rewrite nth_error_map. destruct (nth_error xs n) as [b|] eqn:hit;
+    [|discriminate].
+  intros [= e]. apply (f_equal Byte.of_nat) in e. rewrite Byte.of_to_nat in e.
+  change (Byte.of_nat 0) with (Some x00) in e. injection e as ->.
+  revert xs hit. induction n; intros [|x xs] hit; try discriminate.
+  - now injection hit as ->.
+  - simpl. rewrite IHn; auto.
+Qed.
+
+Lemma index_cut limit op xs n :
+  (op = 12 \/ op = 13 \/ op = 16 \/ op = 17 \/ 32 <= op <= 36) ->
+  index op (bytes xs) limit = Some n -> valid limit op (firstn n xs).
+Proof.
+  intros range. unfold index, cond, eqb, leb, ltb.
+  destruct (width false 32 (bytes xs)) as [k|] eqn:w; [|discriminate].
+  destruct (field_cut _ _ w) as [le hit].
+  destruct (Nat.eqb op 17) eqn:indirect.
+  - apply Nat.eqb_eq in indirect. subst op.
+    destruct (nth_error (bytes xs) k) as [[|m]|] eqn:next; try discriminate.
+    intros [= <-]. split; [unfold local_ok; lia|].
+    rewrite (zero_next _ _ next). eexists. apply Indirect. apply hit.
+  - apply Nat.eqb_neq in indirect.
+    destruct (_ && _) eqn:check; [discriminate|].
+    intros [= <-]. specialize (hit nil). rewrite app_nil_r in hit.
+    split.
+    + intros [lo hi]. rewrite (proj2 (Nat.leb_le _ _) lo), (proj2 (Nat.leb_le _ _) hi) in check.
+      apply Bool.negb_false_iff in check. apply Nat.ltb_lt in check.
+      destruct (field_split _ _ _ nil hit) as [? [_ [val _]]]. rewrite app_nil_r in val.
+      now rewrite val.
+    + destruct range as [-> | [-> | [-> | [eq | bounds]]]].
+      * eauto using Br.
+      * eauto using BrIf.
+      * eauto using Call.
+      * contradiction.
+      * assert (choices : op = 32 \/ op = 33 \/ op = 34 \/ op = 35 \/ op = 36) by lia.
+        destruct choices as [-> | [-> | [-> | [-> | ->]]]];
+          (eexists; eapply VarOp; [exact hit|]).
+        all: cbn [row seq combine In]; eauto 8.
+Qed.
+
+Ltac ranges :=
+  repeat match goal with
+    | h : (_ || _) = true |- _ => apply Bool.orb_true_iff in h
+    | h : (_ && _) = true |- _ => apply Bool.andb_true_iff in h
+    | h : Nat.eqb _ _ = true |- _ => apply Nat.eqb_eq in h
+    | h : Nat.leb _ _ = true |- _ => apply Nat.leb_le in h
+    | h : Nat.ltb _ _ = true |- _ => apply Nat.ltb_lt in h
+    | h : _ /\ _ |- _ => destruct h
+    | h : _ \/ _ |- _ => destruct h
+    end.
+
+Lemma immediate_cut limit op xs n :
+  stop op = false -> opens op = false -> n <= length xs ->
+  immediate op (bytes xs) limit = Some n -> valid limit op (firstn n xs).
+Proof.
+  intros marker scope room. unfold immediate, cond.
+  fold (opens op). rewrite scope. unfold stop, eqb, leb, ltb in *.
+  rewrite Bool.orb_false_iff, !Nat.eqb_neq in marker.
+  destruct (Nat.eqb op 14) eqn:e.
+  { apply Nat.eqb_eq in e. subst. intros hit. split; [unfold local_ok; lia|].
+    destruct (table_cut _ _ hit) as [ids [d h]]. eauto using BrTable. }
+  destruct (_ || _) eqn:indexed.
+  { apply index_cut. ranges; lia. }
+  destruct (Nat.leb 40 op && Nat.leb op 62) eqn:mem.
+  { intros hit. ranges. split; [unfold local_ok; lia|].
+    destruct (access_exists op ltac:(lia)) as [f row].
+    destruct (memory_cut _ _ hit) as [a [off arg]]. eauto using Access. }
+  destruct (Nat.eqb op 63 || Nat.eqb op 64) eqn:size.
+  { destruct xs as [|b xs]; [discriminate|].
+    change (bytes (b :: xs)) with (Byte.to_nat b :: bytes xs).
+    destruct (Byte.to_nat b) eqn:zero_b; [|discriminate]. intros [= <-].
+    apply (f_equal Byte.of_nat) in zero_b. rewrite Byte.of_to_nat in zero_b.
+    change (Byte.of_nat 0) with (Some x00) in zero_b. injection zero_b as ->.
+    ranges; subst; split; try (unfold local_ok; lia); simpl; eauto using Size, Grow. }
+  destruct (Nat.eqb op 65) eqn:i32.
+  { apply Nat.eqb_eq in i32. subst. intros hit. split; [unfold local_ok; lia|].
+    eexists. apply Integer32. exact (proj1 (proj2 (cut_width _ _ _ _ hit))). }
+  destruct (Nat.eqb op 66) eqn:i64.
+  { apply Nat.eqb_eq in i64. subst. intros hit. split; [unfold local_ok; lia|].
+    eexists. apply Integer64. exact (proj1 (proj2 (cut_width _ _ _ _ hit))). }
+  destruct (Nat.eqb op 67) eqn:f32.
+  { apply Nat.eqb_eq in f32. subst. intros [= <-]. split; [unfold local_ok; lia|].
+    eexists. apply Float32. now apply firstn_length_le. }
+  destruct (Nat.eqb op 68) eqn:f64.
+  { apply Nat.eqb_eq in f64. subst. intros [= <-]. split; [unfold local_ok; lia|].
+    eexists. apply Float64. now apply firstn_length_le. }
+  clear indexed size. destruct (_ || _) eqn:plain; [|discriminate]. intros [= <-].
+  assert (choices : op = 0 \/ op = 1 \/ op = 15 \/ op = 26 \/ op = 27 \/ 69 <= op < 192)
+    by (ranges; lia).
+  split; [unfold local_ok; lia|].
+  destruct choices as [-> | [-> | [-> | [-> | [-> | nums]]]]];
+    try solve [eexists; constructor].
+  destruct (numeric_exists _ nums) as [i ok]. exists i. now apply Numeric.
+Qed.
+
+Lemma terminator limit tree k xs : layout limit tree k xs ->
+  (k = 5 \/ k = 11) /\ xs <> nil.
+Proof. induction 1; intuition discriminate. Qed.
+
+Theorem scan_sound fuel limit xs tree k tail :
+  scan fuel limit xs = Some (tree, k, tail) ->
+  exists input, xs = input ++ tail /\ layout limit tree k input.
+Proof.
+  revert xs tree k tail. induction fuel as [|n ih];
+    intros [|b xs] tree k tail; try discriminate.
+  cbn [scan].
+  destruct (stop (Byte.to_nat b)) eqn:marker.
+  { unfold stop, eqb in marker. apply Bool.orb_true_iff in marker.
+    intros [= <- <- <-]. exists [b]. split; [reflexivity|].
+    destruct marker as [e|e]; apply Nat.eqb_eq in e; rewrite e;
+      apply (f_equal Byte.of_nat) in e; rewrite Byte.of_to_nat in e;
+      inversion e; constructor. }
+  destruct (opens (Byte.to_nat b)) eqn:opener.
+  - destruct xs as [|tag more]; [discriminate|].
+    destruct (block_tag (Byte.to_nat tag)) eqn:tag_ok; [|discriminate].
+    destruct (scan n limit more) as [[[inner delim] after]|] eqn:start; [|discriminate].
+    destruct (ih _ _ _ _ start) as [arm [arm_bytes sub]].
+    destruct (proj1 (terminator _ _ _ _ sub)) as [-> | ->].
+    + destruct (eqb (Byte.to_nat b) 4) eqn:choice; [|discriminate].
+      destruct (scan n limit after) as [[[other endmark] rest]|] eqn:right; [|discriminate].
+      destruct (ih _ _ _ _ right) as [alt [alt_bytes second]].
+      destruct (proj1 (terminator _ _ _ _ second)) as [-> | ->]; [discriminate|].
+      destruct (scan n limit rest) as [[[next last] suffix]|] eqn:final; [|discriminate].
+      intros [= <- <- <-]. destruct (ih _ _ _ _ final) as [out [out_bytes done]].
+      apply Nat.eqb_eq in choice. apply (f_equal Byte.of_nat) in choice.
+      rewrite Byte.of_to_nat in choice. change (Byte.of_nat 4) with (Some x04) in choice.
+      injection choice as ->. exists (x04 :: tag :: arm ++ alt ++ out).
+      split; [cbn [app]; now rewrite arm_bytes, alt_bytes, out_bytes, <- app_assoc, <- app_assoc|].
+      now constructor.
+    + destruct (scan n limit after) as [[[next last] suffix]|] eqn:final; [|discriminate].
+      intros [= <- <- <-]. destruct (ih _ _ _ _ final) as [out [out_bytes done]].
+      exists (b :: tag :: arm ++ out).
+      split; [cbn [app]; now rewrite arm_bytes, out_bytes, <- app_assoc|now constructor].
+  - destruct (immediate _ _ _) as [size|] eqn:len; [|discriminate].
+    destruct (scan n limit (skipn size xs)) as [[[next last] suffix]|] eqn:final; [|discriminate].
+    intros [= <- <- <-]. destruct (ih _ _ _ _ final) as [out [out_bytes done]].
+    assert (room : size <= length xs).
+    { destruct (le_dec size (length xs)); [assumption|].
+      rewrite skipn_all2 in out_bytes by lia.
+      symmetry in out_bytes. apply app_eq_nil in out_bytes as [empty _].
+      exfalso. exact (proj2 (terminator _ _ _ _ done) empty). }
+    destruct (immediate_cut _ _ _ _ marker opener room len) as [locals [i hit]].
+    exists (b :: firstn size xs ++ out).
+    split; [cbn [app]; now rewrite <- app_assoc, <- out_bytes, firstn_skipn|eapply Item; eauto].
+Qed.
+
+Theorem exact_body limit input tree :
+  decode_body limit input = Some tree <-> layout limit tree 11 input.
+Proof.
+  unfold decode_body. split.
+  - destruct (scan _ _ _) as [[[found k] tail]|] eqn:hit; [|discriminate].
+    destruct (scan_sound _ _ _ _ _ _ hit) as [part [eq valid]].
+    destruct (proj1 (terminator _ _ _ _ valid)) as [-> | ->]; [discriminate|].
+    destruct tail; [|discriminate]. rewrite app_nil_r in eq. now intros [= <-]; subst.
+  - intros valid. pose proof (scan_layout _ _ _ _ valid nil _ (le_n _)) as hit.
+    rewrite app_nil_r in hit. now rewrite hit.
+Qed.
+
+Lemma result t : block_tag t = true -> result_encoding t.
+Proof.
+  unfold block_tag, eqb. cbn [tags]. unfold eqb. rewrite Bool.andb_true_r.
+  intros h. ranges; subst.
+  all: first [exists nil; split; reflexivity | exists [T_i32]; split; reflexivity |
+           exists [T_i64]; split; reflexivity | exists [T_f32]; split; reflexivity |
+           exists [T_f64]; split; reflexivity].
+Qed.
+
+(* For every accepted expression there is a corresponding Core tree,
+   including the opcodes where the pinned parser differs from Core. *)
+Theorem structured limit tree k xs : layout limit tree k xs ->
+  exists code, corresponds tree code.
+Proof.
+  induction 1 as [| |b args i rest k tail hit locals _ [code sub]
+    |b tag inner rest k xs ys op tag_ok _ [first inside] _ [more next]
+    |tag yes no rest k xs ys zs tag_ok _ [x left] _ [y right] _ [z next]].
+  - exists nil. constructor.
+  - exists nil. constructor.
+  - exists (i :: code). now constructor.
+  - destruct (result _ tag_ok) as [rs [small eq]]. rewrite eq.
+    eexists. eapply Nested; eauto using block_op.
+  - destruct (result _ tag_ok) as [rs [small eq]]. rewrite eq.
+    eexists. eapply Conditional; eauto.
+Qed.
+
+Definition validate_expression C args locals rs input : option bool :=
+  let ctx := FunctionTyping.function_context C args locals rs in
+  let t := StackTyping.result_tag rs in
+  match decode_body (length (args ++ locals)) input with
+  | None => None
+  | Some tree => Some (check_function
+      (TypingBridge.Indexed.encode (FunctionTyping.base ctx) t) t tree)
+  end.
+
+Theorem expression_typing C args locals rs input :
+  core_signatures (FunctionTyping.base C) -> FunctionTyping.small rs = true ->
+  let ctx := FunctionTyping.function_context C args locals rs in
+  validate_expression C args locals rs input = Some true <->
+  exists tree code, layout (length (args ++ locals)) tree 11 input /\
+    corresponds tree code /\ be_typing ctx code (Tf nil rs).
+Proof.
+  intros signatures arity ctx. unfold validate_expression. split.
+  - destruct (decode_body _ _) as [tree|] eqn:decoded; [|discriminate].
+    apply exact_body in decoded. destruct (structured _ _ _ _ decoded) as [code linked].
+    intros [= accepted]. exists tree, code. split; [assumption|]. split; [assumption|].
+    exact (proj1 (function_agrees _ _ _ _ _ _ signatures arity linked) accepted).
+  - intros [tree [code [found [linked typed]]]].
+    apply exact_body in found. rewrite found. f_equal.
+    exact (proj2 (function_agrees _ _ _ _ _ _ signatures arity linked) typed).
+Qed.
+
+Print Assumptions exact_body.
+Print Assumptions expression_typing.
+
+(* Relate the tree to the flat delimiter stack used in Instructions.antt.
+   The final end is consumed, while nested ends stay in the output. *)
+Definition token := (nat * list nat)%type.
+Definition @nest op flags@.
+Fixpoint parse fuel (flags : list bool) input limit : option (list token) :=
+  match fuel, input with
+  | O, _ => @parse zero _ _ _@
+  | S _, nil => @parse (suc _) _ [] _@
+  | S fuel, op :: bs => @parse (suc fuel) flags (op ∷ bs) limit@
+  end.
+Fixpoint emit tree (tail : list token) :=
+  match tree with
+  | Done => @emit Done tail@
+  | Plain (op, bs) rest =>
+      let item := (op, bytes bs) in @emit (Plain item rest) tail@
+  | Scope op t body rest => @emit (Scope op t body rest) tail@
+  | Choice t then_arm else_arm rest => @emit (Choice t then_arm else_arm rest) tail@
+  end.
+
+Definition flat flags xs limit := parse (S (length xs)) flags (bytes xs) limit.
+Definition prepend (x : token) (code : option (list token)) := option_map (cons x) code.
+
+Lemma enough n m flags xs limit :
+  length xs < n -> length xs < m ->
+  parse n flags xs limit = parse m flags xs limit.
+Proof.
+  revert m flags xs. induction n as [|n ih]; intros [|m] flags [|op xs] h h';
+    try reflexivity; try (simpl in h, h'; lia).
+  simpl in h, h'. cbn [parse cond].
+  destruct (_ && _); [reflexivity|]. destruct (nest _ _) as [next|]; [|reflexivity].
+  destruct (immediate _ _ _) as [k|]; [|reflexivity]. destruct (ltb _ _); [reflexivity|].
+  rewrite (ih m next (drop k xs)); [reflexivity|..]; unfold drop; rewrite skipn_length; lia.
+Qed.
+
+Definition finish (flags : list bool) k xs limit :=
+  if eqb k 11 && eqb (length flags) 0 then
+    match xs with nil => Some nil | _ => None end
+  else
+    match nest k flags with
+    | Some next => prepend (k,nil) (flat next xs limit)
+    | None => None
+    end.
+
+Lemma flat_step flags b xs limit :
+  let op := Byte.to_nat b in
+  flat flags (b :: xs) limit =
+    if stop op then finish flags op xs limit else
+    match nest op flags, immediate op (bytes xs) limit with
+    | Some next, Some k =>
+        if ltb (length xs) k then None
+        else prepend (op, bytes (firstn k xs)) (flat next (skipn k xs) limit)
+    | _, _ => None
+    end.
+Proof.
+  intros op. unfold flat at 1.
+  change (bytes (b :: xs)) with (op :: bytes xs). cbn [length].
+  set (fuel := S (length xs)) at 1. cbn [parse cond]. unfold fuel.
+  unfold bytes, take, drop. rewrite map_length.
+  unfold stop, finish.
+  destruct (eqb op 11 && eqb (length flags) 0) eqn:final.
+  - apply Bool.andb_true_iff in final as [endop _]. rewrite endop, Bool.orb_true_r.
+    destruct xs; reflexivity.
+  - destruct (nest op flags) as [next|] eqn:valid; [|destruct (_ || _); reflexivity].
+    assert (adjust : forall k,
+      parse (S (length xs)) next (skipn k (map Byte.to_nat xs)) limit =
+      flat next (skipn k xs) limit).
+    { intros k. unfold flat, bytes. rewrite skipn_map. apply enough; rewrite map_length; try lia.
+      rewrite skipn_length; lia. }
+    destruct (eqb op 5 || eqb op 11) eqn:marker.
+    + apply Bool.orb_true_iff in marker. destruct marker as [e|e];
+        apply Nat.eqb_eq in e; rewrite e;
+        match goal with |- context [immediate ?o ?bs ?l] =>
+          change (immediate o bs l) with (Some 0)
+        end; cbn [cond];
+        change (ltb (length xs) 0) with false; unfold prepend, flat, bytes;
+        cbn [cond skipn firstn];
+        destruct (parse (S (length xs)) next (map Byte.to_nat xs) limit); reflexivity.
+    + destruct (immediate _ _ _) as [k|]; [|reflexivity].
+      destruct (ltb _ _); [reflexivity|]. rewrite adjust, firstn_map.
+      unfold prepend. destruct (flat _ _ _); reflexivity.
+Qed.
+
+Lemma plain_nest op flags : stop op = false -> opens op = false ->
+  nest op flags = Some flags.
+Proof.
+  unfold stop, opens, nest. rewrite Bool.orb_false_iff.
+  intros [a b] c. replace (ltb op 5) with (leb op 4) by
+    (unfold ltb, leb; reflexivity).
+  now rewrite a, b, c.
+Qed.
+
+Lemma flat_scope flags b tag xs limit : opens (Byte.to_nat b) = true ->
+  flat flags (b :: tag :: xs) limit =
+  if block_tag (Byte.to_nat tag) then
+    prepend (Byte.to_nat b, [Byte.to_nat tag])
+      (flat (eqb (Byte.to_nat b) 4 :: flags) xs limit)
+  else None.
+Proof.
+  intros open. rewrite flat_step. cbn zeta.
+  apply block_op in open. destruct open as [-> | [-> | ->]];
+    match goal with |- context [immediate ?o ?arg ?l] => change (immediate o arg l) with
+      (if block_tag (Byte.to_nat tag) then Some 1 else None) end;
+    destruct (block_tag (Byte.to_nat tag)); reflexivity.
+Qed.
+
+Lemma finish_inner flags flag k xs limit : k = 5 \/ k = 11 ->
+  finish (flag :: flags) k xs limit =
+    if eqb k 11 then prepend (11,[]) (flat flags xs limit)
+    else if flag then prepend (5,[]) (flat (false :: flags) xs limit)
+    else None.
+Proof. intros [-> | ->]; destruct flag; reflexivity. Qed.
+
+Theorem flat_scan fuel limit xs flags : length xs <= fuel ->
+  flat flags xs limit =
+    match scan fuel limit xs with
+    | None => None
+    | Some (tree, k, rest) => option_map (emit tree) (finish flags k rest limit)
+    end.
+Proof.
+  revert xs flags. induction fuel as [|n ih]; intros [|b xs] flags room;
+    try reflexivity; [simpl in room; lia|].
+  simpl in room. cbn [scan].
+  destruct (stop (Byte.to_nat b)) eqn:marker.
+  { rewrite flat_step. cbn zeta. rewrite marker.
+    destruct (finish _ _ _ _); reflexivity. }
+  destruct (opens (Byte.to_nat b)) eqn:opener.
+  - destruct xs as [|tag more].
+    { rewrite flat_step. cbn zeta. apply block_op in opener.
+      destruct opener as [-> | [-> | ->]]; reflexivity. }
+    rewrite (flat_scope _ _ _ _ _ opener).
+    destruct (block_tag (Byte.to_nat tag)); [|reflexivity].
+    simpl in room. rewrite ih by lia.
+    destruct (scan n limit more) as [[[inner k] after]|] eqn:start; [|reflexivity].
+    destruct (scan_sound _ _ _ _ _ _ start) as [arm [len valid]].
+    apply (f_equal (length (A:=Byte.byte))) in len. rewrite app_length in len.
+    rewrite finish_inner by exact (proj1 (terminator _ _ _ _ valid)).
+    destruct (proj1 (terminator _ _ _ _ valid)) as [-> | ->].
+    + change (eqb 5 11) with false. cbn iota.
+      destruct (eqb (Byte.to_nat b) 4) eqn:choice; [|reflexivity].
+      apply Nat.eqb_eq in choice. rewrite choice.
+      rewrite ih by lia.
+      destruct (scan n limit after) as [[[other k] rest]|] eqn:right; [|reflexivity].
+      destruct (scan_sound _ _ _ _ _ _ right) as [alt [size sub]].
+      apply (f_equal (length (A:=Byte.byte))) in size. rewrite app_length in size.
+      rewrite finish_inner by exact (proj1 (terminator _ _ _ _ sub)).
+      destruct (proj1 (terminator _ _ _ _ sub)) as [-> | ->]; [reflexivity|].
+      rewrite ih by lia.
+      destruct (scan n limit rest) as [[[next last] suffix]|]; [|reflexivity].
+      destruct (finish _ _ _ _); reflexivity.
+    + change (eqb 11 11) with true. cbn iota. rewrite ih by lia.
+      destruct (scan n limit after) as [[[next last] suffix]|]; [|reflexivity].
+      destruct (finish _ _ _ _); reflexivity.
+  - rewrite flat_step. cbn zeta. rewrite marker, (plain_nest _ flags marker opener).
+    destruct (immediate _ _ _) as [size|]; [|reflexivity].
+    destruct (ltb (length xs) size) eqn:short.
+    + apply Nat.ltb_lt in short. rewrite skipn_all2 by lia.
+      destruct n; reflexivity.
+    + rewrite ih by (rewrite skipn_length; lia).
+      destruct (scan n limit _) as [[[next last] suffix]|]; [|reflexivity].
+      destruct (finish _ _ _ _); reflexivity.
+Qed.
+
+Theorem expression_agrees limit input :
+  flat nil input limit = option_map (fun tree => emit tree nil) (decode_body limit input).
+Proof.
+  unfold decode_body. rewrite (flat_scan (length input)) by reflexivity.
+  destruct (scan _ _ _) as [[[found k] tail]|] eqn:hit; [|reflexivity].
+  destruct (scan_sound _ _ _ _ _ _ hit) as [part [_ valid]].
+  destruct (proj1 (terminator _ _ _ _ valid)) as [-> | ->]; destruct tail; reflexivity.
+Qed.
+
+Print Assumptions expression_agrees.

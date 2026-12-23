@@ -30,10 +30,11 @@ gets an error and no partial results.
 
 **Where the proofs stop.** The comparison starts with in-memory bytes and
 parsed requests. The reference rules are handwritten and share some
-definitions with the runtime contracts. For corresponding function trees
-and resolved declarations, [Coq](#shared-typing-equations) proves that the
-translated AnTT rules and WasmCert agree on function validation. Agreement
-on all module bytes and executions with the W3C specification remains open.
+definitions with the runtime contracts. Given resolved declarations and
+local types, [Coq](#from-expression-bytes-to-function-typing) connects
+the translated AnTT rules for raw function expressions to WasmCert's
+typing judgment. Agreement on all module bytes and executions with the
+W3C specification remains open.
 The comparison excludes file handling, CLI formatting and the behavior
 of the physical processor and operating system.
 
@@ -1423,16 +1424,40 @@ name a valid default target.
 Both kernels and the native CLI check the same 32 encoded expressions.
 Sixteen must pass and sixteen must fail type checking. They include the
 examples above, omitted `else` arms, recursion and unreachable code.
-Coq parses each expression in a fixed single-function context and checks
-that both checkers agree. AnTT and the CLI decode a module containing the
-expression. A parse failure fails the comparison even when the expected
-typing result is rejection.
+Coq checks each expression twice in a fixed single-function context,
+once through WasmCert's parser and once through the scanner below.
+AnTT and the CLI decode a module containing the expression. A parse
+failure fails the comparison even when the expected typing result is
+rejection.
+
+#### From expression bytes to function typing
+
+In `41 0b 0b`, the first `0b` is the operand of `i32.const 11`. Only the
+second ends the expression. Removing it leaves an incomplete expression.
+Adding a byte after it also fails decoding.
+
+[BodyStream](tests/BodyStream.v.in) starts immediately after a function's
+local declarations and reads through its final `end`. It recovers operand
+boundaries and nested blocks, loops and conditionals from the bytes.
+`exact_body` proves that the scanner succeeds exactly on the layouts
+described by the instruction grammar, including the local index bounds.
+`expression_agrees` proves that the translated AnTT parser either returns
+the same instructions in flat order or fails together with the scanner.
+
+Given a typing context, parameter and local types, and Core 1.0 signatures,
+`expression_typing` proves that the checker accepts exactly the expressions
+with a valid layout and a corresponding WasmCert instruction tree satisfying
+`be_typing`. The checker distinguishes a decoding failure (`None`) from a
+decoded expression that fails typing (`Some false`). The proof uses
+WasmCert's instruction constructors directly, including for the parser
+discrepancies described above.
 
 #### Shared typing equations
 
-The [typing](tests/TypingBridge.v.in), [decoding](tests/IndexDecoding.v.in)
-and [function](tests/FunctionBridge.v.in) proofs use 70 distinct equations
-from the AnTT sources. For example, the loop rule puts an empty label
+The [typing](tests/TypingBridge.v.in), [decoding](tests/IndexDecoding.v.in),
+[function](tests/FunctionBridge.v.in) and [expression](tests/BodyStream.v.in)
+proofs use 85 distinct equations from the AnTT sources. For example,
+the loop rule puts an empty label
 on the label stack even when the loop returns a value. Coq checks that
 equation for arbitrary loop bodies, enclosing labels and parent stacks.
 
@@ -1444,6 +1469,7 @@ equation for arbitrary loop bodies, enclosing labels and parent stacks.
 | [Declarations](proofs/Declarations.antt) and [validation](proofs/Validation.antt) | Import counts, function indices, global types and mutability, and expanded local groups agree with WasmCert's context after resolving imports and function signatures. |
 | [Variables and calls](proofs/ScopedTyping.antt) | For any decoded index and checker stack, the five local and global instructions, `call` and `call_indirect` produce the same frame as WasmCert's `check_single`. |
 | [Index fields](proofs/Binary.antt) and [branches](proofs/Validation.antt) | Coq checks unsigned index decoding, branch depths, table targets and return types. The branch proofs cover arbitrary stacks and Core 1.0 label types. |
+| [Instruction streams](proofs/Instructions.antt) and [tree traversal](proofs/FunctionTyping.antt) | The flat parser agrees with the nested scanner on operand lengths, delimiters and consumption of the entire expression. |
 | [Function bodies](proofs/ScopedTyping.antt) | The scoped Coq checker satisfies the equations for function entry, instruction sequences, nested arms and failure. An omitted `else` corresponds to an empty second arm. |
 
 The numeric proof uses WasmCert's decoded one-byte instructions. The
@@ -1487,7 +1513,7 @@ patterns for recursive cases. Python translates the terms, including matches and
 Missing, duplicate or unexpected cases fail the build.
 The script also checks archive digests, builds the required theories,
 copies the signature tables and examples into equalities checked by Coq,
-and rechecks all five proof files with `coqchk`.
+and rechecks all six proof files with `coqchk`.
 To reproduce it on Debian 12 with `ca-certificates`, `make`, `python3`,
 `coq`, `libcoq-mathcomp-ssreflect`, `libcoq-ext-lib` and `libcoq-flocq`
 installed, run
@@ -1498,10 +1524,10 @@ python3 -B tests/wasmcert_proof.py
 
 **What remains open.** The two kernels check separate theorems. The
 translation script and the interpretation of AnTT terms in Coq still
-require review. We have yet to prove that parsing a module byte stream
-produces the corresponding declarations, instruction boundaries and
-structured bodies assumed here. The Coq proofs inherit classical and functional
-extensionality assumptions printed in the build log. WasmCert's v1.0
+require review. We have yet to connect raw module bytes to the resolved
+declarations, code entry lengths and local groups that determine the
+context and input of the expression proof. The Coq proofs inherit classical
+and functional extensionality assumptions printed in the build log. WasmCert's v1.0
 parser is experimental. Equivalence of whole modules and execution,
 including traps, remains open.
 

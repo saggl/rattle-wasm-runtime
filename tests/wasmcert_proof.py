@@ -39,7 +39,9 @@ def coq_term(term):
         ("(conversion op).1", "snd (conversion op)"),
         ("f.ctx.", "f.ctx_"), ("f.ret", "f.result"),
         ("tail.0", "fst tail"), ("tail.1", "snd tail"),
-        ("R.index", "index"), ("V.exit_type", "exit_type"),
+        ("drop 1 flags", "skipn 1 flags"),
+        ("B.width", "width"), ("B.tags", "tags"),
+        ("R.index", "IndexDecoding.index"), ("V.exit_type", "exit_type"),
         ("B.read", "read"), ("get_elem?", "List.nth_error"),
         ("V.variable_effect", "variable_effect"), ("V.expand", "expand"),
         ("V.vars", "vars"), ("Decl.index", "index"),
@@ -51,7 +53,8 @@ def coq_term(term):
     if "record {" in term:
         term = term.replace("record {", "{|").replace("}", "|}").replace(" = ", " := ")
     term = re.sub(r"λ \(d : (W\.Definition|Declaration)\)\.", "fun d =>", term)
-    term = term.replace("∷", "::").replace("[]", "nil").replace("[ 127 ]", "(127 :: nil)")
+    term = term.replace("∷", "::").replace("[]", "nil")
+    term = re.sub(r"\[ (t|127) \]", r"(\1 :: nil)", term)
     term = term.replace("Option (ℕ × Bool)", "option (nat * bool)")
     term = re.sub(r"let (\w+(?: : option \(nat \* bool\))?) =", r"let \1 :=", term)
     term = re.sub(r"\belim ", "match ", term)
@@ -109,6 +112,18 @@ def function_bridge():
     return fill("FunctionBridge", [], definitions, clauses)
 
 
+def stream_proof():
+    proofs = Path(__file__).resolve().parents[1] / "proofs"
+    ins = proofs / "Instructions.antt"
+    clauses = equations(ins, "abbrev fields :", "abbrev table :")
+    clauses += equations(proofs / "Binary.antt", "abbrev pub tags :", "pub types :")
+    definitions = equations(ins, "abbrev table :", "pub targets :")
+    definitions += equations(ins, "abbrev pub nest :", "abbrev pub parse :")
+    clauses += equations(ins, "abbrev pub parse :", "pub nested :")
+    clauses += equations(proofs / "FunctionTyping.antt", "abbrev pub emit :", "abbrev advance :")
+    return fill("BodyStream", [], definitions, clauses) + shared_functions()
+
+
 def fill(name, rules, definitions, clauses):
     proof = Path(__file__).with_name(f"{name}.v.in").read_text()
     for rule in rules + definitions + clauses:
@@ -140,16 +155,23 @@ Proof. vm_compute. reflexivity. Qed.
 """
 
 
-def function_proof():
+def shared_functions():
+    # Run the same AnTT fixtures through the reference expression parser
+    # and through the verified stream scanner, including typing failures.
+    # Keep the second equality lazy. vm_compute expands 2^64 in unary.
     cases = function_examples()
     expressions = ";\n    ".join(
-        "[:: " + "; ".join(f"x{b:02x}" for b in code) + "]" for _, code in cases
+        "[" + "; ".join(f"x{b:02x}" for b in code) + "]" for _, code in cases
     )
     expected = "; ".join("Some true" if valid else "Some false" for valid, _ in cases)
-    return Path(__file__).with_name("FunctionTyping.v").read_text() + f"""
+    return f"""
 Example shared_functions :
-  List.map example [:: {expressions}] = [:: {expected}].
-Proof. vm_compute. reflexivity. Qed.
+  let inputs := [{expressions}] in
+  let expected := [{expected}] in
+  let check := validate_expression FunctionTyping.example_context nil nil [T_i32] in
+  List.map FunctionTyping.example inputs = expected /\\
+  List.map check inputs = expected.
+Proof. split; [vm_compute; reflexivity | reflexivity]. Qed.
 """
 
 
@@ -189,9 +211,10 @@ def prove(work):
     proofs = {
         "IndexDecoding": index_proof(),
         "StackTyping": stack_proof(),
-        "FunctionTyping": function_proof(),
+        "FunctionTyping": Path(__file__).with_name("FunctionTyping.v").read_text(),
         "TypingBridge": bridge_proof(),
         "FunctionBridge": function_bridge(),
+        "BodyStream": stream_proof(),
     }
     for name, text in proofs.items():
         path = f"proof/{name}.v"
@@ -203,7 +226,7 @@ def prove(work):
     subprocess.run(["make", "-j2", *[f"proof/{p}.vo" for p in proofs]], cwd=work, check=True)
     subprocess.run(["coqchk", "-silent", *paths, *[f"Proof.{p}" for p in proofs]], cwd=work, check=True)
     print("Checked 159 non-control and 11 control instruction typing rules and whole-function typing")
-    print("Checked AnTT immediates, instruction updates and function validation in resolved contexts")
+    print("Checked AnTT expression decoding, nesting and function validation in resolved contexts")
 
 
 if __name__ == "__main__":
