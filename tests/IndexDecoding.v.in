@@ -3,6 +3,7 @@
 From Coq Require Import List Strings.Byte NArith ZArith Arith Lia FunctionalExtensionality.
 From parseque Require Import Parseque Success.
 From Wasm Require Import datatypes leb128 binary_format_parser.
+From Proof Require StackTyping.
 
 Definition parser := Parser (SizedList Byte.byte) Byte.byte option.
 Definition parses {A n} (p : parser A n) (bs : list Byte.byte) (x : A) (rest : list Byte.byte) :=
@@ -104,6 +105,16 @@ Fixpoint index (xs : list nat) :=
   | b :: bs => @index (b ∷ bs)@
   end.
 Definition @read bs@.
+Fixpoint signed_digits (xs : list nat) :=
+  match xs with
+  | nil => @signed_digits []@
+  | b :: bs => @signed_digits (b ∷ bs)@
+  end.
+Fixpoint little (xs : list nat) :=
+  match xs with
+  | nil => @little []@
+  | b :: bs => @little (b ∷ bs)@
+  end.
 Definition bytes := List.map Byte.to_nat.
 
 Lemma octet b :
@@ -322,12 +333,13 @@ Ltac dispatch opcode instruction success :=
   apply complete; intros n bound;
   destruct (prefixed opcode n _ _ _ _ (success n) bound) as [h a];
   exists h; unfold parse_be, language; rewrite unroll;
-  cbn [_be parse_variable_instruction Combinators.alt runParser];
+  cbn [_be parse_variable_instruction parse_numeric_instruction Combinators.alt runParser];
   let p := constr:(instruction n : parser basic_instruction n) in
   match type of a with runParser _ ?le ?input = ?result =>
     change (runParser p le input = result) in a
   end;
   rewrite a; reflexivity.
+
 
 Theorem decoded_branches bs i :
   field_at bs i nil ->
@@ -416,6 +428,229 @@ Proof.
      (fun n => mapped (extract_globalidx BI_set_global) _ _ _ _ _ (global n)).
 Qed.
 
+(* Reduction.signed_digits represents an integer as a difference of naturals. *)
+Definition signed_value (xs : list nat) :=
+  let '(pos, neg) := signed_digits xs in (Z.of_nat pos - Z.of_nat neg)%Z.
+
+Definition sleb n : parser Z n := parse_signed n.
+Lemma unroll_sleb n :
+  sleb n = (parse_signed_end <|>
+    ((fun lsb rest => (lsb + 128 * rest)%Z) <$> parse_signed_ctd) <*>
+    (MkBox (A:=parser Z) (fun m _ => sleb m))).
+Proof.
+  unfold sleb, parse_signed, signed_aux.
+  rewrite unroll. reflexivity.
+Qed.
+
+Lemma signed_last b bs n : continuation b = false ->
+  parses (sleb n) (b :: bs) (signed_value (bytes (b :: bs))) bs.
+Proof.
+  intros stop bound. exists (Nat.le_refl _). rewrite unroll_sleb.
+  cbn [Combinators.alt runParser parse_signed_end Combinators.guardM].
+  rewrite consume. unfold continuation in stop.
+  cbn [Category.bind _bind optionRawMonad option_rect Success.guardM Success.value].
+  unfold Success.guardM. cbn [Success.value].
+  destruct b; first [discriminate | reflexivity].
+Qed.
+
+Lemma signed_more b bs n v rest : continuation b = true ->
+  parses (sleb (length bs)) bs v rest ->
+  parses (sleb n) (b :: bs) (sub_2_7 (Byte.to_N b) + 128 * v)%Z rest.
+Proof.
+  intros more ih bound. destruct (ih (Nat.le_refl _)) as [h tail].
+  eexists. rewrite unroll_sleb.
+  cbn [Combinators.alt runParser parse_signed_end parse_signed_ctd
+       Combinators.guardM Combinators.app Combinators.bind Combinators.map andbind].
+  rewrite consume. unfold continuation in more.
+  cbn [Category.bind _bind optionRawMonad option_rect Success.guardM Success.value].
+  unfold Success.guardM. cbn [Success.value].
+  destruct (Byte.to_bits b) as [? [? [? [? [? [? [? high]]]]]]]. subst high.
+  cbn [Category.alt _alt optionRawAlternative option_rect fromOption option_map
+    Category.bind _bind optionRawMonad Category.fmap _fmap optionRawFunctor
+    pure _pure optionRawApplicative Category.fail _fail Success.map Success.value
+    Success.size Success.leftovers Induction.map call Combinators.map runParser].
+  rewrite tail. reflexivity.
+Qed.
+
+Lemma signed_field bs bits k : width true bits (bytes bs) = Some k ->
+  reads sleb bs (signed_value (take k (bytes bs))) (skipn k bs).
+Proof.
+  revert bits k. induction bs as [|b bs ih]; intros bits k; [discriminate|].
+  destruct (octet b) as [high _].
+  cbn [width bytes List.map cond].
+  destruct (ltb (Byte.to_nat b) 128) eqn:flag.
+  - destruct (terminal true bits (Byte.to_nat b)); [|discriminate].
+    intros [= <-] n. change (parses (sleb n) (b :: bs)
+      (signed_value (Byte.to_nat b :: nil)) bs).
+    replace (signed_value (Byte.to_nat b :: nil)) with (signed_value (bytes (b :: bs))).
+    + apply signed_last. exact high.
+    + unfold signed_value. cbn [bytes List.map signed_digits]. now rewrite flag.
+  - destruct (ltb 7 bits); [|discriminate].
+    destruct (width true (bits - 7) (bytes bs)) as [m|] eqn:tail; [|discriminate].
+    intros [= <-] n. rewrite Nat.add_1_r.
+    specialize (ih _ _ tail (length bs)).
+    pose proof (signed_more b bs n _ _ high ih) as step.
+    cbn [take firstn skipn]. replace (signed_value (Byte.to_nat b :: take m (bytes bs)))
+      with (sub_2_7 (Byte.to_N b) + 128 * signed_value (take m (bytes bs)))%Z.
+    + exact step.
+    + unfold signed_value, take. cbn [signed_digits]. rewrite flag.
+      change (sub_2_7 (to_N b)) with (Z.of_N (to_N b) - 128)%Z.
+      rewrite <- N_nat_Z, <- Byte.to_nat_via_N.
+      destruct (signed_digits (firstn m (bytes bs))) as [pos neg].
+      apply Nat.ltb_ge in flag.
+      cbn [cond fst snd]. lia.
+Qed.
+
+Lemma fixed_bytes bs k n :
+  length bs = S k -> parses (k_plus_one_anyTok k (n:=n)) bs bs nil.
+Proof.
+  revert bs. induction k as [|k ih]; intros [|b bs] len; try discriminate.
+  - destruct bs; try discriminate.
+    apply (mapped (fun v => v :: nil)). intros bound. eexists. apply consume.
+  - refine (apply_parses n _ _ _ bs _ (cons b) bs _ _).
+    + apply (mapped cons). intros bound. eexists. apply consume.
+    + apply ih. now injection len.
+Qed.
+
+(* Use the x86-64 CompCert byte order selected by the pinned build. *)
+Lemma little_value bs :
+  Memdata.decode_int (List.map bytes.compcert_byte_of_byte bs) =
+    Z.of_nat (little (bytes bs)).
+Proof.
+  unfold Memdata.decode_int, Memdata.rev_if_be. cbn [Archi.big_endian].
+  induction bs as [|b bs ih]; [reflexivity|].
+  cbn [List.map Memdata.int_of_bytes bytes little]. rewrite ih.
+  assert (Integers.Byte.unsigned (bytes.compcert_byte_of_byte b) = Z.of_nat (Byte.to_nat b))
+    by (destruct b; reflexivity).
+  rewrite H. lia.
+Qed.
+
+Lemma signed_complete bs bits :
+  width true bits (bytes bs) = Some (length bs) ->
+  reads (fun n => extract parse_signed n) bs (signed_value (bytes bs)) nil.
+Proof.
+  intros hit n limit. pose proof (signed_field _ _ _ hit (S n)) as parsed.
+  rewrite skipn_all in parsed. unfold take, bytes in parsed. rewrite firstn_map, firstn_all in parsed.
+  exact (parsed (Nat.le_trans _ _ _ limit (Nat.lt_le_incl _ _ (le_n _)))).
+Qed.
+
+Theorem decoded_i32 bs : width true 32 (bytes bs) = Some (length bs) ->
+  run_parse_be (x41 :: bs) =
+    Some (BI_const (VAL_int32 (Wasm_int.Int32.repr (signed_value (bytes bs))))).
+Proof.
+  intros hit.
+  dispatch x41 (fun n => parse_i32_const (n:=n) (M:=option) (Toks:=SizedList Byte.byte))
+    (fun n => mapped (fun x => BI_const (VAL_int32 x)) _ _ _ _ _
+      (mapped Wasm_int.Int32.repr _ _ _ _ _ (signed_complete _ _ hit n))).
+Qed.
+
+Theorem decoded_i64 bs : width true 64 (bytes bs) = Some (length bs) ->
+  run_parse_be (x42 :: bs) =
+    Some (BI_const (VAL_int64 (Wasm_int.Int64.repr (signed_value (bytes bs))))).
+Proof.
+  intros hit.
+  dispatch x42 (fun n => parse_i64_const (n:=n) (M:=option) (Toks:=SizedList Byte.byte))
+    (fun n => mapped (fun x => BI_const (VAL_int64 x)) _ _ _ _ _
+      (mapped Wasm_int.Int64.repr _ _ _ _ _ (signed_complete _ _ hit n))).
+Qed.
+
+Theorem decoded_f32 bs : length bs = 4 ->
+  run_parse_be (x43 :: bs) =
+    Some (BI_const (VAL_float32 (Floats.Float32.of_bits
+      (Integers.Int.repr (Z.of_nat (little (bytes bs))))))).
+Proof.
+  intros len. rewrite <- little_value.
+  dispatch x43 (fun n => parse_f32_const (n:=n) (M:=option) (Toks:=SizedList Byte.byte))
+    (fun n => mapped (fun x => BI_const (VAL_float32 x)) _ _ _ _ _
+      (mapped (fun xs => Floats.Float32.of_bits
+        (Integers.Int.repr (Memdata.decode_int (List.map bytes.compcert_byte_of_byte xs))))
+        _ _ _ _ _ (fixed_bytes _ 3 n len))).
+Qed.
+Theorem decoded_f64 bs : length bs = 8 ->
+  run_parse_be (x44 :: bs) =
+    Some (BI_const (VAL_float64 (Floats.Float.of_bits
+      (Integers.Int64.repr (Z.of_nat (little (bytes bs))))))).
+Proof.
+  intros len. rewrite <- little_value.
+  dispatch x44 (fun n => parse_f64_const (n:=n) (M:=option) (Toks:=SizedList Byte.byte))
+    (fun n => mapped (fun x => BI_const (VAL_float64 x)) _ _ _ _ _
+      (mapped (fun xs => Floats.Float.of_bits
+        (Integers.Int64.repr (Memdata.decode_int (List.map bytes.compcert_byte_of_byte xs))))
+        _ _ _ _ _ (fixed_bytes _ 7 n len))).
+Qed.
+
+(* Each memory instruction carries an alignment exponent and a static offset. *)
+Definition argument bs a off :=
+  exists mid, field_at bs a mid /\ field_at mid off nil.
+
+Lemma memory_field bs i rest : field_at bs i rest ->
+  reads (fun n => parse_alignment_exponent) bs (N.of_nat i) rest.
+Proof.
+  intros hit n. destruct (read_index _ _ _ hit) as [bound same].
+  replace (N.of_nat i) with (Wasm_int.N_of_uint i32m
+    (Wasm_int.Int32.repr (Z.of_N (N.of_nat i)))).
+  - exact (mapped (Wasm_int.N_of_uint i32m) _ _ _ _ _ (same n)).
+  - change (Z.to_N (Wasm_int.Int32.unsigned
+     (Wasm_int.Int32.repr (Z.of_N (N.of_nat i)))) = N.of_nat i).
+    rewrite Wasm_int.Int32.unsigned_repr; [apply N2Z.id|].
+    apply Nat2Z.inj_lt in bound. rewrite Nat2Z.inj_pow in bound.
+    change (0 <= Z.of_N (N.of_nat i) <= 4294967295)%Z. lia.
+Qed.
+
+Lemma memarg bs a off : argument bs a off ->
+  reads (fun n => parse_memarg) bs (N.of_nat a, N.of_nat off) nil.
+Proof.
+  intros [mid [align offset]] n bound.
+  destruct (memory_field _ _ _ align n bound) as [h hit].
+  cbn [parse_memarg Combinators.and runParser andbind].
+  rewrite hit. cbn [Category.bind _bind optionRawMonad option_rect
+    Success.size Success.leftovers Success.value box call le_close le_lower runParser].
+  match goal with |- context [runParser _ ?le (mkSizedList mid)] =>
+    destruct (memory_field _ _ _ offset n le) as [k tail];
+    unfold parse_static_offset, parse_alignment_exponent in *;
+    eexists; rewrite tail; reflexivity
+  end.
+Qed.
+
+(* The pinned parser returns i32 instead of i64 for opcodes 60 through 62. *)
+Definition parsed_accesses :=
+  List.app (firstn 20 StackTyping.accesses)
+  (BI_store T_i32 (Some Tp_i8) :: BI_store T_i32 (Some Tp_i16) ::
+   BI_store T_i32 (Some Tp_i32) :: nil).
+
+Definition access_parses (op : nat) (f : StackTyping.access) :=
+  forall bs a off, argument bs a off ->
+    (match Byte.of_nat op with Some b => run_parse_be (b :: bs) | None => None end) =
+    Some (f (N.of_nat a) (N.of_nat off)).
+
+Theorem decoded_accesses : Forall2 access_parses (List.seq 40 23) parsed_accesses.
+Proof.
+  repeat apply Forall2_cons; try apply Forall2_nil.
+  all: intros bs a off arg; cbn [Byte.of_nat].
+  all: apply complete; intros n bound.
+  all: match goal with
+    | |- context [mkSizedList (?op :: ?bytes)] =>
+      match goal with |- exists _, _ = Some (MkSuccess (?f _ _) _ _) =>
+        destruct (prefixed op n _ _ _ _
+          (mapped (uncurry f) _ _ _ _ _ (memarg _ _ _ arg n)) bound) as [h hit]
+      end
+  end.
+  all: exists h; unfold parse_be, language; rewrite unroll;
+    cbn [_be parse_memory_instruction Combinators.alt runParser].
+  all: match goal with
+    | |- context [runParser ?p ?bnd (mkSizedList _)] =>
+      match type of hit with runParser _ _ ?input = ?result =>
+        change (runParser p bound input = result) in hit;
+        rewrite hit; reflexivity
+      end
+    end.
+Qed.
+
+Print Assumptions decoded_accesses.
+Print Assumptions decoded_i32.
+Print Assumptions decoded_i64.
+Print Assumptions decoded_f32.
+Print Assumptions decoded_f64.
 Print Assumptions decoded_index.
 Print Assumptions read_index.
 Print Assumptions decoded_indirect.

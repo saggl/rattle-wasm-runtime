@@ -30,9 +30,10 @@ gets an error and no partial results.
 
 **Where the proofs stop.** The comparison starts with in-memory bytes and
 parsed requests. The reference rules are handwritten and share some
-definitions with the runtime contracts. [WasmCert-Coq](#shared-typing-equations)
-checks equations taken directly from the AnTT validator proofs. Agreement
-on all modules and executions with the W3C specification remains open.
+definitions with the runtime contracts. For corresponding function trees
+and resolved declarations, [Coq](#shared-typing-equations) proves that the
+translated AnTT rules and WasmCert agree on function validation. Agreement
+on all module bytes and executions with the W3C specification remains open.
 The comparison excludes file handling, CLI formatting and the behavior
 of the physical processor and operating system.
 
@@ -1285,7 +1286,7 @@ result type. Type `64` marks an absent operand or result.
 | `drop` and `select` | Drop removes one operand of any value type. Select requires two values of the same type and an `i32` condition, leaving one value of the common type. |
 | Three local and two global instructions | The index must exist and the stack must match the declared type. Global writes require mutability. A local tee preserves the assigned operand. The parser and typing proofs cover arbitrary indices. |
 | 123 numeric operators | The same signature table agrees with AnTT's `numeric_effect` and the rules for the instructions parsed by WasmCert from each opcode byte. |
-| Four constants | Each decoded constant pushes its own type. Coq checks the opcode mapping with a zero literal of each type and proves the typing rule for every value. |
+| Four constants | Coq checks signed integer fields and every four- or eight-byte floating-point payload. Each decoded constant pushes its own type. |
 | 23 loads and stores | A second table gives the stack effect and maximum alignment exponent. The proofs require memory, reject excessive alignment and cover arbitrary decoded offsets. |
 | `memory.size` and `memory.grow` | Both require memory. Size pushes an `i32`. Grow replaces an `i32` with an `i32`. Both proofs use the reserved zero byte. |
 
@@ -1332,10 +1333,18 @@ proof imposes this restriction only for an empty target list. The typing
 proof covers both encodings and checks that every target, including the
 default, exists and has the same label type.
 
-#### Memory instruction decoding
+#### Constants and memory instructions
 
-**Narrow stores.** For zero alignment and offset,
-Coq checks the bytes of all 23 loads and stores. The [v1.0 parser](https://github.com/WasmCert/WasmCert-Rocq/blob/1fda06ea0d52caae1ece83af109b48a9838b3869/theories/binary_format_parser.v#L260-L267)
+For `i32.const` and `i64.const`, Coq proves that a complete field accepted
+by the signed width rule parses to the difference of the two naturals in
+AnTT's [signed digit calculation](proofs/Reduction.antt), reduced to the
+instruction's bit width. For `f32.const` and `f64.const`, it proves that
+WasmCert constructs the float from the same little-endian bits. This
+uses the pinned x86-64 CompCert configuration.
+
+Coq checks all 23 load and store opcodes for arbitrary encoded `u32`
+alignment exponents and offsets. These fields may include padding.
+The [v1.0 parser](https://github.com/WasmCert/WasmCert-Rocq/blob/1fda06ea0d52caae1ece83af109b48a9838b3869/theories/binary_format_parser.v#L260-L267)
 decodes `i64.store8`, `i64.store16` and `i64.store32` with an `i32`
 value operand. The proof records that result separately. The typing
 comparison uses the Core `i64` constructors for these stores. The
@@ -1421,11 +1430,11 @@ typing result is rejection.
 
 #### Shared typing equations
 
-The [typing](tests/TypingBridge.v.in) and [decoding](tests/IndexDecoding.v.in)
-proofs use 64 equations from the AnTT sources. For example, the loop
-rule puts an empty label on the label stack even when the loop returns
-a value. Coq checks that equation for arbitrary loop bodies, enclosing
-labels and parent stacks.
+The [typing](tests/TypingBridge.v.in), [decoding](tests/IndexDecoding.v.in)
+and [function](tests/FunctionBridge.v.in) proofs use 70 distinct equations
+from the AnTT sources. For example, the loop rule puts an empty label
+on the label stack even when the loop returns a value. Coq checks that
+equation for arbitrary loop bodies, enclosing labels and parent stacks.
 
 | AnTT source | What Coq checks |
 |---|---|
@@ -1456,18 +1465,29 @@ index before the arguments. If the index reader fails, all seven AnTT
 rules reject. The decoding proofs above establish the common index for
 well-formed immediate fields.
 
-`BodyRules.unique` proves that these body equations determine a unique
-result **given the same ordinary instruction rules**. Under that condition,
-`BodyRules.function_body` relates any checker satisfying the equations to
-WasmCert's declarative `be_typing` judgment for Core 1.0 function bodies.
+`FunctionBridge.instruction_step` proves that the translated AnTT rule
+for an opcode and its immediate bytes produces the same frame as the
+corresponding WasmCert instruction. It covers failed and unreachable
+stacks. `function_agrees` lifts this result through sequences, blocks,
+loops and both arms of conditionals. For corresponding trees with Core
+1.0 signatures, the translated checker accepts exactly when WasmCert's
+declarative `be_typing` judgment holds.
+
+`parsed_function` uses WasmCert's instruction parser at every ordinary
+instruction in the tree. It assumes the instruction boundaries, nesting
+and block result tags are already known. It excludes the three narrow
+`i64` stores and padded empty branch tables described above.
+`functions_agree` compares the checks for all defined functions after
+import and signature resolution. It takes corresponding trees as input,
+so it covers the Core constructors for those parser exceptions too.
 
 The [CI script](tests/wasmcert_proof.py) matches each AnTT left-hand side
-to one template slot. The template supplies Coq patterns for recursive
-cases. Python translates the terms, including matches and record fields.
+to one slot per template that uses it. The template supplies Coq
+patterns for recursive cases. Python translates the terms, including matches and record fields.
 Missing, duplicate or unexpected cases fail the build.
 The script also checks archive digests, builds the required theories,
 copies the signature tables and examples into equalities checked by Coq,
-and rechecks all four proof files with `coqchk`.
+and rechecks all five proof files with `coqchk`.
 To reproduce it on Debian 12 with `ca-certificates`, `make`, `python3`,
 `coq`, `libcoq-mathcomp-ssreflect`, `libcoq-ext-lib` and `libcoq-flocq`
 installed, run
@@ -1478,9 +1498,9 @@ python3 -B tests/wasmcert_proof.py
 
 **What remains open.** The two kernels check separate theorems. The
 translation script and the interpretation of AnTT terms in Coq still
-require review. We have yet to prove that arbitrary input bytes give
-corresponding instructions, typing contexts and ordinary instruction
-updates in both systems. The Coq proofs inherit classical and functional
+require review. We have yet to prove that parsing a module byte stream
+produces the corresponding declarations, instruction boundaries and
+structured bodies assumed here. The Coq proofs inherit classical and functional
 extensionality assumptions printed in the build log. WasmCert's v1.0
 parser is experimental. Equivalence of whole modules and execution,
 including traps, remains open.

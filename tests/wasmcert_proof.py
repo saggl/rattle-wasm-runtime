@@ -38,6 +38,7 @@ def coq_term(term):
         ("(conversion op).0", "fst (conversion op)"),
         ("(conversion op).1", "snd (conversion op)"),
         ("f.ctx.", "f.ctx_"), ("f.ret", "f.result"),
+        ("tail.0", "fst tail"), ("tail.1", "snd tail"),
         ("R.index", "index"), ("V.exit_type", "exit_type"),
         ("B.read", "read"), ("get_elem?", "List.nth_error"),
         ("V.variable_effect", "variable_effect"), ("V.expand", "expand"),
@@ -95,8 +96,17 @@ def index_proof():
     clauses = equations(binary, "abbrev terminal :", "abbrev pub field :")
     clauses += equations(binary, "abbrev pub width :", "pub sound :")
     clauses += equations(proofs / "Reduction.antt", "abbrev pub index :", "abbrev pub skip :")
+    clauses += equations(proofs / "Reduction.antt", "abbrev pub signed_digits :", "abbrev pub literal :")
     definitions = equations(binary, "abbrev pub read :", "pub value :")
     return fill("IndexDecoding", [], definitions, clauses)
+
+
+def function_bridge():
+    scoped = Path(__file__).resolve().parents[1] / "proofs/ScopedTyping.antt"
+    clauses = equations(scoped, "abbrev memory :", "access :")
+    clauses += equations(scoped, "abbrev pub check :", "abbrev check_function :")
+    definitions = equations(scoped, "abbrev check_function :", "abbrev Agrees :")
+    return fill("FunctionBridge", [], definitions, clauses)
 
 
 def fill(name, rules, definitions, clauses):
@@ -181,6 +191,7 @@ def prove(work):
         "StackTyping": stack_proof(),
         "FunctionTyping": function_proof(),
         "TypingBridge": bridge_proof(),
+        "FunctionBridge": function_bridge(),
     }
     for name, text in proofs.items():
         path = f"proof/{name}.v"
@@ -192,7 +203,7 @@ def prove(work):
     subprocess.run(["make", "-j2", *[f"proof/{p}.vo" for p in proofs]], cwd=work, check=True)
     subprocess.run(["coqchk", "-silent", *paths, *[f"Proof.{p}" for p in proofs]], cwd=work, check=True)
     print("Checked 159 non-control and 11 control instruction typing rules and whole-function typing")
-    print("Checked AnTT index decoding, type tags, operators, frames, contexts, calls, branches and bodies")
+    print("Checked AnTT immediates, instruction updates and function validation in resolved contexts")
 
 
 if __name__ == "__main__":

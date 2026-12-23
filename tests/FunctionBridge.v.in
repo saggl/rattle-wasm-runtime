@@ -1,0 +1,425 @@
+(* SPDX-License-Identifier: Apache-2.0 *)
+(* Connect the AnTT tree with encoded leaves to WasmCert's typed tree. *)
+From Coq Require Import List Strings.Byte NArith ZArith.
+From mathcomp Require Import ssreflect ssrfun ssrbool ssrnat eqtype seq.
+From Wasm Require Import datatypes datatypes_properties operations typing type_checker binary_format_parser instantiation_func.
+From Proof Require Import StackTyping FunctionTyping IndexDecoding TypingBridge.
+Import FrameRules.
+Module W := Operators.
+Module B := BodyRules.
+
+(* A row relates the opcode to the corresponding constructor, independently
+   of either type checker. *)
+Definition row {A : Type} (ops : seq nat) (xs : seq A) op x :=
+  List.In (op, x) (List.combine ops xs).
+
+Lemma lookup {A : Type} (R : nat -> A -> Prop) ops xs op x :
+  Forall2 R ops xs -> row ops xs op x -> R op x.
+Proof.
+  elim=> [|a b l r h _ ih] //= [eq|found]; last exact: ih.
+  by case: eq h=> -> ->.
+Qed.
+
+Definition numeric := row (List.seq 69 123) instructions.
+Definition access_at := row (List.seq 40 23) accesses.
+
+Inductive instruction : nat -> seq Byte.byte -> basic_instruction -> Prop :=
+| Unreachable : instruction 0 nil BI_unreachable
+| Nop : instruction 1 nil BI_nop
+| Drop : instruction 26 nil BI_drop
+| Select : instruction 27 nil BI_select
+| Return : instruction 15 nil BI_return
+| Br bs i : field_at bs i nil -> instruction 12 bs (BI_br i)
+| BrIf bs i : field_at bs i nil -> instruction 13 bs (BI_br_if i)
+| BrTable bs ids d : table_bytes bs ids d -> instruction 14 bs (BI_br_table ids d)
+| Call bs i : field_at bs i nil -> instruction 16 bs (BI_call i)
+| Indirect bs i : field_at bs i [:: x00] -> instruction 17 bs (BI_call_indirect i)
+| VarOp bs i op ins : field_at bs i nil ->
+    row (List.seq 32 5) [:: BI_get_local i; BI_set_local i; BI_tee_local i;
+      BI_get_global i; BI_set_global i] op ins ->
+    instruction op bs ins
+| Size : instruction 63 [:: x00] BI_current_memory
+| Grow : instruction 64 [:: x00] BI_grow_memory
+| Access bs a off op f : argument bs a off -> access_at op f ->
+    instruction op bs (f (N.of_nat a) (N.of_nat off))
+| Integer32 bs : width true 32 (bytes bs) = Some (length bs) ->
+    instruction 65 bs (BI_const (VAL_int32 (Wasm_int.Int32.repr (signed_value (bytes bs)))))
+| Integer64 bs : width true 64 (bytes bs) = Some (length bs) ->
+    instruction 66 bs (BI_const (VAL_int64 (Wasm_int.Int64.repr (signed_value (bytes bs)))))
+| Float32 bs : length bs = 4 ->
+    instruction 67 bs (BI_const (VAL_float32 (Floats.Float32.of_bits
+      (Integers.Int.repr (Z.of_nat (little (bytes bs)))))))
+| Float64 bs : length bs = 8 ->
+    instruction 68 bs (BI_const (VAL_float64 (Floats.Float.of_bits
+      (Integers.Int64.repr (Z.of_nat (little (bytes bs)))))))
+| Numeric op i : numeric op (Some i) -> instruction op nil i.
+
+(* The last three stores and padded empty vectors diverge in the
+   reference parser. They still participate in the typing theorem. *)
+Definition shared op bs i :=
+  ~~ ((60 <= op) && (op <= 62)) /\
+  match i with BI_br_table ids _ => common_count bs ids | _ => True end.
+
+Definition parse op bs :=
+  if Byte.of_nat op is Some b then run_parse_be (b :: bs) else None.
+
+Lemma mapped_row (xs : seq nat) op i :
+  row xs (List.map decode xs) op i -> parse op nil = i.
+Proof.
+  elim: xs=> [|n ns ih]; first by case.
+  by case=> [[<- <-]|]; last apply ih.
+Qed.
+
+Lemma numeric_parse op i : numeric op (Some i) ->
+  ordinary i /\ (64 < op) /\ parse op nil = Some i.
+Proof.
+  have all : List.forallb (fun item => if item is Some x then ordinary x else false)
+    instructions by vm_compute; reflexivity.
+  move=> hit. split.
+  - move/List.forallb_forall: all=> each.
+    exact: (each (Some i) (List.in_combine_r _ _ _ _ hit)).
+  - split.
+    + have h := List.in_combine_l _ _ _ _ hit.
+      move/List.in_seq: h=> [lo hi]. exact: (leq_trans (isT : 65 <= 69) (introT leP lo)).
+    + exact: (mapped_row _ _ _ hit).
+Qed.
+
+Lemma access_shape op f : access_at op f ->
+  (36 < op <= 62) /\ (forall a off, ordinary (f a off)) /\
+  (~~ ((60 <= op) && (op <= 62)) -> row (List.seq 40 23) parsed_accesses op f).
+Proof.
+  rewrite /access_at /row /accesses /=.
+  repeat (case=> [[<- <-]|]; first
+    (split; [reflexivity|split; [by []| intro valid; try discriminate;
+      rewrite /parsed_accesses /=; repeat (first [left; reflexivity | right])]])).
+  done.
+Qed.
+
+Theorem instruction_parse op bs i :
+  instruction op bs i -> shared op bs i -> parse op bs = Some i.
+Proof.
+  move=> h. case: h; try solve [intros _; vm_compute; reflexivity].
+  - move=> xs n field _. exact: (proj1 (decoded_branches _ _ field)).
+  - move=> xs n field _. exact: (proj2 (decoded_branches _ _ field)).
+  - move=> xs ids d fields [_ common]. exact: (decoded_table _ _ _ fields common).
+  - move=> xs n field _. exact: (proj1 (decoded_indices _ _ field)).
+  - move=> xs n field _. exact: (decoded_indirect _ _ field).
+  - move=> xs n o ins field hit _. have [_ [a [b [c [d e]]]]] := decoded_indices _ _ field.
+    by case: hit=> [[<- <-]|[[<- <-]|[[<- <-]|[[<- <-]|[[<- <-]|[]]]]]].
+  - move=> xs a off o f arg hit [ok _].
+    have [_ [_ same]] := access_shape _ _ hit.
+    exact: (lookup _ _ _ _ _ decoded_accesses (same ok) xs a off arg).
+  - move=> xs len _. exact: decoded_i32.
+  - move=> xs len _. exact: decoded_i64.
+  - move=> xs len _. exact: decoded_f32.
+  - move=> xs len _. exact: decoded_f64.
+  - move=> o ins hit _. exact: (proj2 (proj2 (numeric_parse _ _ hit))).
+Qed.
+
+Definition memory_step (present : bool) st op bs : active :=
+  if present then @memory true st op bs@ else @memory false _ _ _@.
+
+Definition step env ls st op bs :=
+  Indexed.leaf read Branches.jump memory_step env ls st op (bytes bs).
+
+Definition core_signatures (E : env) :=
+  forall indirect ps rs,
+    List.In (Tf ps rs) (if indirect : bool then types E else functions E) -> small rs.
+
+Section Steps.
+Variables (E : env) (r : nat) (ls : seq nat) (st : active).
+Hypothesis arity : core_signatures E.
+
+Lemma route op (lo : 36 < op) bs :
+  step (Indexed.encode E r) ls st op bs =
+  if op <= 64 then memory_step (memory E) st op (bytes bs)
+  else frame_update st (W.numeric_effect op).
+Proof.
+  have below n (bound : n <= 36) : (op <= n) = false.
+  { by rewrite leqNgt (leq_ltn_trans bound lo). }
+  have ne n (bound : n <= 36) : (op == n) = false.
+  { by apply/negP=> /eqP h; rewrite h in lo; move: (leq_ltn_trans bound lo); rewrite ltnn. }
+  by rewrite /step /Indexed.leaf /TypeTags.leb /TypeTags.eqb /cond
+    (ne 0 isT) (ne 1 isT) (below 15 isT) (below 17 isT) (ne 26 isT)
+    (ne 27 isT) (below 36 isT).
+Qed.
+
+Lemma memory_agrees op bs a off f : argument bs a off -> access_at op f ->
+  step (Indexed.encode E r) ls st op bs =
+  B.leaf (Some r) E ls st (f (N.of_nat a) (N.of_nat off)).
+Proof.
+  move=> [mid [align _]] hit.
+  have [/andP [lo hi] _] := access_shape _ _ hit.
+  have update := lookup _ _ _ _ _ (W.memory_updates E ls (Some r) st) hit.
+  rewrite /W.memory_update /W.step in update.
+  rewrite /B.leaf (update (N.of_nat a) (N.of_nat off)) properties.nat_bin Nat2N.id.
+  rewrite (route _ lo) (leq_trans hi (isT : 62 <= 64)) /memory_step /eqb /cond.
+  unfold field_at in align. rewrite align.
+  have h63 : (op == 63) = false by apply/negP=> /eqP e; subst op.
+  have h64 : (op == 64) = false by apply/negP=> /eqP e; subst op.
+  rewrite h63 h64. by case: (memory E); case: W.access.
+Qed.
+
+Lemma call_agrees indirect bs i rest : field_at bs i rest ->
+  Indexed.step E st (if indirect then BI_call_indirect i else BI_call i) =
+    Indexed.call read (Indexed.encode E r) st indirect (bytes bs).
+Proof.
+  move=> hit. apply: (Indexed.call_updates _ _ _ _ _ _ _ hit).
+  move=> args rs found. apply: (arity indirect args).
+  exact: (List.nth_error_In _ _ found).
+Qed.
+
+Theorem instruction_step op bs i :
+  instruction op bs i ->
+  ordinary i /\ step (Indexed.encode E r) ls st op bs = B.leaf (Some r) E ls st i.
+Proof.
+  move=> h. case: h.
+  - by split.
+  - by split.
+  - split=> //. by rewrite /step /Indexed.leaf /= /frame_update Operators.push_void.
+  - by split.
+  - by split.
+  - move=> xs n depth. split=> //.
+    unfold field_at in depth. rewrite /step /Indexed.leaf /Branches.jump /Branches.exit_type /= depth /=.
+    by case: (List.nth_error ls n).
+  - move=> xs n depth. split=> //.
+    unfold field_at in depth. rewrite /step /Indexed.leaf /Branches.jump /Branches.exit_type /= depth /=.
+    by case: (List.nth_error ls n).
+  - move=> xs ids d fields. split=> //.
+    rewrite /step /Indexed.leaf /Branches.jump /Branches.exit_type /= (Branches.table_depths _ _ _ _ fields).
+    by case: table_target.
+  - move=> xs n depth. split=> //. exact: esym (call_agrees false xs n nil depth).
+  - move=> xs n depth. split=> //. exact: esym (call_agrees true xs n [:: x00] depth).
+  - move=> xs n o ins depth hit.
+    have [a [b [c [d e]]]] := Indexed.variable_updates read E r st _ _ _ depth.
+    by case: hit=> [[<- <-]|[[<- <-]|[[<- <-]|[[<- <-]|[[<- <-]|[]]]]]]; split=> //; symmetry.
+  - split=> //.
+    have eq := proj1 (W.size_and_grow_updates E ls (Some r) st).
+    rewrite /W.step in eq. rewrite /B.leaf eq.
+    by rewrite (route 63 isT) /memory_step; case: (memory E).
+  - split=> //.
+    have eq := proj2 (W.size_and_grow_updates E ls (Some r) st).
+    rewrite /W.step in eq. rewrite /B.leaf eq.
+    by rewrite (route 64 isT) /memory_step; case: (memory E).
+  - move=> xs a off o f arg hit. split; first exact: (proj1 (proj2 (access_shape _ _ hit))).
+    exact: (memory_agrees _ _ _ _ _ arg hit).
+  - by move=> xs _; split.
+  - by move=> xs _; split.
+  - by move=> xs _; split.
+  - by move=> xs _; split.
+  - move=> o ins hit. have [one [range _]] := numeric_parse _ _ hit. split=> //.
+    rewrite (route _ (leq_trans (isT : 37 <= 65) range)) leqNgt range.
+    exact: esym (lookup _ _ _ _ _ (W.numeric_updates E ls (Some r) st) hit).
+Qed.
+End Steps.
+
+(* Interpret AnTT's body directly, with opcodes and binary immediates
+   retained until the point where the leaf rule reads them. *)
+Inductive body :=
+| Done
+| Plain (item : nat * seq Byte.byte) (rest : body)
+| Scope (op t : nat) (inner rest : body)
+| Choice (t : nat) (yes no rest : body).
+
+Definition leaf env ls st (item : nat * seq Byte.byte) :=
+  step env ls st item.1 item.2.
+Definition fresh : active := B.fresh.
+Fixpoint check env ls tree stack {struct tree} : active :=
+  match stack with
+  | None => @check env ls body None@
+  | Some st =>
+    match tree with
+    | Done => @check env ls Done (Some st)@
+    | Plain item rest => @check env ls (Plain item rest) (Some st)@
+    | Scope op t body rest => @check env ls (Scope op t body rest) (Some st)@
+    | Choice t left_arm right_arm rest =>
+      let left := left_arm in let right := right_arm in
+      @check env ls (Choice t left right rest) (Some st)@
+    end
+  end.
+Definition @check_function env t body@.
+
+Inductive corresponds : body -> seq basic_instruction -> Prop :=
+| Empty : corresponds Done nil
+| Next op bs i rest code :
+    instruction op bs i -> corresponds rest code ->
+    corresponds (Plain (op, bs) rest) (i :: code)
+| Nested op rs inner rest xs ys :
+    (op = 2 \/ op = 3 \/ op = 4) -> small rs ->
+    corresponds inner xs -> corresponds rest ys ->
+    corresponds (Scope op (result_tag rs) inner rest) (B.Scope op (result_tag rs) xs ys)
+| Conditional rs yes no rest xs ys zs :
+    small rs -> corresponds yes xs -> corresponds no ys -> corresponds rest zs ->
+    corresponds (Choice (result_tag rs) yes no rest) (B.Choice (result_tag rs) xs ys zs).
+
+Lemma ordinary_core i : ordinary i -> core i.
+Proof. by case: i. Qed.
+
+Theorem body_agrees E r tree code :
+  core_signatures E -> corresponds tree code ->
+  seq.all core code /\
+  forall ls st, check (Indexed.encode E r) ls tree st = B.check (Some r) E ls code st.
+Proof.
+  move=> arity related.
+  have rules := B.shared_bodies (Some r).
+  induction related as [|op bs i rest code hit _ [shape tail]
+    |op rs inner rest xs ys opens small_rs _ [shape inside] _ [more tail]
+    |rs yes no rest xs ys zs small_rs _ [sx yes_ih] _ [sy no_ih] _ [sz tail]].
+  - split=> //. by move=> ls [st|].
+  - have law ls st := instruction_step E r ls st arity _ _ _ hit.
+    have one := proj1 (law nil None).
+    split; first by rewrite /= (ordinary_core _ one) shape.
+    move=> ls [st|]; last by rewrite B.failed.
+    rewrite (B.plain _ _ rules _ _ _ _ _ one) /=.
+    by rewrite /leaf /= (proj2 (law ls (Some st))) tail.
+  - split.
+    + rewrite /B.Scope (B.inverse _ small_rs).
+      by case: opens=> [->|[->|->]]; rewrite /= small_rs shape more.
+    move=> ls [st|]; last by rewrite B.failed.
+    rewrite (B.enter _ _ rules E ls op rs xs ys st opens small_rs) /=.
+    by rewrite inside tail.
+  - split.
+    + by rewrite /B.Choice (B.inverse _ small_rs) /= small_rs sx sy sz.
+    move=> ls [st|]; last by rewrite B.failed.
+    rewrite (B.choice _ _ rules E ls rs xs ys zs st small_rs) /=.
+    by rewrite yes_ih no_ih tail.
+Qed.
+
+Theorem function_agrees C args locals rs tree code :
+  core_signatures (base C) -> small rs -> corresponds tree code ->
+  let ctx := function_context C args locals rs in
+  let t := result_tag rs in
+  check_function (Indexed.encode (base ctx) t) t tree <-> be_typing ctx code (Tf nil rs).
+Proof.
+  move=> signatures arity related ctx t.
+  have [shape agrees] := body_agrees (base ctx) t tree code signatures related.
+  rewrite /check_function agrees.
+  exact: (B.function_body C args locals rs code _ _ (B.shared_bodies _) (B.shared_entry _) shape arity).
+Qed.
+
+Print Assumptions instruction_parse.
+Print Assumptions function_agrees.
+
+(* The caller supplies block boundaries. On the common subset, build
+   the WasmCert tree by parsing each ordinary instruction in full. *)
+Fixpoint parse_body tree : option (seq basic_instruction) :=
+  match tree with
+  | Done => Some nil
+  | Plain (op, bs) rest =>
+      match parse op bs with
+      | Some i => option_map (cons i) (parse_body rest)
+      | None => None
+      end
+  | Scope op t inner rest =>
+      match parse_body inner with
+      | Some xs => option_map (B.Scope op t xs) (parse_body rest)
+      | None => None
+      end
+  | Choice t yes no rest =>
+      match parse_body yes, parse_body no with
+      | Some xs, Some ys => option_map (B.Choice t xs ys) (parse_body rest)
+      | _, _ => None
+      end
+  end.
+
+Definition result_encoding t := exists rs, small rs /\ t = result_tag rs.
+Fixpoint supported tree : Prop :=
+  match tree with
+  | Done => True
+  | Plain (op, bs) rest =>
+      (exists i, instruction op bs i /\ shared op bs i) /\ supported rest
+  | Scope op t inner rest =>
+      (op = 2 \/ op = 3 \/ op = 4) /\ result_encoding t /\ supported inner /\ supported rest
+  | Choice t yes no rest =>
+      result_encoding t /\ supported yes /\ supported no /\ supported rest
+  end.
+
+Lemma parse_supported tree : supported tree ->
+  exists code, parse_body tree = Some code /\ corresponds tree code.
+Proof.
+  induction tree as [|[op bs] rest tail|op t inner inside rest tail|t yes l no r rest tail].
+  - by move=> _; exists nil; split=> //; constructor.
+  - move=> [[i [hit common]] /tail [xs [parsed related]]].
+    exists (i :: xs). split; last exact: Next.
+    by rewrite /= (instruction_parse _ _ _ hit common) parsed.
+  - move=> [opens [[rs [bound ->]] [/inside [xs [first sub]] /tail [ys [last more]]]]].
+    exists (B.Scope op (result_tag rs) xs ys). split; last exact: Nested.
+    by rewrite /= first last.
+  - move=> [[rs [bound ->]] [/l [xs [left a]] [/r [ys [right b]] /tail [zs [last c]]]]].
+    exists (B.Choice (result_tag rs) xs ys zs). split; last exact: Conditional.
+    by rewrite /= left right last.
+Qed.
+
+Theorem parsed_function C args locals rs tree :
+  core_signatures (base C) -> small rs -> supported tree ->
+  let ctx := function_context C args locals rs in
+  let t := result_tag rs in
+  exists code, parse_body tree = Some code /\
+    (check_function (Indexed.encode (base ctx) t) t tree <-> be_typing ctx code (Tf nil rs)).
+Proof.
+  move=> signatures arity /parse_supported [code [parsed related]] ctx t.
+  exists code. split=> //. exact: (function_agrees _ _ _ _ _ _ signatures arity related).
+Qed.
+Print Assumptions parsed_function.
+
+(* Resolve the signature of each definition and expand grouped locals
+   in the same context that WasmCert passes to its function checker. *)
+Record definition := Function {
+  type_index : nat;
+  local_groups : seq Indexed.group;
+  instructions_tree : body
+}.
+
+Inductive same_function : definition -> module_func -> Prop :=
+| Paired i xs tree code : corresponds tree code ->
+    same_function (Function i xs tree)
+      (Build_module_func (Mk_typeidx i) (Indexed.flatten_groups xs) code).
+
+Section Functions.
+Variables (tfs : seq function_type) (fs : seq module_func) (gs : seq module_glob).
+Variables (items : seq module_import) (tabs : seq module_table) (mems : seq memory_type).
+Variables (fts : seq function_type) (exts : seq extern_t).
+Hypothesis gathered : gather_m_f_types tfs fs = Some fts.
+Hypothesis imported : module_imports_typer tfs items = Some exts.
+Hypothesis single_result : forall args rs, List.In (Tf args rs) tfs -> small rs.
+
+Definition context := Indexed.module_context tfs gs tabs mems fts exts.
+
+Definition validate f :=
+  match List.nth_error tfs (type_index f) with
+  | None => false
+  | Some (Tf ps rs) =>
+      let decoded := Indexed.decoded tfs fs gs items tabs mems fts ps (local_groups f) rs in
+      check_function (Indexed.project decoded) (result_tag rs) (instructions_tree f)
+  end.
+
+Lemma validate_agrees f m :
+  same_function f m -> validate f = module_func_type_checker context m.
+Proof.
+  have signatures : core_signatures (base context).
+  { move=> [|] ps rs hit; apply: (single_result ps)=> //.
+    have [_ [subset _]] := Indexed.import_lists _ _ gs _ _ _ gathered imported.
+    exact: subset. }
+  move=> same. case: same=> i xs tree code shape.
+  rewrite (checker_agrees context _ erefl erefl) /validate /validate_function /declared_type /=.
+  case found: (List.nth_error tfs i)=> [[ps rs]|].
+  - rewrite (List.nth_error_nth _ _ (Tf nil nil) found) eqxx /=.
+    rewrite (Indexed.projection _ _ _ _ _ _ _ _ gathered imported).
+    have bound := single_result _ _ (List.nth_error_In _ _ found).
+    apply/idP/idP.
+    + move/(function_agrees context ps (Indexed.flatten_groups xs) rs tree code signatures bound shape).
+      exact: (proj2 (body_typing _ _ _)).
+    + move/body_typing. exact: (proj2 (function_agrees context ps (Indexed.flatten_groups xs) rs tree code signatures bound shape)).
+  - by case: (List.nth _ _ _).
+Qed.
+
+Theorem functions_agree definitions : Forall2 same_function definitions fs ->
+  seq.all validate definitions = seq.all (module_func_type_checker context) fs.
+Proof.
+  have compare defs code : Forall2 same_function defs code ->
+    seq.all validate defs = seq.all (module_func_type_checker context) code.
+  { elim=> [|f m ds ms same _ ih] //=. by rewrite (validate_agrees _ _ same) ih. }
+  exact: compare.
+Qed.
+End Functions.
+Print Assumptions functions_agree.
