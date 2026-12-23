@@ -39,8 +39,8 @@ def coq_term(term):
         ("(conversion op).1", "snd (conversion op)"),
         ("f.ctx.", "f.ctx_"), ("f.ret", "f.result"),
         ("tail.0", "fst tail"), ("tail.1", "snd tail"),
-        ("drop 1 flags", "skipn 1 flags"),
-        ("B.width", "width"), ("B.tags", "tags"),
+        ("drop 1 flags", "skipn 1 flags"), ("f.1.0", "(fst (snd f))"),
+        ("B.width", "width"), ("B.tags", "tags"), ("B.vector", "vector"),
         ("R.index", "IndexDecoding.index"), ("V.exit_type", "exit_type"),
         ("B.read", "read"), ("get_elem?", "List.nth_error"),
         ("V.variable_effect", "variable_effect"), ("V.expand", "expand"),
@@ -121,7 +121,30 @@ def stream_proof():
     definitions += equations(ins, "abbrev pub nest :", "abbrev pub parse :")
     clauses += equations(ins, "abbrev pub parse :", "pub nested :")
     clauses += equations(proofs / "FunctionTyping.antt", "abbrev pub emit :", "abbrev advance :")
-    return fill("BodyStream", [], definitions, clauses) + shared_functions()
+    return fill("BodyStream", [], definitions, clauses)
+
+
+def section_proof():
+    proofs = Path(__file__).resolve().parents[1] / "proofs"
+    ins = proofs / "Instructions.antt"
+    definitions = equations(proofs / "Binary.antt", "abbrev pub vector :", "abbrev pub Raw :")
+    definitions += equations(ins, "abbrev body :", "pub single :")
+    clauses = equations(ins, "abbrev groups :", "pub locals :")
+    clauses += equations(ins, "abbrev bodies :", "pub functions :")
+    clauses += equations(ins, "abbrev pub code :", "pub exact :")
+    return fill("CodeSection", [], definitions, clauses)
+
+
+def function_sections():
+    proofs = Path(__file__).resolve().parents[1] / "proofs"
+    binary = proofs / "Binary.antt"
+    decl = proofs / "Declarations.antt"
+    clauses = equations(decl, "abbrev pub function :", "abbrev binary :")
+    clauses += equations(binary, "abbrev signature :", "pub one :")
+    clauses += equations(binary, "abbrev declarations :", "abbrev checked :")
+    clauses += equations(binary, "abbrev pub type_section :", "pub typed :")
+    clauses += equations(decl, "abbrev pub items :", "abbrev pub name :")
+    return fill("FunctionSections", [], [], clauses) + shared_functions()
 
 
 def fill(name, rules, definitions, clauses):
@@ -156,9 +179,9 @@ Proof. vm_compute. reflexivity. Qed.
 
 
 def shared_functions():
-    # Run the same AnTT fixtures through the reference expression parser
-    # and through the verified stream scanner, including typing failures.
-    # Keep the second equality lazy. vm_compute expands 2^64 in unary.
+    # Check the same AnTT fixtures through the reference parser, the stream
+    # scanner and the section decoders, including typing failures.
+    # Keep the translated checks lazy. vm_compute expands 2^64 in unary.
     cases = function_examples()
     expressions = ";\n    ".join(
         "[" + "; ".join(f"x{b:02x}" for b in code) + "]" for _, code in cases
@@ -170,8 +193,9 @@ Example shared_functions :
   let expected := [{expected}] in
   let check := validate_expression FunctionTyping.example_context nil nil [T_i32] in
   List.map FunctionTyping.example inputs = expected /\\
-  List.map check inputs = expected.
-Proof. split; [vm_compute; reflexivity | reflexivity]. Qed.
+  List.map check inputs = expected /\\
+  List.map example_sections inputs = List.map expected_sections inputs.
+Proof. split; [vm_compute; reflexivity | split; reflexivity]. Qed.
 """
 
 
@@ -215,6 +239,8 @@ def prove(work):
         "TypingBridge": bridge_proof(),
         "FunctionBridge": function_bridge(),
         "BodyStream": stream_proof(),
+        "CodeSection": section_proof(),
+        "FunctionSections": function_sections(),
     }
     for name, text in proofs.items():
         path = f"proof/{name}.v"
@@ -226,7 +252,7 @@ def prove(work):
     subprocess.run(["make", "-j2", *[f"proof/{p}.vo" for p in proofs]], cwd=work, check=True)
     subprocess.run(["coqchk", "-silent", *paths, *[f"Proof.{p}" for p in proofs]], cwd=work, check=True)
     print("Checked 159 non-control and 11 control instruction typing rules and whole-function typing")
-    print("Checked AnTT expression decoding, nesting and function validation in resolved contexts")
+    print("Checked AnTT type, function and code section decoding and function validation")
 
 
 if __name__ == "__main__":

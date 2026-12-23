@@ -1,0 +1,259 @@
+(* SPDX-License-Identifier: Apache-2.0 *)
+From Coq Require Import List Strings.Byte Arith Lia.
+From Wasm Require Import datatypes type_checker instantiation_func.
+From Proof Require Import IndexDecoding FunctionBridge BodyStream.
+Import ListNotations.
+Local Open Scope bool_scope.
+Module I := TypingBridge.Indexed.
+
+(* The inputs are a code section payload and resolved function declarations.
+   Keep the AnTT representation, including grouped locals and a flat body. *)
+Definition entry := (list (nat * nat) * list token)%type.
+Definition @vector bs@.
+Fixpoint groups n total bs : option (list (nat * nat) * nat * list nat) :=
+  match n with
+  | O => @groups zero total bs@
+  | S n => @groups (suc n) total bs@
+  end.
+Definition @body params bs@.
+Fixpoint bodies (ds : list I.declaration) (bs : list nat) : option (list entry) :=
+  match ds, bs with
+  | nil, nil => @bodies [] []@
+  | nil, _ :: _ => @bodies [] (_ ∷ _)@
+  | f :: rest, _ => @bodies (f ∷ rest) bs@
+  end.
+Definition code (input : option (list nat)) ds :=
+  match input with
+  | None => @code None ds@
+  | Some bytes => @code (Some bytes) ds@
+  end.
+
+(* A size counts exactly the bytes from the local vector through the end.
+   A following entry is never available to the expression parser. *)
+Definition framed bs payload tail :=
+  field_at bs (length payload) (payload ++ tail).
+
+Lemma read_suffix bs n raw : read (bytes bs) = Some (n, raw) ->
+  exists rest, raw = bytes rest.
+Proof.
+  intros hit. destruct (decoded_index _ _ _ hit) as [rest [eq _]].
+  now exists rest.
+Qed.
+
+Lemma vector_sound bs raw rest : vector (bytes bs) = Some (raw, rest) ->
+  exists payload tail, framed bs payload tail /\ raw = bytes payload /\ rest = bytes tail.
+Proof.
+  unfold vector. destruct (read (bytes bs)) as [[n xs]|] eqn:hit; [|discriminate].
+  destruct (read_suffix _ _ _ hit) as [ys ->].
+  unfold cond. destruct (ltb (length (bytes ys)) n) eqn:short; [discriminate|].
+  intros [= <- <-]. apply Nat.ltb_ge in short.
+  unfold bytes in short. rewrite map_length in short.
+  exists (firstn n ys), (skipn n ys). unfold framed, field_at.
+  rewrite firstn_length, Nat.min_l, firstn_skipn by assumption.
+  unfold take, drop, bytes. rewrite firstn_map, skipn_map. auto.
+Qed.
+
+Lemma vector_complete bs payload tail : framed bs payload tail ->
+  vector (bytes bs) = Some (bytes payload, bytes tail).
+Proof.
+  unfold framed, field_at, vector. intros hit. rewrite hit.
+  unfold cond, ltb, take, drop, bytes. rewrite map_length, app_length.
+  rewrite (proj2 (Nat.ltb_ge _ _) (Nat.le_add_r _ _)).
+  rewrite firstn_map, skipn_map, firstn_app, skipn_app, Nat.sub_diag,
+    firstn_all, skipn_all, app_nil_r. reflexivity.
+Qed.
+
+Definition count (xs : list I.group) := length (I.flatten_groups xs).
+
+Lemma count_cons n t xs : count ((n,t) :: xs) = n + count xs.
+Proof.
+  unfold count, I.flatten_groups. cbn [map concat fst snd].
+  rewrite app_length, repeat_length. reflexivity.
+Qed.
+
+Lemma local_tag b :
+  option_map StackTyping.tag (TypingBridge.TypeTags.parse b) =
+  if tags [Byte.to_nat b] then Some (Byte.to_nat b) else None.
+Proof. destruct b; reflexivity. Qed.
+
+(* WasmCert parses the type even in a group with zero repetitions. *)
+Inductive locals : nat -> list Byte.byte -> list I.group -> list Byte.byte -> Prop :=
+| NoLocals total input : locals total input nil input
+| LocalGroup total bs n b rest t xs input :
+    field_at bs n (b :: rest) ->
+    TypingBridge.TypeTags.parse b = Some t ->
+    total + n < 2 ^ 32 ->
+    locals (total + n) rest xs input ->
+    locals total bs ((n, t) :: xs) input.
+
+(* Avoid expanding the 32-bit limit in unary during proof search. *)
+Local Opaque Nat.pow.
+
+Lemma groups_complete total bs xs input : locals total bs xs input ->
+  groups (length xs) total (bytes bs) =
+    Some (map I.group_tags xs, total + count xs, bytes input).
+Proof.
+  intros layout. induction layout as [total input|total bs n b rest t xs input hit tag bound _ ih].
+  - rewrite Nat.add_0_r. reflexivity.
+  - pose proof (local_tag b) as checked. rewrite tag in checked.
+    destruct (tags [Byte.to_nat b]) eqn:ok; [|discriminate].
+    cbn [option_map] in checked. injection checked as value.
+    unfold field_at in hit. cbn [length groups]. rewrite hit.
+    change (bytes (b :: rest)) with (Byte.to_nat b :: bytes rest).
+    cbn beta iota. unfold ltb. rewrite ok, (proj2 (Nat.ltb_lt _ _) bound).
+    cbn [andb cond]. rewrite ih, count_cons, Nat.add_assoc.
+    now rewrite <- value.
+Qed.
+
+Lemma groups_sound k total bs raw size tail :
+  groups k total (bytes bs) = Some (raw, size, tail) ->
+  exists xs input, locals total bs xs input /\ length xs = k /\ raw = map I.group_tags xs /\
+    size = total + count xs /\ tail = bytes input.
+Proof.
+  revert total bs raw size tail. induction k as [|k ih]; intros total bs raw size tail.
+  - intros [= <- <- <-]. exists nil, bs. rewrite Nat.add_0_r. split; [constructor|auto].
+  - cbn [groups]. destruct (read (bytes bs)) as [[n rs]|] eqn:hit; [|discriminate].
+    destruct (read_suffix _ _ _ hit) as [[|b rest] ->]; [discriminate|].
+    change (bytes (b :: rest)) with (Byte.to_nat b :: bytes rest).
+    cbn beta iota. unfold cond.
+    destruct (tags [Byte.to_nat b] && ltb (total + n) (2 ^ 32)) eqn:checked;
+      [|discriminate].
+    destruct (groups k (total + n) (bytes rest)) as [[[ys m] suffix]|] eqn:more;
+      [|discriminate].
+    intros [= <- <- <-].
+    apply Bool.andb_true_iff in checked as [ok bound]. apply Nat.ltb_lt in bound.
+    pose proof (local_tag b) as parsed. rewrite ok in parsed.
+    destruct (TypingBridge.TypeTags.parse b) as [t|] eqn:tag; [|discriminate].
+    injection parsed as value.
+    destruct (ih _ _ _ _ _ more) as [xs [input [layout [len [-> [-> ->]]]]]].
+    exists ((n,t) :: xs), input. split; [econstructor; eauto|].
+    rewrite count_cons, Nat.add_assoc. cbn [length].
+    rewrite <- value, len. auto.
+Qed.
+
+Definition render xs tree : entry := (map I.group_tags xs, emit tree nil).
+
+Inductive entry_layout params bs xs tree tail : Prop :=
+| Body payload rest input :
+    framed bs payload tail ->
+    field_at payload (length xs) rest ->
+    locals 0 rest xs input ->
+    layout (params + count xs) tree 11 input ->
+    entry_layout params bs xs tree tail.
+
+Lemma body_complete params bs xs tree tail : entry_layout params bs xs tree tail ->
+  body params (bytes bs) = Some (render xs tree, bytes tail).
+Proof.
+  intros [payload rest input frame hit declarations shape]. unfold body.
+  unfold field_at in hit.
+  rewrite (vector_complete _ _ _ frame), hit, (groups_complete _ _ _ _ declarations).
+  replace (length (bytes input)) with (length input) by (unfold bytes; now rewrite map_length).
+  change (parse (suc (length input)) nil (bytes input) (params + (0 + count xs)))
+    with (flat nil input (params + count xs)).
+  rewrite expression_agrees, (proj2 (exact_body _ _ _) shape). reflexivity.
+Qed.
+
+Lemma body_sound params bs raw suffix : body params (bytes bs) = Some (raw, suffix) ->
+  exists xs tree tail, entry_layout params bs xs tree tail /\
+    raw = render xs tree /\ suffix = bytes tail.
+Proof.
+  unfold body. destruct (vector (bytes bs)) as [[payload rest]|] eqn:frame; [|discriminate].
+  destruct (vector_sound _ _ _ frame) as [p [tail [framed_entry [-> ->]]]].
+  destruct (read (bytes p)) as [[k rs]|] eqn:hit; [|discriminate].
+  destruct (read_suffix _ _ _ hit) as [locals_bytes ->].
+  destruct (groups k 0 (bytes locals_bytes)) as [[[ys size] ops]|] eqn:found;
+    [|discriminate].
+  destruct (groups_sound _ _ _ _ _ _ found) as [xs [input [decl [<- [-> [-> ->]]]]]].
+  replace (length (bytes input)) with (length input) by (unfold bytes; now rewrite map_length).
+  change (parse (suc (length input)) nil (bytes input) (params + (0 + count xs)))
+    with (flat nil input (params + count xs)).
+  rewrite expression_agrees. destruct (decode_body _ _) as [tree|] eqn:decoded;
+    [|discriminate].
+  intros [= <- <-]. exists xs, tree, tail. split; [|auto].
+  econstructor; [exact framed_entry|exact hit|exact decl|now apply exact_body].
+Qed.
+
+Definition flatten f := render (local_groups f) (instructions_tree f).
+
+Inductive entries : list I.declaration -> list Byte.byte -> list definition -> Prop :=
+| Last : entries nil nil nil
+| Next i ps rs ds bs tail xs tree defs :
+    entry_layout (length ps) bs xs tree tail ->
+    entries ds tail defs ->
+    entries ((i, (ps, rs)) :: ds) bs (Function i xs tree :: defs).
+
+Lemma entries_exact ds bs raw :
+  bodies ds (bytes bs) = Some raw <->
+  exists defs, entries ds bs defs /\ raw = map flatten defs.
+Proof.
+  split.
+  - revert bs raw. induction ds as [|[i [ps rs]] ds ih]; intros bs raw.
+    + destruct bs; [|discriminate]. intros [= <-]. exists nil. split; constructor.
+    + cbn [bodies fst snd].
+      destruct (body (length ps) (bytes bs)) as [[item suffix]|] eqn:hit; [|discriminate].
+      destruct (body_sound _ _ _ _ hit) as [xs [tree [tail [layout [-> ->]]]]].
+      destruct (bodies ds (bytes tail)) as [items|] eqn:more; [|discriminate].
+      destruct (ih _ _ more) as [defs [rest ->]].
+      intros [= <-]. exists (Function i xs tree :: defs). split; [econstructor; eauto|reflexivity].
+  - intros [defs [layout ->]]. induction layout; [reflexivity|].
+    cbn [bodies fst snd]. rewrite (body_complete _ _ _ _ _ H), IHlayout. reflexivity.
+Qed.
+
+(* An absent section and a present zero count both describe zero entries.
+   A present section must still provide a complete count field. *)
+Inductive section (ds : list I.declaration) : option (list Byte.byte) -> list definition -> Prop :=
+| Absent defs : entries ds nil defs -> section ds None defs
+| Present bs rest defs :
+    field_at bs (length ds) rest ->
+    entries ds rest defs ->
+    section ds (Some bs) defs.
+
+Theorem section_exact ds input raw :
+  code (option_map bytes input) ds = Some raw <->
+  exists defs, section ds input defs /\ raw = map flatten defs.
+Proof.
+  split.
+  - destruct input as [bs|]; cbn [option_map code].
+    + destruct (read (bytes bs)) as [[n rs]|] eqn:hit; [|discriminate].
+      destruct (read_suffix _ _ _ hit) as [rest ->].
+      unfold cond. destruct (eqb n (length ds)) eqn:size; [|discriminate].
+      apply Nat.eqb_eq in size. subst n.
+      intros ok. apply entries_exact in ok as [defs [layout ->]].
+      exists defs. split; [econstructor; eauto|reflexivity].
+    + intros ok. apply (entries_exact ds nil) in ok as [defs [layout ->]].
+      exists defs. split; [constructor; auto|reflexivity].
+  - intros [defs [[defs' layout|bs rest defs' hit layout] ->]].
+    + apply (entries_exact ds nil). exists defs'. auto.
+    + unfold field_at in hit. cbn [option_map code]. rewrite hit.
+      unfold cond, eqb. rewrite Nat.eqb_refl. apply entries_exact. exists defs'. auto.
+Qed.
+Print Assumptions section_exact.
+
+(* A resolved declaration pairs the source type index with the signature
+   at that index. The function bodies themselves come from the bytes. *)
+Definition resolved tfs (d : I.declaration) ty :=
+  nth_error tfs (fst d) = Some ty /\ snd d = I.tags_of ty.
+
+Lemma entries_functions tfs ds bs defs fts :
+  entries ds bs defs -> Forall2 (resolved tfs) ds fts ->
+  exists fs, Forall2 same_function defs fs /\ I.declarations fs fts = ds /\
+    gather_m_f_types tfs fs = Some fts.
+Proof.
+  intros layout. revert fts.
+  induction layout as [|i ps rs ds bs tail xs tree defs frame rest ih];
+    intros fts signatures; inversion signatures as [|d ty more types matched remaining]; subst.
+  - exists nil. split; [constructor|auto].
+  - destruct (ih _ remaining) as [fs [paired [decl gathered]]].
+    destruct frame as [payload local_bytes input size hit locals shape].
+    destruct (structured _ _ _ _ shape) as [ops linked].
+    destruct matched as [found tags]. cbn [fst snd] in found, tags.
+    exists (Build_module_func (Mk_typeidx i) (I.flatten_groups xs) ops :: fs).
+    split; [constructor; [constructor|]; assumption|]. split.
+    + unfold I.declarations in *. cbn [map combine modfunc_type]. now rewrite decl, tags.
+    + assert (bound : i < length tfs).
+      { apply nth_error_Some. now rewrite found. }
+      pose proof (ssrbool.introT ssrnat.ltP bound) as lt. unfold is_true in lt.
+      unfold gather_m_f_types in *. rewrite <- list_extra.those_those0 in gathered |- *.
+      cbn [map gather_m_f_type modfunc_type]. rewrite lt, found.
+      cbn [list_extra.those0]. now rewrite gathered.
+Qed.

@@ -1,0 +1,270 @@
+(* SPDX-License-Identifier: Apache-2.0 *)
+From Coq Require Import List Strings.Byte Arith Lia.
+From Wasm Require Import datatypes type_checker instantiation_func.
+From Proof Require Import IndexDecoding FunctionBridge BodyStream CodeSection.
+Import ListNotations.
+Local Open Scope bool_scope.
+
+(* The three section payloads are independent. In each, a present count
+   must be followed by exactly that many entries, with no trailing bytes. *)
+Definition signature (input : list nat) : option (I.tags * list nat) :=
+  match input with
+  | nil => @signature []@
+  | b :: bs => @signature (b ∷ bs)@
+  end.
+Fixpoint declarations n xs : option (list I.tags) :=
+  match n, xs with
+  | O, nil => @declarations zero []@
+  | O, _ :: _ => @declarations zero (_ ∷ _)@
+  | S n, _ => @declarations (suc n) xs@
+  end.
+Definition type_section (input : option (list nat)) : option (list I.tags) :=
+  match input with
+  | None => @type_section None@
+  | Some bytes => @type_section (Some bytes)@
+  end.
+
+Module Functions.
+Definition function (types : list I.tags) bytes := @function types bytes@.
+Fixpoint items {A : Type} (parse : list nat -> option (A * list nat))
+  n bs : option (list A) :=
+  match n, bs with
+  | O, nil => @items _ zero []@
+  | O, _ :: _ => @items _ zero (_ ∷ _)@
+  | S n, _ => @items parse (suc n) bs@
+  end.
+Definition vector {A : Type} (parse : list nat -> option (A * list nat)) input :=
+  match input with
+  | None => @vector _ None@
+  | Some bs => @vector parse (Some bs)@
+  end.
+End Functions.
+
+Lemma tags_exact bs : tags (bytes bs) = true <->
+  exists ts, bytes bs = map StackTyping.tag ts.
+Proof.
+  induction bs as [|b bs ih].
+  - split; [intros _; now exists nil|reflexivity].
+  - assert (step : tags (bytes (b :: bs)) = (tags [Byte.to_nat b] && tags (bytes bs))).
+    { unfold bytes. cbn [map tags]. now rewrite Bool.andb_true_r. }
+    rewrite step.
+    rewrite Bool.andb_true_iff, ih. split.
+    + intros [ok [ts eq]]. pose proof (local_tag b) as parsed. rewrite ok in parsed.
+      destruct (TypingBridge.TypeTags.parse b) as [t|]; [|discriminate].
+      injection parsed as value. exists (t :: ts). cbn [map]. now rewrite value, <- eq.
+    + intros [[|t ts] hit]; [discriminate|]. injection hit as value eq.
+      split; [rewrite value; destruct t; reflexivity|now exists ts].
+Qed.
+
+Lemma small_length rs : FunctionTyping.small rs = true <-> length rs <= 1.
+Proof. destruct rs as [|x [|y ys]]; cbn; split; try discriminate; auto; lia. Qed.
+
+Inductive type_entries : list Byte.byte -> list function_type -> Prop :=
+| NoTypes : type_entries nil nil
+| TypeEntry bs ps rest rs tail args results tfs :
+    framed bs ps rest -> bytes ps = map StackTyping.tag args ->
+    framed rest rs tail -> bytes rs = map StackTyping.tag results ->
+    FunctionTyping.small results = true ->
+    type_entries tail tfs ->
+    type_entries (x60 :: bs) (Tf args results :: tfs).
+
+Lemma types_sound n bs raw : declarations n (bytes bs) = Some raw ->
+  exists tfs, type_entries bs tfs /\ length tfs = n /\ raw = map I.tags_of tfs.
+Proof.
+  revert bs raw. induction n as [|n ih]; intros bs raw.
+  - destruct bs; [|discriminate]. intros [= <-]. exists nil. split; [constructor|auto].
+  - destruct bs as [|b bs]; [discriminate|].
+    change (bytes (b :: bs)) with (Byte.to_nat b :: bytes bs).
+    cbn [declarations signature].
+    destruct (vector (bytes bs)) as [[params rest]|] eqn:first; [|discriminate].
+    destruct (vector_sound _ _ _ first) as [ps [mid [fp [-> ->]]]].
+    destruct (vector (bytes mid)) as [[results suffix]|] eqn:second; [|discriminate].
+    destruct (vector_sound _ _ _ second) as [rs [tail [fr [-> ->]]]].
+    unfold cond.
+    destruct (eqb (Byte.to_nat b) 96 && tags (bytes ps) && tags (bytes rs)) eqn:valid;
+      [|discriminate].
+    destruct (ltb 1 (length (bytes rs))) eqn:arity; [discriminate|].
+    destruct (declarations n (bytes tail)) as [more|] eqn:next; [|discriminate].
+    intros [= <-]. destruct (ih _ _ next) as [tfs [entries [size ->]]].
+    rewrite !Bool.andb_true_iff in valid. destruct valid as [[tag args_ok] rs_ok].
+    apply Nat.eqb_eq in tag. apply (f_equal Byte.of_nat) in tag.
+    rewrite Byte.of_to_nat in tag. injection tag as ->.
+    apply tags_exact in args_ok as [args args_ok]. apply tags_exact in rs_ok as [results rs_ok].
+    apply Nat.ltb_ge in arity. rewrite rs_ok, map_length in arity.
+    exists (Tf args results :: tfs). split.
+    + econstructor; [exact fp|exact args_ok|exact fr|exact rs_ok|now apply small_length|exact entries].
+    + rewrite args_ok, rs_ok. cbn [length]. now rewrite size.
+Qed.
+
+Lemma types_complete bs tfs : type_entries bs tfs ->
+  declarations (length tfs) (bytes bs) = Some (map I.tags_of tfs).
+Proof.
+  intros layout. induction layout as [|bs ps rest rs tail args results tfs fp p fr r small _ ih];
+    [reflexivity|].
+  assert (tag_p := proj2 (tags_exact ps) (ex_intro _ args p)).
+  assert (tag_r := proj2 (tags_exact rs) (ex_intro _ results r)).
+  assert (arity : ltb 1 (length (bytes rs)) = false).
+  { apply Nat.ltb_ge. rewrite r, map_length. now apply small_length. }
+  change (bytes (x60 :: bs)) with (96 :: bytes bs).
+  cbn [length declarations signature].
+  rewrite (vector_complete _ _ _ fp), (vector_complete _ _ _ fr), tag_p, tag_r.
+  change (eqb 96 96) with true. cbn [andb cond]. rewrite
+    arity, ih, p, r. reflexivity.
+Qed.
+
+(* Both the type and function sections use this counted-vector framing. *)
+Inductive counted {A} (entries : list Byte.byte -> list A -> Prop) :
+    option (list Byte.byte) -> list A -> Prop :=
+| Missing : counted entries None nil
+| Supplied bs rest xs :
+    field_at bs (length xs) rest -> entries rest xs -> counted entries (Some bs) xs.
+
+Definition read_types bs := type_section (option_map bytes bs).
+
+Theorem type_section_exact input raw : read_types input = Some raw <->
+  exists tfs, counted type_entries input tfs /\ raw = map I.tags_of tfs.
+Proof.
+  unfold read_types. split.
+  - destruct input as [bs|]; cbn [option_map type_section].
+    + destruct (read (bytes bs)) as [[n rs]|] eqn:hit; [|discriminate].
+      destruct (read_suffix _ _ _ hit) as [rest ->].
+      intros ok. destruct (types_sound _ _ _ ok) as [tfs [layout [<- ->]]].
+      exists tfs. split; [econstructor; eauto|reflexivity].
+    + intros [= <-]. exists nil. split; [constructor|reflexivity].
+  - intros [tfs [[|bs rest xs hit layout] ->]]; [reflexivity|].
+    unfold field_at in hit. cbn [type_section option_map]. rewrite hit. now apply types_complete.
+Qed.
+
+Lemma signatures_core input tfs : counted type_entries input tfs ->
+  forall args results, In (Tf args results) tfs -> is_true (FunctionTyping.small results).
+Proof.
+  intros [|bs rest xs hit layout]; [contradiction|].
+  clear hit. induction layout; [contradiction|].
+  intros args' results' [same|more]; [injection same as -> ->; assumption|eauto].
+Qed.
+
+Definition declarations_for tfs := Functions.items (Functions.function (map I.tags_of tfs)).
+
+Lemma items_exact tfs n bs ds : declarations_for tfs n (bytes bs) = Some ds <->
+  exists ids fts, IndexDecoding.fields bs ids nil /\ length ids = n /\
+    map fst ds = ids /\ Forall2 (resolved tfs) ds fts.
+Proof.
+  unfold declarations_for. split.
+  - revert bs ds. induction n as [|n ih]; intros bs ds.
+    + destruct bs; [|discriminate]. intros [= <-]. exists nil, nil. repeat split; constructor.
+    + cbn [Functions.items]. unfold Functions.function at 1.
+      destruct (read (bytes bs)) as [[i rs]|] eqn:hit; [|discriminate].
+      destruct (read_suffix _ _ _ hit) as [rest ->].
+      rewrite nth_error_map. destruct (nth_error tfs i) as [ty|] eqn:lookup; [|discriminate].
+      cbn [option_map].
+      destruct (Functions.items _ n (bytes rest)) as [more|] eqn:next; [|discriminate].
+      intros [= <-]. destruct (ih _ _ next) as [ids [fts [layout [len [ids_ok assoc]]]]].
+      exists (i :: ids), (ty :: fts). split; [econstructor; eauto|].
+      cbn [length map fst]. rewrite len, ids_ok. repeat split. constructor; [split; auto|auto].
+  - intros [ids [fts [layout [<- [eq assoc]]]]].
+    remember (nil : list Byte.byte) as suffix eqn:empty in layout.
+    revert ds fts eq assoc empty. induction layout as [tail|bs i rest ids tail hit _ ih];
+      intros ds fts eq assoc empty; subst tail; destruct ds as [|[index sig] ds]; try discriminate.
+    + reflexivity.
+    + inversion assoc as [|d ty more remaining [pos value] rest_ok]; subst.
+      injection eq as same eq. cbn [fst snd] in pos, value, same. subst index sig.
+      cbn [length Functions.items]. unfold Functions.function at 1. unfold field_at in hit.
+      rewrite hit, nth_error_map, pos. cbn [option_map]. now rewrite (ih _ _ eq rest_ok eq_refl).
+Qed.
+
+Definition read_functions types bs :=
+  Functions.vector (Functions.function types) (option_map bytes bs).
+
+Definition indices bs ids := IndexDecoding.fields bs ids nil.
+
+Theorem function_section_exact tfs input ds :
+  read_functions (map I.tags_of tfs) input = Some ds <->
+  counted indices input (map fst ds) /\ exists fts, Forall2 (resolved tfs) ds fts.
+Proof.
+  unfold read_functions. split.
+  - destruct input as [bs|]; cbn [option_map Functions.vector].
+    + destruct (read (bytes bs)) as [[n rs]|] eqn:hit; [|discriminate].
+      destruct (read_suffix _ _ _ hit) as [rest ->].
+      intros ok. apply (items_exact tfs n rest) in ok as [ids [fts [layout [<- [<- assoc]]]]].
+      split; [econstructor; eauto|now exists fts].
+    + intros [= <-]. split; [constructor|exists nil; constructor].
+  - intros [layout [fts assoc]]. remember (map fst ds) as ids eqn:ids_ok.
+    destruct layout as [|bs rest ids hit fields_ok].
+    + destruct ds; [reflexivity|discriminate].
+    + unfold field_at in hit. cbn [option_map Functions.vector]. rewrite hit.
+      apply (items_exact tfs (length ids) rest). exists ids, fts. auto.
+Qed.
+
+Definition decode ts funcs bodies :=
+  match read_types ts with
+  | None => None
+  | Some types =>
+    match read_functions types funcs with
+    | None => None
+    | Some ds => option_map (fun raw => (types, ds, raw)) (code (option_map bytes bodies) ds)
+    end
+  end.
+
+Theorem decode_exact ts funcs bodies types ds raw :
+  decode ts funcs bodies = Some (types, ds, raw) <->
+  exists tfs fts defs,
+    counted type_entries ts tfs /\ types = map I.tags_of tfs /\
+    counted indices funcs (map fst ds) /\ Forall2 (resolved tfs) ds fts /\
+    section ds bodies defs /\ raw = map flatten defs.
+Proof.
+  unfold decode. split.
+  - destruct (read_types ts) as [tys|] eqn:ty; [|discriminate].
+    destruct (read_functions tys funcs) as [decl|] eqn:fn; [|discriminate].
+    destruct (code _ decl) as [entries|] eqn:co; [|discriminate].
+    intros [= <- <- <-]. apply type_section_exact in ty as [tfs [layout ->]].
+    apply function_section_exact in fn as [idx [fts assoc]].
+    apply section_exact in co as [defs [shape ->]]. exists tfs, fts, defs. repeat split; assumption.
+  - intros [tfs [fts [defs [layout [-> [idx [assoc [shape ->]]]]]]]].
+    rewrite (proj2 (type_section_exact _ _) (ex_intro _ tfs (conj layout eq_refl))).
+    rewrite (proj2 (function_section_exact _ _ _) (conj idx (ex_intro _ fts assoc))).
+    rewrite (proj2 (section_exact _ _ _) (ex_intro _ defs (conj shape eq_refl))).
+    reflexivity.
+Qed.
+
+(* Imports and non-function declarations are still supplied by the caller.
+   No decoded type indices, local types or instruction trees are inputs. *)
+Theorem functions_from_bytes ts funcs bodies types ds raw :
+  decode ts funcs bodies = Some (types, ds, raw) ->
+  exists tfs fts defs fs,
+    counted type_entries ts tfs /\ types = map I.tags_of tfs /\
+    counted indices funcs (map fst ds) /\ I.declarations fs fts = ds /\
+    gather_m_f_types tfs fs = Some fts /\
+    section ds bodies defs /\ raw = map flatten defs /\ Forall2 same_function defs fs /\
+    forall gs items tabs mems exts,
+      module_imports_typer tfs items = Some exts ->
+      seq.all (validate tfs fs gs items tabs mems fts) defs =
+      seq.all (module_func_type_checker (context tfs gs tabs mems fts exts)) fs.
+Proof.
+  intros decoded. apply decode_exact in decoded as
+    [tfs [fts [defs [layout [-> [idx [assoc [shape ->]]]]]]]].
+  assert (exists bs, entries ds bs defs) as [bs entries_ok].
+  { destruct shape; eauto. }
+  destruct (entries_functions _ _ _ _ _ entries_ok assoc) as [fs [paired [decl gathered]]].
+  exists tfs, fts, defs, fs. repeat split; try assumption.
+  intros gs items tabs mems exts imported.
+  exact (functions_agree _ _ _ _ _ _ _ _ gathered imported (signatures_core _ _ layout) _ paired).
+Qed.
+
+Print Assumptions decode_exact.
+Print Assumptions functions_from_bytes.
+
+(* Give each shared expression the () -> i32 signature at index zero and
+   an empty local vector. The fixtures fit in a one-byte size field. *)
+Definition example_sections input :=
+  let size := S (length input) in
+  if Nat.ltb size 128 then
+    match Byte.of_nat size with
+    | Some b => decode (Some [x01; x60; x00; x01; x7f]) (Some [x01; x00])
+                       (Some (x01 :: b :: x00 :: input))
+    | None => None
+    end
+  else None.
+
+Definition expected_sections input :=
+  option_map (fun tree => ([I.tags_of FunctionTyping.example_type],
+    [(0, I.tags_of FunctionTyping.example_type)], [render nil tree])) (decode_body 0 input).

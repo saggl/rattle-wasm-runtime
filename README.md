@@ -30,11 +30,11 @@ gets an error and no partial results.
 
 **Where the proofs stop.** The comparison starts with in-memory bytes and
 parsed requests. The reference rules are handwritten and share some
-definitions with the runtime contracts. Given resolved declarations and
-local types, [Coq](#from-expression-bytes-to-function-typing) connects
-the translated AnTT rules for raw function expressions to WasmCert's
-typing judgment. Agreement on all module bytes and executions with the
-W3C specification remains open.
+definitions with the runtime contracts. [Coq](#from-section-bytes-to-function-validation)
+connects the bytes of three section payloads to WasmCert's function
+checker. It assumes the surrounding module has already been split into
+sections and the remaining context is supplied. Agreement on all module
+bytes and executions with the W3C specification remains open.
 The comparison excludes file handling, CLI formatting and the behavior
 of the physical processor and operating system.
 
@@ -1424,11 +1424,33 @@ name a valid default target.
 Both kernels and the native CLI check the same 32 encoded expressions.
 Sixteen must pass and sixteen must fail type checking. They include the
 examples above, omitted `else` arms, recursion and unreachable code.
-Coq checks each expression twice in a fixed single-function context,
-once through WasmCert's parser and once through the scanner below.
-AnTT and the CLI decode a module containing the expression. A parse
-failure fails the comparison even when the expected typing result is
-rejection.
+Coq checks all 32 expressions through WasmCert's parser and the scanner
+below. It also wraps each in type, function and code sections and checks
+the decoded declarations and instructions. AnTT and the CLI decode a
+module containing the expression. A parse failure fails the comparison
+even when the expected typing result is rejection.
+
+#### From section bytes to function validation
+
+[FunctionSections](tests/FunctionSections.v.in) starts with the payloads
+of the **type**, **function** and **code** sections. Any of the three
+may be absent. `decode_exact` proves that the translated AnTT decoder
+succeeds exactly when the bytes match the grammar for those sections.
+It checks each signature, resolves every function's type index and
+requires one code entry per declared function.
+
+[CodeSection](tests/CodeSection.v.in) proves that each entry consumes
+exactly its declared size. Its local groups have valid types, and the
+total number of declared locals is below 2³². The expression sees only
+the bytes left inside that entry, so it cannot use the next function's
+bytes to finish an operand or supply a missing `end`.
+
+For every successful decode, `functions_from_bytes` constructs
+corresponding WasmCert functions and proves that the translated checker
+and WasmCert's `module_func_type_checker` agree on whether all defined
+functions pass. This includes well-formed expressions that fail typing.
+The theorem takes imports, globals, tables and memories from the caller
+and requires successful import type resolution.
 
 #### From expression bytes to function typing
 
@@ -1454,16 +1476,15 @@ discrepancies described above.
 
 #### Shared typing equations
 
-The [typing](tests/TypingBridge.v.in), [decoding](tests/IndexDecoding.v.in),
-[function](tests/FunctionBridge.v.in) and [expression](tests/BodyStream.v.in)
-proofs use 85 distinct equations from the AnTT sources. For example,
-the loop rule puts an empty label
-on the label stack even when the loop returns a value. Coq checks that
-equation for arbitrary loop bodies, enclosing labels and parent stacks.
+The Coq proofs use 107 distinct equations from the AnTT sources.
+For example, the loop rule puts an empty label on the label stack even
+when the loop returns a value. Coq checks that equation for arbitrary
+loop bodies, enclosing labels and parent stacks.
 
 | AnTT source | What Coq checks |
 |---|---|
 | [Type tags](specs/Lib.antt) | WasmCert's value and block type parsers agree with the tag rules for all 256 bytes. The accepted lists of value tags are exactly the encodings of lists of WasmCert value types. This assumes the vector length has already been decoded. |
+| [Signatures](proofs/Binary.antt), [type indices](proofs/Declarations.antt) and [code entries](proofs/Instructions.antt) | The three section payloads determine the function signatures, grouped locals and expressions. All vectors consume exactly their declared counts. |
 | [Numeric and memory operators](specs/Operators.antt) | Coq uses the four AnTT definitions directly to check the stack updates for all four constant types, 123 numeric operators and 23 load and store constructors. The proofs cover arbitrary stacks, memory presence, alignments and offsets. |
 | [Operand frames](proofs/FrameRules.antt) | The top-first stack operations satisfy the equations for popping, pushing, `select`, calls, branches and closing a frame, including failed and unreachable states. |
 | [Declarations](proofs/Declarations.antt) and [validation](proofs/Validation.antt) | Import counts, function indices, global types and mutability, and expanded local groups agree with WasmCert's context after resolving imports and function signatures. |
@@ -1478,7 +1499,7 @@ the three narrow `i64` stores are independent of WasmCert's parser
 discrepancy. Coq also checks the stack effects of `memory.size` and
 `memory.grow` separately against their expected updates.
 
-`Indexed.projection` puts parameters before declared locals and imports
+[Indexed.projection](tests/TypingBridge.v.in) puts parameters before declared locals and imports
 before definitions. `Indexed.checked_context` shows that a successful
 WasmCert module check supplies the resolved imports and signatures this
 proof needs and uses the same module context to check functions.
@@ -1491,7 +1512,7 @@ index before the arguments. If the index reader fails, all seven AnTT
 rules reject. The decoding proofs above establish the common index for
 well-formed immediate fields.
 
-`FunctionBridge.instruction_step` proves that the translated AnTT rule
+[FunctionBridge.instruction_step](tests/FunctionBridge.v.in) proves that the translated AnTT rule
 for an opcode and its immediate bytes produces the same frame as the
 corresponding WasmCert instruction. It covers failed and unreachable
 stacks. `function_agrees` lifts this result through sequences, blocks,
@@ -1513,7 +1534,7 @@ patterns for recursive cases. Python translates the terms, including matches and
 Missing, duplicate or unexpected cases fail the build.
 The script also checks archive digests, builds the required theories,
 copies the signature tables and examples into equalities checked by Coq,
-and rechecks all six proof files with `coqchk`.
+and rechecks all eight proof files with `coqchk`.
 To reproduce it on Debian 12 with `ca-certificates`, `make`, `python3`,
 `coq`, `libcoq-mathcomp-ssreflect`, `libcoq-ext-lib` and `libcoq-flocq`
 installed, run
@@ -1524,11 +1545,11 @@ python3 -B tests/wasmcert_proof.py
 
 **What remains open.** The two kernels check separate theorems. The
 translation script and the interpretation of AnTT terms in Coq still
-require review. We have yet to connect raw module bytes to the resolved
-declarations, code entry lengths and local groups that determine the
-context and input of the expression proof. The Coq proofs inherit classical
-and functional extensionality assumptions printed in the build log. WasmCert's v1.0
-parser is experimental. Equivalence of whole modules and execution,
+require review. Starting from a complete module still requires proofs
+of section framing and ordering, decoding of the remaining declarations,
+and agreement on module-wide validation. The Coq proofs inherit classical
+and functional extensionality assumptions printed in the build log.
+WasmCert's v1.0 parser is experimental. Equivalence of whole modules and execution,
 including traps, remains open.
 
 #### Executable comparisons
