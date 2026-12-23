@@ -195,15 +195,18 @@ Proof.
       apply (items_exact tfs (length ids) rest). exists ids, fts. auto.
 Qed.
 
-Definition decode ts funcs bodies :=
-  match read_types ts with
+Definition decode_payloads ts funcs bodies :=
+  match type_section ts with
   | None => None
   | Some types =>
-    match read_functions types funcs with
+    match Functions.vector (Functions.function types) funcs with
     | None => None
-    | Some ds => option_map (fun raw => (types, ds, raw)) (code (option_map bytes bodies) ds)
+    | Some ds => option_map (fun raw => (types, ds, raw)) (code bodies ds)
     end
   end.
+
+Definition decode ts funcs bodies :=
+  decode_payloads (option_map bytes ts) (option_map bytes funcs) (option_map bytes bodies).
 
 Theorem decode_exact ts funcs bodies types ds raw :
   decode ts funcs bodies = Some (types, ds, raw) <->
@@ -212,8 +215,8 @@ Theorem decode_exact ts funcs bodies types ds raw :
     counted indices funcs (map fst ds) /\ Forall2 (resolved tfs) ds fts /\
     section ds bodies defs /\ raw = map flatten defs.
 Proof.
-  unfold decode. split.
-  - destruct (read_types ts) as [tys|] eqn:ty; [|discriminate].
+  unfold decode, decode_payloads. fold (read_types ts). split.
+  - destruct (read_types ts) as [tys|] eqn:ty; [|discriminate]. fold (read_functions tys funcs).
     destruct (read_functions tys funcs) as [decl|] eqn:fn; [|discriminate].
     destruct (code _ decl) as [entries|] eqn:co; [|discriminate].
     intros [= <- <- <-]. apply type_section_exact in ty as [tfs [layout ->]].
@@ -221,6 +224,7 @@ Proof.
     apply section_exact in co as [defs [shape ->]]. exists tfs, fts, defs. repeat split; assumption.
   - intros [tfs [fts [defs [layout [-> [idx [assoc [shape ->]]]]]]]].
     rewrite (proj2 (type_section_exact _ _) (ex_intro _ tfs (conj layout eq_refl))).
+    fold (read_functions (map I.tags_of tfs) funcs).
     rewrite (proj2 (function_section_exact _ _ _) (conj idx (ex_intro _ fts assoc))).
     rewrite (proj2 (section_exact _ _ _) (ex_intro _ defs (conj shape eq_refl))).
     reflexivity.
@@ -228,8 +232,7 @@ Qed.
 
 (* Imports and non-function declarations are still supplied by the caller.
    No decoded type indices, local types or instruction trees are inputs. *)
-Theorem functions_from_bytes ts funcs bodies types ds raw :
-  decode ts funcs bodies = Some (types, ds, raw) ->
+Definition validation ts funcs bodies types ds raw :=
   exists tfs fts defs fs,
     counted type_entries ts tfs /\ types = map I.tags_of tfs /\
     counted indices funcs (map fst ds) /\ I.declarations fs fts = ds /\
@@ -239,6 +242,10 @@ Theorem functions_from_bytes ts funcs bodies types ds raw :
       module_imports_typer tfs items = Some exts ->
       seq.all (validate tfs fs gs items tabs mems fts) defs =
       seq.all (module_func_type_checker (context tfs gs tabs mems fts exts)) fs.
+
+Theorem functions_from_bytes ts funcs bodies types ds raw :
+  decode ts funcs bodies = Some (types, ds, raw) ->
+  validation ts funcs bodies types ds raw.
 Proof.
   intros decoded. apply decode_exact in decoded as
     [tfs [fts [defs [layout [-> [idx [assoc [shape ->]]]]]]]].
@@ -252,19 +259,3 @@ Qed.
 
 Print Assumptions decode_exact.
 Print Assumptions functions_from_bytes.
-
-(* Give each shared expression the () -> i32 signature at index zero and
-   an empty local vector. The fixtures fit in a one-byte size field. *)
-Definition example_sections input :=
-  let size := S (length input) in
-  if Nat.ltb size 128 then
-    match Byte.of_nat size with
-    | Some b => decode (Some [x01; x60; x00; x01; x7f]) (Some [x01; x00])
-                       (Some (x01 :: b :: x00 :: input))
-    | None => None
-    end
-  else None.
-
-Definition expected_sections input :=
-  option_map (fun tree => ([I.tags_of FunctionTyping.example_type],
-    [(0, I.tags_of FunctionTyping.example_type)], [render nil tree])) (decode_body 0 input).

@@ -41,6 +41,7 @@ def coq_term(term):
         ("tail.0", "fst tail"), ("tail.1", "snd tail"),
         ("drop 1 flags", "skipn 1 flags"), ("f.1.0", "(fst (snd f))"),
         ("B.width", "width"), ("B.tags", "tags"), ("B.vector", "vector"),
+        ("I.equal", "equal"), ("W.parts", "Parts"),
         ("R.index", "IndexDecoding.index"), ("V.exit_type", "exit_type"),
         ("B.read", "read"), ("get_elem?", "List.nth_error"),
         ("V.variable_effect", "variable_effect"), ("V.expand", "expand"),
@@ -49,12 +50,13 @@ def coq_term(term):
         ("(memory env.memory", "(memory_step env.memory"),
     ):
         term = term.replace(source, target)
-    term = re.sub(r"\b(env|f)\.(\w+)", r"\1.(\2)", term)
+    term = re.sub(r"\b(env|f|s)\.(\w+)", r"\1.(\2)", term)
     if "record {" in term:
         term = term.replace("record {", "{|").replace("}", "|}").replace(" = ", " := ")
     term = re.sub(r"λ \(d : (W\.Definition|Declaration)\)\.", "fun d =>", term)
     term = term.replace("∷", "::").replace("[]", "nil")
-    term = re.sub(r"\[ (t|127) \]", r"(\1 :: nil)", term)
+    term = re.sub(r"\[ (t|\d+(?:, \d+)*) \]",
+                  lambda m: "(" + m[1].replace(", ", " :: ") + " :: nil)", term)
     term = term.replace("Option (ℕ × Bool)", "option (nat * bool)")
     term = re.sub(r"let (\w+(?: : option \(nat \* bool\))?) =", r"let \1 :=", term)
     term = re.sub(r"\belim ", "match ", term)
@@ -144,7 +146,19 @@ def function_sections():
     clauses += equations(binary, "abbrev declarations :", "abbrev checked :")
     clauses += equations(binary, "abbrev pub type_section :", "pub typed :")
     clauses += equations(decl, "abbrev pub items :", "abbrev pub name :")
-    return fill("FunctionSections", [], [], clauses) + shared_functions()
+    return fill("FunctionSections", [], [], clauses)
+
+
+def framing_proof():
+    proofs = Path(__file__).resolve().parents[1] / "proofs"
+    binary = proofs / "Binary.antt"
+    definitions = equations(binary, "abbrev allowed :", "abbrev pub parse :")
+    definitions += equations(binary, "abbrev collect :", "abbrev index :")
+    definitions += equations(binary, "abbrev empty :", "pub header :")
+    clauses = equations(proofs / "Imports.antt", "abbrev pub equal :", "pub equality :")
+    clauses += equations(binary, "abbrev pub parse :", "abbrev collect :")
+    clauses += equations(binary, "abbrev index :", "abbrev scan :")
+    return fill("ModuleFraming", [], definitions, clauses) + shared_functions()
 
 
 def fill(name, rules, definitions, clauses):
@@ -180,7 +194,7 @@ Proof. vm_compute. reflexivity. Qed.
 
 def shared_functions():
     # Check the same AnTT fixtures through the reference parser, the stream
-    # scanner and the section decoders, including typing failures.
+    # scanner and the framed module, including typing failures.
     # Keep the translated checks lazy. vm_compute expands 2^64 in unary.
     cases = function_examples()
     expressions = ";\n    ".join(
@@ -194,7 +208,7 @@ Example shared_functions :
   let check := validate_expression FunctionTyping.example_context nil nil [T_i32] in
   List.map FunctionTyping.example inputs = expected /\\
   List.map check inputs = expected /\\
-  List.map example_sections inputs = List.map expected_sections inputs.
+  List.map example_module inputs = List.map expected_sections inputs.
 Proof. split; [vm_compute; reflexivity | split; reflexivity]. Qed.
 """
 
@@ -241,6 +255,7 @@ def prove(work):
         "BodyStream": stream_proof(),
         "CodeSection": section_proof(),
         "FunctionSections": function_sections(),
+        "ModuleFraming": framing_proof(),
     }
     for name, text in proofs.items():
         path = f"proof/{name}.v"
@@ -252,7 +267,7 @@ def prove(work):
     subprocess.run(["make", "-j2", *[f"proof/{p}.vo" for p in proofs]], cwd=work, check=True)
     subprocess.run(["coqchk", "-silent", *paths, *[f"Proof.{p}" for p in proofs]], cwd=work, check=True)
     print("Checked 159 non-control and 11 control instruction typing rules and whole-function typing")
-    print("Checked AnTT type, function and code section decoding and function validation")
+    print("Checked AnTT module framing, type, function and code sections and function validation")
 
 
 if __name__ == "__main__":

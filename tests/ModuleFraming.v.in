@@ -1,0 +1,240 @@
+(* SPDX-License-Identifier: Apache-2.0 *)
+From Coq Require Import List Strings.Byte Arith Lia.
+From Wasm Require Import datatypes type_checker instantiation_func.
+From Proof Require Import IndexDecoding FunctionBridge BodyStream CodeSection FunctionSections.
+Import ListNotations.
+Local Open Scope bool_scope.
+Local Notation "'not'" := negb (at level 10).
+
+Fixpoint equal (xs ys : list nat) :=
+  match xs, ys with
+  | nil, nil => @equal [] []@
+  | nil, _ :: _ => @equal [] (_ ∷ _)@
+  | _ :: _, nil => @equal (_ ∷ _) []@
+  | x :: xs, y :: ys => @equal (x ∷ xs) (y ∷ ys)@
+  end.
+
+Definition payload := option (list nat).
+Record sections := Parts {
+  count : nat;
+  types : payload; imports : payload; functions : payload; tables : payload;
+  memories : payload; globals : payload; exports : payload; start : payload;
+  elements : payload; code : payload; data_segments : payload
+}.
+Fixpoint find (xs : list (nat * list nat)) id (prior : payload) :=
+  match xs with
+  | nil => @find [] _ prior@
+  | (tag, body) :: parts => @find ((tag, body) ∷ parts) id prior@
+  end.
+Definition @collect s parts@.
+Definition index s (xs : option (list (nat * list nat))) :=
+  match xs with
+  | None => @index _ None@
+  | Some parts => @index s (Some parts)@
+  end.
+Definition @empty@.
+
+Section Framing.
+(* The framing proof works with any name checker. In strict mode only the
+   length-delimited prefix of a custom payload is passed to it. *)
+Variable is_utf8 : list nat -> bool.
+Definition @allowed names lo id body@.
+Definition @following lo id@.
+Fixpoint parse fuel names lo bs : option (list (nat * list nat)) :=
+  match bs, fuel with
+  | nil, _ => @parse _ _ _ []@
+  | _ :: _, O => @parse zero _ _ (_ ∷ _)@
+  | id :: bs, S fuel => @parse (suc fuel) names lo (id ∷ bs)@
+  end.
+Definition @container names bytes@.
+
+Definition header := [x00; x61; x73; x6d; x01; x00; x00; x00].
+Definition part := (nat * list Byte.byte)%type.
+Definition encode (p : part) := (fst p, bytes (snd p)).
+Definition named body := exists name rest, framed body name rest /\ is_utf8 (bytes name) = true.
+
+Inductive ordered (names : bool) : nat -> list Byte.byte -> list part -> Prop :=
+| Finished lo : ordered names lo nil nil
+| Custom lo bs body tail xs :
+    framed bs body tail -> (names = true -> named body) ->
+    ordered names lo tail xs ->
+    ordered names lo (x00 :: bs) ((0,body) :: xs)
+| Standard lo tag bs body tail xs :
+    1 <= Byte.to_nat tag -> lo <= Byte.to_nat tag < 12 ->
+    framed bs body tail -> ordered names (S (Byte.to_nat tag)) tail xs ->
+    ordered names lo (tag :: bs) ((Byte.to_nat tag,body) :: xs).
+
+Lemma framed_short bs body tail : framed bs body tail -> length tail <= length bs.
+Proof.
+  unfold framed, field_at. intros hit.
+  unfold read in hit. destruct (width _ _ _) as [k|]; [|discriminate].
+  injection hit as _ rest. apply (f_equal (length (A:=nat))) in rest.
+  unfold drop, bytes in rest. rewrite skipn_length, !map_length, app_length in rest. lia.
+Qed.
+
+Lemma parse_sound fuel names lo input raw : 1 <= lo ->
+  parse fuel names lo (bytes input) = Some raw ->
+  exists xs, ordered names lo input xs /\ raw = map encode xs.
+Proof.
+  revert lo input raw. induction fuel as [|fuel ih]; intros lo [|tag bs] raw pos;
+    try (intros [= <-]; exists nil; split; [apply Finished|reflexivity]); [discriminate|].
+  change (bytes (tag :: bs)) with (Byte.to_nat tag :: bytes bs).
+  cbn [parse]. destruct (vector (bytes bs)) as [[ys rs]|] eqn:frame; [|discriminate].
+  destruct (vector_sound _ _ _ frame) as [body [tail [fr [-> ->]]]].
+  unfold cond at 1. destruct (allowed names lo (Byte.to_nat tag) (bytes body)) eqn:ok;
+    [|discriminate].
+  unfold allowed, following, cond in *. destruct (eqb (Byte.to_nat tag) 0) eqn:custom.
+  - apply Nat.eqb_eq in custom. apply (f_equal Byte.of_nat) in custom.
+    rewrite Byte.of_to_nat in custom. injection custom as ->.
+    destruct (parse fuel names lo (bytes tail)) as [more|] eqn:next; [|discriminate].
+    intros [= <-]. destruct (ih _ _ _ pos next) as [xs [rest ->]].
+    exists ((0,body) :: xs). split; [|reflexivity]. eapply Custom; [exact fr| |exact rest].
+    intros ->. cbn [negb orb] in ok.
+    destruct (vector (bytes body)) as [[name data]|] eqn:prefix; [|discriminate].
+    destruct (vector_sound _ _ _ prefix) as [text [data' [valid [-> _]]]]. now exists text, data'.
+  - apply Bool.andb_true_iff in ok as [low high]. apply Nat.leb_le in low. apply Nat.ltb_lt in high.
+    rewrite Nat.add_1_r. destruct (parse _ _ _ _) as [more|] eqn:next; [|discriminate].
+    intros [= <-]. destruct (ih _ _ _ (le_n_S _ _ (Nat.le_0_l _)) next)
+      as [xs [rest ->]].
+    exists ((Byte.to_nat tag,body) :: xs). split; [|reflexivity].
+    econstructor; [lia|lia|exact fr|exact rest].
+Qed.
+
+Lemma parse_complete names lo input xs : ordered names lo input xs ->
+  forall fuel, length input <= fuel -> parse fuel names lo (bytes input) = Some (map encode xs).
+Proof.
+  intros layout. induction layout as
+    [lo|lo bs body tail xs size name _ ih|lo tag bs body tail xs pos [low high] size _ ih];
+    intros [|fuel] enough; try reflexivity; cbn [length] in enough; try lia.
+  - change (bytes (x00 :: bs)) with (0 :: bytes bs).
+    cbn [parse]. rewrite (vector_complete _ _ _ size).
+    assert (ok : allowed names lo 0 (bytes body) = true).
+    { destruct names; [|reflexivity]. destruct (name eq_refl) as [text [data [prefix valid]]].
+      unfold allowed, cond. rewrite (vector_complete _ _ _ prefix), valid. reflexivity. }
+    rewrite ok. change (following lo 0) with lo.
+    rewrite ih; [reflexivity|pose proof (framed_short _ _ _ size); lia].
+  - change (bytes (tag :: bs)) with (Byte.to_nat tag :: bytes bs).
+    cbn [parse]. rewrite (vector_complete _ _ _ size).
+    assert (nz : eqb (Byte.to_nat tag) 0 = false) by (apply Nat.eqb_neq; lia).
+    unfold allowed, following, cond, leb, ltb.
+    rewrite nz, (proj2 (Nat.leb_le _ _) low), (proj2 (Nat.ltb_lt _ _) high), Nat.add_1_r.
+    rewrite ih; [reflexivity|pose proof (framed_short _ _ _ size); lia].
+Qed.
+
+Definition lookup id xs :=
+  option_map snd (List.find (fun p : part => Nat.eqb (fst p) id) xs).
+
+Lemma passed names lo bs xs : ordered names lo bs xs ->
+  forall id prior, 0 < id < lo -> find (map encode xs) id prior = prior.
+Proof.
+  intros layout. induction layout; intros id prior range; [reflexivity| |];
+    cbn [map encode find fst snd]; rewrite IHlayout by lia;
+    unfold cond, eqb; destruct (Nat.eqb _ _) eqn:hit; try reflexivity; apply Nat.eqb_eq in hit; lia.
+Qed.
+
+Lemma find_section names lo bs xs : ordered names lo bs xs ->
+  forall id, 0 < id -> find (map encode xs) id None = option_map bytes (lookup id xs).
+Proof.
+  intros layout. induction layout; intros id pos; [reflexivity| |];
+    unfold lookup in *; cbn [map encode find List.find fst snd]; unfold cond, eqb.
+  - rewrite (proj2 (Nat.eqb_neq 0 id) ltac:(lia)). auto.
+  - destruct (Nat.eqb (Byte.to_nat tag) id) eqn:hit; [|auto].
+    apply Nat.eqb_eq in hit. subst id. now rewrite (passed _ _ _ _ layout) by lia.
+Qed.
+
+(* Use independent lookups on byte lists to specify all eleven fields,
+   including the absent payloads, and count custom sections too. *)
+Definition selected xs :=
+  let get id := option_map bytes (lookup id xs) in
+  Parts (length xs) (get 1) (get 2) (get 3) (get 4) (get 5) (get 6)
+    (get 7) (get 8) (get 9) (get 10) (get 11).
+
+Lemma collect_exact names lo bs xs : ordered names lo bs xs ->
+  collect empty (map encode xs) = selected xs.
+Proof.
+  intros layout. unfold collect, empty, selected. rewrite map_length.
+  cbn [count types imports functions tables memories globals exports start elements code data_segments].
+  repeat rewrite (find_section _ _ _ _ layout) by lia. reflexivity.
+Qed.
+
+Lemma equal_exact xs ys : equal xs ys = true <-> xs = ys.
+Proof.
+  revert ys. induction xs as [|x xs ih]; intros [|y ys]; cbn [equal];
+    try (split; [discriminate|discriminate]); [easy|].
+  unfold eqb. rewrite Bool.andb_true_iff, Nat.eqb_eq, ih. split; [intros [-> ->]|intros [= -> ->]]; auto.
+Qed.
+
+Definition format names input xs := exists rest,
+  input = header ++ rest /\ ordered names 1 rest xs.
+
+Theorem container_exact names input s :
+  container names (bytes input) = Some s <->
+  exists xs, format names input xs /\ s = selected xs.
+Proof.
+  unfold container, cond. change [0;97;115;109;1;0;0;0] with (bytes header).
+  split.
+  - destruct (equal _ _) eqn:valid; [|discriminate]. apply equal_exact in valid.
+    unfold take, bytes in valid. rewrite firstn_map in valid. apply bytes_inj in valid.
+    unfold drop, bytes. rewrite skipn_map.
+    destruct (parse _ _ _ _) as [raw|] eqn:found; [|discriminate].
+    intros [= <-]. destruct (parse_sound _ _ _ _ _ (le_n 1) found) as [xs [layout ->]].
+    exists xs. split; [|exact (collect_exact _ _ _ _ layout)].
+    exists (skipn 8 input). split; [rewrite <- valid; symmetry; apply firstn_skipn|assumption].
+  - intros [xs [[rest [-> layout]] ->]].
+    change (take 8 (bytes (header ++ rest))) with (bytes header).
+    change (drop 8 (bytes (header ++ rest))) with (bytes rest).
+    rewrite (proj2 (equal_exact _ _) eq_refl), (parse_complete _ _ _ _ layout).
+    + cbn [index]. now rewrite (collect_exact _ _ _ _ layout).
+    + unfold bytes. rewrite map_length, app_length. lia.
+Qed.
+End Framing.
+
+Definition module_functions check_name names input :=
+  match container check_name names (bytes input) with
+  | None => None
+  | Some s => decode_payloads (types s) (functions s) (code s)
+  end.
+
+Theorem module_exact check_name names input output :
+  module_functions check_name names input = Some output <->
+  exists xs, format check_name names input xs /\
+    decode (lookup 1 xs) (lookup 3 xs) (lookup 10 xs) = Some output.
+Proof.
+  unfold module_functions. split.
+  - destruct (container _ _ _) as [s|] eqn:ok; [|discriminate].
+    apply container_exact in ok as [xs [layout ->]]. intros hit.
+    exists xs. split; assumption.
+  - intros [xs [layout hit]].
+    rewrite (proj2 (container_exact _ _ _ (selected xs)) (ex_intro _ xs (conj layout eq_refl))).
+    exact hit.
+Qed.
+
+Theorem module_function_validation check_name names input tys ds raw :
+  module_functions check_name names input = Some (tys, ds, raw) ->
+  exists xs, format check_name names input xs /\
+    validation (lookup 1 xs) (lookup 3 xs) (lookup 10 xs) tys ds raw.
+Proof.
+  intros ok. apply module_exact in ok as [xs [layout hit]].
+  exists xs. split; [assumption|now apply functions_from_bytes].
+Qed.
+
+Print Assumptions container_exact.
+Print Assumptions module_function_validation.
+
+(* The fixtures have signature () -> i32 and no local groups. Include both
+   size fields. No custom section is present, so the name test is unused. *)
+Definition example_module input :=
+  let size := S (length input) in
+  if Nat.ltb (size + 2) 128 then
+    match Byte.of_nat size, Byte.of_nat (size + 2) with
+    | Some b, Some c =>
+      module_functions (fun _ => false) true
+        (header ++ [x01; x05; x01; x60; x00; x01; x7f; x03; x02; x01; x00;
+                    x0a; c; x01; b; x00] ++ input)
+    | _, _ => None
+    end
+  else None.
+
+Definition expected_sections input :=
+  option_map (fun tree => ([I.tags_of FunctionTyping.example_type],
+    [(0, I.tags_of FunctionTyping.example_type)], [render nil tree])) (decode_body 0 input).
