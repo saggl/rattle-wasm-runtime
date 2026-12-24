@@ -30,3 +30,19 @@ jobs:
             coq libcoq-mathcomp-ssreflect libcoq-ext-lib libcoq-flocq
       - name: Check typing and instantiation against WasmCert-Coq v1.0
         run: python3 -B tests/wasmcert_proof.py
+
+  lean:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Check i32 arithmetic and traps with Lean 4
+        run: |
+          version=$(sed 's/^leanprover\/lean4:v//' lean/lean-toolchain)
+          archive="lean-$version-linux.tar.zst"
+          curl -fsSL --retry 3 "https://github.com/leanprover/lean4/releases/download/v$version/$archive" -o "$archive"
+          echo "af71a2569a9f68337de2434829b3008cd8e32c436e9cb6bd8c84a2c2ba3585c9  $archive" | sha256sum --check
+          tar --zstd -xf "$archive"
+          PATH="$PWD/lean-$version-linux/bin:$PATH" python3 -B tests/lean_proof.py

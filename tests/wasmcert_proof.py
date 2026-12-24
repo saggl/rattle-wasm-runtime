@@ -20,7 +20,7 @@ def equations(path, first, last=None):
     for line in text.splitlines():
         if not line or line.startswith("--") or re.fullmatch(r"abbrev (pub )?\w+ : [^=]+", line):
             continue
-        if not re.fullmatch(r"[a-zA-Z0-9_ (),=∷\[\]|&.?:↦%ℕ×+λ{};^*\-]+", line):
+        if not re.fullmatch(r"[a-zA-Z0-9_ (),=∷\[\]|&.?:↦%/ℕ×+λ{};^*\-]+", line):
             raise ValueError(f"Unsupported equation in {path}: {line}")
         if line.startswith((" ", "}", "]")) and rules:
             rules[-1] += "\n" + line
@@ -233,6 +233,7 @@ def import_resolution():
     imports = Path(__file__).resolve().parents[1] / "proofs/Imports.antt"
     clauses = equations(imports, "abbrev find :", "abbrev pub module_id :")
     definitions = equations(imports, "abbrev pub module_id :", "abbrev pub field :")
+    definitions += equations(imports, "abbrev pub address :", "pub redirected :")
     clauses += equations(imports, "abbrev pub field :", "pub numbered :")
     clauses += equations(imports, "abbrev fits :", "pub limits :")
     clauses += equations(imports, "abbrev kind :", "abbrev check :")

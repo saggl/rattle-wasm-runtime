@@ -17,7 +17,8 @@ gets an error and no partial results.
 
 [Run an example](#build-and-test) · [Run a Rust guest](#run-a-rust-guest) ·
 [CLI reference](#cli-reference) · [Proofs and tests](#proofs-and-tests) ·
-[WasmCert comparison](#independent-comparison-with-wasmcert)
+[WasmCert comparison](#independent-comparison-with-wasmcert) ·
+[Lean 4 arithmetic](#lean-4-arithmetic)
 
 ## What the proofs cover
 
@@ -1273,6 +1274,27 @@ Rattle is an unmaintained research preview. Its [trusted base and known gaps](ht
 apply, including the assumptions about the machine, scheduling and resource
 exhaustion.
 
+### Lean 4 arithmetic
+
+[Seven theorems](lean/I32.lean) compare the [AnTT integer rules](specs/Integer.antt)
+with Lean's built-in `BitVec 32` for every pair of operands. They cover
+wrapping addition, subtraction and multiplication, plus signed and unsigned
+division and remainder. A zero divisor traps. Dividing the smallest signed
+integer by −1 traps too, while the corresponding remainder is zero.
+
+With Python 3 and [Elan](https://github.com/leanprover/elan) or the
+[pinned Lean version](lean/lean-toolchain) on your path, run
+
+```sh
+python3 -B tests/lean_proof.py
+```
+
+The [check](tests/lean_proof.py) compares the translated definitions with
+the current AnTT equations and treats Lean warnings, including unfinished
+proofs, as errors. It requires no additional Lean packages. The translation
+and choice of trap conditions are reviewed by hand. This comparison covers
+the arithmetic rules only. Connecting them to native execution remains open.
+
 ### Independent comparison with WasmCert
 
 #### Instruction typing
@@ -1478,9 +1500,15 @@ with the requested name and looks up the export by name and kind. It
 compares function signatures, global types and mutability, and current
 table and memory sizes and limits. WasmCert takes store addresses as
 input. The proof uses exports from already instantiated providers
-and models type checking on those addresses in Coq. Proving that
-Rattle's local indices and re-exports map to those addresses remains
-open.
+and models type checking on those addresses in Coq.
+
+For functions, `allocated_function` proves that allocation preserves
+the address mapping. Given matching imports, every valid function index
+in the new instance maps to the address WasmCert uses for calls and
+exports. A re-export keeps its provider's address. A new function gets
+the old store length plus its local index. Establishing the incoming
+mapping across an entire linked batch and relating the other store
+components remains open.
 
 [OffsetEvaluation](tests/OffsetEvaluation.v.in) covers both forms of
 segment offset. When WasmCert evaluates an offset, the translated rules
@@ -1579,7 +1607,7 @@ discrepancies described above.
 
 #### Shared equations
 
-The Coq proofs use 195 distinct equations from the AnTT sources.
+The Coq proofs use 196 distinct equations from the AnTT sources.
 For example, the loop rule puts an empty label on the label stack even
 when the loop returns a value. Coq checks that equation for arbitrary
 loop bodies, enclosing labels and parent stacks.
@@ -1652,7 +1680,7 @@ installed, run
 python3 -B tests/wasmcert_proof.py
 ```
 
-**What remains open.** The two kernels check separate theorems. The
+**What remains open.** AnTT and Coq check separate theorems. The
 translation script and the interpretation of AnTT terms in Coq still
 require review. The proof takes a UTF-8 predicate as a parameter and
 does not establish that every valid Core binary is accepted. It uses

@@ -242,3 +242,66 @@ Proof.
       cbn [option_map seq.all2]; destruct (external_type_checker s v t); try reflexivity.
     now destruct (seq.all2 (external_type_checker s) vs ts').
 Qed.
+
+(* Rattle imports retain their defining instance and local function index.
+   A fresh instance starts at the old function-store length. *)
+Module FunctionAddresses.
+Definition get_or (refs : list (nat * nat)) i fallback := nth i refs fallback.
+Definition @address id refs i@.
+
+Definition project (bases : list nat) (ref : nat * nat) :=
+  option_map (fun base => base + snd ref) (nth_error bases (fst ref)).
+
+Lemma retained bases ref a base :
+  project bases ref = Some a -> project (bases ++ [base]) ref = Some a.
+Proof.
+  unfold project. destruct (nth_error bases (fst ref)) eqn:hit; [|discriminate].
+  rewrite nth_error_app1; [now rewrite hit|]. apply nth_error_Some. congruence.
+Qed.
+
+Lemma local_index base count i :
+  i < count -> nth_error (seq.iota base count) i = Some (base + i).
+Proof.
+  revert base i. induction count; intros base [|i] bound; try lia.
+  - cbn [seq.iota nth_error]. now rewrite Nat.add_0_r.
+  - cbn [seq.iota nth_error]. rewrite IHcount by lia. now rewrite Nat.add_succ_r.
+Qed.
+
+Definition imports_at bases refs vs :=
+  Forall2 (fun ref f => project bases ref = Some (let 'Mk_funcidx a := f in a))
+    refs (ext_funcs vs).
+
+Theorem allocated_function (s : store_record) m vs values final inst exports bases refs i :
+  interp_alloc_module host_function_eqType s m vs values = (final,inst,exports) ->
+  imports_at bases refs vs ->
+  i < length refs + length (mod_funcs m) ->
+  exists a,
+    project (bases ++ [length (s_funcs s)]) (address (length bases) refs i) = Some a /\
+    nth_error (inst_funcs inst) i = Some a /\
+    export_get_v_ext inst (MED_func (Mk_funcidx i)) = MED_func (Mk_funcidx a).
+Proof.
+  intros alloc related valid.
+  assert (inst_funcs inst =
+    map (fun '(Mk_funcidx n) => n) (ext_funcs vs ++
+      map Mk_funcidx (seq.iota (length (s_funcs s)) (length (mod_funcs m))))) as layout.
+  { unfold interp_alloc_module in alloc.
+    repeat match type of alloc with context [let '(_,_) := ?p in _] => destruct p end.
+    now inversion alloc. }
+  enough (exists a, project (bases ++ [length (s_funcs s)])
+    (address (length bases) refs i) = Some a /\ nth_error (inst_funcs inst) i = Some a)
+    as [a [mapped found]].
+  { exists a. split; [exact mapped|]. split; [exact found|].
+    unfold export_get_v_ext. now rewrite (nth_error_nth (A:=datatypes.funcaddr) _ _ 0 found). }
+  unfold address, get_or. rewrite layout, nth_error_map.
+  unfold imports_at in related. pose proof (paired_length _ _ _ related) as len.
+  destruct (lt_dec i (length refs)) as [imported|local].
+  - rewrite nth_error_app1 by lia. clear valid len layout.
+    revert i imported. induction related as [|ref [a] refs fs mapped _ ih];
+      intros [|i] bound; cbn [length] in bound; try lia.
+    + exists a. split; [now apply retained|reflexivity].
+    + apply ih. lia.
+  - rewrite nth_error_app2 by lia. rewrite <- len, nth_error_map, local_index by lia.
+    rewrite nth_overflow by lia. unfold project. cbn [fst snd].
+    rewrite nth_error_app2, Nat.sub_diag by lia. eexists. split; reflexivity.
+Qed.
+End FunctionAddresses.
