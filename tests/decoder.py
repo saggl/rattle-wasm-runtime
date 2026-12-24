@@ -11,7 +11,7 @@ from time import perf_counter_ns
 
 from context_cases import (
     bad_globals, bad_sections, constants, custom, global_get, header, imported_context, padded_whole, parts,
-    indirect_writer, origin, relay, resource_section, resources, small_section, trapping_start, whole,
+    indirect_writer, missing_imports, origin, relay, resource_section, resources, small_section, trapping_start, whole,
 )
 
 
@@ -751,8 +751,11 @@ def helper_module(name, text):
 origin_path, relay_path = output / "origin.wasm", output / "relay.wasm"
 origin_path.write_bytes(origin)
 relay_path.write_bytes(relay)
-run(indirect_writer, 0, b"42\n0\n42\n", "--link", "d", str(origin_path), "--link", "a", str(origin_path),
-    "--link", "b", str(relay_path), "--invoke", "f", "--invoke-from", "d", "f", "--invoke-from", "a", "f")
+copies = ["--link", "d", str(origin_path), "--link", "a", str(origin_path), "--link", "b", str(relay_path)]
+read_copies = ["--invoke-from", "d", "f", "--invoke-from", "a", "f"]
+run(indirect_writer, 0, b"42\n0\n42\n", *copies, "--invoke", "f", *read_copies)
+for missing in missing_imports:
+    run(missing, 0, b"0\n0\n", *copies, "--expect-link-failure", *read_copies)
 
 # The specification suite's environment is an ordinary Wasm provider.
 # No host I/O is needed to exercise the signatures of the print functions.

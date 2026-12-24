@@ -1554,15 +1554,22 @@ from an empty store, the model computes import addresses from provider
 names and decoded export declarations. The proof checks each exported
 index against its instance and shows that re-exporting a function, global,
 memory or table preserves its address. The resulting registry and store
-agree with WasmCert after each successful link. This comparison assumes
-WasmCert accepts the constructed modules and their imports. It does
-not compare resource budgets or the handling of rejected links.
+agree with WasmCert after each successful link.
+
+For the next module, `missing_import` proves that binding fails exactly
+when lookup in the corresponding registry fails. A missing provider,
+missing field or wrong export kind stops the replay before that module
+can write any segments. This theorem concerns name and kind lookup.
+The store comparison assumes successful type and placement checks.
+It excludes host resource budgets.
 
 The [shared example](tests/context_cases.py) loads two copies of a
 provider, then re-exports all four kinds from the second. Coq checks
 the addresses that a fourth module imports. In the native test that
 module writes 42 through the shared memory and calls the original reader
-through the shared table. The first copy still reads zero.
+through the shared table. The first copy still reads zero. Three variants
+change just the last import. Coq checks that each still decodes and fails
+lookup. The CLI checks that both providers still read zero.
 
 [StoreViews](tests/StoreViews.v.in) checks what a guest can read from
 those resources. It relates Rattle's sparse pages to WasmCert's byte

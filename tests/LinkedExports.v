@@ -29,18 +29,22 @@ Definition project p d i v bases :=
 
 Definition registered_at bases p actual :=
   provider_name (public p) = provider_name actual /\
-  forall key d v,
-    option_map modexp_desc (List.find (named key d) (registered actual)) = Some v ->
-    exists i, field (provider_exports (public p)) key (kind d) = Some i /\
-      project p d i v bases.
+  forall key d,
+    let index := field (provider_exports (public p)) key (kind d) in
+    match option_map modexp_desc (List.find (named key d) (registered actual)) with
+    | None => index = None
+    | Some v => exists i, index = Some i /\ project p d i v bases
+    end.
 
 Lemma retain bases base env providers :
   Forall2 (registered_at bases) env providers ->
   Forall2 (registered_at (bases ++ [base])) env providers.
 Proof.
   intros paired. induction paired as [|p a env all [name lookup] rest ih]; [constructor|].
-  constructor; [|exact ih]. split; [exact name|]. intros key d v found.
-  destruct (lookup key d v found) as [i [hit related]].
+  constructor; [|exact ih]. split; [exact name|]. intros key d.
+  specialize (lookup key d).
+  destruct (option_map modexp_desc _) as [v|]; [|exact lookup].
+  destruct lookup as [i [hit related]].
   exists i. split; [exact hit|]. destruct d; try exact related.
   destruct related as [addr [eq at_addr]]. exists addr. split; [exact eq|now apply F.retained].
 Qed.
@@ -52,16 +56,20 @@ Definition find_field env (item : item_type) :=
   | Some p => option_map (fun i => (p,i)) (field (provider_exports (public p)) key (kind d))
   end.
 
-Lemma find_projected bases env all item v :
+Lemma find_projected bases env all item :
   Forall2 (registered_at bases) env all ->
-  lookup all item = Some v ->
-  exists p i, find_field env item = Some (p,i) /\ project p (snd item) i v bases.
+  match lookup all item with
+  | None => find_field env item = None
+  | Some v => exists p i, find_field env item = Some (p,i) /\ project p (snd item) i v bases
+  end.
 Proof.
   destruct item as [[src key] d]. intros paired.
-  induction paired as [|p a env all [name fields] rest ih]; [discriminate|].
+  induction paired as [|p a env all [name fields] rest ih]; [reflexivity|].
   cbn [find_field lookup List.find snd]. rewrite name.
   destruct (equal (provider_name a) src); [|exact ih].
-  intros ok. destruct (fields _ _ _ ok) as [i [found addr]]. exists p,i. now rewrite found.
+  specialize (fields key d). destruct (option_map modexp_desc _).
+  - destruct fields as [i [found addr]]. exists p,i. now rewrite found.
+  - now rewrite fields.
 Qed.
 
 Definition install p d i r :=
@@ -97,7 +105,8 @@ Proof.
     destruct (lookup all item) as [v|] eqn:head; [|discriminate].
     destruct (list_extra.those0 _) as [tail|] eqn:done; [|discriminate].
     intros [= <-]. destruct (ih tail eq_refl) as [r' [bound [same [gs [fs [ms ts]]]]]].
-    destruct (find_projected _ _ _ _ _ paired head) as [p [i [found projected]]].
+    pose proof (find_projected _ _ _ item paired) as field.
+    rewrite head in field. destruct field as [p [i [found projected]]].
     exists (install p (snd item) i r'). split; [cbn [bind]; now rewrite found, bound|].
     split; [destruct (snd item); exact same|].
     destruct (snd item); cbn [project] in projected;
@@ -110,6 +119,23 @@ Proof.
       cbn [install memory_addrs ext_mems seq.pmap ssrfun.Option.apply map]. now f_equal.
     + split; [|auto]. cbn [install global_refs GlobalValues.imports ext_globs
         seq.pmap ssrfun.Option.apply map]. now f_equal.
+Qed.
+
+(* Lookup precedes the signature and limits checks. An absent provider,
+   missing field or wrong export kind stops binding at this stage. *)
+Theorem missing_import bases env all r items :
+  Forall2 (registered_at bases) env all ->
+  (bind env r items = None <-> addresses all items = None).
+Proof.
+  intros paired. split.
+  - intros failed. destruct (addresses all items) as [vs|] eqn:ok; [|reflexivity].
+    destruct (resolve_refs _ _ _ r _ _ paired ok) as [bound [made _]]. congruence.
+  - unfold addresses. induction items as [|item items ih]; [discriminate|].
+    cbn [map list_extra.those0 bind]. destruct (lookup all item) as [v|] eqn:found.
+    + destruct (list_extra.those0 _) as [vs|]; [discriminate|].
+      rewrite (ih eq_refl). now destruct (find_field env item) as [[p i]|].
+    + pose proof (find_projected _ _ _ item paired) as field.
+      rewrite found in field. now rewrite field.
 Qed.
 
 Definition valid_export inst e :=
@@ -223,7 +249,10 @@ Proof.
     rewrite <- slots_ok, app_length, refs_ok, shape. cbn [build mod_globals]. rewrite <- (paired_length _ _ _ gm).
     unfold GlobalValues.imports. rewrite map_length. f_equal. apply seq.size_iota. }
   rewrite exposed. rewrite shape in valid |- *. cbn [build mod_exports] in valid |- *.
-  split; [reflexivity|]. intros key d v found.
+  split; [reflexivity|]. intros key d. cbn [register public provider_exports registered].
+  destruct (option_map modexp_desc _) as [v|] eqn:found.
+  2: { rewrite export_lookup, <- field_lookup in found.
+       destruct (field _ _ _); [discriminate|reflexivity]. }
   eapply exported_address; [| | |exact targets|exact valid|exact found].
   - cbn [register slots]. now rewrite words_ok.
   - cbn [register arrays]. pose proof (paired_length _ _ _ tab_ok) as count.
@@ -303,4 +332,28 @@ Proof.
   apply (replay_agrees _ _ _ _ _ _ _ _ run paired); repeat split; constructor.
 Qed.
 
+(* A failed lookup blocks the rest of the batch. The prefix is the
+   registry and store computed by the very same replay. *)
+Lemma replay_append env ds st current result :
+  replay env ds st = Some (current,result) ->
+  forall rest, replay env (ds ++ rest) st = replay current rest result.
+Proof.
+  revert env st. induction ds as [|d ds ih]; intros env st; cbn [replay app].
+  - intros [= -> ->]. reflexivity.
+  - destruct (bind _ _ _) as [r|]; [|discriminate].
+    destruct (load _ _ _) as [next|]; [apply ih|discriminate].
+Qed.
+
+Corollary missing_after_links ds env st bases providers d rest :
+  replay [] ds (State [] [] []) = Some (env,st) ->
+  registry bases env providers ->
+  addresses providers (linked (source d)) = None ->
+  replay [] (ds ++ d :: rest) (State [] [] []) = None.
+Proof.
+  intros prefix [_ paired] missing.
+  rewrite (replay_append _ _ _ _ _ prefix). cbn [replay].
+  now rewrite (proj2 (missing_import _ _ _ d _ paired) missing).
+Qed.
+
 Print Assumptions linked_stores.
+Print Assumptions missing_after_links.

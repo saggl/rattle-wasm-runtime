@@ -113,3 +113,10 @@ indirect_writer = (
     + small_section(10, bytes.fromhex("01 07 00 2300 110000 0b"))
     + small_section(11, bytes.fromhex("01 00 23000b 01 2a"))
 )
+
+# Change only the global import. The three variants request a missing
+# provider, an absent name and a function as a global, respectively.
+missing_imports = [
+    indirect_writer.replace(b"b\x01g", pair)
+    for pair in (b"x\x01g", b"b\x01x", b"b\x01f")
+]

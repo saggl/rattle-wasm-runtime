@@ -406,24 +406,28 @@ def linked_exports():
     # Project the four bindings before evaluating segments. Keep the
     # large unary word moduli in the global initializers unevaluated.
     cases = context_cases
+    writers = ";\n    ".join(map(byte_list, [cases.indirect_writer, *cases.missing_imports]))
     return Path(__file__).with_name("LinkedExports.v").read_text() + f"""
 Definition decode_named name input :=
   option_map (fun '(m,x) => Declaration [name] m x)
     (decode (forallb (fun b => Nat.ltb b 128)) (bytes input)).
 
+Definition example_imports env input :=
+  option_map (fun c =>
+    option_map (fun r => (functions r, map R.slot (global_refs r), memory_addrs r, table_addrs r))
+      (bind env c (linked (source c)))) (decode_named 99 input).
+
 Example shared_reexports :
   let provider := {byte_list(cases.origin)} in
-  match decode_named 100 provider, decode_named 97 provider,
-        decode_named 98 {byte_list(cases.relay)}, decode_named 99 {byte_list(cases.indirect_writer)} with
-  | Some d, Some a, Some b, Some c =>
+  let writers := [{writers}] in
+  match decode_named 100 provider, decode_named 97 provider, decode_named 98 {byte_list(cases.relay)} with
+  | Some d, Some a, Some b =>
     match replay [] [d;a;b] (State [] [] []) with
-    | Some (env, st) =>
-      option_map (fun r => (functions r, map R.slot (global_refs r), memory_addrs r, table_addrs r))
-        (bind env c (linked (source c)))
-    | None => None
+    | Some (env, _) => map (example_imports env) writers
+    | None => []
     end
-  | _, _, _, _ => None
-  end = Some ([(1,0)], [1], [1], [1]).
+  | _, _, _ => []
+  end = [Some (Some ([(1,0)], [1], [1], [1])); Some None; Some None; Some None].
 Proof. lazy. reflexivity. Qed.
 """
 
