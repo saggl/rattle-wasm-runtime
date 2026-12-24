@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 set -euo pipefail
 
-build=${1:?pass a build directory with 5 GiB free}
+build=${1:?pass a build directory with 6 GiB free}
 mkdir -p "$build"
 build=$(realpath "$build")
 cd "$(dirname "$0")"
@@ -13,7 +13,14 @@ trap 'rm -rf "$work"' EXIT
 fetch() {
     local file=$1 url=$2 sha=$3
     if [[ ! -f $build/$file ]]; then
-        curl --fail --location --show-error --silent --retry 3 "$url" -o "$work/$file"
+        local -a options=()
+        if [[ $url == https://ghcr.io/* ]]; then
+            local token
+            token=$(curl -fsSL --retry 3 'https://ghcr.io/token?service=ghcr.io&scope=repository:nwnuyhs/rattle:pull' |
+                python3 -c 'import json, sys; print(json.load(sys.stdin)["token"])')
+            options=(-H "Authorization: Bearer $token")
+        fi
+        curl --fail --location --show-error --silent --retry 3 "${options[@]}" "$url" -o "$work/$file"
         echo "$sha  $work/$file" | sha256sum --check
         mv "$work/$file" "$build/$file"
     else
@@ -24,9 +31,19 @@ fetch() {
 rattle=3237c1496bb7566637d2bacf51c67d8c984d4e56
 spec=977f97014c962f7bd1291fcc6d28b41a924882bf
 archive=rattle-${rattle:0:9}.tar.zst
-fetch "$archive" \
-    "https://github.com/mikamika06/rattleup/releases/download/rattle-${rattle:0:9}/rattle-x86_64-linux.tar.zst" \
-    71fce15c5c67b74e81a5236d9e5d1a3018adb6ad7244cd82bafa6cd810b3d78f
+if [[ -f $build/$archive ]]; then
+    # Keep working offline with the original rattleup release.
+    original=71fce15c5c67b74e81a5236d9e5d1a3018adb6ad7244cd82bafa6cd810b3d78f
+    echo "$original  $build/$archive" | sha256sum --check
+    toolchain=$work/rattle-x86_64-linux
+else
+    # The full image packages that same release in a single /opt/rattle layer.
+    archive=rattle-${rattle:0:9}.tar.gz
+    layer=9a8edf5c784dfaa8b5513925cf394420b0f4420427aa4c15ae764130f948e6eb
+    fetch "$archive" "https://ghcr.io/v2/nwnuyhs/rattle/blobs/sha256:$layer" "$layer"
+    toolchain=$work/opt/rattle
+fi
+
 # Assemble and disassemble the official modules inside the test sandbox.
 wabt=1.0.42
 tools=wabt-$wabt-linux-x64.tar.gz
@@ -43,8 +60,7 @@ mkdir "$work/fixtures"
 tar -xzf "$build/$suite" -C "$work/fixtures" --no-same-owner --no-same-permissions \
     --strip-components=3 --wildcards "spec-$spec/test/core/*.wast"
 
-tar --zstd -xf "$build/$archive" -C "$work" --no-same-owner --no-same-permissions
-toolchain=$work/rattle-x86_64-linux
+tar -xf "$build/$archive" -C "$work" --no-same-owner --no-same-permissions
 [[ $(cat "$toolchain/UPSTREAM_COMMIT") == "$rattle" ]]
 
 mkdir "$work/out"

@@ -45,15 +45,16 @@ of the physical processor and operating system.
 
 ## Build and test
 
-On x86-64-v3 Linux, install Bash, curl, GNU tar and coreutils, gzip, zstd, bubblewrap
-with user namespaces enabled, and Python 3. Choose a build directory with
-5 GiB free.
+On x86-64-v3 Linux, install Bash, curl, GNU tar and coreutils, gzip,
+bubblewrap with user namespaces enabled, and Python 3. Choose a build
+directory with 6 GiB free. Keep zstd installed if you have the original
+cached rattleup archive.
 
 ```sh
 ./check "$HOME/tmp/rattle-wasm-runtime"
 ```
 
-The first run downloads about 930 MB. [The check script](check) pins the
+The first run downloads about 1.2 GB. [The check script](check) pins the
 toolchain, test tools and fixtures by SHA-256, runs the proof checker and tests
 without network access, and installs the executable in the build directory
 only after both pass. It prints the SHA-256 of the tested executable so
@@ -1261,9 +1262,14 @@ traps, budget exhaustion, the bytes returned on success and the reported
 fuel and page counts. CLI file handling, the 16 MiB caps, stream I/O and
 text formatting are outside the proofs.
 
-The build trusts the [rattleup community distribution](https://github.com/mikamika06/rattleup/releases/tag/rattle-3237c1496),
-including its compiler and prechecked dependencies. Rattle is an unmaintained
-research preview. Its [trusted base and known gaps](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/docs/THREAT_MODEL.md)
+The build trusts the rattleup community distribution, including its
+compiler and prechecked dependencies. The original release is offline.
+Fresh builds fetch the pinned toolchain layer from
+[the full Rattle image](https://github.com/nwnuyhs/rattle-docker/blob/74686dd46d20aeabfee7cbc619300821394dc8d2/Dockerfile).
+The script verifies the digest before extraction and runs the compiler
+inside bubblewrap. It never runs the container image.
+
+Rattle is an unmaintained research preview. Its [trusted base and known gaps](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/docs/THREAT_MODEL.md)
 apply, including the assumptions about the machine, scheduling and resource
 exhaustion.
 
