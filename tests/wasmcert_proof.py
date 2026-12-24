@@ -313,7 +313,7 @@ Example shared_trapping_start :
   end.
 Proof.
   split; [reflexivity|]. split; [repeat constructor|]. split; [reflexivity|].
-  eapply unreachable_traps. reflexivity.
+  apply (simple_invocation _ _ Trapped). reflexivity.
 Qed.
 """
 
@@ -406,6 +406,7 @@ def linked_exports():
     # Project the four bindings before evaluating segments. Keep the
     # large unary word moduli in the global initializers unevaluated.
     cases = context_cases
+    trap, returned, ended = cases.start_cases
     writers = ";\n    ".join(map(byte_list, [cases.indirect_writer, *cases.missing_imports]))
     return Path(__file__).with_name("LinkedExports.v").read_text() + f"""
 Example shared_reexports :
@@ -422,14 +423,16 @@ Example shared_reexports :
 Proof. lazy. reflexivity. Qed.
 
 Example shared_imported_start :
-  let a := {byte_list(cases.start_provider)} in
   let b := {byte_list(cases.start_relay)} in
   let c := {byte_list(cases.imported_start)} in
-  start_example a b c = Some (0,1) /\\
-  start_modules a b c.
+  let check := fun a first second how =>
+    start_example a b c = Some (0,1) /\\ start_modules a b c first second how in
+  check {byte_list(trap)} [] [BI_nop; BI_unreachable; BI_return] Instantiation.Trapped /\\
+  check {byte_list(returned)} [BI_unreachable] [BI_nop; BI_nop; BI_return; BI_unreachable]
+    Instantiation.Finished /\\
+  check {byte_list(ended)} [BI_unreachable] [BI_nop] Instantiation.Finished.
 Proof.
-  split; [reflexivity|]. split; [reflexivity|]. split; [reflexivity|]. split; [reflexivity|].
-  eapply Instantiation.unreachable_traps. reflexivity.
+  repeat split; try reflexivity; apply Instantiation.simple_invocation; reflexivity.
 Qed.
 """
 

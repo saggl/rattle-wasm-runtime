@@ -223,9 +223,9 @@ Definition register id (r : request) st :=
     (memory_addrs r ++ seq.iota (length (memories st)) (length (mems (source r))))
     (table_addrs r ++ seq.iota (length (histories st)) (length (tabs (source r)))).
 
-Lemma register_agrees bases st s r wasm vs final inst exps :
+Lemma register_agrees bases st s r wasm vs final inst exps start :
   agrees bases st s -> imports_at bases r vs -> corresponding r wasm ->
-  interp_instantiate s wasm vs = Some (final,inst,exps,None) ->
+  interp_instantiate s wasm vs = Some (final,inst,exps,start) ->
   registered_at (bases ++ [length (s_funcs s)]) (register (length bases) r st)
     (Provider (name r) exps).
 Proof.
@@ -372,6 +372,45 @@ Proof.
   eapply start_agrees; eassumption.
 Qed.
 
+Lemma extend_registry bases env all st s r wasm vs final inst exps start :
+  registry bases env all -> agrees bases st s -> imports_at bases r vs ->
+  corresponding r wasm -> interp_instantiate s wasm vs = Some (final,inst,exps,start) ->
+  registry (bases ++ [length (s_funcs s)]) (env ++ [register (length env) r st])
+    (all ++ [Provider (name r) exps]).
+Proof.
+  intros [size registered] same imported pair ok. split.
+  - now rewrite !app_length, size.
+  - apply Forall2_app; [now apply retain|]. constructor; [|constructor].
+    rewrite size. eapply register_agrees; eassumption.
+Qed.
+
+(* For recognized starts the WasmCert reduction reaches a terminal
+   configuration without changing the initialized store. Only normal
+   completion makes the new provider available to subsequent links. *)
+Theorem run_start all bases env st s d wasm vs final inst exps addr how :
+  registry bases env all -> agrees bases st s -> corresponding d wasm ->
+  addresses all (linked (source d)) = Some vs ->
+  interp_instantiate s wasm vs = Some (final,inst,exps,Some addr) ->
+  Instantiation.simple_start final addr = Some how ->
+  exists r next,
+    bind env d (linked (source d)) = Some r /\
+    load (length env) r st = Some next /\
+    target (bases ++ [length (s_funcs s)]) (start_target (length env) r) (Some addr) /\
+    (forall f, reduce_trans (host_instance:=host_instance)
+      (tt,final,f,[AI_invoke addr]) (tt,final,f,Instantiation.terminal_code how)) /\
+    agrees (bases ++ [length (s_funcs s)]) next final /\
+    (how = Instantiation.Finished ->
+      registry (bases ++ [length (s_funcs s)]) (env ++ [register (length env) r st])
+        (all ++ [Provider (name d) exps])).
+Proof.
+  intros reg same pair resolve ok recognized.
+  destruct (prepare_next _ _ _ _ _ _ _ _ _ _ _ _ reg same pair resolve ok)
+    as [r [next [bound [<- [imported [loaded [after selected]]]]]]].
+  exists r,next. split; [exact bound|]. split; [exact loaded|]. split; [exact selected|].
+  split; [intros f; now apply Instantiation.simple_invocation|].
+  split; [exact after|]. intros _. eapply extend_registry; eassumption.
+Qed.
+
 Lemma replay_agrees all bases s ds modules providers final_bases final :
   links all bases s ds modules providers final_bases final ->
   Forall2 corresponding ds modules ->
@@ -389,10 +428,8 @@ Proof.
       same first resolved ok) as [r [next [bound [<- [imported [loaded [after target_ok]]]]]]].
     cbn [replay]. rewrite bound, loaded.
     destruct (start_target (length env) r); [contradiction|].
-    apply ih; [exact paired| |exact after]. split.
-    + now rewrite !app_length, size.
-    + apply Forall2_app; [now apply retain|]. constructor; [|constructor].
-      rewrite size. eapply register_agrees; eassumption.
+    apply ih; [exact paired| |exact after].
+    eapply extend_registry; [now split|exact same|exact imported|exact first|exact ok].
 Qed.
 
 Theorem linked_stores check inputs ds :
@@ -457,15 +494,15 @@ Definition start_example provider relay consumer :=
   | _, _, _ => None
   end.
 
-Definition start_modules a b c :=
+Definition start_modules a b c first second how :=
   let ty := [Tf [] []] in
   let owner := Build_instance ty [0;1] [] [] [] in
   let alias := Build_instance ty [1] [] [] [] in
   let fn := MED_func (Mk_funcidx 1) in
   let exports := [Build_module_export [x66] fn] in
   let s := (Build_store_record
-    [FC_func_native owner (Tf [] []) [] [];
-     FC_func_native owner (Tf [] []) [] [BI_unreachable]] [] [] [] : store_record) in
+    [FC_func_native owner (Tf [] []) [T_i64] first;
+     FC_func_native owner (Tf [] []) [T_i64] second] [] [] [] : store_record) in
   option_bind (fun m => interp_instantiate empty_store_record m [])
     (binary_format_parser.run_parse_module a) = Some (s,owner,exports,None) /\
   let env := [Provider [101;110;118] exports] in
@@ -478,8 +515,8 @@ Definition start_modules a b c :=
   by_name (env ++ [Provider [98] exports]) c = Some (s,alias,[],Some 1) /\
   let frame := Build_frame [] alias in
   reduce_trans (host_instance:=host_instance)
-    (tt,s,frame,[AI_invoke 1]) (tt,s,frame,[AI_trap]).
+    (tt,s,frame,[AI_invoke 1]) (tt,s,frame,Instantiation.terminal_code how).
 
-Print Assumptions prepare_next.
+Print Assumptions run_start.
 Print Assumptions linked_stores.
 Print Assumptions missing_after_links.

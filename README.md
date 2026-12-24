@@ -38,6 +38,8 @@ The proof covers all eleven standard sections and takes a UTF-8 checker
 as a parameter. The [instantiation comparison](#from-validation-to-instantiation)
 checks named imports, global values, memory bytes and table entries
 across successful links from an empty store without start functions.
+For a final module it checks which start function is selected and proves
+WasmCert execution for starts limited to `nop`, `return` and `unreachable`.
 Agreement with the W3C specification on every rejected byte string
 and on general execution remains open.
 
@@ -1586,13 +1588,21 @@ the optional start address together. The address identifies the defining
 function even when the start is an import forwarded by another provider.
 Replay stops at this boundary, before registering the new exports.
 
+For a limited class of starts, `run_start` also proves a WasmCert
+execution from invocation to normal completion or a trap. The function
+may declare locals and execute any number of `nop` instructions before
+reaching its end, `return` or `unreachable`. Instructions after a
+return or trap do not run. In either case the initialized store stays
+unchanged. For normal completion the proof also establishes the
+correspondence of the extended provider registry. The classifier reads
+the WasmCert closure. General interpreter equivalence remains open.
+
 The [shared startup examples](tests/context_cases.py) cover a locally
-defined start and a start imported through a relay. In the second case
+defined start and a start imported through a relay. In the linked cases
 the consumer starts at index zero. That import points to function one
-in the original provider. Function zero would return normally. WasmCert
-parses and instantiates all three modules and its reduction rules take
-the selected invocation to a trap at `unreachable`. The CLI runs the
-same bytes and reports a startup trap in both examples.
+in the original provider. Function zero would give the opposite result.
+WasmCert parses and instantiates all three modules and its reduction
+rules establish the outcome. The CLI runs the same binaries.
 
 Separately, the translated startup rules retain the post-trap store and
 remaining fuel for an expected trap. An expected link failure preserves

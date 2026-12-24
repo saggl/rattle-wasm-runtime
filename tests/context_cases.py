@@ -24,10 +24,23 @@ whole = header + custom + custom.join(parts) + custom
 trapping_start = (header + parts[0] + parts[2] + small_section(8, b"\0")
                   + small_section(10, bytes.fromhex("01 03 00 00 0b")))
 
-# Index zero returns normally. A relay forwards the trapping function
-# at index one as its sole export, then a consumer starts at import zero.
-start_provider = (header + parts[0] + small_section(3, bytes.fromhex("02 00 00")) + parts[6]
-                  + small_section(10, bytes.fromhex("02 02 00 0b 03 00 00 0b")))
+# Index zero has the opposite outcome. A relay forwards function one
+# as its sole export, then a consumer starts at import zero.
+def start_provider(first, second):
+    def body(code):
+        # One i64 local also exercises default local initialization.
+        payload = b"\x01\x01\x7e" + code + b"\x0b"
+        return bytes([len(payload)]) + payload
+
+    code = small_section(10, b"\x02" + body(first) + body(second))
+    return header + parts[0] + small_section(3, bytes.fromhex("02 00 00")) + parts[6] + code
+
+
+start_cases = [
+    start_provider(b"", b"\x01\x00\x0f"),
+    start_provider(b"\x00", b"\x01\x01\x0f\x00"),
+    start_provider(b"\x00", b"\x01"),
+]
 start_relay = header + parts[0] + parts[1] + small_section(7, bytes.fromhex("01 0166 00 00"))
 imported_start = (header + parts[0] + small_section(2, bytes.fromhex("01 0162 0166 00 00"))
                   + small_section(8, b"\0"))

@@ -178,30 +178,86 @@ Proof.
   - intros [_ ->]. reflexivity.
 Qed.
 
-(* WasmCert returns a start address without executing it. Derive a real
-   invocation trap with its small-step semantics. The function takes no
-   arguments and has no results, as required for a start function. *)
-Lemma unreachable_traps (s : store_record) a inst f :
-  nth_error (s_funcs s) a = Some (FC_func_native inst (Tf [] []) [] [BI_unreachable]) ->
-  reduce_trans (host_instance:=host_instance) (tt,s,f,[AI_invoke a]) (tt,s,f,[AI_trap]).
+(* WasmCert returns a start address without executing it. For these
+   bodies, derive the outcome and the unchanged store using its reduction
+   rules. None leaves the outcome open for other instructions. *)
+Inductive stop := Finished | Trapped.
+
+Fixpoint simple_body code :=
+  match code with
+  | [] | BI_return :: _ => Some Finished
+  | BI_unreachable :: _ => Some Trapped
+  | BI_nop :: rest => simple_body rest
+  | _ => None
+  end.
+
+Definition terminal_code how : list administrative_instruction :=
+  match how with Finished => [] | Trapped => [AI_trap] end.
+
+Definition running (s : store_record) (caller callee : frame) code :=
+  (tt,s,caller,[AI_local 0 callee [AI_label 0 [] (to_e_list code)]]).
+
+Lemma simple_steps s caller callee code how :
+  simple_body code = Some how ->
+  reduce_trans (host_instance:=host_instance)
+    (running s caller callee code) (tt,s,caller,terminal_code how).
 Proof.
-  intros closure. unfold reduce_trans.
-  eapply rt_trans with (y:=(tt,s,f,[AI_local 0 (Build_frame [] inst)
-    [AI_basic (BI_block (Tf [] []) [BI_unreachable])]])).
-  - apply rt_step. unfold reduce_tuple.
-    eapply r_invoke_native with (cl:=FC_func_native inst (Tf [] []) [] [BI_unreachable])
-      (ves:=[]) (vcs:=[]) (n:=0) (k:=0) (zs:=[]) (t1s:=[]); [exact closure|..]; reflexivity.
-  - eapply rt_trans with (y:=(tt,s,f,[AI_local 0 (Build_frame [] inst)
-      [AI_label 0 [] [AI_basic BI_unreachable]]])).
+  unfold running, reduce_trans.
+  induction code as [|op rest ih].
+  - intros [= <-]. eapply rt_trans with (y:=(tt,s,caller,[AI_local 0 callee []])).
     + apply rt_step. unfold reduce_tuple. apply r_local. apply r_simple.
-      eapply rs_block with (vs:=[]) (n:=0); reflexivity.
-    + eapply rt_trans with (y:=(tt,s,f,[AI_local 0 (Build_frame [] inst)
-        [AI_label 0 [] [AI_trap]]])).
+      apply rs_label_const. reflexivity.
+    + apply rt_step. unfold reduce_tuple. apply r_simple. apply rs_local_const; reflexivity.
+  - destruct op; try discriminate.
+    + intros [= <-]. eapply rt_trans with (y:=(tt,s,caller,
+        [AI_local 0 callee [AI_label 0 [] (AI_trap :: to_e_list rest)]])).
       * apply rt_step. unfold reduce_tuple. apply r_local.
-        eapply r_label with (lh:=LH_rec [] 0 [] (LH_base [] []) [])
+        eapply r_label with (lh:=LH_rec [] 0 [] (LH_base [] (to_e_list rest)) [])
           (es:=[AI_basic BI_unreachable]) (es':=[AI_trap]);
           [apply r_simple; apply rs_unreachable|reflexivity|reflexivity].
-      * eapply rt_trans with (y:=(tt,s,f,[AI_local 0 (Build_frame [] inst) [AI_trap]])).
-        -- apply rt_step. unfold reduce_tuple. apply r_local. apply r_simple. apply rs_label_trap.
-        -- apply rt_step. unfold reduce_tuple. apply r_simple. apply rs_local_trap.
+      * eapply rt_trans with (y:=(tt,s,caller,[AI_local 0 callee [AI_label 0 [] [AI_trap]]])).
+        -- destruct rest as [|op rest]; [apply rt_refl|].
+           apply rt_step. unfold reduce_tuple. apply r_local.
+           eapply r_label with (lh:=LH_rec [] 0 [] (LH_base [] []) [])
+             (es:=AI_trap :: to_e_list (op :: rest)) (es':=[AI_trap]).
+           ++ apply r_simple. eapply rs_trap with (lh:=LH_base [] (to_e_list (op :: rest)));
+                [discriminate|reflexivity].
+           ++ cbn [lfill]. rewrite !seq.cats0. reflexivity.
+           ++ reflexivity.
+        -- eapply rt_trans with (y:=(tt,s,caller,[AI_local 0 callee [AI_trap]])).
+           ++ apply rt_step. unfold reduce_tuple. apply r_local. apply r_simple. apply rs_label_trap.
+           ++ apply rt_step. unfold reduce_tuple. apply r_simple. apply rs_local_trap.
+    + intros ok. eapply rt_trans; [|exact (ih ok)].
+      apply rt_step. unfold reduce_tuple. apply r_local.
+      eapply r_label with (lh:=LH_rec [] 0 [] (LH_base [] (to_e_list rest)) [])
+        (es:=[AI_basic BI_nop]) (es':=[]); [apply r_simple; apply rs_nop|reflexivity|reflexivity].
+    + intros [= <-]. apply rt_step. unfold reduce_tuple. apply r_simple.
+      eapply rs_return with (lh:=LH_rec [] 0 [] (LH_base [] (to_e_list rest)) []) (vs:=[]);
+        reflexivity.
+Qed.
+
+Definition simple_start (s : store_record) a :=
+  match nth_error (s_funcs s) a with
+  | Some (FC_func_native _ (Tf [] []) _ code) => simple_body code
+  | _ => None
+  end.
+
+Theorem simple_invocation s a how f :
+  simple_start s a = Some how ->
+  reduce_trans (host_instance:=host_instance)
+    (tt,s,f,[AI_invoke a]) (tt,s,f,terminal_code how).
+Proof.
+  unfold simple_start.
+  destruct (nth_error (s_funcs s) a) as [[inst [[|t args] [|r results]] ts code|]|]
+    eqn:closure; try discriminate.
+  intros recognized. set (callee := Build_frame (n_zeros ts) inst).
+  eapply rt_trans with (y:=(tt,s,f,[AI_local 0 callee [AI_basic (BI_block (Tf [] []) code)]])).
+  - apply rt_step. unfold reduce_tuple.
+    eapply r_invoke_native with (cl:=FC_func_native inst (Tf [] []) ts code)
+      (ves:=[]) (vcs:=[]) (n:=0) (k:=length ts) (zs:=n_zeros ts) (t1s:=[]);
+      [exact closure|..]; reflexivity.
+  - eapply rt_trans with (y:=running s f callee code).
+    + apply rt_step. unfold reduce_tuple, running. apply r_local. apply r_simple.
+      eapply rs_block with (vs:=[]) (n:=0); reflexivity.
+    + now apply simple_steps.
 Qed.
