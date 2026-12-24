@@ -11,7 +11,8 @@ from time import perf_counter_ns
 
 from context_cases import (
     bad_globals, bad_sections, constants, custom, global_get, header, imported_context, padded_whole, parts,
-    indirect_writer, missing_imports, origin, relay, resource_section, resources, small_section, trapping_start, whole,
+    imported_start, indirect_writer, missing_imports, origin, relay, resource_section, resources, small_section,
+    start_provider, start_relay, trapping_start, whole,
 )
 
 
@@ -1425,6 +1426,12 @@ run(mem, 3, b"", "--invoke", "initial")
 for module in (mem, trapping_start):
     run(module, 3, b"", "--instantiate")
 run(header, 3, b"", "--link", "bad", str(output / "trapping_start.0.wasm"), "--instantiate")
+start_paths = [output / "start_provider.wasm", output / "start_relay.wasm"]
+for path, data in zip(start_paths, (start_provider, start_relay)):
+    path.write_bytes(data)
+start_chain = ["--link", "env", str(start_paths[0]), "--link", "b", str(start_paths[1])]
+run(header, 0, b"", *start_chain, "--instantiate")
+run(imported_start, 3, b"", *start_chain, "--instantiate")
 
 # Neither startup failure nor a later fault exposes the failed module's exports.
 observe = [*provider, "--expect-start-trap", "--get-from", "counter", "current"]

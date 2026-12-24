@@ -290,9 +290,9 @@ Proof.
     exact typed.
 Qed.
 
-Lemma pair_effects r wasm s vs final inst exps :
+Lemma pair_effects r wasm s vs final inst exps start :
   corresponding r wasm ->
-  interp_instantiate s wasm vs = Some (final,inst,exps,None) ->
+  interp_instantiate s wasm vs = Some (final,inst,exps,start) ->
   mod_mems wasm = mems (source r) /\ mod_tables wasm = tabs (source r) /\
   Forall (fun m => N.to_nat (lim_min m) <= 65536) (mems (source r)) /\
   effects s wasm vs (variables (source r)) (elements (sections r)) (data (sections r))

@@ -1,7 +1,8 @@
 (* SPDX-License-Identifier: Apache-2.0 *)
 From Coq Require Import List Arith Lia Strings.Byte.
-From Wasm Require Import datatypes interpreter_func instantiation_spec instantiation_func
+From Wasm Require Import datatypes operations opsem binary_format_parser interpreter_func instantiation_spec instantiation_func
   instantiation_properties interp_instantiate_sound.
+From Proof Require Instantiation.
 From Proof Require Import IndexDecoding FunctionBridge BodyStream CodeSection ModuleFraming ContextDecoding
   ModuleContext ModuleValidation ImportResolution SegmentPlacement OffsetEvaluation
   GlobalValues StoreViews SharedStore LinkedStores.
@@ -229,7 +230,7 @@ Lemma register_agrees bases st s r wasm vs final inst exps :
     (Provider (name r) exps).
 Proof.
   intros [words_ok [mem_ok tab_ok]] [refs_ok [func_ok [ms ts]]] pair ok.
-  destruct (pair_effects _ _ _ _ _ _ _ pair ok) as [mems_eq [tabs_eq [small
+  destruct (pair_effects _ _ _ _ _ _ _ _ pair ok) as [mems_eq [tabs_eq [small
     [values [allocated [alloc [_ [_ [_ [_ [_ init]]]]]]]]]]].
   pose proof (allocated_targets _ _ _ _ _ _ _ _ _ alloc func_ok) as targets.
   destruct (R.layout _ _ _ _ _ _ _ alloc) as [_ [maddr taddr]].
@@ -246,7 +247,8 @@ Proof.
     destruct (seq.all _ defs); [|discriminate].
     destruct (seq.all2 (external_type_checker s) vs ins) eqn:checked; [|discriminate].
     eapply export_indices; [apply sound; reflexivity|exact checked|exact alloc|].
-    rewrite <- slots_ok, app_length, refs_ok, shape. cbn [build mod_globals]. rewrite <- (paired_length _ _ _ gm).
+    rewrite <- slots_ok, app_length, refs_ok, shape.
+    cbn [build mod_globals]. rewrite <- (paired_length _ _ _ gm).
     unfold GlobalValues.imports. rewrite map_length. f_equal. apply seq.size_iota. }
   rewrite exposed. rewrite shape in valid |- *. cbn [build mod_exports] in valid |- *.
   split; [reflexivity|]. intros key d. cbn [register public provider_exports registered].
@@ -263,6 +265,60 @@ Proof.
     rewrite mems_eq in maddr. exact (eq_sym maddr).
 Qed.
 
+(* The address returned by the reference instantiator is a boundary
+   between initialization and execution. Check its presence and its
+   defining function, including when a provider re-exports the start. *)
+Definition start_target id (r : request) :=
+  option_map (F.address id (functions r)) (startup (sections r)).
+
+Lemma selected_start s m vs ins outs values allocated inst exps final start :
+  module_type_checker m = Some (ins,outs) ->
+  module_typing m ins outs ->
+  interp_alloc_module host_function_eqType s m vs values = (allocated,inst,exps) ->
+  interp_instantiate s m vs = Some (final,inst,exps,start) ->
+  match mod_start m with
+  | None => start = None
+  | Some st => let 'Mk_funcidx i := modstart_func st in
+      i < length (inst_funcs inst) /\ start = nth_error (inst_funcs inst) i
+  end.
+Proof.
+  intros check typed alloc. unfold interp_instantiate. rewrite check.
+  destruct (seq.all2 (external_type_checker s) vs ins) eqn:ok; [|discriminate].
+  pose proof (function_count _ _ _ _ _ _ _ _ ok alloc) as count.
+  repeat match goal with
+    | |- context [let '(_,_) := ?p in _] => destruct p as [[? ?] ?]
+    | |- context [match ?p with Some _ => _ | None => None end] => destruct p; [|discriminate]
+    | |- context [if ?c then _ else None] => destruct c; [|discriminate]
+    end.
+  intros result. inversion result; subst.
+  destruct m as [ts fs tabs ms gs es ds [ [[i]] |] imps exports]; [|reflexivity].
+  cbn [module_typing] in typed.
+  destruct typed as [fts [gts [funcs [_ [_ [_ [_ [_ [valid _]]]]]]]]].
+  apply paired_length in funcs.
+  cbn [pred_option module_start_typing modstart_func tc_func_t] in valid.
+  apply Bool.andb_true_iff in valid as [bound _]. apply (ssrbool.elimT ssrnat.ltP) in bound.
+  split; [|reflexivity]. cbn [mod_funcs] in count.
+  rewrite count, funcs. now rewrite app_length in bound.
+Qed.
+
+Lemma start_agrees bases s r wasm vs final inst exps start :
+  imports_at bases r vs -> corresponding r wasm ->
+  interp_instantiate s wasm vs = Some (final,inst,exps,start) ->
+  target (bases ++ [length (s_funcs s)]) (start_target (length bases) r) start.
+Proof.
+  intros [_ [funcs _]] pair ok.
+  destruct (pair_effects _ _ _ _ _ _ _ _ pair ok) as [_ [_ [_ [values [allocated [alloc _]]]]]].
+  pose proof (allocated_targets _ _ _ _ _ _ _ _ _ alloc funcs) as targets.
+  destruct pair as [_ [ts [fs [gs [fts [defs [ins [es [ds [outs
+    [shape [_ [_ [_ [_ [_ [_ [_ [_ [_ [typed sound]]]]]]]]]]]]]]]]]]]]].
+  destruct (seq.all _ defs).
+  2: { unfold interp_instantiate in ok. now rewrite typed in ok. }
+  pose proof (selected_start _ _ _ _ _ _ _ _ _ _ _ typed (sound eq_refl) alloc ok) as selected.
+  rewrite shape in selected. cbn [build mod_start] in selected. unfold start_target.
+  destruct (startup (sections r)) as [i|]; [|now rewrite selected].
+  destruct selected as [inside ->]. exact (targets i inside).
+Qed.
+
 (* Resolve imports before each load. Only decoded declarations and
    provider names cross the boundary into this computation. *)
 Fixpoint replay env ds st :=
@@ -272,9 +328,9 @@ Fixpoint replay env ds st :=
     match bind env d (linked (source d)) with
     | None => None
     | Some r =>
-      match load (length env) r st with
-      | None => None
-      | Some next => replay (env ++ [register (length env) r st]) rest next
+      match start_target (length env) r, load (length env) r st with
+      | None, Some next => replay (env ++ [register (length env) r st]) rest next
+      | _, _ => None
       end
     end
   end.
@@ -294,6 +350,28 @@ Inductive links : list provider -> list nat -> store_record -> list declaration 
 Definition registry bases env all :=
   length env = length bases /\ Forall2 (registered_at bases) env all.
 
+(* Prepare the next module up to the point where its start would run.
+   The registry remains unchanged at this boundary. *)
+Theorem prepare_next all bases env st s d wasm vs final inst exps start :
+  registry bases env all -> agrees bases st s -> corresponding d wasm ->
+  addresses all (linked (source d)) = Some vs ->
+  interp_instantiate s wasm vs = Some (final,inst,exps,start) ->
+  exists r next,
+    bind env d (linked (source d)) = Some r /\ input r = d /\
+    imports_at bases r vs /\ load (length env) r st = Some next /\
+    agrees (bases ++ [length (s_funcs s)]) next final /\
+    target (bases ++ [length (s_funcs s)]) (start_target (length env) r) start.
+Proof.
+  intros [size registered] same paired resolved ok.
+  destruct (resolve_refs _ _ _ d _ _ registered resolved) as [r [bound [<- imported]]].
+  destruct (pair_effects _ _ _ _ _ _ _ _ paired ok) as [ms [ts [small init]]].
+  destruct (replay_step _ _ _ _ _ _ _ _ _ same imported ms ts small init)
+    as [next [loaded after]].
+  exists r,next. rewrite size. split; [exact bound|]. split; [reflexivity|].
+  split; [exact imported|]. split; [exact loaded|]. split; [exact after|].
+  eapply start_agrees; eassumption.
+Qed.
+
 Lemma replay_agrees all bases s ds modules providers final_bases final :
   links all bases s ds modules providers final_bases final ->
   Forall2 corresponding ds modules ->
@@ -307,15 +385,14 @@ Proof.
       resolved ok rest ih]; intros pairs env st [size registered] same.
   - exists env,st. repeat split; try assumption; apply same.
   - inversion pairs as [|? ? ? ? first paired]; subst.
-    destruct (resolve_refs _ _ _ d _ _ registered resolved) as [r [bound [<- imported]]].
-    destruct (pair_effects _ _ _ _ _ _ _ first ok) as [ms [ts [small init]]].
-    destruct (replay_step _ _ _ _ _ _ _ _ _ same imported ms ts small init)
-      as [next [loaded after]].
-    cbn [replay]. rewrite bound, size, loaded.
+    destruct (prepare_next _ _ _ _ _ _ _ _ _ _ _ _ (conj size registered)
+      same first resolved ok) as [r [next [bound [<- [imported [loaded [after target_ok]]]]]]].
+    cbn [replay]. rewrite bound, loaded.
+    destruct (start_target (length env) r); [contradiction|].
     apply ih; [exact paired| |exact after]. split.
     + now rewrite !app_length, size.
     + apply Forall2_app; [now apply retain|]. constructor; [|constructor].
-      eapply register_agrees; eassumption.
+      rewrite size. eapply register_agrees; eassumption.
 Qed.
 
 Theorem linked_stores check inputs ds :
@@ -341,6 +418,7 @@ Proof.
   revert env st. induction ds as [|d ds ih]; intros env st; cbn [replay app].
   - intros [= -> ->]. reflexivity.
   - destruct (bind _ _ _) as [r|]; [|discriminate].
+    destruct (start_target _ _) as [addr|]; [discriminate|].
     destruct (load _ _ _) as [next|]; [apply ih|discriminate].
 Qed.
 
@@ -355,5 +433,53 @@ Proof.
   now rewrite (proj2 (missing_import _ _ _ d _ paired) missing).
 Qed.
 
+(* Shared binary fixtures. Check each WasmCert instantiation against a
+   concrete store so that later steps need not re-evaluate the earlier
+   modules. The CLI consumes the same bytes from context_cases.py. *)
+Definition decode_named name input :=
+  option_map (fun '(m,x) => Declaration name m x)
+    (decode (forallb (fun b => Nat.ltb b 128)) (bytes input)).
+
+Definition example_imports env input :=
+  option_map (fun c =>
+    option_map (fun r => (functions r, map R.slot (global_refs r), memory_addrs r, table_addrs r))
+      (bind env c (linked (source c)))) (decode_named [99] input).
+
+(* The start selects import 0, forwarded from provider function 1.
+   Check the projected target and invoke the closure in WasmCert. *)
+Definition start_example provider relay consumer :=
+  match decode_named [101;110;118] provider, decode_named [98] relay, decode_named [99] consumer with
+  | Some a, Some b, Some c =>
+    match replay [] [a;b] (State [] [] []) with
+    | Some (env, _) => option_bind (start_target (length env)) (bind env c (linked (source c)))
+    | None => None
+    end
+  | _, _, _ => None
+  end.
+
+Definition start_modules a b c :=
+  let ty := [Tf [] []] in
+  let owner := Build_instance ty [0;1] [] [] [] in
+  let alias := Build_instance ty [1] [] [] [] in
+  let fn := MED_func (Mk_funcidx 1) in
+  let exports := [Build_module_export [x66] fn] in
+  let s := (Build_store_record
+    [FC_func_native owner (Tf [] []) [] [];
+     FC_func_native owner (Tf [] []) [] [BI_unreachable]] [] [] [] : store_record) in
+  option_bind (fun m => interp_instantiate empty_store_record m [])
+    (binary_format_parser.run_parse_module a) = Some (s,owner,exports,None) /\
+  let env := [Provider [101;110;118] exports] in
+  let by_name registry bytes :=
+    match decode_named [] bytes, binary_format_parser.run_parse_module bytes with
+    | Some d, Some m => Instantiation.by_name registry s (source d) m
+    | _,_ => None
+    end in
+  by_name env b = Some (s,alias,exports,None) /\
+  by_name (env ++ [Provider [98] exports]) c = Some (s,alias,[],Some 1) /\
+  let frame := Build_frame [] alias in
+  reduce_trans (host_instance:=host_instance)
+    (tt,s,frame,[AI_invoke 1]) (tt,s,frame,[AI_trap]).
+
+Print Assumptions prepare_next.
 Print Assumptions linked_stores.
 Print Assumptions missing_after_links.

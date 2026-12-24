@@ -1580,10 +1580,20 @@ Two modules write across a page boundary, with an unrelated allocation
 between them. An earlier provider calls through its re-exported table
 and reads one byte from each writer.
 
-WasmCert returns the start address before executing it. For the
-[shared startup example](tests/context_cases.py), both parsers agree on
-the module, WasmCert instantiates it, and its reduction rules take the
-start invocation to a trap at `unreachable`. The CLI runs the same bytes.
+WasmCert returns the start address before executing it. For the next
+successfully instantiated module, `prepare_next` checks the store and
+the optional start address together. The address identifies the defining
+function even when the start is an import forwarded by another provider.
+Replay stops at this boundary, before registering the new exports.
+
+The [shared startup examples](tests/context_cases.py) cover a locally
+defined start and a start imported through a relay. In the second case
+the consumer starts at index zero. That import points to function one
+in the original provider. Function zero would return normally. WasmCert
+parses and instantiates all three modules and its reduction rules take
+the selected invocation to a trap at `unreachable`. The CLI runs the
+same bytes and reports a startup trap in both examples.
+
 Separately, the translated startup rules retain the post-trap store and
 remaining fuel for an expected trap. An expected link failure preserves
 the original state. Agreement across an entire linked batch, including
