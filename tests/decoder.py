@@ -1460,11 +1460,20 @@ grown = helper_module("grown", """(module
   (import "spectest" "table" (table 1 funcref))
   (export "mem" (memory 0))
   (export "tab" (table 0))
+  (global (export "slot") i32 (i32.const 1))
+  (type $read (func (result i32)))
+  (func (export "read_slot") (result i32) i32.const 1 call_indirect (type $read))
   (func $grow (drop (memory.grow (i32.const 1))))
   (start $grow))""")
 consumer = helper_module("consumer", """(module
   (import "grown" "mem" (memory 2 2))
   (import "grown" "tab" (table 10 20 funcref))
+  (import "grown" "slot" (global $slot i32))
+  (global $copy i32 (global.get $slot))
+  (elem (global.get $slot) $first)
+  (elem (global.get $slot) $last)
+  (func $first (result i32) i32.const 0)
+  (func $last (result i32) global.get $copy i32.load8_u offset=65535)
   (data (i32.const 65532) "abcdefgh")
   (data (i32.const 65535) "ab")
   (data (i32.const 65535) "XY")
@@ -1477,7 +1486,9 @@ consumer = helper_module("consumer", """(module
     i32.const 65534 i64.load16_s offset=1 align=1)
   (func (export "overwrite") i32.const 65534 i32.const 0x12345678 i32.store))""").read_bytes()
 through_alias = [*spectest_link, "--link", "grown", str(grown), "--invoke", "size"]
-run(consumer, 0, b"2\n", *through_alias)
+# The re-exporter calls the last installed function through its original table.
+# Its copied global selects the byte just across the shared page boundary.
+run(consumer, 0, b"2\n89\n", *through_alias, "--invoke-from", "grown", "read_slot")
 run(consumer, 0, b"2\n", "--usage", "--memory-pages", "2", *through_alias,
     stderr=b"fuel=6 memory_pages=2 output_bytes=0\n")
 # Two distinct allocations and three aliases. Only the original slots

@@ -260,6 +260,26 @@ def segment_placement():
     return fill("SegmentPlacement", [], [], clauses)
 
 
+def store_views():
+    root = Path(__file__).resolve().parents[1]
+    memory = root / "specs/Linear.antt"
+    lib = root / "specs/Lib.antt"
+    init = root / "proofs/Initialization.antt"
+    definitions = equations(memory, "abbrev pub read_byte :", "abbrev pub pad :")
+    definitions += equations(memory, "abbrev pub put :", "abbrev pub write_bytes :")
+    clauses = equations(memory, "abbrev pub write_bytes :", "abbrev pub load_bytes :")
+    clauses += equations(memory, "abbrev pub pad :", "abbrev pub put :")
+    for rule in equations(lib, "abbrev pub commit :", "abbrev pub store_bytes :"):
+        clauses.append(rule.replace("item.0", "(fst item)").replace("item.1", "(snd item)"))
+    segment, = equations(init, "abbrev segment :", "pub functions :")
+    clauses.append(segment.replace("part.0", "(fst part)").replace(
+        "part.1", "(snd part)").replace("I.address", "FunctionAddresses.address"))
+    for rule in equations(lib, "abbrev pub table_lookup :", "abbrev pub indirect :"):
+        rule = rule.replace("part.0", "(fst (fst part))").replace("part.1", "(snd (fst part))")
+        clauses.append(re.sub(r"\bat\b", "pos", rule.replace("part.2", "(snd part)")))
+    return fill("StoreViews", [], definitions, clauses)
+
+
 def offset_evaluation():
     proofs = Path(__file__).resolve().parents[1] / "proofs"
     definitions = equations(proofs / "Reduction.antt", "abbrev pub literal :", "abbrev pub put :")
@@ -453,6 +473,9 @@ def prove(work):
         "SegmentPlacement": segment_placement(),
         "OffsetEvaluation": offset_evaluation(),
         "Instantiation": instantiation(),
+        "GlobalValues": Path(__file__).with_name("GlobalValues.v").read_text(),
+        "StoreViews": store_views(),
+        "SharedStore": Path(__file__).with_name("SharedStore.v").read_text(),
     }
     for name, text in proofs.items():
         path = f"proof/{name}.v"
@@ -467,6 +490,7 @@ def prove(work):
     print("Checked AnTT module framing, imports, tables, memories, globals and function validation")
     print("Checked exports, start, element and data sections against WasmCert module validation")
     print("Checked projected import resolution, segment placement, ordered writes and a startup trap")
+    print("Checked global values, sparse memory reads and shared table entries before startup")
 
 
 if __name__ == "__main__":

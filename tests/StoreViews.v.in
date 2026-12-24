@@ -1,0 +1,279 @@
+(* SPDX-License-Identifier: Apache-2.0 *)
+From Coq Require Import List Arith Lia.
+From Wasm Require Import datatypes operations instantiation_spec.
+From Proof Require Import IndexDecoding BodyStream ModuleValidation ImportResolution SegmentPlacement.
+Import ListNotations.
+Local Open Scope bool_scope.
+
+(* Only in-range updates are used. A missing page and a missing byte
+   both read as zero, including after padding a shorter page. *)
+Definition pages_type := list (list nat).
+Definition get_or {A} (xs : list A) i default := nth i xs default.
+Definition replicate {A} n (x : A) := repeat x n.
+Local Notation take := firstn.
+Fixpoint set {A} (xs : list A) i (v : A) :=
+  match xs, i with
+  | nil, _ => nil
+  | _ :: rest, 0 => v :: rest
+  | x :: rest, S j => x :: set rest j v
+  end.
+Definition @read_byte pages addr@.
+Definition pad {A} (xs : list A) n d := @pad xs n d@.
+Definition @put pages addr byte@.
+Fixpoint write_bytes (pages : pages_type) addr xs {struct xs} : pages_type :=
+  match xs with
+  | nil => @write_bytes pages _ []@
+  | byte :: rest => @write_bytes pages addr (byte ∷ rest)@
+  end.
+Fixpoint commit (pages : pages_type) (items : list (nat * list nat)) {struct items} : pages_type :=
+  match items with
+  | nil => @commit pages []@
+  | item :: rest => @commit pages (item ∷ rest)@
+  end.
+
+Lemma pad_length {A} (xs : list A) n d : n <= length (pad xs n d).
+Proof.
+  unfold pad, cond, ltb, replicate. destruct (Nat.ltb (length xs) n) eqn:lt.
+  - rewrite app_length, firstn_length, repeat_length. lia.
+  - now apply Nat.ltb_ge.
+Qed.
+
+Lemma pad_read {A} (xs : list A) n d i :
+  nth i (pad xs n d) d = nth i xs d.
+Proof.
+  unfold pad, cond, ltb, replicate. destruct (Nat.ltb (length xs) n) eqn:lt; [|reflexivity].
+  apply Nat.ltb_lt in lt. rewrite firstn_all2 by lia.
+  destruct (lt_dec i (length xs)); [now apply app_nth1|].
+  rewrite app_nth2, nth_overflow with (l:=xs), nth_repeat by lia. reflexivity.
+Qed.
+
+Lemma set_read {A} (xs : list A) n x i d :
+  n < length xs ->
+  nth i (set xs n x) d = if Nat.eq_dec i n then x else nth i xs d.
+Proof.
+  revert i n. induction xs; intros [|i] [|n] bound; cbn [length] in bound; try lia;
+    try reflexivity.
+  cbn [set nth]. rewrite IHxs by lia.
+  destruct (Nat.eq_dec i n), (Nat.eq_dec (S i) (S n)); congruence.
+Qed.
+
+Lemma put_read pages i x j :
+  read_byte (put pages i x) j =
+    if Nat.eq_dec j i then x else read_byte pages j.
+Proof.
+  unfold read_byte, put, get_or.
+  rewrite set_read by (pose proof (pad_length pages (i / 65536 + 1) nil); lia).
+  destruct (Nat.eq_dec (j / 65536) (i / 65536)) as [same|different].
+  - rewrite set_read by (eapply Nat.lt_le_trans; [apply Nat.mod_upper_bound; discriminate|apply pad_length]).
+    rewrite same, !pad_read.
+    destruct (Nat.eq_dec (j mod 65536) (i mod 65536)), (Nat.eq_dec j i); try congruence.
+    exfalso. apply n. rewrite (Nat.div_mod j 65536), (Nat.div_mod i 65536) by discriminate.
+    now rewrite same, e.
+  - rewrite pad_read. destruct (Nat.eq_dec j i); congruence.
+Qed.
+
+Definition fits {A} size (item : nat * list A) := fst item + length (snd item) <= size.
+
+Lemma checked_range size i (payload : list nat) other more items :
+  (forall tail, more = Some tail -> Forall (fits size) tail) ->
+  cond (ltb size (i + length payload) || other) None
+    (match more with None => None | Some xs => Some ((i,payload)::xs) end) = Some items ->
+  Forall (fits size) items.
+Proof.
+  intros ih. unfold cond. destruct (ltb size (i + length payload) || other) eqn:check;
+    [discriminate|].
+  destruct more; [|discriminate]. intros [= <-]. constructor; [|now apply ih].
+  apply Bool.orb_false_iff in check as [bound _]. now apply Nat.ltb_ge.
+Qed.
+
+Lemma prepared eval refs globals size data parts items :
+  place eval refs globals size data parts = Some items ->
+  Forall (fits size) items.
+Proof.
+  revert items. induction parts as [|[[[k op] raw] payload] rest ih]; intros items.
+  - intros [= <-]. constructor.
+  - cbn [place fst snd]. destruct (eval refs globals op raw) as [v|]; [|discriminate].
+    now apply checked_range.
+Qed.
+
+Lemma splice_size {A} (xs : list A) i ys :
+  i + length ys <= length xs -> length (splice xs i ys) = length xs.
+Proof.
+  unfold splice. rewrite !app_length, firstn_length, skipn_length. lia.
+Qed.
+
+Lemma splice_read {A} (xs : list A) i ys j d :
+  i + length ys <= length xs ->
+  nth j (splice xs i ys) d =
+    if (i <=? j) && (j - i <? length ys) then nth (j-i) ys d else nth j xs d.
+Proof.
+  intros bound. unfold splice.
+  destruct (i <=? j) eqn:le.
+  - apply Nat.leb_le in le. rewrite app_nth2, firstn_length, Nat.min_l by
+      (try rewrite firstn_length; lia).
+    cbn [andb]. destruct (j-i <? length ys) eqn:lt.
+    + apply app_nth1. now apply Nat.ltb_lt.
+    + apply Nat.ltb_ge in lt. rewrite app_nth2 by assumption.
+      rewrite <- (firstn_skipn (i + length ys) xs) at 2.
+      rewrite app_nth2, firstn_length, Nat.min_l by (try rewrite firstn_length; lia).
+      now rewrite Nat.sub_add_distr.
+  - apply Nat.leb_gt in le. cbn [andb]. rewrite app_nth1 by (rewrite firstn_length; lia).
+    rewrite <- (firstn_skipn i xs) at 2. rewrite app_nth1 by (rewrite firstn_length; lia).
+    reflexivity.
+Qed.
+
+Definition segment id functions (table : nat) (part : nat * list nat) := @segment id functions table part@.
+Definition entry_type := (nat * nat * list (nat * nat))%type.
+Fixpoint table_lookup (entries : list entry_type) table index found :=
+  match entries with
+  | nil => @table_lookup [] _ _ found@
+  | part :: rest => @table_lookup (part ∷ rest) table index found@
+  end.
+
+Lemma write_read pages i xs j :
+  i + length xs <= 2 ^ 32 ->
+  read_byte (write_bytes pages i xs) j =
+    if (i <=? j) && (j - i <? length xs) then nth (j-i) xs 0 else read_byte pages j.
+Proof.
+  revert i pages. induction xs as [|x xs ih]; intros i pages bound.
+  - cbn [write_bytes length]. now rewrite Bool.andb_false_r.
+  - cbn [length] in bound. cbn [write_bytes]. unfold cond, ltb.
+    assert (i < 2 ^ 32) as room by (eapply Nat.lt_le_trans; [|exact bound]; lia).
+    rewrite (proj2 (Nat.ltb_lt _ _) room), ih, put_read by
+      (eapply Nat.le_trans; [|exact bound]; lia).
+    destruct (Nat.eq_dec j i) as [->|diff].
+    + rewrite Nat.leb_refl, Nat.sub_diag. rewrite (proj2 (Nat.leb_gt (i+1) i) ltac:(lia)). reflexivity.
+    + destruct (lt_dec j i) as [lt|ge].
+      * rewrite (proj2 (Nat.leb_gt _ _) lt), (proj2 (Nat.leb_gt (i+1) j) ltac:(lia)).
+        reflexivity.
+      * rewrite (proj2 (Nat.leb_le i j) ltac:(lia)), (proj2 (Nat.leb_le (i+1) j) ltac:(lia)).
+        replace (j-i) with (S (j-(i+1))) by lia. reflexivity.
+Qed.
+
+Definition same_bytes pages flat :=
+  forall i, i < length flat -> read_byte pages i = nth i flat 0.
+
+Theorem committed pages flat writes :
+  length flat <= 2 ^ 32 ->
+  Forall (fits (length flat)) writes ->
+  same_bytes pages flat ->
+  length (initialize flat writes) = length flat /\
+  same_bytes (commit pages writes) (initialize flat writes).
+Proof.
+  revert flat pages. induction writes as [|[off bytes] rest ih]; intros flat pages size ok same.
+  - auto.
+  - inversion ok as [|? ? bound tail]; subst. unfold fits in bound. cbn [fst snd] in bound.
+    cbn [initialize commit fst snd].
+    pose proof (splice_size flat off bytes bound) as len.
+    rewrite <- len at 1. apply ih; [now rewrite len|now rewrite len|].
+    intros i in_range. rewrite len in in_range.
+    rewrite write_read, splice_read, same by (try assumption; eapply Nat.le_trans; eassumption).
+    reflexivity.
+Qed.
+
+Module F := FunctionAddresses.
+Definition target bases (ref : option (nat * nat)) (addr : option nat) :=
+  match ref,addr with
+  | None,None => True
+  | Some f, Some a => F.project bases f = Some a
+  | _,_ => False
+  end.
+
+Definition same_table bases owner entries (slots : list (option datatypes.funcaddr)) :=
+  forall i, i < length slots ->
+    target bases (table_lookup entries owner i None) (nth i slots None).
+
+Lemma extended_table bases base owner entries slots :
+  same_table bases owner entries slots ->
+  same_table (bases ++ [base]) owner entries slots.
+Proof.
+  intros same i ok. specialize (same i ok). unfold target in *.
+  destruct (table_lookup _ _ _ _), (nth i slots None); try assumption. now apply F.retained.
+Qed.
+
+Lemma lookup_app xs ys owner i previous :
+  table_lookup (xs ++ ys) owner i previous =
+  table_lookup ys owner i (table_lookup xs owner i previous).
+Proof.
+  revert previous. induction xs; intros previous; cbn [app table_lookup]; auto.
+Qed.
+
+Lemma other_table entries writes owner other id refs i :
+  other <> owner ->
+  table_lookup (entries ++ map (segment id refs owner) writes) other i None =
+    table_lookup entries other i None.
+Proof.
+  intros different. rewrite lookup_app. generalize (table_lookup entries other i None).
+  induction writes as [|[off ids] rest ih]; intros prev; [reflexivity|].
+  cbn [map table_lookup segment fst snd]. unfold eqb.
+  rewrite (proj2 (Nat.eqb_neq owner other) (not_eq_sym different)). apply ih.
+Qed.
+
+Definition functions_at bases id refs inst :=
+  forall i, i < length (inst_funcs inst) ->
+    target bases (Some (F.address id refs i)) (nth_error (inst_funcs inst) i).
+
+Lemma allocated_targets (s : interpreter_func.EmptyHost.store_record) m vs values next inst exps
+    bases refs :
+  interp_alloc_module interpreter_func.EmptyHost.host_function_eqType s m vs values =
+    (next,inst,exps) ->
+  F.imports_at bases refs vs ->
+  functions_at (bases ++ [length (s_funcs s)]) (length bases) refs inst.
+Proof.
+  intros alloc matched i ok.
+  assert (length (inst_funcs inst) = length refs + length (mod_funcs m)) as count.
+  { unfold interp_alloc_module in alloc.
+    repeat match type of alloc with context [let '(_,_) := ?p in _] => destruct p end.
+    inversion alloc. cbn [inst_funcs]. rewrite map_length, app_length, map_length.
+    unfold F.imports_at in matched. rewrite (paired_length _ _ _ matched).
+    f_equal. apply seq.size_iota. }
+  rewrite count in ok.
+  destruct (F.allocated_function _ _ _ _ _ _ _ _ _ _ alloc matched ok)
+    as [a [mapped [got _]]]. rewrite got. exact mapped.
+Qed.
+
+Lemma segment_read bases owner entries slots id refs inst off ids :
+  functions_at bases id refs inst ->
+  Forall (fun i => i < length (inst_funcs inst)) ids ->
+  off + length ids <= length slots ->
+  same_table bases owner entries slots ->
+  same_table bases owner (entries ++ [segment id refs owner (off,ids)])
+    (splice slots off (map (nth_error (inst_funcs inst)) ids)).
+Proof.
+  intros related valid bound same i ok.
+  rewrite splice_size in ok by now rewrite map_length.
+  rewrite lookup_app, splice_read by now rewrite map_length.
+  cbn [table_lookup segment fst snd]. unfold cond, eqb, leb, ltb.
+  rewrite Nat.eqb_refl, !map_length. cbn [andb].
+  destruct ((off <=? i) && (i - off <? length ids)) eqn:covered; [|now apply same].
+  apply Bool.andb_true_iff in covered as [_ inside]. apply Nat.ltb_lt in inside.
+  rewrite List.nth_error_map.
+  destruct (nth_error ids (i-off)) as [f|] eqn:hit.
+  - erewrite nth_error_nth with (x:=nth_error (inst_funcs inst) f).
+    + apply related. rewrite Forall_forall in valid. apply valid. eapply nth_error_In; eassumption.
+    + now rewrite List.nth_error_map, hit.
+  - apply nth_error_None in hit. lia.
+Qed.
+
+Theorem table_committed bases owner entries slots id refs inst writes :
+  functions_at bases id refs inst ->
+  Forall (fits (length slots)) writes ->
+  Forall (fun item => Forall (fun i => i < length (inst_funcs inst)) (snd item)) writes ->
+  same_table bases owner entries slots ->
+  length (initialize slots (map (table_payload inst) writes)) = length slots /\
+  same_table bases owner (entries ++ map (segment id refs owner) writes)
+    (initialize slots (map (table_payload inst) writes)).
+Proof.
+  intros related. revert entries slots.
+  induction writes as [|[off ids] rest ih]; intros entries slots ok valid same.
+  - rewrite app_nil_r. auto.
+  - inversion ok as [|? ? bound tail]; subst. inversion valid as [|? ? indices later]; subst.
+    unfold fits in bound. cbn [fst snd] in bound, indices.
+    pose proof (segment_read _ _ _ _ _ _ _ _ _ related indices bound same) as step.
+    assert (off + length (map (nth_error (inst_funcs inst)) ids) <= length slots) as fits'
+      by now rewrite map_length.
+    specialize (ih _ _ ltac:(rewrite (splice_size _ _ _ fits'); exact tail) later step).
+    rewrite splice_size in ih by now rewrite map_length.
+    cbn [map initialize table_payload fst snd]. rewrite <- app_assoc in ih.
+    exact ih.
+Qed.

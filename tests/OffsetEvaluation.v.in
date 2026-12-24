@@ -72,7 +72,7 @@ Lemma read_offset s inst refs globals gs op raw code off :
   interp_get_i32 s inst code = Some off ->
   exists x, value refs globals op raw = Some x /\ x mod 2 ^ 32 = nat_of_int off.
 Proof.
-  intros matched [same [kind [[[mut ty] init] [[type_ok [[instr [eq leaf]] passed]] code_eq]]]].
+  intros matched [same [kind [[[mut ty] init] [[_ [_ [type_ok [[instr [eq leaf]] passed]]]] code_eq]]]].
   cbn [modglob_init] in eq, code_eq. subst init code.
   destruct kind as [-> | ->]; inversion leaf; subst.
   all: try match goal with

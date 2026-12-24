@@ -212,7 +212,7 @@ Lemma offset_checked gs op raw code c more : offset gs op raw code ->
   tc_global c = gs ++ more ->
   const_exprs c code && b_e_type_checker c code (Tf nil [T_i32]) = true.
 Proof.
-  intros [_ [_ [[[m ty] init] [[type_ok [[instr [eq leaf]] passed]] same]]]] g.
+  intros [_ [_ [[[m ty] init] [[_ [_ [type_ok [[instr [eq leaf]] passed]]]] same]]]] g.
   cbn [modglob_init] in eq, same. subst init code.
   destruct ty,m; try discriminate.
   destruct instr; try discriminate;

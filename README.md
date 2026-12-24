@@ -36,10 +36,10 @@ proves that a module accepted by the translated AnTT decoder and
 function checks has a corresponding WasmCert module typing derivation.
 The proof covers all eleven standard sections and takes a UTF-8 checker
 as a parameter. The [instantiation comparison](#from-validation-to-instantiation)
-checks import matching, segment bounds and writes given corresponding
-store addresses, global values and resources. Agreement with the W3C
-specification on every rejected byte string and on general execution
-remains open.
+checks the global values, memory bytes and table entries after a
+successful instantiation, given matching imports and initial resources.
+Agreement with the W3C specification on every rejected byte string
+and on general execution remains open.
 
 The comparison excludes file handling, CLI formatting and the behavior
 of the physical processor and operating system.
@@ -1518,16 +1518,14 @@ memory count. Table references use the owning instance's index, so the
 proof tracks which instances actually allocated a table. Instances
 without a table and those importing one allocate no new table address.
 
-These results assume matching declarations and successful initialization.
-They leave the initializer values and memory contents abstract. Proving
-that the mapping and values agree across an entire linked batch remains
-open.
-
 [OffsetEvaluation](tests/OffsetEvaluation.v.in) covers both forms of
 segment offset. When WasmCert evaluates an offset, the translated rules
 produce the same unsigned 32-bit address. The proof covers signed LEB128
-literals in `i32.const` and assumes corresponding global references and
-values for `global.get`.
+literals in `i32.const` and imported globals in `global.get`.
+[GlobalValues](tests/GlobalValues.v) derives the values from the original
+store and the decoded initializer expressions. The comparison covers
+both integer widths and the raw bits of `f32` and `f64`, including NaN
+payloads. Appending local globals cannot redirect a read from an import.
 
 [SegmentPlacement](tests/SegmentPlacement.v.in) proves that, given the
 same resources, the translated placement check accepts exactly the ranges
@@ -1537,14 +1535,28 @@ bytes and new table slots are empty. The proof compares the resulting
 bytes and function addresses after any number of writes in declaration
 order, including overlapping writes.
 
+[SharedStore](tests/SharedStore.v) connects these results in
+`linked_store`. For a successful instantiation of the module built from
+the decoded bytes, it compares global values and the contents of the
+selected memory and table before startup. The proof assumes matching
+import references and initial contents. It covers memories up to 4 GiB.
+Other memories and tables keep their contents.
+
+[StoreViews](tests/StoreViews.v.in) checks what a guest can read from
+those resources. It relates Rattle's sparse pages to WasmCert's byte
+list at every in-bounds address. It also relates the history of element
+segments to the function address or empty slot at each table index.
+The linked CLI example in [decoder.py](tests/decoder.py) exercises both
+by calling through a re-exported table and reading across a page boundary.
+
 WasmCert returns the start address before executing it. For the
 [shared startup example](tests/context_cases.py), both parsers agree on
 the module, WasmCert instantiates it, and its reduction rules take the
 start invocation to a trap at `unreachable`. The CLI runs the same bytes.
 Separately, the translated startup rules retain the post-trap store and
 remaining fuel for an expected trap. An expected link failure preserves
-the original state. Agreement on global initialization, general start
-execution and fuel accounting remains open.
+the original state. Agreement across an entire linked batch, including
+general start execution and fuel accounting, remains open.
 
 #### From module bytes to function validation
 
@@ -1620,7 +1632,7 @@ discrepancies described above.
 
 #### Shared equations
 
-The Coq proofs use 204 distinct equations from the AnTT sources.
+The Coq proofs use 214 distinct equations from the AnTT sources.
 For example, the loop rule puts an empty label on the label stack even
 when the loop returns a value. Coq checks that equation for arbitrary
 loop bodies, enclosing labels and parent stacks.
@@ -1684,7 +1696,7 @@ patterns for recursive cases. Python translates the terms, including matches and
 Missing, duplicate or unexpected cases fail the build.
 The script also checks archive digests, builds the required theories,
 copies the signature tables and examples into equalities checked by Coq,
-and rechecks all sixteen proof files with `coqchk`.
+and rechecks all nineteen proof files with `coqchk`.
 To reproduce it on Debian 12 with `ca-certificates`, `make`, `python3`,
 `coq`, `libcoq-mathcomp-ssreflect`, `libcoq-ext-lib` and `libcoq-flocq`
 installed, run
@@ -1700,7 +1712,8 @@ does not establish that every valid Core binary is accepted. It uses
 WasmCert's instruction constructors directly where its experimental
 v1.0 parser differs from Core. The Coq proofs inherit classical and
 functional extensionality assumptions printed in the build log.
-Agreement on instantiation and execution, including traps, remains open.
+Full agreement on instantiation failures and general execution,
+including traps, remains open.
 
 #### Executable comparisons
 

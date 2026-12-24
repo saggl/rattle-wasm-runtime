@@ -20,6 +20,8 @@ Definition initial_context gs := Build_t_context nil nil gs nil nil nil nil None
 Definition global := (nat * bool * nat * list nat)%type.
 Definition corresponds gs (x : global) g :=
   let '(t, w, op, raw) := x in
+  bytes (unpack raw) = raw /\
+  (op = 35 \/ 65 <= op <= 68) /\
   I.global_info (modglob_type g) = (t,w) /\
   (exists instr, modglob_init g = [instr] /\ instruction op (unpack raw) instr) /\
   module_glob_type_checker (initial_context gs) g = true.
@@ -53,7 +55,8 @@ Proof.
     rewrite app_nil_r in index_ok.
     exists (Build_module_glob (Build_global_type (if w then MUT_mut else MUT_immut) ty)
               [BI_get_global (IndexDecoding.index (bytes bs))]).
-    cbn [corresponds]. rewrite unpack_bytes. split; [destruct w; reflexivity|].
+    cbn [corresponds]. rewrite unpack_bytes. split; [reflexivity|].
+    split; [lia|]. split; [destruct w; reflexivity|].
     split.
     + eexists. split; [reflexivity|]. eapply VarOp; [exact index_ok|].
       cbn [row seq combine In]. auto 6.
@@ -62,23 +65,27 @@ Proof.
     { apply Bool.andb_true_iff in i32 as [a b]. apply Nat.eqb_eq in a,b. subst op t.
       intros hit _. destruct (cut_width _ _ _ _ hit) as [_ [encoded _]].
       refine (ex_intro _ (Build_module_glob (global_type_of 127 w) _) _).
-      cbn [corresponds]. rewrite unpack_bytes. split; [destruct w; reflexivity|].
+      cbn [corresponds]. rewrite unpack_bytes. split; [reflexivity|].
+      split; [lia|]. split; [destruct w; reflexivity|].
       split; [eexists; split; [reflexivity|now apply Integer32]|reflexivity]. }
     destruct (eqb op 66 && eqb t 126) eqn:i64.
     { apply Bool.andb_true_iff in i64 as [a b]. apply Nat.eqb_eq in a,b. subst op t.
       intros hit _. destruct (cut_width _ _ _ _ hit) as [_ [encoded _]].
       refine (ex_intro _ (Build_module_glob (global_type_of 126 w) _) _).
-      cbn [corresponds]. rewrite unpack_bytes. split; [destruct w; reflexivity|].
+      cbn [corresponds]. rewrite unpack_bytes. split; [reflexivity|].
+      split; [lia|]. split; [destruct w; reflexivity|].
       split; [eexists; split; [reflexivity|now apply Integer64]|reflexivity]. }
     destruct (eqb op 67 && eqb t 125) eqn:f32.
     { apply Bool.andb_true_iff in f32 as [a b]. apply Nat.eqb_eq in a,b. subst op t.
       intros [= <-] room. refine (ex_intro _ (Build_module_glob (global_type_of 125 w) _) _).
-      cbn [corresponds]. rewrite unpack_bytes. split; [destruct w; reflexivity|].
+      cbn [corresponds]. rewrite unpack_bytes. split; [reflexivity|].
+      split; [lia|]. split; [destruct w; reflexivity|].
       split; [eexists; split; [reflexivity|apply Float32; now rewrite firstn_length, Nat.min_l]|reflexivity]. }
     destruct (eqb op 68 && eqb t 124) eqn:f64; [|discriminate].
     apply Bool.andb_true_iff in f64 as [a b]. apply Nat.eqb_eq in a,b. subst op t.
     intros [= <-] room. refine (ex_intro _ (Build_module_glob (global_type_of 124 w) _) _).
-    cbn [corresponds]. rewrite unpack_bytes. split; [destruct w; reflexivity|].
+    cbn [corresponds]. rewrite unpack_bytes. split; [reflexivity|].
+    split; [lia|]. split; [destruct w; reflexivity|].
     split; [eexists; split; [reflexivity|apply Float64; now rewrite firstn_length, Nat.min_l]|reflexivity].
 Qed.
 
@@ -111,7 +118,8 @@ Proof.
   clear hit. induction all as [|[[[t w] op] immediate] xs [g ok] _ ih].
   - exists nil. auto.
   - destruct ih as [defs [related passed]]. exists (g :: defs).
-    split; [now constructor|]. cbn [seq.all]. now rewrite (proj2 (proj2 ok)), passed.
+    split; [now constructor|]. cbn [seq.all].
+    destruct ok as [_ [_ [_ [_ checked]]]]. now rewrite checked, passed.
 Qed.
 
 (* Specialize the assembly step of Sections.decode to the fields used for
