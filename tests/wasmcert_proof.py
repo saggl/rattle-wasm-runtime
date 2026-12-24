@@ -402,6 +402,32 @@ Proof. repeat split. Qed.
 """
 
 
+def linked_exports():
+    # Project the four bindings before evaluating segments. Keep the
+    # large unary word moduli in the global initializers unevaluated.
+    cases = context_cases
+    return Path(__file__).with_name("LinkedExports.v").read_text() + f"""
+Definition decode_named name input :=
+  option_map (fun '(m,x) => Declaration [name] m x)
+    (decode (forallb (fun b => Nat.ltb b 128)) (bytes input)).
+
+Example shared_reexports :
+  let provider := {byte_list(cases.origin)} in
+  match decode_named 100 provider, decode_named 97 provider,
+        decode_named 98 {byte_list(cases.relay)}, decode_named 99 {byte_list(cases.indirect_writer)} with
+  | Some d, Some a, Some b, Some c =>
+    match replay [] [d;a;b] (State [] [] []) with
+    | Some (env, st) =>
+      option_map (fun r => (functions r, map R.slot (global_refs r), memory_addrs r, table_addrs r))
+        (bind env c (linked (source c)))
+    | None => None
+    end
+  | _, _, _, _ => None
+  end = Some ([(1,0)], [1], [1], [1]).
+Proof. lazy. reflexivity. Qed.
+"""
+
+
 def shared_sections():
     cases = context_cases
     rejected = ";\n    ".join(map(byte_list, cases.bad_sections))
@@ -477,6 +503,7 @@ def prove(work):
         "StoreViews": store_views(),
         "SharedStore": Path(__file__).with_name("SharedStore.v").read_text(),
         "LinkedStores": Path(__file__).with_name("LinkedStores.v").read_text(),
+        "LinkedExports": linked_exports(),
     }
     for name, text in proofs.items():
         path = f"proof/{name}.v"

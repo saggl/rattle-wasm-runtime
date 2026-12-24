@@ -75,6 +75,21 @@ Proof.
   rewrite (value_prefix _ _ _ _ _ _ _ _ len bound shape) in head. exact head.
 Qed.
 
+Lemma function_count s m vs ins values allocated inst exps :
+  seq.all2 (external_type_checker s) vs ins = true ->
+  interp_alloc_module host_function_eqType s m vs values = (allocated,inst,exps) ->
+  length (inst_funcs inst) = length (ext_t_funcs ins) + length (mod_funcs m).
+Proof.
+  intros checked alloc. unfold interp_alloc_module in alloc.
+  repeat match type of alloc with context [let '(_,_) := ?p in _] => destruct p end.
+  inversion alloc. cbn [inst_funcs]. rewrite map_length, app_length, map_length.
+  assert (Forall2 (external_typing host_function_eqType s) vs ins) as types.
+  { eapply Forall2_all2_impl; [|exact checked]. apply external_type_checker_sound. }
+  pose proof (proj1 (vt_imps_comp_len _ _ _ _ types)) as len.
+  rewrite len. f_equal. apply seq.size_iota.
+Qed.
+
+
 Lemma element_indices s m vs ins outs values allocated inst exps parts :
   module_typing m ins outs ->
   seq.all2 (external_type_checker s) vs ins = true ->
@@ -83,17 +98,7 @@ Lemma element_indices s m vs ins outs values allocated inst exps parts :
   Forall (fun p => Forall (fun i => i < length (inst_funcs inst)) (snd p)) parts.
 Proof.
   intros typed checked alloc matched.
-  assert (length (inst_funcs inst) = length (ext_t_funcs ins) + length (mod_funcs m)) as count.
-  { unfold interp_alloc_module in alloc.
-    repeat match type of alloc with context [let '(_,_) := ?p in _] => destruct p end.
-    inversion alloc. cbn [inst_funcs]. rewrite map_length, app_length, map_length.
-    assert (Forall2 (external_typing host_function_eqType s) vs ins) as types.
-    { eapply Forall2_all2_impl; [|exact checked]. apply external_type_checker_sound. }
-    assert (length (ext_funcs vs) = length (ext_t_funcs ins)) as len.
-    { clear -types. induction types as [|v ty vs ins first _ ih]; [reflexivity|].
-      inversion first; subst; cbn [ext_funcs ext_t_funcs seq.pmap ssrfun.Option.apply length] in *;
-        congruence. }
-    rewrite len. f_equal. apply seq.size_iota. }
+  pose proof (function_count _ _ _ _ _ _ _ _ checked alloc) as count.
   destruct m as [ts fs tabs mems globals es ds start imps outs']. cbn [module_typing] in typed.
   destruct typed as [fts [gts [functions [_ [_ [_ [elements _]]]]]]].
   apply paired_length in functions. cbn [mod_funcs] in count. rewrite count. cbn [mod_elem] in matched.

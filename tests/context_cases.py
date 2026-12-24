@@ -90,3 +90,26 @@ bad_sections = [
 ]
 # A well-formed function with a parameter cannot serve as the start function.
 bad_sections.append(header + small_section(1, bytes.fromhex("01 60017f00")) + parts[1] + b"\x08\x01\x00")
+
+# A provider, a re-export of all four kinds, and a writer. Load the
+# provider twice so the chosen addresses are all nonzero.
+returns_i32 = small_section(1, bytes.fromhex("01 6000017f"))
+four_exports = small_section(7, bytes.fromhex("04 01660000 01740100 016d0200 01670300"))
+# f reads the provider's byte at offset 0.
+origin = (header + returns_i32 + parts[2] + parts[3] + parts[4] + parts[5]
+          + four_exports + small_section(10, bytes.fromhex("01 07 00 4100 2d0000 0b")))
+
+
+def four_imports(name):
+    fields = [bytes.fromhex(x) for x in ("01660000", "017401700001", "016d020001", "0167037f00")]
+    return small_section(2, b"\x04" + b"".join(b"\x01" + name + field for field in fields))
+
+
+relay = header + returns_i32 + four_imports(b"a") + four_exports
+# Install f in table[g], store 42 in memory[g], then call through the table.
+indirect_writer = (
+    header + returns_i32 + four_imports(b"b") + parts[2] + parts[6]
+    + small_section(9, bytes.fromhex("01 00 23000b 01 00"))
+    + small_section(10, bytes.fromhex("01 07 00 2300 110000 0b"))
+    + small_section(11, bytes.fromhex("01 00 23000b 01 2a"))
+)

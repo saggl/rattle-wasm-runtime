@@ -11,7 +11,7 @@ from time import perf_counter_ns
 
 from context_cases import (
     bad_globals, bad_sections, constants, custom, global_get, header, imported_context, padded_whole, parts,
-    resource_section, resources, small_section, trapping_start, whole,
+    indirect_writer, origin, relay, resource_section, resources, small_section, trapping_start, whole,
 )
 
 
@@ -745,6 +745,14 @@ def helper_module(name, text):
     subprocess.run([sys.argv[3], source, "-o", output / f"{name}.json"], check=True, timeout=10)
     return output / f"{name}.0.wasm"
 
+
+# The Coq lookup example uses these same three binaries. Re-exporting
+# through b must preserve a's addresses and leave the first copy alone.
+origin_path, relay_path = output / "origin.wasm", output / "relay.wasm"
+origin_path.write_bytes(origin)
+relay_path.write_bytes(relay)
+run(indirect_writer, 0, b"42\n0\n42\n", "--link", "d", str(origin_path), "--link", "a", str(origin_path),
+    "--link", "b", str(relay_path), "--invoke", "f", "--invoke-from", "d", "f", "--invoke-from", "a", "f")
 
 # The specification suite's environment is an ordinary Wasm provider.
 # No host I/O is needed to exercise the signatures of the print functions.

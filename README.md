@@ -36,9 +36,8 @@ proves that a module accepted by the translated AnTT decoder and
 function checks has a corresponding WasmCert module typing derivation.
 The proof covers all eleven standard sections and takes a UTF-8 checker
 as a parameter. The [instantiation comparison](#from-validation-to-instantiation)
-checks global values, memory bytes and table entries across successful
-links from an empty store, given matching import addresses and no
-start functions.
+checks named imports, global values, memory bytes and table entries
+across successful links from an empty store without start functions.
 Agreement with the W3C specification on every rejected byte string
 and on general execution remains open.
 
@@ -1543,14 +1542,27 @@ selected memory and table before startup. The proof assumes matching
 import references and initial contents. It covers memories up to 4 GiB.
 Other memories and tables keep their contents.
 
-[LinkedStores](tests/LinkedStores.v) extends this comparison to any
-number of successfully linked modules without start functions. Starting
-with an empty store, `linked_stores` derives the initial contents and
+[LinkedStores](tests/LinkedStores.v) derives the initial contents and
 the 4 GiB bound from the decoded declarations. At each step, the model
 replays initialization using the previous globals, sparse pages and
 table entries. The proof covers all resources, including those created
-partway through the chain. It assumes that the supplied import references
-match the addresses WasmCert gets from the named providers.
+partway through the chain.
+
+[LinkedExports](tests/LinkedExports.v) proves `linked_stores` for any
+number of successfully linked modules without start functions. Starting
+from an empty store, the model computes import addresses from provider
+names and decoded export declarations. The proof checks each exported
+index against its instance and shows that re-exporting a function, global,
+memory or table preserves its address. The resulting registry and store
+agree with WasmCert after each successful link. This comparison assumes
+WasmCert accepts the constructed modules and their imports. It does
+not compare resource budgets or the handling of rejected links.
+
+The [shared example](tests/context_cases.py) loads two copies of a
+provider, then re-exports all four kinds from the second. Coq checks
+the addresses that a fourth module imports. In the native test that
+module writes 42 through the shared memory and calls the original reader
+through the shared table. The first copy still reads zero.
 
 [StoreViews](tests/StoreViews.v.in) checks what a guest can read from
 those resources. It relates Rattle's sparse pages to WasmCert's byte
@@ -1708,7 +1720,7 @@ patterns for recursive cases. Python translates the terms, including matches and
 Missing, duplicate or unexpected cases fail the build.
 The script also checks archive digests, builds the required theories,
 copies the signature tables and examples into equalities checked by Coq,
-and rechecks all twenty proof files with `coqchk`.
+and rechecks all 21 proof files with `coqchk`.
 To reproduce it on Debian 12 with `ca-certificates`, `make`, `python3`,
 `coq`, `libcoq-mathcomp-ssreflect`, `libcoq-ext-lib` and `libcoq-flocq`
 installed, run

@@ -29,11 +29,9 @@ Lemma unchanged xs ys zs :
   Forall2 rel xs (map view zs).
 Proof.
   intros old [len same]. enough (ys = zs) by congruence.
-  clear old. revert zs len same. induction ys as [|y ys ih]; intros [|z zs] len same;
-    try discriminate; [reflexivity|].
-  pose proof (same 0 y ltac:(discriminate) eq_refl) as hit. injection hit as ->.
-  f_equal. apply ih; [now injection len|].
-  intros i u _ found. apply (same (S i)); [discriminate|exact found].
+  apply instantiation_properties.list_eq. intro i. destruct (nth_error ys i) eqn:hit.
+  - symmetry. eapply same; [discriminate|exact hit].
+  - apply List.nth_error_None in hit. symmetry. apply List.nth_error_None. lia.
 Qed.
 
 Lemma update_agrees xs ys zs selected :
@@ -92,10 +90,13 @@ Definition agrees bases st s :=
   Forall2 memory_agrees (memories st) (buffers s) /\
   Forall2 (table_agrees bases) (histories st) (tables s).
 
-Record request := Request {
+Record declaration := Declaration {
   name : list nat;
   source : decoded;
-  sections : remaining;
+  sections : remaining
+}.
+Record request := Request {
+  input :> declaration;
   global_refs : list R.global_ref;
   functions : list (nat * nat);
   memory_addrs : list nat;
@@ -122,12 +123,12 @@ Definition element_write id r old (t : history) :=
 
 Definition select (imports : list nat) base count :=
   nth_error (imports ++ seq.iota base count) 0.
-Definition load_memories r st :=
+Definition load_memories (r : request) st :=
   let locals := mems (source r) in
   update (data_write r (globals st)) (data (sections r))
     (select (memory_addrs r) (length (memories st)) (length locals))
     (memories st ++ map new_memory locals).
-Definition load_tables id r st :=
+Definition load_tables id (r : request) st :=
   let locals := tabs (source r) in
   update (element_write id r (globals st)) (elements (sections r))
     (select (table_addrs r) (length (histories st)) (length locals))
@@ -254,9 +255,7 @@ Proof.
   - constructor.
 Qed.
 
-(* Choose the WasmCert modules once, before seeing any provider registry
-   or store. The only link-specific inputs to replay are the addresses
-   of imports. A module with a start function would need an extra step. *)
+(* Choose the WasmCert modules before seeing any provider registry or store. *)
 Definition decoded_request check input r :=
   decode check (bytes input) = Some (source r, sections r).
 Definition corresponding r wasm :=
@@ -307,56 +306,3 @@ Proof.
   - eapply successful; [exact typed|exact gm|exact em|exact dm|exact done].
   - unfold interp_instantiate in done. now rewrite typed in done.
 Qed.
-
-Fixpoint replay id rs st :=
-  match rs with
-  | [] => Some st
-  | r :: rest =>
-    match load id r st with
-    | Some next => replay (S id) rest next
-    | None => None
-    end
-  end.
-
-Inductive links : list provider -> list nat -> store_record -> list request ->
-    list module -> list nat -> store_record -> Prop :=
-| done all bases s : links all bases s [] [] bases s
-| more all bases s r wasm vs mid inst exps rs modules final_bases final :
-    addresses all (linked (source r)) = Some vs ->
-    imports_at bases r vs ->
-    interp_instantiate s wasm vs = Some (mid,inst,exps,None) ->
-    links (all ++ [Provider (name r) exps]) (bases ++ [length (s_funcs s)])
-      mid rs modules final_bases final ->
-    links all bases s (r :: rs) (wasm :: modules) final_bases final.
-
-Lemma replay_agrees all bases s rs modules final_bases final :
-  links all bases s rs modules final_bases final ->
-  Forall2 corresponding rs modules ->
-  forall st, agrees bases st s ->
-    exists result, replay (length bases) rs st = Some result /\ agrees final_bases result final.
-Proof.
-  intros run. induction run as
-    [all bases s|all bases s r wasm vs mid inst exps rs modules final_bases final
-      resolved imported ok rest ih]; intros pairs st same.
-  - exists st. auto.
-  - inversion pairs as [|? ? ? ? first paired]; subst.
-    destruct (pair_effects _ _ _ _ _ _ _ first ok) as [ms [ts [small init]]].
-    destruct (replay_step _ _ _ _ _ _ _ _ _ same imported ms ts small init)
-      as [next [loaded after]].
-    destruct (ih paired next after) as [result [steps agree]].
-    exists result. split; [|exact agree]. cbn [replay]. rewrite loaded.
-    rewrite app_length, Nat.add_1_r in steps. exact steps.
-Qed.
-
-Theorem linked_stores check inputs rs :
-  Forall2 (decoded_request check) inputs rs ->
-  exists modules, Forall2 corresponding rs modules /\
-    forall bases final, links [] [] empty_store_record rs modules bases final ->
-      exists result, replay 0 rs (State [] [] []) = Some result /\ agrees bases result final.
-Proof.
-  intros decoded. destruct (pair_modules _ _ _ decoded) as [modules paired].
-  exists modules. split; [exact paired|]. intros bases final run.
-  apply (replay_agrees _ _ _ _ _ _ _ run paired). repeat split; constructor.
-Qed.
-
-Print Assumptions linked_stores.
