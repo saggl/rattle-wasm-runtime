@@ -476,6 +476,7 @@ def prove(work):
         "GlobalValues": Path(__file__).with_name("GlobalValues.v").read_text(),
         "StoreViews": store_views(),
         "SharedStore": Path(__file__).with_name("SharedStore.v").read_text(),
+        "LinkedStores": Path(__file__).with_name("LinkedStores.v").read_text(),
     }
     for name, text in proofs.items():
         path = f"proof/{name}.v"

@@ -1465,15 +1465,17 @@ grown = helper_module("grown", """(module
   (func (export "read_slot") (result i32) i32.const 1 call_indirect (type $read))
   (func $grow (drop (memory.grow (i32.const 1))))
   (start $grow))""")
-consumer = helper_module("consumer", """(module
+consumer_path = helper_module("consumer", """(module
   (import "grown" "mem" (memory 2 2))
   (import "grown" "tab" (table 10 20 funcref))
   (import "grown" "slot" (global $slot i32))
-  (global $copy i32 (global.get $slot))
+  (global $copy (export "slot") i32 (global.get $slot))
+  (export "mem" (memory 0))
+  (export "tab" (table 0))
   (elem (global.get $slot) $first)
   (elem (global.get $slot) $last)
   (func $first (result i32) i32.const 0)
-  (func $last (result i32) global.get $copy i32.load8_u offset=65535)
+  (func $last (export "last") (result i32) global.get $copy i32.load8_u offset=65535)
   (data (i32.const 65532) "abcdefgh")
   (data (i32.const 65535) "ab")
   (data (i32.const 65535) "XY")
@@ -1484,11 +1486,24 @@ consumer = helper_module("consumer", """(module
   (func (export "signed") (result i64)
     i32.const 65532 i64.const 0x12348000 i64.store16 offset=3 align=1
     i32.const 65534 i64.load16_s offset=1 align=1)
-  (func (export "overwrite") i32.const 65534 i32.const 0x12345678 i32.store))""").read_bytes()
+  (func (export "overwrite") i32.const 65534 i32.const 0x12345678 i32.store))""")
+consumer = consumer_path.read_bytes()
 through_alias = [*spectest_link, "--link", "grown", str(grown), "--invoke", "size"]
 # The re-exporter calls the last installed function through its original table.
 # Its copied global selects the byte just across the shared page boundary.
 run(consumer, 0, b"2\n89\n", *through_alias, "--invoke-from", "grown", "read_slot")
+# Allocate unrelated resources between writers. The final callback adds
+# the untouched X (88) and the newly written Z (90) via the old reader.
+later = helper_module("later", """(module
+  (import "consumer" "mem" (memory 2 2))
+  (import "consumer" "tab" (table 10 20 funcref))
+  (import "consumer" "slot" (global $slot i32))
+  (import "consumer" "last" (func $last (result i32)))
+  (data (i32.const 65536) "Z")
+  (func $next (result i32) call $last i32.const 65535 i32.load8_u i32.add)
+  (elem (global.get $slot) $next))""").read_bytes()
+chain = [*through_alias[:-2], "--link", "consumer", str(consumer_path), "--link", "other", str(spectest)]
+run(later, 0, b"178\n", *chain, "--invoke-from", "grown", "read_slot")
 run(consumer, 0, b"2\n", "--usage", "--memory-pages", "2", *through_alias,
     stderr=b"fuel=6 memory_pages=2 output_bytes=0\n")
 # Two distinct allocations and three aliases. Only the original slots

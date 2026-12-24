@@ -206,17 +206,38 @@ Proof.
     eapply valid_entries; [exact (paired_length _ _ _ er)|exact valid].
 Qed.
 
+(* In-range writes cannot extend the store. A later allocation can thus
+   use the old resource count as the next address. *)
+Definition same_except {A} selected (before after : list A) :=
+  length after = length before /\
+  forall j x, selected <> Some j ->
+    nth_error before j = Some x -> nth_error after j = Some x.
+
 Definition untouched (allocated final : store_record) inst :=
-  (forall j mem, nth_error (inst_memory inst) 0 <> Some j ->
-    nth_error (s_mems allocated) j = Some mem -> nth_error (s_mems final) j = Some mem) /\
-  (forall j tab, nth_error (inst_tab inst) 0 <> Some j ->
-    nth_error (s_tables allocated) j = Some tab -> nth_error (s_tables final) j = Some tab).
+  same_except (nth_error (inst_memory inst) 0) (s_mems allocated) (s_mems final) /\
+  same_except (nth_error (inst_tab inst) 0) (s_tables allocated) (s_tables final).
+
+Lemma update_size {A} (xs : list A) i x y :
+  i < length xs -> length (seq.set_nth x xs i y) = length xs.
+Proof.
+  revert i. induction xs; intros [|i] lt; try reflexivity; [inversion lt|inversion lt|].
+  cbn [length seq.set_nth]. f_equal. apply IHxs. now apply Nat.succ_lt_mono.
+Qed.
 
 Lemma other_slot_existing {A} (xs : list A) i x y j z :
   i <> j -> nth_error xs j = Some z -> nth_error (seq.set_nth x xs i y) j = Some z.
 Proof.
   revert i j. induction xs; intros [|i] [|j] ne inside; try discriminate;
     try congruence; try assumption. apply IHxs; [congruence|assumption].
+Qed.
+
+Lemma after_update {A} (xs ys : list A) i x y :
+  i < length xs -> same_except (Some i) (seq.set_nth x xs i y) ys ->
+  same_except (Some i) xs ys.
+Proof.
+  intros bound [size other]. split; [now rewrite size, update_size|].
+  intros j z ne hit. apply other; [exact ne|].
+  apply other_slot_existing; [congruence|exact hit].
 Qed.
 
 Lemma unrelated s inst m gs parts chunks eo ds :
@@ -233,34 +254,69 @@ Proof.
   destruct (init_mems_preserve host_function_eqType tabs inst (map N_of_int ds) (mod_data m)
     (finish s inst m eo ds) eq_refl) as [_ [unchanged _]].
   split.
-  - intros j mem other hit. rewrite mems in hit.
-    change (nth_error (s_mems (init_mems host_function_eqType tabs inst
-      (map N_of_int ds) (mod_data m))) j = Some mem).
-    unfold check_bounds_data in db. clear -db other dm hit. clearbody tabs.
-    revert ds db tabs hit.
+  - unfold finish. fold tabs. rewrite mems.
+    unfold check_bounds_data in db. clear -db dm mems. clearbody tabs.
+    assert (length (s_mems tabs) = length (s_mems s)) as len by now rewrite mems.
+    clear mems. revert ds db tabs len.
     induction dm as [|[[[i op] raw] ys] d parts rest [code [-> [_ [_ [_ ->]]]]] _ ih];
-      intros [|off offs] ok tabs hit; try discriminate; [exact hit|].
+      intros [|off offs] ok tabs len; try discriminate; [split; auto|].
     cbn [seq.all2 moddata_data] in ok. apply Bool.andb_true_iff in ok as [ok tail].
     destruct (nth_error (inst_memory inst) 0) as [a|] eqn:index; [|discriminate].
-    apply (ih offs tail (init_mem host_function_eqType tabs inst (N_of_int off)
+    assert (a < length (s_mems tabs)) as bound.
+    { rewrite len. apply List.nth_error_Some. intros bad. now rewrite bad in ok. }
+    specialize (ih offs tail (init_mem host_function_eqType tabs inst (N_of_int off)
       (Build_module_data (Mk_memidx 0) code (unpack ys)))).
-    unfold init_mem. cbn [moddata_data s_mems].
-    rewrite (List.nth_error_nth (A:=datatypes.memaddr) _ _ 0 index).
-    apply other_slot_existing; [congruence|exact hit].
-  - intros j tab other hit. rewrite <- unchanged. unfold tabs. unfold check_bounds_elem in eb.
-    clear -eb other em hit. revert hit. generalize s at 1 2. intros base.
-    revert eo eb base.
+    unfold init_mems in ih |- *. cbn [map combine fold_left].
+    unfold init_mem in ih |- *. cbn [moddata_data s_mems] in ih |- *.
+    rewrite (List.nth_error_nth (A:=datatypes.memaddr) _ _ 0 index) in ih |- *.
+    eapply after_update; [exact bound|]. apply ih. now rewrite update_size.
+  - rewrite <- unchanged. unfold tabs. unfold check_bounds_elem in eb.
+    clear -eb em.
+    enough (forall base, length (s_tables base) = length (s_tables s) ->
+      same_except (nth_error (inst_tab inst) 0) (s_tables base)
+        (s_tables (init_tabs host_function_eqType base inst (map nat_of_int eo) (mod_elem m))))
+      by now apply H.
+    revert eo eb.
     induction em as [|[[[i op] raw] ids] e parts rest [code [-> [_ ->]]] _ ih].
-    + intros [|off offs] ok base hit; try discriminate. exact hit.
-    + intros [|off offs] ok base hit; [discriminate|].
+    + intros [|off offs] ok base len; try discriminate. split; auto.
+    + intros [|off offs] ok base len; [discriminate|].
       cbn [seq.all2 modelem_table] in ok. apply Bool.andb_true_iff in ok as [ok tail].
       destruct (nth_error (inst_tab inst) 0) as [a|] eqn:index; [|discriminate].
-      apply (ih offs tail (init_tab host_function_eqType base inst (nat_of_int off)
+      assert (a < length (s_tables base)) as bound.
+      { rewrite len. apply List.nth_error_Some. intros bad. now rewrite bad in ok. }
+      specialize (ih offs tail (init_tab host_function_eqType base inst (nat_of_int off)
         (Build_module_element (Mk_tableidx 0) code (map Mk_funcidx ids)))).
-      unfold init_tab. cbn [modelem_table].
-      rewrite (List.nth_error_nth (A:=datatypes.tableaddr) _ _ 0 index).
-      destruct (nth a (s_tables base) dummy_table). cbn [s_tables].
-      apply other_slot_existing; [congruence|exact hit].
+      unfold init_tabs in ih |- *. cbn [map combine fold_left].
+      unfold init_tab in ih |- *. cbn [modelem_table] in ih |- *.
+      rewrite (List.nth_error_nth (A:=datatypes.tableaddr) _ _ 0 index) in ih |- *.
+      destruct (nth a (s_tables base) dummy_table). cbn [s_tables] in ih.
+      eapply after_update; [exact bound|]. apply ih. now rewrite update_size.
+Qed.
+
+(* A nonempty segment list has a real destination, even when the
+   first segment has an empty payload. *)
+Definition destination {A} (parts : list chunk) selected (xs : list A) :=
+  parts = [] \/ exists i x, selected = Some i /\ nth_error xs i = Some x.
+
+Lemma destinations s inst m gs parts chunks eo ds :
+  Forall2 (element_match gs) parts (mod_elem m) ->
+  Forall2 (data_match gs) chunks (mod_data m) ->
+  check_bounds_elem host_function_eqType inst s m eo = true ->
+  check_bounds_data host_function_eqType inst s m ds = true ->
+  destination chunks (nth_error (inst_memory inst) 0) (s_mems s) /\
+  destination parts (nth_error (inst_tab inst) 0) (s_tables s).
+Proof.
+  unfold check_bounds_elem, check_bounds_data. intros em dm eb db. split.
+  - destruct dm as [|[[[i op] raw] ys] d chunks rest [code [-> [_ [_ [_ ->]]]]]]; [now left|].
+    destruct ds; [discriminate|]. cbn [seq.all2 moddata_data] in db. apply Bool.andb_true_iff in db as [ok _].
+    cbn [moddata_data] in ok.
+    destruct (nth_error (inst_memory inst) 0) as [a|]; [|discriminate].
+    destruct (nth_error (s_mems s) a) eqn:hit; [right; eauto|discriminate].
+  - destruct em as [|[[[i op] raw] ids] e parts rest [code [-> [_ ->]]]]; [now left|].
+    destruct eo; [discriminate|]. cbn [seq.all2 modelem_table] in eb. apply Bool.andb_true_iff in eb as [ok _].
+    cbn [modelem_table] in ok.
+    destruct (nth_error (inst_tab inst) 0) as [a|]; [|discriminate].
+    destruct (nth_error (s_tables s) a) eqn:hit; [right; eauto|discriminate].
 Qed.
 
 Definition effects s m vs defs parts chunks final inst exps :=
@@ -269,6 +325,8 @@ Definition effects s m vs defs parts chunks final inst exps :=
     buffers allocated = buffers s ++ map initial_bytes (mod_mems m) /\
     tables allocated = tables s ++ map initial_slots (mod_tables m) /\
     untouched allocated final inst /\
+    (destination chunks (nth_error (inst_memory inst) 0) (s_mems allocated) /\
+     destination parts (nth_error (inst_tab inst) 0) (s_tables allocated)) /\
     (forall bases funcs, F.imports_at bases funcs vs ->
       functions_at (bases ++ [length (s_funcs s)]) (length bases) funcs inst) /\
     forall refs, map R.slot refs = GlobalValues.imports vs ->
@@ -308,6 +366,7 @@ Proof.
   destruct (allocation _ _ _ _ _ _ _ len alloc) as [_ [mems tabs]].
   exists values, allocated. do 3 (split; [assumption|]).
   split; [eapply unrelated; eassumption|].
+  split; [eapply destinations; eassumption|].
   split; [intros; eapply allocated_targets; eassumption|].
   intros refs imported.
   destruct (initialized_globals _ _ _ _ _ _ _ _ _ _ imported gm init alloc)

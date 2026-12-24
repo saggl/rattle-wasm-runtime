@@ -36,8 +36,9 @@ proves that a module accepted by the translated AnTT decoder and
 function checks has a corresponding WasmCert module typing derivation.
 The proof covers all eleven standard sections and takes a UTF-8 checker
 as a parameter. The [instantiation comparison](#from-validation-to-instantiation)
-checks the global values, memory bytes and table entries after a
-successful instantiation, given matching imports and initial resources.
+checks global values, memory bytes and table entries across successful
+links from an empty store, given matching import addresses and no
+start functions.
 Agreement with the W3C specification on every rejected byte string
 and on general execution remains open.
 
@@ -1542,12 +1543,23 @@ selected memory and table before startup. The proof assumes matching
 import references and initial contents. It covers memories up to 4 GiB.
 Other memories and tables keep their contents.
 
+[LinkedStores](tests/LinkedStores.v) extends this comparison to any
+number of successfully linked modules without start functions. Starting
+with an empty store, `linked_stores` derives the initial contents and
+the 4 GiB bound from the decoded declarations. At each step, the model
+replays initialization using the previous globals, sparse pages and
+table entries. The proof covers all resources, including those created
+partway through the chain. It assumes that the supplied import references
+match the addresses WasmCert gets from the named providers.
+
 [StoreViews](tests/StoreViews.v.in) checks what a guest can read from
 those resources. It relates Rattle's sparse pages to WasmCert's byte
 list at every in-bounds address. It also relates the history of element
 segments to the function address or empty slot at each table index.
-The linked CLI example in [decoder.py](tests/decoder.py) exercises both
-by calling through a re-exported table and reading across a page boundary.
+The linked CLI example in [decoder.py](tests/decoder.py) exercises both.
+Two modules write across a page boundary, with an unrelated allocation
+between them. An earlier provider calls through its re-exported table
+and reads one byte from each writer.
 
 WasmCert returns the start address before executing it. For the
 [shared startup example](tests/context_cases.py), both parsers agree on
@@ -1696,7 +1708,7 @@ patterns for recursive cases. Python translates the terms, including matches and
 Missing, duplicate or unexpected cases fail the build.
 The script also checks archive digests, builds the required theories,
 copies the signature tables and examples into equalities checked by Coq,
-and rechecks all nineteen proof files with `coqchk`.
+and rechecks all twenty proof files with `coqchk`.
 To reproduce it on Debian 12 with `ca-certificates`, `make`, `python3`,
 `coq`, `libcoq-mathcomp-ssreflect`, `libcoq-ext-lib` and `libcoq-flocq`
 installed, run
