@@ -305,3 +305,144 @@ Proof.
     rewrite nth_error_app2, Nat.sub_diag by lia. eexists. split; reflexivity.
 Qed.
 End FunctionAddresses.
+
+Module ResourceAddresses.
+Definition global_ref := (nat * nat * bool)%type.
+Definition table_ref := (nat * nat * option nat)%type.
+Definition memory_ref := (nat * option nat)%type.
+Definition linear := (nat * nat * list (list nat))%type.
+
+(* Slot selection is independent of the successful initializer values. *)
+Section Allocation.
+Variable value : list global_ref -> list nat -> nat -> list nat -> option nat.
+Fixpoint globals (refs : list global_ref) old i (defs : list (nat * bool * nat * list nat))
+    : option (list global_ref * list nat) :=
+  match defs with
+  | nil => @globals _ _ _ []@
+  | part :: ds => @globals refs old i (d ∷ ds)@
+  end.
+
+Definition slot (g : global_ref) := fst (fst g).
+Lemma fresh_globals defs refs old i gs xs :
+  globals refs old i defs = Some (gs,xs) ->
+  map slot gs = seq.iota i (length defs).
+Proof.
+  revert refs i gs xs. induction defs as [|[[[t w] op] raw] ds ih]; intros refs i gs xs.
+  - intros [= <- _]. reflexivity.
+  - cbn [globals fst snd]. destruct (value refs old op raw); [|discriminate].
+    destruct (globals (refs ++ [(i,t,w)]) old (i+1) ds) as [[tail ys]|] eqn:next;
+      [|discriminate].
+    intros [= <- _]. cbn [length map seq.iota]. rewrite (ih _ _ _ _ next), Nat.add_1_r.
+    reflexivity.
+Qed.
+
+Definition table id (imported : option table_ref) (decl : option desc) :=
+  match decl with
+  | Some (Table size max) => @table id _ (Some (Table size max))@
+  | _ => @table _ imported _@
+  end.
+
+Variable image : linear -> list global_ref -> list nat -> list chunk -> option linear.
+Variable set : list linear -> nat -> linear -> list linear.
+Definition memory (imported : option memory_ref) (decl : option desc) ms refs old ds
+    : option (option memory_ref * list linear) :=
+  match imported, decl, ds with
+  | Some mem, _, _ => @memory (Some mem) _ ms refs old ds@
+  | None, Some (Memory size max), _ => @memory None (Some (Memory size max)) ms refs old ds@
+  | None, _, nil => @memory None _ ms _ _ []@
+  | None, _, _ :: _ => @memory None _ _ _ _ (_ ∷ _)@
+  end.
+End Allocation.
+
+Section Instance.
+Variables (s final : store_record) (m : module) (vs : list v_ext) (values : list datatypes.value)
+  (inst : instance) (exports : list module_export).
+Hypothesis alloc :
+  interp_alloc_module host_function_eqType s m vs values = (final,inst,exports).
+
+Lemma layout :
+  inst_globs inst =
+    map (fun '(Mk_globalidx i) => i) (ext_globs vs) ++
+      seq.iota (length (s_globals s)) (Nat.min (length (mod_globals m)) (length values)) /\
+  inst_memory inst =
+    map (fun '(Mk_memidx i) => i) (ext_mems vs) ++
+      seq.iota (length (s_mems s)) (length (mod_mems m)) /\
+  inst_tab inst =
+    map (fun '(Mk_tableidx i) => i) (ext_tabs vs) ++
+      seq.iota (length (s_tables s)) (length (mod_tables m)).
+Proof.
+  unfold interp_alloc_module in alloc.
+  repeat match type of alloc with context [let '(_,_) := ?p in _] => destruct p end.
+  inversion alloc; subst. cbn [inst_globs inst_memory inst_tab].
+  repeat rewrite map_app. repeat rewrite map_map.
+  rewrite !map_id. repeat split.
+Qed.
+
+Theorem allocated_globals value refs old defs gs xs :
+  map slot refs = map (fun '(Mk_globalidx i) => i) (ext_globs vs) ->
+  length old = length (s_globals s) ->
+  length defs = length (mod_globals m) ->
+  length values = length defs ->
+  globals value refs old (length old) defs = Some (gs,xs) ->
+  map slot (refs ++ gs) = inst_globs inst.
+Proof.
+  intros imported size count evaluated ok.
+  rewrite map_app, imported, (fresh_globals _ _ _ _ _ _ _ ok), size, count.
+  rewrite (proj1 layout), evaluated, count, Nat.min_id. reflexivity.
+Qed.
+
+Definition singleton {A} (f : A -> nat) (x : option A) :=
+  match x with Some v => [f v] | None => nil end.
+
+Theorem allocated_memory image set (imported : option memory_ref) decl ms refs old ds result updated :
+  singleton fst imported = map (fun '(Mk_memidx i) => i) (ext_mems vs) ->
+  length ms = length (s_mems s) ->
+  length (mod_mems m) =
+    match decl with Some (Memory _ _) => 1 | _ => 0 end ->
+  length (ext_mems vs) + length (mod_mems m) <= 1 ->
+  memory image set imported decl ms refs old ds = Some (result,updated) ->
+  singleton fst result = inst_memory inst.
+Proof.
+  intros matched size count unique. rewrite (proj1 (proj2 layout)), <- matched, count, <- size.
+  destruct imported as [[a cap]|].
+  - assert (length (ext_mems vs) = 1) by (rewrite <- (map_length
+      (fun '(Mk_memidx i) => i) (ext_mems vs)), <- matched; reflexivity).
+    destruct decl as [[i|lo hi|lo hi|t w]|]; try (cbn in count; lia);
+      cbn [memory fst]; destruct (nth_error ms a) as [mem|]; try discriminate;
+      destruct (image mem refs old ds); try discriminate; intros [= <- _]; reflexivity.
+  - destruct decl as [[i|lo hi|lo hi|t w]|]; try (destruct ds; [intros [= <- _]; reflexivity|discriminate]).
+    cbn [memory]. destruct (image _ _ _ _); [intros [= <- _]; reflexivity|discriminate].
+Qed.
+
+(* One entry per instance, including instances without a table. Only
+   defining instances contribute a new absolute table address. *)
+Definition table_address (owners : list (option nat)) (ref : table_ref) a :=
+  nth_error owners (fst (fst ref)) = Some (Some a).
+
+Theorem allocated_table owners imported decl :
+  Forall2 (table_address owners)
+    (match imported with Some t => [t] | None => nil end)
+    (map (fun '(Mk_tableidx i) => i) (ext_tabs vs)) ->
+  length (mod_tables m) =
+    match decl with Some (Table _ _) => 1 | _ => 0 end ->
+  length (ext_tabs vs) + length (mod_tables m) <= 1 ->
+  let new := match decl with Some (Table _ _) => Some (length (s_tables s)) | _ => None end in
+  Forall2 (table_address (owners ++ [new]))
+    (match table (length owners) imported decl with Some t => [t] | None => nil end)
+    (inst_tab inst).
+Proof.
+  intros matched count unique new. rewrite (proj2 (proj2 layout)), count.
+  remember (map _ (ext_tabs vs)) as tabs.
+  assert (length tabs = length (ext_tabs vs)) by (subst; apply map_length).
+  clear Heqtabs. destruct imported as [ref|].
+  - inversion matched as [|? a ? tail hit rest]; subst. inversion rest; subst.
+    cbn [length] in H.
+    destruct decl as [[i|lo hi|lo hi|t w]|]; try lia;
+      (cbn [table seq.iota app]; apply Forall2_cons; [|apply Forall2_nil];
+      unfold table_address in *; rewrite nth_error_app1; [assumption|apply nth_error_Some; congruence]).
+  - inversion matched; subst. destruct decl as [[i|lo hi|lo hi|t w]|]; cbn [table seq.iota app]; constructor.
+    + unfold table_address. cbn [fst]. rewrite nth_error_app2, Nat.sub_diag by lia. reflexivity.
+    + constructor.
+Qed.
+End Instance.
+End ResourceAddresses.

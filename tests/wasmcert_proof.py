@@ -238,6 +238,16 @@ def import_resolution():
     clauses += equations(imports, "abbrev fits :", "pub limits :")
     clauses += equations(imports, "abbrev kind :", "abbrev check :")
     clauses += equations(imports, "abbrev pub resolve :", "abbrev install :")
+    init = imports.with_name("Initialization.antt")
+    resources = equations(init, "abbrev globals :", "pub defined :")
+    resources += equations(init, "abbrev table :", "abbrev image :")
+    resources += equations(init, "List DataSegment → Option (Option MemoryRef × List LinearMemory)", "pub bytes :")
+    for rule in resources:
+        rule = rule.replace("let g : GlobalRef =", "let g =").replace("let cap : ℕ =", "let cap =")
+        rule = rule.replace("mem.0", "(fst mem)").replace("[ g ]", "(g :: nil)")
+        rule = rule.replace("[ after ]", "(after :: nil)")
+        rule = re.sub(r"\bd\.([0-3])", r"part.\1", rule)
+        clauses.append(rule)
     return fill("ImportResolution", [], definitions, clauses)
 
 

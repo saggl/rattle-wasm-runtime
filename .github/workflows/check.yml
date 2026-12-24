@@ -38,7 +38,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Check i32 arithmetic and traps with Lean 4
+      - name: Check i32 and i64 arithmetic and traps with Lean 4
         run: |
           version=$(sed 's/^leanprover\/lean4:v//' lean/lean-toolchain)
           archive="lean-$version-linux.tar.zst"

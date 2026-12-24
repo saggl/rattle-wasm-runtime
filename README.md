@@ -1276,8 +1276,10 @@ exhaustion.
 
 ### Lean 4 arithmetic
 
-[Seven theorems](lean/I32.lean) compare the [AnTT integer rules](specs/Integer.antt)
-with Lean's built-in `BitVec 32` for every pair of operands. They cover
+[Seven width-independent theorems](lean/Integer.lean) compare the
+[AnTT integer rules](specs/Integer.antt) with Lean's built-in bit vectors.
+Two more theorems connect the `i32` and `i64` opcode ranges to those rules.
+For every pair of operands of the appropriate width, the proofs cover
 wrapping addition, subtraction and multiplication, plus signed and unsigned
 division and remainder. A zero divisor traps. Dividing the smallest signed
 integer by −1 traps too, while the corresponding remainder is zero.
@@ -1506,9 +1508,20 @@ For functions, `allocated_function` proves that allocation preserves
 the address mapping. Given matching imports, every valid function index
 in the new instance maps to the address WasmCert uses for calls and
 exports. A re-export keeps its provider's address. A new function gets
-the old store length plus its local index. Establishing the incoming
-mapping across an entire linked batch and relating the other store
-components remains open.
+the old store length plus its local index.
+
+The [allocation rules](proofs/Initialization.antt) also preserve the
+addresses of globals, memories and tables. With matching imports and
+store lengths, each successfully initialized global gets the next slot.
+An imported memory retains its address. A new one uses the previous
+memory count. Table references use the owning instance's index, so the
+proof tracks which instances actually allocated a table. Instances
+without a table and those importing one allocate no new table address.
+
+These results assume matching declarations and successful initialization.
+They leave the initializer values and memory contents abstract. Proving
+that the mapping and values agree across an entire linked batch remains
+open.
 
 [OffsetEvaluation](tests/OffsetEvaluation.v.in) covers both forms of
 segment offset. When WasmCert evaluates an offset, the translated rules
@@ -1607,7 +1620,7 @@ discrepancies described above.
 
 #### Shared equations
 
-The Coq proofs use 196 distinct equations from the AnTT sources.
+The Coq proofs use 204 distinct equations from the AnTT sources.
 For example, the loop rule puts an empty label on the label stack even
 when the loop returns a value. Coq checks that equation for arbitrary
 loop bodies, enclosing labels and parent stacks.
