@@ -165,14 +165,17 @@ Proof.
   destruct (read_suffix _ _ _ num) as [rest ->]. apply refs_valid.
 Qed.
 
-Lemma data_valid : reads_valid CodeSection.vector (fun xs => bytes (unpack xs) = xs).
+Lemma data_valid : reads_valid CodeSection.vector
+    (fun xs => bytes (unpack xs) = xs /\ length xs < 2 ^ 32).
 Proof.
-  intros bs xs tail ok. destruct (vector_sound _ _ _ ok) as [payload [rest [_ [-> ->]]]].
-  rewrite unpack_bytes. eauto.
+  intros bs xs tail ok. destruct (vector_sound _ _ _ ok) as [payload [rest [frame [-> ->]]]].
+  rewrite unpack_bytes. split; [split; [reflexivity|]|eauto].
+  unfold bytes. rewrite map_length. exact (read_bound _ _ _ frame).
 Qed.
 
 Definition chunk := (nat * nat * list nat * list nat)%type.
 Definition offset gs op raw code :=
+  bytes (unpack raw) = raw /\ (op = 35 \/ op = 65) /\
   exists g, corresponds gs (127,false,op,raw) g /\ modglob_init g = code.
 
 Lemma segment_valid entries P gs has : reads_valid entries P ->
@@ -194,7 +197,13 @@ Proof.
   unfold bytes in H. rewrite map_length in H.
   destruct (initializer_valid _ _ false _ _ _ found (Nat.lt_le_incl _ _ H)) as [g ok].
   unfold take, bytes. rewrite firstn_map. repeat split; try assumption.
-  exists (modglob_init g), g. auto.
+  exists (modglob_init g). unfold offset. split; [now rewrite unpack_bytes|]. split.
+  - unfold ModuleContext.width, cond in found.
+    destruct (eqb _ 35) eqn:get; [left; now apply Nat.eqb_eq|].
+    destruct (eqb _ 65) eqn:lit; [right; now apply Nat.eqb_eq|].
+    destruct (eqb _ 66), (eqb _ 67), (eqb _ 68);
+      discriminate.
+  - exists g. auto.
 Qed.
 
 (* WasmCert checks offsets with local globals appended. An accepted
@@ -203,7 +212,7 @@ Lemma offset_checked gs op raw code c more : offset gs op raw code ->
   tc_global c = gs ++ more ->
   const_exprs c code && b_e_type_checker c code (Tf nil [T_i32]) = true.
 Proof.
-  intros [[[m ty] init] [[type_ok [[instr [eq leaf]] passed]] same]] g.
+  intros [_ [_ [[[m ty] init] [[type_ok [[instr [eq leaf]] passed]] same]]]] g.
   cbn [modglob_init] in eq, same. subst init code.
   destruct ty,m; try discriminate.
   destruct instr; try discriminate;
@@ -217,11 +226,12 @@ Proof.
 Qed.
 
 Definition element_match gs (x : chunk) e :=
-  let '(i,op,raw,ids) := x in exists code, offset gs op raw code /\
+  let '(i,op,raw,ids) := x in exists code, i = 0 /\ offset gs op raw code /\
     e = Build_module_element (Mk_tableidx i) code (map Mk_funcidx ids).
 Definition data_match gs (x : chunk) d :=
-  let '(i,op,raw,ys) := x in exists code, offset gs op raw code /\
-    bytes (unpack ys) = ys /\ d = Build_module_data (Mk_memidx i) code (unpack ys).
+  let '(i,op,raw,ys) := x in exists code, i = 0 /\ offset gs op raw code /\
+    bytes (unpack ys) = ys /\ length ys < 2 ^ 32 /\
+    d = Build_module_data (Mk_memidx i) code (unpack ys).
 
 Lemma elements_ok gs nt nf payload xs :
   Functions.vector (segment (functions_in nf) (map source_tag gs) (ltb 0 nt))
@@ -252,7 +262,7 @@ Lemma data_ok gs nm payload xs :
       seq.all (module_data_type_checker c) ds = true.
 Proof.
   intros hit. pose proof (vector_valid _ _ _ _ (segment_valid _ _ _ _ data_valid) hit) as all.
-  clear hit. induction all as [|[[[i op] raw] ys] xs [-> [has [[code shape] valid]]] _ ih].
+  clear hit. induction all as [|[[[i op] raw] ys] xs [-> [has [[code shape] [valid small]]]] _ ih].
   - exists nil. split; [constructor|reflexivity].
   - destruct ih as [ds [related typed]].
     exists (Build_module_data (Mk_memidx 0) code (unpack ys) :: ds).

@@ -1,0 +1,207 @@
+(* SPDX-License-Identifier: Apache-2.0 *)
+From Coq Require Import List Strings.Byte Relations.Relation_Operators.
+From Wasm Require Import datatypes operations opsem instantiation_spec instantiation_func
+  interp_instantiate_sound binary_format_parser.
+From Proof Require Import IndexDecoding FunctionBridge BodyStream CodeSection FunctionSections
+  ModuleContext ModuleValidation ImportResolution SegmentPlacement OffsetEvaluation.
+Import ListNotations interpreter_func.EmptyHost.
+Local Open Scope bool_scope.
+
+(* WasmCert begins with resolved addresses. Missing names fail before
+   instantiation. The translated checks can reject the same vector early. *)
+Definition by_name all s m wasm :=
+  match addresses all (linked m) with
+  | Some vs => interp_instantiate s wasm vs
+  | None => None
+  end.
+
+Definition link all s m wasm (valid : bool) :=
+  if valid then
+    match externals all s (mod_types wasm) (linked m) with
+    | Some vs => interp_instantiate s wasm vs
+    | None => None
+    end
+  else None.
+
+Lemma link_agrees m wasm valid ins outs :
+  module_imports_typer (mod_types wasm) (imported m) = Some ins ->
+  checked wasm valid ins outs ->
+  forall all s, link all s m wasm valid = by_name all s m wasm.
+Proof.
+  intros imports [typing _] all s. unfold link, by_name.
+  rewrite (imports_agree _ _ _ _ _ imports).
+  destruct (addresses all (linked m)) as [vs|]; [|now destruct valid].
+  destruct valid; [|unfold interp_instantiate; now rewrite typing].
+  destruct (seq.all2 (external_type_checker s) vs ins) eqn:ok; [reflexivity|].
+  unfold interp_instantiate. now rewrite typing, ok.
+Qed.
+
+(* One and the same module witnesses validation, import matching and
+   the relational instantiation judgment for every registry and store. *)
+Theorem from_bytes check input m x :
+  decode check (bytes input) = Some (m,x) ->
+  exists tfs fs gs fts defs ins es ds outs,
+    let wasm := build m tfs fs gs es ds x in
+    let valid := seq.all (validate tfs fs gs (imported m) (tabs m) (mems m) fts) defs in
+    bodies m = map flatten defs /\
+    Forall2 same_function defs fs /\
+    Forall2 (element_match (ext_t_globs ins)) (elements x) es /\
+    Forall2 (data_match (ext_t_globs ins)) (data x) ds /\
+    checked wasm valid ins outs /\
+    forall all s, link all s m wasm valid = by_name all s m wasm /\
+      forall final inst exps start,
+        link all s m wasm valid = Some (final,inst,exps,start) ->
+        valid = true /\ module_typing wasm ins outs /\
+        exists vs, externals all s tfs (linked m) = Some vs /\
+          instantiate host_function_eqType host_instance s wasm vs (final,inst,exps,start).
+Proof.
+  intros ok. apply module_validation in ok.
+  destruct ok as [ts [fs [gs [fts [defs [ins [es [ds [outs
+    [_ [_ [_ [imports [code [functions [_ [els [dat [_ typed]]]]]]]]]]]]]]]]]]].
+  exists ts, fs, gs, fts, defs, ins, es, ds, outs.
+  intros wasm valid. do 5 (split; [assumption|]).
+  intros all s. split; [eapply link_agrees; [exact imports|exact typed]|].
+  intros final inst exps start. unfold link. destruct valid eqn:pass; [|discriminate].
+  change (mod_types wasm) with ts.
+  destruct (externals all s ts (linked m)) as [vs|] eqn:resolved; [|discriminate].
+  intros done. split; [reflexivity|]. split; [exact (proj2 typed pass)|].
+  exists vs. split; [reflexivity|]. now apply interp_instantiate_imp_instantiate.
+Qed.
+
+Definition initial_globals (s : store_record) m vs :=
+  let env := Build_instance nil nil nil nil (map (fun '(Mk_globalidx i) => i) (ext_globs vs)) in
+  list_extra.those (seq.map (fun g => interp_get_v s env (modglob_init g)) (mod_globals m)).
+Definition start_address inst m :=
+  operations.option_bind (fun st => let i := match modstart_func st with Mk_funcidx n => n end in
+    nth_error (inst_funcs inst) i) (mod_start m).
+Definition placed (p : option (list (nat * list nat))) :=
+  match p with Some _ => true | None => false end.
+
+(* Either resource can be absent when it has no segments. The offset
+   proof uses the global values visible in the allocated instance. *)
+Theorem instantiate_segments s m vs ins outs values allocated inst exps eo ds
+    refs globals parts chunks nt nm :
+  module_type_checker m = Some (ins,outs) ->
+  seq.all2 (external_type_checker s) vs ins = true ->
+  initial_globals s m vs = Some values ->
+  interp_alloc_module host_function_eqType s m vs values = (allocated,inst,exps) ->
+  list_extra.those (seq.map (fun e => interp_get_i32 allocated inst (modelem_offset e))
+    (mod_elem m)) = Some eo ->
+  list_extra.those (seq.map (fun d => interp_get_i32 allocated inst (moddata_offset d))
+    (mod_data m)) = Some ds ->
+  Forall2 (element_match (ext_t_globs ins)) parts (mod_elem m) ->
+  Forall2 (data_match (ext_t_globs ins)) chunks (mod_data m) ->
+  globals_match allocated inst refs globals ->
+  (parts = nil \/ exists tab, table_at allocated inst tab /\ nt = length (table_data tab)) ->
+  (chunks = nil \/ exists mem, memory_at allocated inst mem /\ nm = length (contents mem)) ->
+  interp_instantiate s m vs =
+    if placed (place value refs globals nt false parts) &&
+       placed (place value refs globals nm true chunks)
+    then let tabs := init_tabs host_function_eqType allocated inst (map nat_of_int eo) (mod_elem m) in
+         let store := init_mems host_function_eqType tabs inst (map N_of_int ds) (mod_data m) in
+         Some (store,inst,exps,start_address inst m)
+    else None.
+Proof.
+  intros typed checked init alloc el dat em dm agree has_t has_m.
+  assert (Forall2 (resolved (value refs globals)) parts eo) as er.
+  { eapply evaluated_offsets with (expr_of:=modelem_offset) (gs:=ext_t_globs ins);
+      [exact agree| |exact em|exact el].
+    intros i op raw ys e [code [_ [ok ->]]]. exact ok. }
+  assert (Forall2 (resolved (value refs globals)) chunks ds) as dr.
+  { eapply evaluated_offsets with (expr_of:=moddata_offset) (gs:=ext_t_globs ins);
+      [exact agree| |exact dm|exact dat].
+    intros i op raw ys d [code [_ [ok [_ [_ ->]]]]]. exact ok. }
+  assert (placed (place value refs globals nt false parts) =
+    check_bounds_elem host_function_eqType inst allocated m eo) as table.
+  { destruct has_t as [->|[tab [hit ->]]].
+    - apply paired_length in em, er. unfold check_bounds_elem.
+      destruct eo, (mod_elem m); try discriminate; reflexivity.
+    - rewrite (elements_agree _ _ _ _ _ _ _ _ _ _ hit em er).
+      now destruct (check_bounds_elem _ _ _ _ _). }
+  assert (placed (place value refs globals nm true chunks) =
+    check_bounds_data host_function_eqType inst allocated m ds) as memory.
+  { destruct has_m as [->|[mem [hit ->]]].
+    - apply paired_length in dm, dr. unfold check_bounds_data.
+      destruct ds, (mod_data m); try discriminate; reflexivity.
+    - rewrite (data_agree _ _ _ _ _ _ _ _ _ _ hit dm dr).
+      now destruct (check_bounds_data _ _ _ _ _). }
+  unfold interp_instantiate. rewrite typed, checked.
+  unfold initial_globals in init. rewrite init, alloc.
+  cbn beta iota zeta. rewrite el, dat, table, memory. reflexivity.
+Qed.
+
+Inductive expect := Success | StartTrap | LinkFailure.
+Inductive fault := Trap | Unsupported | Exhausted.
+Inductive result (A E : Type) := Ok (x : A) | Err (e : E).
+Arguments Ok {A E} _.
+Arguments Err {A E} _.
+Definition fuel := (option nat * nat)%type.
+Definition outcome := result (store_record * option nat) (fault * store_record).
+Definition world := (list provider * store_record * fuel)%type.
+Definition startup (all : list provider) mode (out : outcome * fuel)
+    : result world fault :=
+  match mode with
+  | Success => @startup all Success out@
+  | StartTrap => @startup all StartTrap out@
+  | LinkFailure => @startup all LinkFailure out@
+  end.
+
+Lemma expected_trap all out remaining next :
+  startup all StartTrap (out,remaining) = Ok next <->
+  exists after, out = Err (Trap,after) /\ next = (all,after,remaining).
+Proof.
+  destruct out as [[s v]|[[] s]]; cbn [startup fst snd];
+    split; try discriminate; try (intros [? [bad _]]; discriminate).
+  - intros [= <-]. now exists s.
+  - intros [after [[= ->] ->]]. reflexivity.
+Qed.
+
+Lemma normal_start all out remaining :
+  startup all Success (out,remaining) =
+    match out with
+    | Ok (s,_) => Ok (all,s,remaining)
+    | Err (e,_) => Err e
+    end.
+Proof. destruct out as [[s v]|[e s]]; reflexivity. Qed.
+
+Definition failed (w : world) mode : result world fault :=
+  match mode with
+  | LinkFailure => @failed w LinkFailure@
+  | _ => @failed _ _@
+  end.
+
+Lemma failed_link w mode next :
+  failed w mode = Ok next <-> mode = LinkFailure /\ next = w.
+Proof.
+  destruct mode; split; try discriminate; try (intros [bad _]; discriminate).
+  - intros [= <-]. auto.
+  - intros [_ ->]. reflexivity.
+Qed.
+
+(* WasmCert returns a start address without executing it. Derive a real
+   invocation trap with its small-step semantics. The function takes no
+   arguments and has no results, as required for a start function. *)
+Lemma unreachable_traps (s : store_record) a inst f :
+  nth_error (s_funcs s) a = Some (FC_func_native inst (Tf [] []) [] [BI_unreachable]) ->
+  reduce_trans (host_instance:=host_instance) (tt,s,f,[AI_invoke a]) (tt,s,f,[AI_trap]).
+Proof.
+  intros closure. unfold reduce_trans.
+  eapply rt_trans with (y:=(tt,s,f,[AI_local 0 (Build_frame [] inst)
+    [AI_basic (BI_block (Tf [] []) [BI_unreachable])]])).
+  - apply rt_step. unfold reduce_tuple.
+    eapply r_invoke_native with (cl:=FC_func_native inst (Tf [] []) [] [BI_unreachable])
+      (ves:=[]) (vcs:=[]) (n:=0) (k:=0) (zs:=[]) (t1s:=[]); [exact closure|..]; reflexivity.
+  - eapply rt_trans with (y:=(tt,s,f,[AI_local 0 (Build_frame [] inst)
+      [AI_label 0 [] [AI_basic BI_unreachable]]])).
+    + apply rt_step. unfold reduce_tuple. apply r_local. apply r_simple.
+      eapply rs_block with (vs:=[]) (n:=0); reflexivity.
+    + eapply rt_trans with (y:=(tt,s,f,[AI_local 0 (Build_frame [] inst)
+        [AI_label 0 [] [AI_trap]]])).
+      * apply rt_step. unfold reduce_tuple. apply r_local.
+        eapply r_label with (lh:=LH_rec [] 0 [] (LH_base [] []) [])
+          (es:=[AI_basic BI_unreachable]) (es':=[AI_trap]);
+          [apply r_simple; apply rs_unreachable|reflexivity|reflexivity].
+      * eapply rt_trans with (y:=(tt,s,f,[AI_local 0 (Build_frame [] inst) [AI_trap]])).
+        -- apply rt_step. unfold reduce_tuple. apply r_local. apply r_simple. apply rs_label_trap.
+        -- apply rt_step. unfold reduce_tuple. apply r_simple. apply rs_local_trap.
+Qed.

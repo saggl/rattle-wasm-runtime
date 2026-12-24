@@ -1,0 +1,244 @@
+(* SPDX-License-Identifier: Apache-2.0 *)
+From Coq Require Import List Strings.Byte Arith NArith Lia.
+From Wasm Require Import datatypes operations typing instantiation_spec instantiation_func.
+From Wasm Require interp_instantiate_sound.
+From Proof Require Import IndexDecoding BodyStream CodeSection ModuleFraming ContextDecoding
+  ModuleContext ModuleValidation.
+Import ListNotations.
+Local Open Scope bool_scope.
+Local Notation "'not'" := negb (at level 10).
+
+(* WasmCert takes a vector of store addresses. A registered provider has
+   already projected its exports through its instance, including re-exports. *)
+Record provider := Provider { provider_name : list nat; registered : list module_export }.
+Fixpoint find (all : list provider) i name :=
+  match all with
+  | nil => @find [] _ _@
+  | m :: rest => @find (m ∷ rest) i name@
+  end.
+Definition @module_id all name@.
+Fixpoint field (items : list export) name kind :=
+  match items with
+  | nil => @field [] _ _@
+  | (n, tag, index) :: rest => @field ((n, tag, index) ∷ rest) name kind@
+  end.
+Definition kind d :=
+  match d with
+  | Func _ => @kind (Func _)@
+  | Table _ _ => @kind (Table _ _)@
+  | Memory _ _ => @kind (Memory _ _)@
+  | Global _ _ => @kind (Global _ _)@
+  end.
+
+Definition fits size max min cap :=
+  match max, cap with
+  | _, None => @fits size _ min None@
+  | None, Some _ => @fits _ None _ (Some _)@
+  | Some max, Some cap => @fits size (Some max) min (Some cap)@
+  end.
+
+Lemma first_provider all key :
+  option_bind (nth_error all) (module_id all key) =
+  List.find (fun p => equal (provider_name p) key) all.
+Proof.
+  unfold module_id.
+  assert (forall rest before,
+    option_bind (nth_error (before ++ rest)) (find rest (length before) key) =
+    List.find (fun p => equal (provider_name p) key) rest) as prefix.
+  { induction rest as [|m rest ih]; intros before; [reflexivity|].
+    cbn [find List.find]. unfold cond. destruct (equal (provider_name m) key).
+    - cbn [option_bind]. rewrite nth_error_app2, Nat.sub_diag by lia. reflexivity.
+    - specialize (ih (before ++ [m])). rewrite app_length, <- app_assoc in ih. exact ih. }
+  exact (prefix all nil).
+Qed.
+
+Definition limits_ok (min : N) (max : option N) (requested : limits) :=
+  fits (N.to_nat min) (option_map N.to_nat max) (N.to_nat (lim_min requested))
+    (option_map N.to_nat (lim_max requested)).
+
+Lemma compare_min x y :
+  negb (ltb (N.to_nat x) (N.to_nat y)) = N.leb y x.
+Proof.
+  unfold ltb. apply Bool.eq_true_iff_eq. rewrite Bool.negb_true_iff, Nat.ltb_ge, N.leb_le,
+    <- Nat.compare_le_iff, <- N.compare_le_iff, N2Nat.inj_compare. reflexivity.
+Qed.
+
+Lemma limits_agree lo hi declared :
+  limits_ok lo hi declared = limit_match (Build_limits lo hi) declared.
+Proof.
+  destruct declared as [min [cap|]], hi as [max|];
+    unfold limits_ok, limit_match, fits; cbn [option_map lim_min lim_max];
+    rewrite ?Bool.negb_orb, ?compare_min, ?Bool.andb_false_r, ?Bool.andb_true_r; reflexivity.
+Qed.
+
+Definition signature_ok actual expected :=
+  equal (fst (I.tags_of actual)) (fst (I.tags_of expected)) &&
+  equal (snd (I.tags_of actual)) (snd (I.tags_of expected)).
+
+Lemma tag_injective xs ys : map StackTyping.tag xs = map StackTyping.tag ys -> xs = ys.
+Proof.
+  intros eq. apply (f_equal (map ContextDecoding.value)) in eq.
+  assert (forall ts, map ContextDecoding.value (map StackTyping.tag ts) = ts) as undo.
+  { induction ts; [reflexivity|]. cbn [map]. now rewrite value_tag, IHts. }
+  now rewrite !undo in eq.
+Qed.
+
+Lemma signature_agrees actual expected :
+  signature_ok actual expected = eqtype.eq_op expected actual.
+Proof.
+  apply Bool.eq_true_iff_eq. unfold signature_ok.
+  rewrite Bool.andb_true_iff, !equal_exact.
+  split.
+  - destruct actual,expected. cbn [I.tags_of fst snd].
+    intros [a b]. apply tag_injective in a,b. subst.
+    apply (ssrbool.introT eqtype.eqP). reflexivity.
+  - intros eq. apply (ssrbool.elimT eqtype.eqP) in eq. subst. auto.
+Qed.
+
+Import interpreter_func.EmptyHost.
+
+Definition mutable m := match m with MUT_mut => true | MUT_immut => false end.
+Definition global_ok g t :=
+  eqb (StackTyping.tag (tg_t t)) (StackTyping.tag (typeof (g_val g))) &&
+  cond (mutable (tg_mut t)) (mutable (g_mut g)) (negb (mutable (g_mut g))).
+
+Lemma global_agrees g t : global_ok g t = global_agree g t.
+Proof.
+  unfold global_ok, global_agree.
+  destruct (tg_mut t), (g_mut g), (tg_t t), (typeof (g_val g)); reflexivity.
+Qed.
+
+Definition test {A} (xs : list A) i (p : A -> bool) :=
+  match nth_error xs i with Some x => p x | None => false end.
+
+Lemma test_index {A} (xs : list A) i p :
+  test xs i p = ssrnat.leq (S i) (length xs) && test xs i p.
+Proof.
+  unfold test. destruct (nth_error xs i) eqn:at_i.
+  - assert (i < length xs) as lt by (apply nth_error_Some; congruence).
+    pose proof (ssrbool.introT ssrnat.ltP lt) as bound. unfold is_true in bound.
+    now rewrite bound.
+  - now rewrite Bool.andb_false_r.
+Qed.
+
+Definition accepts (s : store_record) (v : v_ext) (t : extern_t) :=
+  match v, t with
+  | MED_func (Mk_funcidx i), ET_func tf =>
+    test (s_funcs s) i (fun f => signature_ok (cl_type f) tf)
+  | MED_table (Mk_tableidx i), ET_tab ty =>
+    test (s_tables s) i (fun tab =>
+      limits_ok (N.of_nat (tab_size tab)) (table_max_opt tab) (tt_limits ty))
+  | MED_mem (Mk_memidx i), ET_mem ty =>
+    test (s_mems s) i (fun mem => limits_ok (mem_size mem) (mem_max_opt mem) ty)
+  | MED_global (Mk_globalidx i), ET_glob ty =>
+    test (s_globals s) i (fun g => global_ok g ty)
+  | _, _ => false
+  end.
+
+Lemma accepts_agrees s v t : accepts s v t = external_type_checker s v t.
+Proof.
+  destruct v as [[i]|[i]|[i]|[i]], t; try reflexivity;
+    cbn [accepts external_type_checker]; rewrite test_index; unfold test;
+    destruct (nth_error _ i); try reflexivity; f_equal;
+    first [apply signature_agrees | apply limits_agree | apply global_agrees].
+Qed.
+
+Definition expose (e : module_export) : export :=
+  let n := bytes (modexp_name e) in
+  match modexp_desc e with
+  | MED_func (Mk_funcidx i) => (n,0,i)
+  | MED_table (Mk_tableidx i) => (n,1,i)
+  | MED_mem (Mk_memidx i) => (n,2,i)
+  | MED_global (Mk_globalidx i) => (n,3,i)
+  end.
+
+Definition provider_exports p := map expose (registered p).
+
+Definition address d i : v_ext :=
+  match d with
+  | Func _ => MED_func (Mk_funcidx i)
+  | Table _ _ => MED_table (Mk_tableidx i)
+  | Memory _ _ => MED_mem (Mk_memidx i)
+  | Global _ _ => MED_global (Mk_globalidx i)
+  end.
+
+(* At this boundary i already denotes the address in the shared store.
+   Use the provider index for lookup only. *)
+Definition check (_ : list provider) s ts (_ : nat) (_ : provider) i d :=
+  match module_import_typer ts (convert d) with
+  | Some t => if accepts s (address d i) t then Some (address d i) else None
+  | None => None
+  end.
+Definition resolve all memories types (item : item_type) :=
+  let '(name,key,desc) := item in
+  @resolve all memories types (name, key, desc)@.
+Fixpoint externals all memories types (xs : list item_type) :=
+  match xs with
+  | nil => @externals _ _ _ []@
+  | x :: xs => @externals all memories types (x ∷ xs)@
+  end.
+
+Definition named key d e :=
+  match d, modexp_desc e with
+  | Func _, MED_func _ | Table _ _, MED_table _ | Memory _ _, MED_mem _
+  | Global _ _, MED_global _ => equal (bytes (modexp_name e)) key
+  | _, _ => false
+  end.
+
+Lemma field_lookup es key d :
+  option_map (address d) (field (map expose es) key (kind d)) =
+  option_map modexp_desc (List.find (named key d) es).
+Proof.
+  induction es as [|[n [[i]|[i]|[i]|[i]]] es ih]; [reflexivity|..];
+    destruct d; cbn [map field expose modexp_name modexp_desc kind List.find named eqb
+      Nat.eqb cond]; destruct (equal (bytes n) key); try reflexivity; exact ih.
+Qed.
+
+Definition lookup all (item : item_type) :=
+  let '(source,key,d) := item in
+  match List.find (fun p => equal (provider_name p) source) all with
+  | None => None
+  | Some p => option_map modexp_desc (List.find (named key d) (registered p))
+  end.
+
+Lemma resolve_agrees all s ts item t :
+  module_import_typer ts (imp_desc (import_of item)) = Some t ->
+  resolve all s ts item =
+    match lookup all item with
+    | Some v => if external_type_checker s v t then Some v else None
+    | None => None
+    end.
+Proof.
+  destruct item as [[source key] d]. cbn [import_of imp_desc].
+  intros ty. unfold resolve, lookup, check. rewrite ty, <- first_provider.
+  destruct (module_id all source) as [id|]; [cbn [option_bind]|reflexivity].
+  destruct (nth_error all id) as [p|]; [|reflexivity].
+  rewrite <- field_lookup. unfold provider_exports.
+  destruct (field (map expose (registered p)) key (kind d)); [|reflexivity].
+  cbn [option_map]. now rewrite accepts_agrees.
+Qed.
+
+Definition addresses all xs := list_extra.those0 (map (lookup all) xs).
+
+Theorem imports_agree all s ts xs types :
+  module_imports_typer ts (map import_of xs) = Some types ->
+  externals all s ts xs =
+    match addresses all xs with
+    | None => None
+    | Some vs => if seq.all2 (external_type_checker s) vs types then Some vs else None
+    end.
+Proof.
+  unfold module_imports_typer, addresses. rewrite <- list_extra.those_those0.
+  revert types. induction xs as [|x xs ih]; intros types.
+  - intros [= <-]. reflexivity.
+  - cbn [map list_extra.those0].
+    destruct (module_import_typer ts (imp_desc (import_of x))) as [t|] eqn:ty; [|discriminate].
+    destruct (list_extra.those0 (map (fun i => module_import_typer ts (imp_desc i))
+      (map import_of xs))) as [ts'|]; [|discriminate].
+    intros [= <-]. cbn [externals]. rewrite (resolve_agrees _ _ _ _ _ ty).
+    destruct (lookup all x) as [v|]; [|reflexivity].
+    rewrite (ih ts' eq_refl).
+    destruct (list_extra.those0 (map (lookup all) xs)) as [vs|];
+      cbn [option_map seq.all2]; destruct (external_type_checker s v t); try reflexivity.
+    now destruct (seq.all2 (external_type_checker s) vs ts').
+Qed.

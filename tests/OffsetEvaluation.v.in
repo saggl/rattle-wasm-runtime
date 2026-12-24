@@ -1,0 +1,112 @@
+(* SPDX-License-Identifier: Apache-2.0 *)
+From Coq Require Import List Arith ZArith Lia.
+From Wasm Require Import datatypes operations instantiation_spec instantiation_func
+  interp_instantiate_sound.
+From Proof Require Import IndexDecoding FunctionBridge BodyStream ContextDecoding ModuleContext
+  ModuleValidation SegmentPlacement.
+Import ListNotations interpreter_func.EmptyHost.
+Local Open Scope bool_scope.
+
+Definition @literal op bytes@.
+Definition value (refs : list (nat * nat * bool)) (globals : list nat) op bytes :=
+  @value refs globals op bytes@.
+
+Lemma difference_mod p n m : 0 < m ->
+  Z.of_nat ((p + m - n mod m) mod m) = ((Z.of_nat p - Z.of_nat n) mod Z.of_nat m)%Z.
+Proof.
+  intros pos. pose proof (Nat.mod_upper_bound n m ltac:(lia)) as bound.
+  rewrite Nat2Z.inj_mod, Nat2Z.inj_sub by lia.
+  rewrite Nat2Z.inj_add, Nat2Z.inj_mod.
+  replace (Z.of_nat p + Z.of_nat m - Z.of_nat n mod Z.of_nat m)%Z
+    with ((Z.of_nat p - Z.of_nat n) + (Z.of_nat n / Z.of_nat m + 1) * Z.of_nat m)%Z.
+  - rewrite Z.mod_add by lia. reflexivity.
+  - pose proof (Z.div_mod (Z.of_nat n) (Z.of_nat m) ltac:(lia)). nia.
+Qed.
+
+Lemma truncate_twice n m k : 0 < m -> m < k ->
+    (n mod m) mod k mod m = n mod m.
+Proof.
+  intros pos lt. rewrite (Nat.mod_small (n mod m) k).
+  - apply Nat.mod_mod. lia.
+  - eapply Nat.lt_trans; [apply Nat.mod_upper_bound; lia|exact lt].
+Qed.
+
+Lemma literal_i32 raw :
+  (literal 65 raw mod 2 ^ 64) mod 2 ^ 32 =
+  nat_of_int (Wasm_int.Int32.repr (signed_value raw)).
+Proof.
+  unfold literal, signed_value. destruct (signed_digits raw) as [p n].
+  change (((p + 2 ^ 32 - n mod 2 ^ 32) mod 2 ^ 32) mod 2 ^ 64 mod 2 ^ 32 =
+    Z.to_nat (Wasm_int.Int32.unsigned (Wasm_int.Int32.repr (Z.of_nat p - Z.of_nat n)))).
+  assert (2 ^ 32 <> 0) as nz by (apply Nat.pow_nonzero; discriminate).
+  pose proof (proj1 (Nat.neq_0_lt_0 _) nz) as pos.
+  rewrite (truncate_twice _ _ _ pos (Nat.pow_lt_mono_r 2 32 64 ltac:(lia) ltac:(lia))).
+  rewrite Wasm_int.Int32.unsigned_repr_eq.
+  apply Nat2Z.inj. rewrite difference_mod by assumption.
+  rewrite Z2Nat.id; [rewrite Nat2Z.inj_pow; reflexivity|].
+  apply Z.mod_pos_bound. apply Z.gt_lt. exact Wasm_int.Int32.modulus_pos.
+Qed.
+
+Definition globals_match (s : store_record) inst (refs : list (nat * nat * bool)) (globals : list nat) :=
+  forall i c, sglob_val s inst i = Some (VAL_int32 c) ->
+    exists a tag w x, nth_error refs i = Some (a,tag,w) /\
+      nth_error globals a = Some x /\ x mod 2 ^ 32 = nat_of_int c.
+
+Lemma get_i32 s inst i off :
+  interp_get_i32 s inst [BI_get_global i] = Some off ->
+  sglob_val s inst i = Some (VAL_int32 off).
+Proof.
+  unfold interp_get_i32. destruct (interp_get_v s inst [BI_get_global i]) as [[]|] eqn:hit;
+    try discriminate. intros [= <-]. now apply interp_get_v_sglob.
+Qed.
+
+Lemma row_range {A} start count (table : list A) op x :
+  row (seq start count) table op x -> start <= op < start + count.
+Proof.
+  intros found. apply in_combine_l in found. now apply in_seq.
+Qed.
+
+Lemma read_offset s inst refs globals gs op raw code off :
+  globals_match s inst refs globals ->
+  offset gs op raw code ->
+  interp_get_i32 s inst code = Some off ->
+  exists x, value refs globals op raw = Some x /\ x mod 2 ^ 32 = nat_of_int off.
+Proof.
+  intros matched [same [kind [[[mut ty] init] [[type_ok [[instr [eq leaf]] passed]] code_eq]]]].
+  cbn [modglob_init] in eq, code_eq. subst init code.
+  destruct kind as [-> | ->]; inversion leaf; subst.
+  all: try match goal with
+    | H : access_at _ _ |- _ => apply row_range in H; lia
+    | H : numeric _ _ |- _ => apply row_range in H; lia
+    end.
+  all: try match goal with H : row _ _ _ _ |- _ =>
+    destruct H as [?|[?|[?|[pair|[?|[]]]]]]; try discriminate end.
+  - inversion pair; subst.
+    intros got. apply get_i32 in got.
+    destruct (matched _ _ got) as [a [tag [w [x [ref [hit agree]]]]]].
+    exists x. split; [|exact agree]. unfold field_at in H. rewrite same in H.
+    unfold value. cbn [cond eqb Nat.eqb]. now rewrite H, ref.
+  - rewrite same. intros got.
+    change (Some (Wasm_int.Int32.repr (signed_value raw)) = Some off) in got.
+    injection got as <-. eexists. split; [reflexivity|apply literal_i32].
+Qed.
+
+Lemma evaluated_offsets {A} (rel : chunk -> A -> Prop) (expr_of : A -> expr)
+    gs s inst refs globals parts entries offs :
+  globals_match s inst refs globals ->
+  (forall i op raw ys entry, rel (i,op,raw,ys) entry -> offset gs op raw (expr_of entry)) ->
+  Forall2 rel parts entries ->
+  list_extra.those (seq.map (fun entry => interp_get_i32 s inst (expr_of entry)) entries) =
+    Some offs ->
+  Forall2 (resolved (value refs globals)) parts offs.
+Proof.
+  intros matched code related. rewrite <- list_extra.those_those0.
+  revert offs. induction related as [|[[[i op] raw] ys] e parts es first _ ih]; intros offs.
+  - intros [= <-]. constructor.
+  - cbn [seq.map list_extra.those0].
+    destruct (interp_get_i32 s inst (expr_of e)) as [off|] eqn:got; [|discriminate].
+    destruct (list_extra.those0 (seq.map (fun e => interp_get_i32 s inst (expr_of e)) es));
+      [|discriminate].
+    intros [= <-]. constructor; [|now apply ih].
+    exact (read_offset _ _ _ _ _ _ _ _ _ matched (code _ _ _ _ _ first) got).
+Qed.

@@ -11,7 +11,7 @@ from time import perf_counter_ns
 
 from context_cases import (
     bad_globals, bad_sections, constants, custom, global_get, header, imported_context, padded_whole, parts,
-    resource_section, resources, small_section, whole,
+    resource_section, resources, small_section, trapping_start, whole,
 )
 
 
@@ -1411,12 +1411,14 @@ for name, offset, data in (("full", -2, "A"), ("past_table", -1, "A"), ("past_me
 bad = linear.replace("(start $bump)", "(start $fail)")
 [(case, mem)] = script_modules("trapping_start", bad)
 run(mem, 3, b"", "--invoke", "initial")
-run(mem, 3, b"", "--instantiate")
+for module in (mem, trapping_start):
+    run(module, 3, b"", "--instantiate")
 run(header, 3, b"", "--link", "bad", str(output / "trapping_start.0.wasm"), "--instantiate")
 
 # Neither startup failure nor a later fault exposes the failed module's exports.
 observe = [*provider, "--expect-start-trap", "--get-from", "counter", "current"]
-run(mem, 0, b"0\n", *observe)
+for module in (mem, trapping_start):
+    run(module, 0, b"0\n", *observe)
 run(mem, 0, b"0\n4294967295\n", "--usage", "--memory-pages", "2", *observe, *grow_counter,
     stderr=b"fuel=11 memory_pages=2 output_bytes=0\n")
 run(mem, 1, b"", *observe, "--invoke", "initial")

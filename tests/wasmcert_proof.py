@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Check instruction, function and module typing against a fresh WasmCert-Coq v1.0 build."""
+"""Check typing and instantiation against a fresh WasmCert-Coq v1.0 build."""
 
 from pathlib import Path
 import re
@@ -20,9 +20,9 @@ def equations(path, first, last=None):
     for line in text.splitlines():
         if not line or line.startswith("--") or re.fullmatch(r"abbrev (pub )?\w+ : [^=]+", line):
             continue
-        if not re.fullmatch(r"[a-zA-Z0-9_ (),=∷\[\]|&.?:↦ℕ×+λ{};^*\-]+", line):
+        if not re.fullmatch(r"[a-zA-Z0-9_ (),=∷\[\]|&.?:↦%ℕ×+λ{};^*\-]+", line):
             raise ValueError(f"Unsupported equation in {path}: {line}")
-        if line.startswith((" ", "}")) and rules:
+        if line.startswith((" ", "}", "]")) and rules:
             rules[-1] += "\n" + line
         else:
             rules.append(line)
@@ -34,6 +34,11 @@ def coq_term(term):
     # Indexed keeps the type-relevant fields of imports and declarations.
     # Its context fields are flattened, and the index reader is a parameter.
     for source, target in (
+        ("m.name", "m.(provider_name)"), ("m.exports", "(provider_exports m)"),
+        ("splice flat x.0 x.1", "splice flat (fst x) (snd x)"),
+        ("value.0", "(fst value)"), ("value.1", "(snd value)"),
+        ("Binary.read", "read"), ("R.literal", "literal"), ("g.0", "(fst (fst g))"),
+        (" % ", " mod "), ("out.0", "fst out"), ("out.1", "snd out"),
         ("item.2", "(descriptor_of item)"),
         ("d.0", "(fst d)"), ("d.1", "(snd d)"),
         ("(conversion op).0", "fst (conversion op)"),
@@ -68,7 +73,7 @@ def coq_term(term):
         projections = ("fst (fst (fst {}))", "snd (fst (fst {}))", "snd (fst {})", "snd {}")
         return "(" + projections[int(index)].format(name) + ")"
 
-    term = re.sub(r"\b(counts|a|b|c)\.([0-3])\b", count_field, term)
+    term = re.sub(r"\b(counts|a|b|c|part)\.([0-3])\b", count_field, term)
     term = re.sub(r"\b(env|f|s)\.(\w+)", r"\1.(\2)", term)
     if "module_value" in term:
         # Section parsers shadow these field names inside the assembly rule.
@@ -224,6 +229,64 @@ def module_validation():
     return fill("ModuleValidation", [], definitions, clauses) + shared_sections()
 
 
+def import_resolution():
+    imports = Path(__file__).resolve().parents[1] / "proofs/Imports.antt"
+    clauses = equations(imports, "abbrev find :", "abbrev pub module_id :")
+    definitions = equations(imports, "abbrev pub module_id :", "abbrev pub field :")
+    clauses += equations(imports, "abbrev pub field :", "pub numbered :")
+    clauses += equations(imports, "abbrev fits :", "pub limits :")
+    clauses += equations(imports, "abbrev kind :", "abbrev check :")
+    clauses += equations(imports, "abbrev pub resolve :", "abbrev install :")
+    return fill("ImportResolution", [], definitions, clauses)
+
+
+def segment_placement():
+    proofs = Path(__file__).resolve().parents[1] / "proofs"
+    memory = proofs / "CoreMemory.antt"
+    clauses = equations(proofs / "Initialization.antt", "abbrev place :", "pub data_ranges :")
+    clauses += equations(memory, "abbrev pub splice :", "pub replace_matches :")
+    clauses += equations(memory, "abbrev pub initialize :", "pub commit_matches :")
+    return fill("SegmentPlacement", [], [], clauses)
+
+
+def offset_evaluation():
+    proofs = Path(__file__).resolve().parents[1] / "proofs"
+    definitions = equations(proofs / "Reduction.antt", "abbrev pub literal :", "abbrev pub put :")
+    clauses = equations(proofs / "Initialization.antt", "abbrev value :", "pub constant :")
+    return fill("OffsetEvaluation", [], definitions, clauses)
+
+
+def instantiation():
+    linked = Path(__file__).resolve().parents[1] / "proofs/Linked.antt"
+    clauses = equations(linked, "abbrev pub startup :", "pub completed :")
+    clauses += equations(linked, "abbrev pub failed :", "abbrev pub loading :")
+    return fill("Instantiation", [], [], clauses) + f"""
+Example shared_trapping_start :
+  let input := {byte_list(context_cases.trapping_start)} in
+  match decode (fun _ => true) (bytes input) with
+  | Some (m,x) =>
+    let ts := [Tf nil nil] in
+    let body := Function 0 nil (Plain (0,nil) Done) in
+    let f0 := Build_module_func (Mk_typeidx 0) nil [BI_unreachable] in
+    let wasm := build m ts [f0] nil nil nil x in
+    let valid := validate ts [f0] nil nil nil nil ts body in
+    bodies m = [flatten body] /\\ same_function body f0 /\\
+    binary_format_parser.run_parse_module input = Some wasm /\\
+    match link nil empty_store_record m wasm valid with
+    | Some (s,inst,_,Some a) =>
+      let f := Build_frame nil inst in
+      reduce_trans (host_instance:=host_instance) (tt,s,f,[AI_invoke a]) (tt,s,f,[AI_trap])
+    | _ => False
+    end
+  | None => False
+  end.
+Proof.
+  split; [reflexivity|]. split; [repeat constructor|]. split; [reflexivity|].
+  eapply unreachable_traps. reflexivity.
+Qed.
+"""
+
+
 def fill(name, rules, definitions, clauses):
     proof = Path(__file__).with_name(f"{name}.v.in").read_text()
     for rule in rules + definitions + clauses:
@@ -375,6 +438,10 @@ def prove(work):
         "ContextDecoding": context_proof(),
         "ModuleContext": module_context(),
         "ModuleValidation": module_validation(),
+        "ImportResolution": import_resolution(),
+        "SegmentPlacement": segment_placement(),
+        "OffsetEvaluation": offset_evaluation(),
+        "Instantiation": instantiation(),
     }
     for name, text in proofs.items():
         path = f"proof/{name}.v"
@@ -388,6 +455,7 @@ def prove(work):
     print("Checked 159 non-control and 11 control instruction typing rules and whole-function typing")
     print("Checked AnTT module framing, imports, tables, memories, globals and function validation")
     print("Checked exports, start, element and data sections against WasmCert module validation")
+    print("Checked projected import resolution, segment placement, ordered writes and a startup trap")
 
 
 if __name__ == "__main__":

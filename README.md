@@ -33,9 +33,13 @@ parsed requests. The reference rules are handwritten and share some
 definitions with the runtime contracts. [Coq](#from-module-bytes-to-module-typing)
 proves that a module accepted by the translated AnTT decoder and
 function checks has a corresponding WasmCert module typing derivation.
-The proof covers all eleven standard sections. It leaves UTF-8 recognition
-as a parameter. Agreement on every rejected byte string and on execution
-with the W3C specification remains open.
+The proof covers all eleven standard sections and takes a UTF-8 checker
+as a parameter. The [instantiation comparison](#from-validation-to-instantiation)
+checks import matching, segment bounds and writes given corresponding
+store addresses, global values and resources. Agreement with the W3C
+specification on every rejected byte string and on general execution
+remains open.
+
 The comparison excludes file handling, CLI formatting and the behavior
 of the physical processor and operating system.
 
@@ -1454,6 +1458,47 @@ offsets. Adding local globals preserves that reference. Using a local
 global as the offset source fails decoding. Whether a segment fits at
 its computed address is checked during instantiation.
 
+#### From validation to instantiation
+
+[Instantiation](tests/Instantiation.v.in) uses the same module for typing
+and instantiation. For every successful decode, `from_bytes` proves that
+checking the translated validation and import rules before calling
+WasmCert gives the same result as supplying the resolved addresses directly.
+Success gives both a module typing derivation and WasmCert's relational
+`instantiate` judgment.
+
+[ImportResolution](tests/ImportResolution.v.in) selects the first provider
+with the requested name and looks up the export by name and kind. It
+compares function signatures, global types and mutability, and current
+table and memory sizes and limits. WasmCert takes store addresses as
+input. The proof uses exports from already instantiated providers
+and models type checking on those addresses in Coq. Proving that
+Rattle's local indices and re-exports map to those addresses remains
+open.
+
+[OffsetEvaluation](tests/OffsetEvaluation.v.in) covers both forms of
+segment offset. When WasmCert evaluates an offset, the translated rules
+produce the same unsigned 32-bit address. The proof covers signed LEB128
+literals in `i32.const` and assumes corresponding global references and
+values for `global.get`.
+
+[SegmentPlacement](tests/SegmentPlacement.v.in) proves that, given the
+same resources, the translated placement check accepts exactly the ranges
+WasmCert accepts. Only the starting address wraps to 32 bits. A nonempty
+segment starting at the end of memory fails. New memory contains zero
+bytes and new table slots are empty. The proof compares the resulting
+bytes and function addresses after any number of writes in declaration
+order, including overlapping writes.
+
+WasmCert returns the start address before executing it. For the
+[shared startup example](tests/context_cases.py), both parsers agree on
+the module, WasmCert instantiates it, and its reduction rules take the
+start invocation to a trap at `unreachable`. The CLI runs the same bytes.
+Separately, the translated startup rules retain the post-trap store and
+remaining fuel for an expected trap. An expected link failure preserves
+the original state. Agreement on global initialization, general start
+execution and fuel accounting remains open.
+
 #### From module bytes to function validation
 
 [ModuleFraming](tests/ModuleFraming.v.in) starts at the first byte.
@@ -1526,9 +1571,9 @@ decoded expression that fails typing (`Some false`). The proof uses
 WasmCert's instruction constructors directly, including for the parser
 discrepancies described above.
 
-#### Shared typing equations
+#### Shared equations
 
-The Coq proofs use 168 distinct equations from the AnTT sources.
+The Coq proofs use 195 distinct equations from the AnTT sources.
 For example, the loop rule puts an empty label on the label stack even
 when the loop returns a value. Coq checks that equation for arbitrary
 loop bodies, enclosing labels and parent stacks.
@@ -1537,6 +1582,9 @@ loop bodies, enclosing labels and parent stacks.
 |---|---|
 | [Module framing](proofs/Binary.antt) and [byte equality](proofs/Imports.antt) | The header, section sizes, order and payload lookups agree with the byte grammar. |
 | [Module assembly](proofs/Sections.antt) | Exports, start and both segment kinds type-check in the decoded context. Accepted modules satisfy WasmCert's module typing judgment. |
+| [Import lookup](proofs/Imports.antt) | Given WasmCert provider exports, the translated resolver agrees with first-match lookup and WasmCert's external type checks. |
+| [Placement](proofs/Initialization.antt) and [initialization](proofs/CoreMemory.antt) | For matching global values and resources, the evaluated offsets, bounds checks and ordered writes agree with WasmCert. |
+| [Startup](proofs/Linked.antt) | Given an execution outcome, an expected trap retains the resulting store and fuel. Exhaustion cannot satisfy an expected trap. |
 | [Type tags](specs/Lib.antt) | WasmCert's value and block type parsers agree with the tag rules for all 256 bytes. The accepted lists of value tags are exactly the encodings of lists of WasmCert value types. This assumes the vector length has already been decoded. |
 | [Signatures](proofs/Binary.antt), [type indices](proofs/Declarations.antt) and [code entries](proofs/Instructions.antt) | The three section payloads determine the function signatures, grouped locals and expressions. All vectors consume exactly their declared counts. |
 | [Imports and resources](proofs/Declarations.antt) and [global initializers](proofs/Sections.antt) | Accepted declarations produce a WasmCert context with resolved imports, valid resource limits and well-typed global initializers. |
@@ -1589,7 +1637,7 @@ patterns for recursive cases. Python translates the terms, including matches and
 Missing, duplicate or unexpected cases fail the build.
 The script also checks archive digests, builds the required theories,
 copies the signature tables and examples into equalities checked by Coq,
-and rechecks all twelve proof files with `coqchk`.
+and rechecks all sixteen proof files with `coqchk`.
 To reproduce it on Debian 12 with `ca-certificates`, `make`, `python3`,
 `coq`, `libcoq-mathcomp-ssreflect`, `libcoq-ext-lib` and `libcoq-flocq`
 installed, run

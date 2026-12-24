@@ -1,0 +1,197 @@
+(* SPDX-License-Identifier: Apache-2.0 *)
+From Coq Require Import List Strings.Byte Arith NArith ZArith Lia.
+From Wasm Require Import datatypes operations instantiation_spec instantiation_func.
+From Proof Require Import IndexDecoding CodeSection ModuleValidation.
+Import ListNotations interpreter_func.EmptyHost.
+Local Open Scope bool_scope.
+
+(* The input is the result of evaluating each constant expression in
+   the allocated instance. Only the starting address is reduced to i32. *)
+Section Placement.
+Variable value : list (nat * nat * bool) -> list nat -> nat -> list nat -> option nat.
+Fixpoint place refs globals (size : nat) is_data (parts : list chunk)
+    : option (list (nat * list nat)) :=
+  match parts with
+  | nil => @place _ _ _ _ []@
+  | part :: rest => @place refs globals size is_data (part ∷ rest)@
+  end.
+End Placement.
+
+Definition resolved (eval : nat -> list nat -> option nat) (part : chunk) (off : eqtype.Equality.sort i32) :=
+  let '(_,op,raw,_) := part in
+  exists x, eval op raw = Some x /\ x mod 2 ^ 32 = nat_of_int off.
+
+Lemma offset_N off : N_of_int off = N.of_nat (nat_of_int off).
+Proof. unfold N_of_int, nat_of_int. now rewrite <- Z_N_nat, N2Nat.id. Qed.
+
+Definition in_bounds size i n :=
+  N.leb (N.add (N_of_int i) (N.of_nat n)) (N.of_nat size).
+
+Lemma range_test size i n :
+  negb (ltb size (nat_of_int i + n)) = in_bounds size i n.
+Proof.
+  unfold ltb, in_bounds. rewrite offset_N, <- Nat2N.inj_add.
+  apply Bool.eq_true_iff_eq.
+  rewrite Bool.negb_true_iff, Nat.ltb_ge, N.leb_le. lia.
+Qed.
+
+Definition writes (parts : list chunk) offsets :=
+  combine (map nat_of_int offsets) (map snd parts).
+
+Lemma placement {A} value refs globals size data parts offsets (entries : list A) check :
+  Forall2 (resolved (value refs globals)) parts offsets ->
+  Forall2 (fun part entry =>
+    (data = true -> length (snd part) < 2 ^ 32) /\
+    forall off, check off entry = in_bounds size off (length (snd part))) parts entries ->
+  place value refs globals size data parts =
+    if seq.all2 check offsets entries then Some (writes parts offsets) else None.
+Proof.
+  intros matched. revert entries.
+  induction matched as [|[[[idx op] raw] payload] off parts offs [x [got same]] _ ih];
+    intros entries related; inversion related as [|? e ? es [small bound] tail]; subst;
+    [reflexivity|].
+  cbn [place fst snd seq.all2 writes map combine] in *.
+  rewrite got, same, bound. cbn [snd].
+  assert (data && leb (2 ^ 32) (length payload) = false) as short.
+  { destruct data; [apply Nat.leb_gt; auto|reflexivity]. }
+  rewrite short, Bool.orb_false_r, <- range_test, (ih es tail).
+  unfold cond. destruct (ltb size (nat_of_int off + length payload)); [reflexivity|].
+  now destruct (seq.all2 check offs es).
+Qed.
+
+Definition table_at (s : store_record) inst tab :=
+  exists a, nth_error (inst_tab inst) 0 = Some a /\ nth_error (s_tables s) a = Some tab.
+Definition memory_at (s : store_record) inst mem :=
+  exists a, nth_error (inst_memory inst) 0 = Some a /\ nth_error (s_mems s) a = Some mem.
+Definition contents mem := memory_list.ml_data (mem_data mem).
+
+Theorem elements_agree value refs globals gs parts offs inst s m tab :
+  table_at s inst tab ->
+  Forall2 (element_match gs) parts (mod_elem m) ->
+  Forall2 (resolved (value refs globals)) parts offs ->
+  place value refs globals (length (table_data tab)) false parts =
+    if check_bounds_elem host_function_eqType inst s m offs
+    then Some (writes parts offs) else None.
+Proof.
+  intros [a [index hit]] matched offsets. unfold check_bounds_elem.
+  apply placement; [assumption|]. clear offsets.
+  induction matched as [|[[[i op] raw] ids] e parts es [code [-> [_ ->]]] _ ih];
+    constructor; [|exact ih]. split; [discriminate|].
+  intros off. cbn [modelem_table modelem_init snd]. rewrite index, hit, map_length. reflexivity.
+Qed.
+
+Theorem data_agree value refs globals gs parts offs inst s m mem :
+  memory_at s inst mem ->
+  Forall2 (data_match gs) parts (mod_data m) ->
+  Forall2 (resolved (value refs globals)) parts offs ->
+  place value refs globals (length (contents mem)) true parts =
+    if check_bounds_data host_function_eqType inst s m offs
+    then Some (writes parts offs) else None.
+Proof.
+  intros [a [index hit]] matched offsets. unfold check_bounds_data.
+  apply placement; [assumption|]. clear offsets.
+  induction matched as [|[[[i op] raw] ys] d parts ds [code [-> [_ [same [small ->]]]]] _ ih];
+    constructor; [|exact ih]. split; [now intros|].
+  intros off. cbn [moddata_data moddata_init snd]. rewrite index, hit.
+  apply (f_equal (length (A:=nat))) in same. unfold bytes in same.
+  rewrite map_length in same. rewrite same. reflexivity.
+Qed.
+
+(* WasmCert materializes a memory as a list and a table as optional
+   store addresses. The same ordered splice works for both kinds. *)
+Local Notation take := firstn.
+Local Notation drop := skipn.
+Definition splice {A} (flat : list A) start bytes := @splice flat start bytes@.
+Fixpoint initialize {A} (flat : list A) (items : list (nat * list A)) :=
+  match items with
+  | nil => @initialize flat []@
+  | x :: xs => @initialize flat (x ∷ xs)@
+  end.
+
+Lemma at_update {A} (xs : list A) i x :
+  nth_error (seq.set_nth x xs i x) i = Some x.
+Proof.
+  revert xs. induction i; intros [|y ys]; simpl; auto. clear IHi. induction i; simpl; auto.
+Qed.
+
+Definition octet (b : Integers.Byte.int) := Z.to_nat (Integers.Byte.unsigned b).
+Lemma octets bs : map octet (map bytes.compcert_byte_of_byte bs) = bytes bs.
+Proof.
+  unfold bytes. rewrite map_map. apply map_ext. intros b. destruct b; reflexivity.
+Qed.
+
+Lemma zero_memory lo hi :
+  map octet (contents (mem_mk (Build_limits lo hi))) = repeat 0 (65536 * N.to_nat lo).
+Proof.
+  change (map octet (repeat Integers.Byte.zero (N.to_nat (N.mul page_size lo))) = repeat 0 (65536 * N.to_nat lo)).
+  rewrite N2Nat.inj_mul.
+  replace (N.to_nat page_size) with 65536 by reflexivity.
+  generalize (65536 * N.to_nat lo). intros n. induction n; [reflexivity|].
+  cbn [map repeat]. now rewrite IHn.
+Qed.
+
+Lemma empty_table (s : store_record) lo hi :
+  let ty := Build_table_type (Build_limits lo hi) ELT_funcref in
+  nth_error (s_tables (fst (alloc_tab host_function_eqType s ty))) (length (s_tables s)) =
+    Some (Build_tableinst (repeat None (N.to_nat lo)) hi).
+Proof.
+  intros ty. cbn [alloc_tab ty add_table fst s_tables].
+  rewrite nth_error_app2; [now rewrite Nat.sub_diag, properties.nat_bin|apply Nat.le_refl].
+Qed.
+
+Theorem memory_writes gs inst a parts offs ds :
+  nth_error (inst_memory inst) 0 = Some a ->
+  Forall2 (data_match gs) parts ds ->
+  length parts = length offs ->
+  forall s mem, nth_error (s_mems s) a = Some mem ->
+    exists final, nth_error (s_mems (init_mems host_function_eqType s inst (map N_of_int offs) ds)) a =
+      Some final /\ mem_max_opt final = mem_max_opt mem /\
+      map octet (contents final) = initialize (map octet (contents mem)) (writes parts offs).
+Proof.
+  intros index matched. revert offs.
+  induction matched as [|[[[i op] raw] ys] d parts ds [code [-> [_ [same [_ ->]]]]] _ ih];
+    intros [|off offs] len s mem found; try discriminate.
+  - exists mem. auto.
+  - injection len as len. unfold init_mems. cbn [map combine fold_left].
+    unfold init_mem. cbn [moddata_data moddata_init].
+    rewrite (nth_error_nth (A:=datatypes.memaddr) _ _ 0 index), (nth_error_nth _ _ dummy_mem found).
+    match goal with |- context [fold_left _ _ ?next] =>
+      pose proof (ih offs len next) as step end.
+    cbn [s_mems] in step.
+    destruct (step _ (at_update _ _ _)) as [final [hit [max payload]]].
+    exists final. split; [exact hit|]. split; [exact max|].
+    rewrite payload. cbn [writes map combine initialize fst snd contents mem_data memory_list.ml_data].
+    rewrite properties.nat_bin, offset_N, Nat2N.id.
+    unfold splice. rewrite !map_app, firstn_map, skipn_map, octets, same, map_length.
+    apply (f_equal (length (A:=nat))) in same. unfold bytes in same.
+    rewrite map_length in same. rewrite same. reflexivity.
+Qed.
+
+Definition table_payload inst (item : nat * list nat) :=
+  (fst item, map (nth_error (inst_funcs inst)) (snd item)).
+
+Theorem table_writes gs inst a parts offs es :
+  nth_error (inst_tab inst) 0 = Some a ->
+  Forall2 (element_match gs) parts es ->
+  length parts = length offs ->
+  forall s tab, nth_error (s_tables s) a = Some tab ->
+    exists final, nth_error (s_tables (init_tabs host_function_eqType s inst (map nat_of_int offs) es)) a =
+      Some final /\ table_max_opt final = table_max_opt tab /\
+      table_data final = initialize (table_data tab) (map (table_payload inst) (writes parts offs)).
+Proof.
+  intros index matched. revert offs.
+  induction matched as [|[[[i op] raw] ids] e parts es [code [-> [_ ->]]] _ ih];
+    intros [|off offs] len s tab found; try discriminate.
+  - exists tab. auto.
+  - injection len as len. unfold init_tabs. cbn [map combine fold_left].
+    unfold init_tab. cbn [modelem_table modelem_init].
+    rewrite (nth_error_nth (A:=datatypes.tableaddr) _ _ 0 index), (nth_error_nth _ _ dummy_table found).
+    destruct tab as [cells cap].
+    match goal with |- context [fold_left _ _ ?next] =>
+      pose proof (ih offs len next) as step end.
+    cbn [s_tables] in step.
+    destruct (step _ (at_update _ _ _)) as [final [hit [max payload]]].
+    exists final. split; [exact hit|]. split; [exact max|].
+    rewrite payload. cbn [writes map combine initialize table_payload fst snd table_data].
+    rewrite map_map. reflexivity.
+Qed.

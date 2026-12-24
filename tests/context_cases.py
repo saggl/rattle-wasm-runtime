@@ -20,6 +20,10 @@ payloads = [
 parts = [small_section(i, bytes.fromhex(payload)) for i, payload in enumerate(payloads, 1)]
 whole = header + custom + custom.join(parts) + custom
 
+# A single () -> () start function whose only instruction is unreachable.
+trapping_start = (header + parts[0] + parts[2] + small_section(8, b"\0")
+                  + small_section(10, bytes.fromhex("01 03 00 00 0b")))
+
 # Every payload starts with either a one-entry vector or start index 1.
 # Use the full five bytes for this field and its enclosing size. The
 # type section additionally ends in two padded zero-length vectors.
