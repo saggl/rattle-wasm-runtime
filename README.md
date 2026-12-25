@@ -39,8 +39,8 @@ as a parameter. The [instantiation comparison](#from-validation-to-instantiation
 checks named imports, global values, memory bytes and table entries
 across successful links from an empty store without start functions.
 For a final module it checks which start function is selected and proves
-WasmCert execution for a subset of starts that write mutable globals,
-return or trap.
+WasmCert execution for some starts that write mutable globals or linear
+memory, return or trap.
 Agreement with the W3C specification on every rejected byte string
 and on general execution remains open.
 
@@ -1604,6 +1604,21 @@ supported instructions. It leaves general interpreter equivalence open.
 On normal completion it also establishes agreement for the extended
 provider registry.
 
+[MemoryWrites](tests/MemoryWrites.v) compares full-width and packed
+stores with WasmCert. `execute_store` checks the entire effective range
+before writing. The address and static offset add without wrapping.
+In bounds, all reads from the updated sparse pages agree with the
+reference memory. Out of bounds, the instruction traps with the store
+unchanged. The comparison uses WasmCert for numeric serialization
+and packed truncation.
+
+For starts consisting of constant address and value pairs followed by
+stores, `run_memory_start` carries this result through the sequence.
+A failed store leaves earlier writes visible and stops execution before
+the next instruction. The sequence can also end normally or with the
+simple control instructions above. This proof treats memory writes
+separately from global writes and excludes calls and computed operands.
+
 The [shared startup examples](tests/context_cases.py) cover a locally
 defined start and a start imported through a relay. In the linked cases
 the consumer starts at index zero. That import points to function one
@@ -1757,7 +1772,7 @@ patterns for recursive cases. Python translates the terms, including matches and
 Missing, duplicate or unexpected cases fail the build.
 The script also checks archive digests, builds the required theories,
 copies the signature tables and examples into equalities checked by Coq,
-and rechecks all 22 proof files with `coqchk`.
+and rechecks all 23 proof files with `coqchk`.
 To reproduce it on Debian 12 with `ca-certificates`, `make`, `python3`,
 `coq`, `libcoq-mathcomp-ssreflect`, `libcoq-ext-lib` and `libcoq-flocq`
 installed, run

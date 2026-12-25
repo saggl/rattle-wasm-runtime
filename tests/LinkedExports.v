@@ -5,7 +5,7 @@ From Wasm Require Import datatypes operations opsem binary_format_parser interpr
 From Proof Require Instantiation.
 From Proof Require Import IndexDecoding FunctionBridge BodyStream CodeSection ModuleFraming ContextDecoding
   ModuleContext ModuleValidation ImportResolution SegmentPlacement OffsetEvaluation
-  GlobalValues StoreViews SharedStore LinkedStores GlobalWrites.
+  GlobalValues StoreViews SharedStore LinkedStores GlobalWrites MemoryWrites.
 Import ListNotations interpreter_func.EmptyHost.
 
 (* A provider's labels contain module-local indices. Keep the defining
@@ -411,6 +411,37 @@ Proof.
   intros _. eapply extend_registry; eassumption.
 Qed.
 
+(* The start can write through an imported memory. Resolve the memory
+   in the closure's instance, including when the start was re-exported. *)
+Theorem run_memory_start all bases env st s d wasm vs initial inst exps addr owner ts code :
+  registry bases env all -> agrees bases st s -> corresponding d wasm ->
+  addresses all (linked (source d)) = Some vs ->
+  interp_instantiate s wasm vs = Some (initial,inst,exps,Some addr) ->
+  nth_error (s_funcs initial) addr = Some (FC_func_native owner (Tf [] []) ts code) ->
+  exists r next,
+    bind env d (linked (source d)) = Some r /\
+    load (length env) r st = Some next /\
+    target (bases ++ [length (s_funcs s)]) (start_target (length env) r) (Some addr) /\
+    forall final how caller, stores owner next code final how ->
+      exists after, agrees (bases ++ [length (s_funcs s)]) final after /\
+        reduce_trans (host_instance:=host_instance)
+          (tt,initial,caller,[AI_invoke addr]) (tt,after,caller,Instantiation.terminal_code how) /\
+        (how = Instantiation.Finished ->
+          registry (bases ++ [length (s_funcs s)]) (env ++ [register (length env) r st])
+            (all ++ [Provider (name d) exps])).
+Proof.
+  intros reg same pair resolve ok closure.
+  destruct (prepare_next _ _ _ _ _ _ _ _ _ _ _ _ reg same pair resolve ok)
+    as [r [next [bound [<- [imported [loaded [initialized selected]]]]]]].
+  exists r,next. split; [exact bound|]. split; [exact loaded|]. split; [exact selected|].
+  intros final how caller body.
+  destruct (store_steps _ _ _ _ _ _ (n_zeros ts) caller body _ initialized)
+    as [after [post steps]].
+  exists after. split; [exact post|]. split.
+  - eapply rt_trans; [eapply Instantiation.enter_native; exact closure|exact steps].
+  - intros _. eapply extend_registry; eassumption.
+Qed.
+
 Lemma replay_agrees all bases s ds modules providers final_bases final :
   links all bases s ds modules providers final_bases final ->
   Forall2 corresponding ds modules ->
@@ -525,5 +556,6 @@ Definition start_modules a b c first second changes last how :=
     (tt,store last,Build_frame [] alias,Instantiation.terminal_code how).
 
 Print Assumptions run_start.
+Print Assumptions run_memory_start.
 Print Assumptions linked_stores.
 Print Assumptions missing_after_links.

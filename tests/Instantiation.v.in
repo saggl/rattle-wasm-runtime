@@ -197,6 +197,25 @@ Definition terminal_code how : list administrative_instruction :=
 Definition running (s : store_record) (caller callee : frame) code :=
   (tt,s,caller,[AI_local 0 callee [AI_label 0 [] (to_e_list code)]]).
 
+Lemma propagate_trap (s : store_record) caller callee rest :
+  reduce_trans (host_instance:=host_instance)
+    (tt,s,caller,[AI_local 0 callee [AI_label 0 [] (AI_trap :: to_e_list rest)]])
+    (tt,s,caller,[AI_trap]).
+Proof.
+  eapply rt_trans with (y:=(tt,s,caller,[AI_local 0 callee [AI_label 0 [] [AI_trap]]])).
+  - destruct rest as [|op rest]; [apply rt_refl|].
+    apply rt_step. unfold reduce_tuple. apply r_local.
+    eapply r_label with (lh:=LH_rec [] 0 [] (LH_base [] []) [])
+      (es:=AI_trap :: to_e_list (op :: rest)) (es':=[AI_trap]).
+    + apply r_simple. eapply rs_trap with (lh:=LH_base [] (to_e_list (op :: rest)));
+         [discriminate|reflexivity].
+    + cbn [lfill]. rewrite !seq.cats0. reflexivity.
+    + reflexivity.
+  - eapply rt_trans with (y:=(tt,s,caller,[AI_local 0 callee [AI_trap]])).
+    + apply rt_step. unfold reduce_tuple. apply r_local. apply r_simple. apply rs_label_trap.
+    + apply rt_step. unfold reduce_tuple. apply r_simple. apply rs_local_trap.
+Qed.
+
 Lemma simple_steps s caller callee code how :
   simple_body code = Some how ->
   reduce_trans (host_instance:=host_instance)
@@ -215,18 +234,7 @@ Proof.
         eapply r_label with (lh:=LH_rec [] 0 [] (LH_base [] (to_e_list rest)) [])
           (es:=[AI_basic BI_unreachable]) (es':=[AI_trap]);
           [apply r_simple; apply rs_unreachable|reflexivity|reflexivity].
-      * eapply rt_trans with (y:=(tt,s,caller,[AI_local 0 callee [AI_label 0 [] [AI_trap]]])).
-        -- destruct rest as [|op rest]; [apply rt_refl|].
-           apply rt_step. unfold reduce_tuple. apply r_local.
-           eapply r_label with (lh:=LH_rec [] 0 [] (LH_base [] []) [])
-             (es:=AI_trap :: to_e_list (op :: rest)) (es':=[AI_trap]).
-           ++ apply r_simple. eapply rs_trap with (lh:=LH_base [] (to_e_list (op :: rest)));
-                [discriminate|reflexivity].
-           ++ cbn [lfill]. rewrite !seq.cats0. reflexivity.
-           ++ reflexivity.
-        -- eapply rt_trans with (y:=(tt,s,caller,[AI_local 0 callee [AI_trap]])).
-           ++ apply rt_step. unfold reduce_tuple. apply r_local. apply r_simple. apply rs_label_trap.
-           ++ apply rt_step. unfold reduce_tuple. apply r_simple. apply rs_local_trap.
+      * apply propagate_trap.
     + intros ok. eapply rt_trans; [|exact (ih ok)].
       apply rt_step. unfold reduce_tuple. apply r_local.
       eapply r_label with (lh:=LH_rec [] 0 [] (LH_base [] (to_e_list rest)) [])

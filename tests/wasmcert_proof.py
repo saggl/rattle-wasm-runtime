@@ -526,6 +526,7 @@ def prove(work):
         "SharedStore": Path(__file__).with_name("SharedStore.v").read_text(),
         "LinkedStores": Path(__file__).with_name("LinkedStores.v").read_text(),
         "GlobalWrites": Path(__file__).with_name("GlobalWrites.v").read_text(),
+        "MemoryWrites": Path(__file__).with_name("MemoryWrites.v").read_text(),
         "LinkedExports": linked_exports(),
     }
     for name, text in proofs.items():
