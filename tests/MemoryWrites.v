@@ -68,6 +68,18 @@ Proof.
   unfold payload. generalize (bits v). induction width; intros [|x xs]; cbn; auto.
 Qed.
 
+Lemma range_check m pages size start width :
+  memory_agrees (size,pages) (flat (mem_data m)) ->
+  N.leb (start + N.of_nat width) (mem_length m) =
+    Nat.leb (N.to_nat start + width) size.
+Proof.
+  intros [len _]. unfold flat in len. cbn [fst] in len. rewrite map_length in len.
+  change (size = List.length (memory_list.ml_data (mem_data m))) in len.
+  unfold mem_length, memory_list.mem_length. rewrite <- len.
+  apply Bool.eq_true_iff_eq. rewrite N.leb_le, Nat.leb_le.
+  rewrite <- (N2Nat.id start) at 1. rewrite <- Nat2N.inj_add. lia.
+Qed.
+
 Lemma store_bytes m n off width v pages size :
   memory_agrees (size,pages) (flat (mem_data m)) ->
   let start := N.to_nat (n + off) in
@@ -77,15 +89,9 @@ Lemma store_bytes m n off width v pages size :
         (flat (mem_data next))
   else store m n off (bits v) width = None.
 Proof.
-  intros same start. pose proof (proj1 same) as len.
-  unfold flat in len. cbn [fst] in len. rewrite map_length in len.
-  change (size = List.length (memory_list.ml_data (mem_data m))) in len.
-  unfold store, mem_length, memory_list.mem_length.
+  intros same start. unfold store. rewrite (range_check _ _ _ _ _ same). fold start.
   destruct (Nat.leb _ _) eqn:ok.
   - apply Nat.leb_le in ok.
-    assert (test : (n + off + N.of_nat width <= N.of_nat (List.length (memory_list.ml_data (mem_data m))))%N).
-    { clear -len ok. rewrite <- len, <- (N2Nat.id (n + off)%N), <- Nat2N.inj_add. fold start. lia. }
-    rewrite (proj2 (N.leb_le _ _) test).
     destruct (byte_steps (n+off)%N (payload width v) 0 (mem_data m) pages size same)
       as [count [next [written agree]]]; [now rewrite Nat.add_0_r,payload_size|].
     rewrite Nat.add_0_r in agree. exists (Build_memory next (mem_max_opt m)).
@@ -93,10 +99,7 @@ Proof.
     change (match (let '(_,acc) := fold_left (step (n+off)%N) (payload width v) (0,Some (mem_data m)) in acc) with
             | Some d => Some (Build_memory d (mem_max_opt m)) | None => None end = Some (Build_memory next (mem_max_opt m))).
     now rewrite written.
-  - apply Nat.leb_gt in ok.
-    assert (test : (N.of_nat (List.length (memory_list.ml_data (mem_data m))) < n + off + N.of_nat width)%N).
-    { clear -len ok. rewrite <- len, <- (N2Nat.id (n + off)%N), <- Nat2N.inj_add. fold start. lia. }
-    rewrite (proj2 (N.leb_gt _ _) test). reflexivity.
+  - reflexivity.
 Qed.
 
 Lemma replace_memory bases st s i m size pages next updated :
@@ -128,7 +131,7 @@ Proof.
   - inversion paired; subst. eapply ih; eassumption.
 Qed.
 
-Definition store_width t packed :=
+Definition access_width t packed :=
   match packed with Some tp => tp_length tp | None => t_length t end.
 
 Definition effective k off := N.to_nat (Wasm_int.N_of_uint i32m k + off).
@@ -151,7 +154,7 @@ Theorem execute_store bases st s f i size pages k v t packed align off :
   types_agree t v = true ->
   nth_error (inst_memory (f_inst f)) 0 = Some i ->
   nth_error (memories st) i = Some (size,pages) ->
-  let width := store_width t packed in
+  let width := access_width t packed in
   let start := effective k off in
   let code := [AI_basic (BI_const (VAL_int32 k)); AI_basic (BI_const v);
                AI_basic (BI_store t packed align off)] in
@@ -173,11 +176,11 @@ Proof.
   destruct (Nat.leb _ _) eqn:ok.
   - destruct effect as [next [changed updated]].
     exists (upd_s_mem s (seq.set_nth next (s_mems s) i next)). split.
-    + unfold code, store_width in *. destruct packed.
+    + unfold code, access_width in *. destruct packed.
       * eapply r_store_packed_success; eassumption.
       * eapply r_store_success; eassumption.
     + eapply replace_memory; eassumption.
-  - unfold code, store_width in *. destruct packed.
+  - unfold code, access_width in *. destruct packed.
     + eapply r_store_packed_failure; eassumption.
     + eapply r_store_failure; eassumption.
 Qed.
@@ -195,9 +198,9 @@ Inductive stores (inst : instance) :
     types_agree t v = true ->
     nth_error (inst_memory inst) 0 = Some i ->
     nth_error (memories st) i = Some (size,pages) ->
-    effective k off + store_width t packed <= size ->
+    effective k off + access_width t packed <= size ->
     let updated := StoreViews.write_bytes pages (effective k off)
-      (map octet (payload (store_width t packed) v)) in
+      (map octet (payload (access_width t packed) v)) in
     stores inst (State (globals st) (StoreViews.set (memories st) i (size,updated))
       (histories st)) rest final how ->
     stores inst st (store_code k v t packed align off rest) final how
@@ -205,7 +208,7 @@ Inductive stores (inst : instance) :
     types_agree t v = true ->
     nth_error (inst_memory inst) 0 = Some i ->
     nth_error (memories st) i = Some (size,pages) ->
-    size < effective k off + store_width t packed ->
+    size < effective k off + access_width t packed ->
     stores inst st (store_code k v t packed align off rest) st Trapped.
 
 Lemma store_steps bases inst st code final how locals caller :

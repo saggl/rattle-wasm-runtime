@@ -1,0 +1,213 @@
+(* SPDX-License-Identifier: Apache-2.0 *)
+From Coq Require Import List Arith NArith ZArith Lia.
+From Wasm Require Import bytes datatypes operations opsem interpreter_func.
+From Proof Require Import IndexDecoding FunctionBridge BodyStream SegmentPlacement GlobalValues
+  StoreViews LinkedStores MemoryWrites.
+Import ListNotations interpreter_func.EmptyHost.
+Local Open Scope bool_scope.
+
+Definition @width op@.
+Definition @result_bits op@.
+Definition @signed_load op@.
+
+(* Reuse the opcode-to-instruction relation from the validation proof. *)
+Lemma load_shape op t packed :
+  access_at op (BI_load t packed) ->
+  width op = access_width t (option_projl packed) /\
+  result_bits op = 8 * t_length t /\
+  signed_load op = match packed with Some (_, SX_S) => true | _ => false end /\
+  0 < width op /\ 8 * width op <= result_bits op.
+Proof.
+  unfold access_at, row, StackTyping.accesses.
+  cbn [List.seq List.combine List.In]. intros hit.
+  repeat (destruct hit as [pair|hit]; [
+    apply (f_equal (fun p : nat * StackTyping.access => (fst p, snd p 0%N 0%N))) in pair;
+    first [discriminate | injection pair as <- <- <-; vm_compute; repeat split; lia]|]).
+  contradiction.
+Qed.
+
+Fixpoint word width (flat : list nat) addr :=
+  match width with
+  | O => @word zero _ _@
+  | S n => @word (suc n) flat addr@
+  end.
+Definition extend width bits (signed : bool) value := @extend width bits signed value@.
+
+Lemma read_range m start pages size width :
+  memory_agrees (size,pages) (flat (mem_data m)) ->
+  N.to_nat start + width <= size ->
+  exists bs, read_bytes m start width = Some bs /\
+    map octet bs = map (fun j => read_byte pages (N.to_nat start + j)) (seq.iota 0 width) /\
+    little (map octet bs) = word width (flat (mem_data m)) (N.to_nat start).
+Proof.
+  intros [len [_ same]] bound. cbn [fst snd] in len, same.
+  set (fetch := fun j => read_byte pages (N.to_nat start + j)).
+  unfold read_bytes. rewrite <- list_extra.those_those0.
+  replace (N.to_nat start) with (N.to_nat start + 0) in bound |- * by lia.
+  revert bound. generalize 0 as i. induction width as [|w ih]; intros i inside.
+  - exists []. repeat split; reflexivity.
+  - destruct (ih (S i) ltac:(lia)) as [bs [loaded [reads val]]].
+    set (j:=N.to_nat start + i).
+    assert (j < List.length (flat (mem_data m))) as small by (unfold j; lia).
+    specialize (same j small).
+    unfold flat in small. rewrite map_length in small.
+    destruct (nth_error (memory_list.ml_data (mem_data m)) j) as [b|] eqn:hit.
+    2: { exfalso. apply (proj2 (List.nth_error_Some _ _) small). exact hit. }
+    assert (nth j (flat (mem_data m)) 0 = octet b) as at_j.
+    { apply List.nth_error_nth. unfold flat. rewrite List.nth_error_map. exact (f_equal (option_map octet) hit). }
+    exists (b :: bs). cbn [seq.iota map].
+    split.
+    + unfold memory_list.mem_lookup at 1. rewrite N2Nat.inj_add, Nat2N.id. fold j.
+      rewrite hit. cbn [list_extra.those0]. now rewrite loaded.
+    + split.
+      * rewrite reads. unfold fetch. fold j. rewrite same. now rewrite at_j.
+      * cbn [word little]. unfold get_or. fold j. rewrite at_j, val.
+        replace (j + 1) with (N.to_nat start + S i) by (unfold j; lia). reflexivity.
+Qed.
+
+Lemma decoded_bytes bs :
+  Memdata.decode_int bs = Z.of_nat (little (map octet bs)).
+Proof.
+  unfold Memdata.decode_int, Memdata.rev_if_be. cbn [Archi.big_endian].
+  induction bs as [|b bs ih]; [reflexivity|].
+  cbn [map Memdata.int_of_bytes little]. rewrite ih.
+  unfold octet. rewrite Nat2Z.inj_add, Z2Nat.id; [lia|].
+  apply Integers.Byte.unsigned_range.
+Qed.
+
+Lemma bytes_bound bs : little (map octet bs) < 256 ^ List.length bs.
+Proof.
+  induction bs as [|b bs ih]; [apply Nat.lt_0_succ|].
+  assert (octet b < 256) as small.
+  { unfold octet. apply Nat2Z.inj_lt. rewrite Z2Nat.id.
+    - exact (proj2 (Integers.Byte.unsigned_range b)).
+    - apply Integers.Byte.unsigned_range. }
+  cbn [List.length map little]. rewrite Nat.pow_succ_r by lia. lia.
+Qed.
+
+Definition of_word t x :=
+  let z := Z.of_nat x in
+  match t with
+  | T_i32 => VAL_int32 (Wasm_int.Int32.repr z)
+  | T_i64 => VAL_int64 (Wasm_int.Int64.repr z)
+  | T_f32 => VAL_float32 (Floats.Float32.of_bits (Integers.Int.repr z))
+  | T_f64 => VAL_float64 (Floats.Float.of_bits (Integers.Int64.repr z))
+  end.
+
+Lemma decoded_word bs t :
+  wasm_deserialise bs t = of_word t (little (map octet bs)).
+Proof. unfold wasm_deserialise. now rewrite decoded_bytes. Qed.
+
+Lemma word_bits x t :
+  GlobalValues.word (of_word t x) = x mod 2 ^ (8 * t_length t).
+Proof.
+  unfold of_word.
+  destruct t; cbn [GlobalValues.word t_length].
+  1: change (Z.to_nat (Wasm_int.Int32.unsigned (Wasm_int.Int32.repr (Z.of_nat x))) = x mod 2 ^ 32);
+     rewrite Wasm_int.Int32.unsigned_repr_eq.
+  2: rewrite Wasm_int.Int64.unsigned_repr_eq.
+  3: rewrite Floats.Float32.to_of_bits, Integers.Int.unsigned_repr_eq.
+  4: rewrite Floats.Float.to_of_bits, Integers.Int64.unsigned_repr_eq.
+  all: apply Nat2Z.inj; rewrite Nat2Z.inj_mod, Nat2Z.inj_pow, Z2Nat.id;
+    [reflexivity|apply Z.mod_pos_bound; reflexivity].
+Qed.
+
+(* Interpret the source as a two's-complement integer when requested,
+   then take its residue in the destination type. *)
+Definition core_load width bits (signed : bool) (x : nat) :=
+  let n := 8 * width in
+  let z := Z.of_nat x in
+  ((if signed && (2 ^ Z.of_nat (n - 1) <=? z)%Z
+    then z - 2 ^ Z.of_nat n else z) mod 2 ^ Z.of_nat bits)%Z.
+
+Lemma extension width bits signed x :
+  0 < width -> 8 * width <= bits -> x < 256 ^ width ->
+  Z.of_nat (extend width bits signed x) = core_load width bits signed x.
+Proof.
+  intros positive fits bound. unfold extend, cond, leb, core_load.
+  replace (256 ^ width) with (2 ^ (8 * width)) in * by (rewrite Nat.pow_mul_r; reflexivity).
+  change 2%Z with (Z.of_nat 2). rewrite <- !Nat2Z.inj_pow.
+  assert (2 ^ (8 * width) = 2 * 2 ^ (8 * width - 1)) as twice.
+  { rewrite <- Nat.pow_succ_r by lia. f_equal. lia. }
+  assert (2 ^ (8 * width) <= 2 ^ bits) as wide by (apply Nat.pow_le_mono_r; lia).
+  assert (Nat.leb (2 ^ (8 * width)) (2*x) =
+    (Z.of_nat (2 ^ (8 * width - 1)) <=? Z.of_nat x)%Z) as high.
+  { apply Bool.eq_true_iff_eq. rewrite Nat.leb_le, Z.leb_le, <- Nat2Z.inj_le. lia. }
+  rewrite high. destruct (signed && _).
+  - apply Z.mod_unique_pos with (q:=(-1)%Z); lia.
+  - symmetry. apply Z.mod_small. lia.
+Qed.
+
+Example signed_ff :
+  match wasm_deserialise (sign_extend SX_S 4 [Integers.Byte.repr 255%Z]) T_i32 with
+  | VAL_int32 v => Wasm_int.Int32.unsigned v = 255%Z
+  | _ => False
+  end /\ core_load 1 32 true 255 = 4294967295%Z.
+Proof. split; reflexivity. Qed.
+
+Definition raw_word pages start n :=
+  little (map (fun j => read_byte pages (start + j)) (seq.iota 0 n)).
+
+(* WasmCert v1.0 leaves sign_extend as the identity. Its result exposes
+   the raw bits even on a signed load. Apply the Core rule separately. *)
+Theorem execute_load bases st s f i size pages k op t packed align off :
+  agrees bases st s ->
+  access_at op (BI_load t packed) ->
+  nth_error (inst_memory (f_inst f)) 0 = Some i ->
+  nth_error (memories st) i = Some (size,pages) ->
+  let start := effective k off in
+  let code := [AI_basic (BI_const (VAL_int32 k)); AI_basic (BI_load t packed align off)] in
+  if Nat.leb (start + width op) size then
+    let x := raw_word pages start (width op) in
+    let result := extend (width op) (result_bits op) (signed_load op) x in
+    let v := of_word t x in
+      reduce (host_instance:=host_instance) tt s f code tt s f [AI_basic (BI_const v)] /\
+      x = word (width op) (nth i (buffers s) []) start /\
+      GlobalValues.word v = x /\
+      Z.of_nat result = core_load (width op) (result_bits op) (signed_load op) x /\
+      (signed_load op = false -> GlobalValues.word v = result)
+  else reduce (host_instance:=host_instance) tt s f code tt s f [AI_trap].
+Proof.
+  intros same row index image start code.
+  destruct (load_shape _ _ _ row) as [w [bits [_ [positive fits]]]].
+  destruct (selected _ _ _ _ _ _ same image) as [m hit].
+  assert (smem_ind s (f_inst f) = Some i) as addr.
+  { unfold smem_ind. destruct (inst_memory (f_inst f)); exact index. }
+  pose proof (memory_at _ _ _ _ _ _ (proj1 (proj2 same)) image hit) as old.
+  assert (operations.load m (Wasm_int.N_of_uint i32m k) off (access_width t (option_projl packed)) =
+    if Nat.leb (start + width op) size then
+      read_bytes m (Wasm_int.N_of_uint i32m k + off)%N (width op) else None) as loaded.
+  { unfold operations.load. rewrite <- w, N.add_assoc, (range_check _ _ _ _ _ old). reflexivity. }
+  destruct (Nat.leb _ _) eqn:ok.
+  - apply Nat.leb_le in ok.
+    destruct (read_range m (Wasm_int.N_of_uint i32m k + off)%N _ _ _ old ok) as [bs [read [reads val]]].
+    rewrite read in loaded. unfold effective in start. fold start in reads, val.
+    unfold raw_word. rewrite <- reads. split.
+    + rewrite <- decoded_word. unfold code. destruct packed as [[tp sx]|].
+      * eapply r_load_packed_success; [exact addr|exact hit|].
+        unfold load_packed. cbn [option_projl option_map fst access_width] in loaded.
+        rewrite loaded. reflexivity.
+      * eapply r_load_success; eassumption.
+    + split.
+      { assert (nth i (buffers s) [] = flat (mem_data m)) as at_i.
+        { apply nth_error_nth. unfold buffers. rewrite nth_error_map, hit. reflexivity. }
+        now rewrite at_i. }
+      rewrite word_bits, <- bits.
+      assert (List.length (A:=Integers.Byte.int) bs = width op) as len.
+      { apply (f_equal (List.length (A:=nat))) in reads. rewrite !map_length in reads.
+        eapply eq_trans; [exact reads|apply seq.size_iota]. }
+      pose proof (bytes_bound bs) as small. rewrite len in small.
+      assert (little (map octet bs) < 2 ^ result_bits op) as bound.
+      { eapply Nat.lt_le_trans; [exact small|].
+        replace (256 ^ width op) with (2 ^ (8 * width op)) by (rewrite Nat.pow_mul_r; reflexivity).
+        apply Nat.pow_le_mono_r; [discriminate|assumption]. }
+      rewrite Nat.mod_small by exact bound.
+      split; [reflexivity|]. split; [now apply extension|]. intros ->. reflexivity.
+  - unfold code. destruct packed as [[tp sx]|].
+    + eapply r_load_packed_failure; [exact addr|exact hit|].
+      unfold load_packed. cbn [option_projl option_map fst access_width] in loaded.
+      rewrite loaded. reflexivity.
+    + eapply r_load_failure; eassumption.
+Qed.
+
+Print Assumptions execute_load.

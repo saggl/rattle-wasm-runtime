@@ -280,6 +280,14 @@ def store_views():
     return fill("StoreViews", [], definitions, clauses)
 
 
+def memory_loads():
+    core = Path(__file__).resolve().parents[1] / "proofs/CoreMemory.antt"
+    rules = equations(core, "abbrev pub word :", "pub memory_size :")
+    definitions = equations(core, "abbrev pub width :", "pub widths :")
+    definitions += equations(core, "abbrev pub result_bits :", "pub load_value :")
+    return fill("MemoryLoads", [], definitions, rules)
+
+
 def offset_evaluation():
     proofs = Path(__file__).resolve().parents[1] / "proofs"
     definitions = equations(proofs / "Reduction.antt", "abbrev pub literal :", "abbrev pub put :")
@@ -527,6 +535,7 @@ def prove(work):
         "LinkedStores": Path(__file__).with_name("LinkedStores.v").read_text(),
         "GlobalWrites": Path(__file__).with_name("GlobalWrites.v").read_text(),
         "MemoryWrites": Path(__file__).with_name("MemoryWrites.v").read_text(),
+        "MemoryLoads": memory_loads(),
         "LinkedExports": linked_exports(),
     }
     for name, text in proofs.items():

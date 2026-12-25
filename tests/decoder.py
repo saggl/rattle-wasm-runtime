@@ -1515,7 +1515,12 @@ consumer_path = helper_module("consumer", """(module
   (data (i32.const 65535) "ab")
   (data (i32.const 65535) "XY")
   (data (i32.const 65536) "")
+  (data (i32.const 131068) "\\ff\\00\\00\\80")
   (data (i32.const 131072) "")
+  (func (export "byte_s") (result i32) i32.const 131068 i32.load8_s)
+  (func (export "byte_u") (result i32) i32.const 131068 i32.load8_u)
+  (func (export "word_s") (param i32) (result i64) local.get 0 i64.load32_s offset=1)
+  (func (export "word_u") (param i32) (result i64) local.get 0 i64.load32_u offset=1)
   (func (export "size") (result i32) memory.size)
   (func (export "read") (result i64) i32.const 65532 i64.load)
   (func (export "signed") (result i64)
@@ -1565,6 +1570,13 @@ run(consumer, 0, b"2\n%d\n%d\n" % (int.from_bytes(b"abcXYfgh", "little"),
 # Truncate to the low 16 bits, then sign-extend exactly 0x8000 across pages.
 run(consumer, 0, b"2\n%d\n%d\n" % ((1 << 64) - 32768, int.from_bytes(b"abc\x00\x80fgh", "little")),
     *through_alias, "--invoke", "signed", "--invoke", "read")
+
+# At the end of the grown memory, read 0xff and 0x800000ff both ways.
+run(consumer, 0, b"2\n%d\n255\n%d\n%d\n" % (0xffffffff, 0xffffffff800000ff, 0x800000ff),
+    *through_alias, "--invoke", "byte_s", "--invoke", "byte_u",
+    "--invoke", "word_s", "131067", "--invoke", "word_u", "131067")
+for name in ("word_s", "word_u"):
+    run(consumer, 3, b"", *through_alias, "--invoke", name, "131068")
 
 # Inputs participate in normal linking, including re-exports and table calls.
 payload = output / "payload.bin"

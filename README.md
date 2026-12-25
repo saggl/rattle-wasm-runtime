@@ -40,7 +40,9 @@ checks named imports, global values, memory bytes and table entries
 across successful links from an empty store without start functions.
 For a final module it checks which start function is selected and proves
 WasmCert execution for some starts that write mutable globals or linear
-memory, return or trap.
+memory, return or trap. For [all 14 load instructions](#memory-loads),
+Coq checks byte order and bounds against WasmCert and sign extension
+against the Core arithmetic rule.
 Agreement with the W3C specification on every rejected byte string
 and on general execution remains open.
 
@@ -1634,6 +1636,24 @@ remaining fuel for an expected trap. An expected link failure preserves
 the original state. Agreement across an entire linked batch, including
 general start execution and fuel accounting, remains open.
 
+#### Memory loads
+
+[MemoryLoads](tests/MemoryLoads.v.in) checks all 14 Core 1.0 loads
+against the instruction table used for validation. Given matching
+memories, `execute_load` proves that an out-of-bounds read traps without
+changing the store. A successful read gets the same little-endian bits
+from the sparse pages and WasmCert's byte list. Full-width and unsigned
+loads also agree on the result bits, including floating-point NaN payloads.
+
+The [pinned WasmCert version](https://github.com/WasmCert/WasmCert-Rocq/blob/1fda06ea0d52caae1ece83af109b48a9838b3869/theories/operations.v#L348-L363)
+leaves `sign_extend` unimplemented. For example, `i32.load8_s` on
+`0xff` gives 255 there. Core requires −1, represented as `0xffffffff`.
+The Coq example `signed_ff` checks this difference. The `extension`
+theorem compares the translated AnTT rule with a separate definition
+of two's-complement interpretation followed by reduction modulo the
+destination width. The native tests check both interpretations of the
+same bytes at the end of a shared memory.
+
 #### From module bytes to function validation
 
 [ModuleFraming](tests/ModuleFraming.v.in) starts at the first byte.
@@ -1708,7 +1728,7 @@ discrepancies described above.
 
 #### Shared equations
 
-The Coq proofs use 214 distinct equations from the AnTT sources.
+The Coq proofs use 220 distinct equations from the AnTT sources.
 For example, the loop rule puts an empty label on the label stack even
 when the loop returns a value. Coq checks that equation for arbitrary
 loop bodies, enclosing labels and parent stacks.
@@ -1719,6 +1739,7 @@ loop bodies, enclosing labels and parent stacks.
 | [Module assembly](proofs/Sections.antt) | Exports, start and both segment kinds type-check in the decoded context. Accepted modules satisfy WasmCert's module typing judgment. |
 | [Import lookup](proofs/Imports.antt) | Given WasmCert provider exports, the translated resolver agrees with first-match lookup and WasmCert's external type checks. |
 | [Placement](proofs/Initialization.antt) and [initialization](proofs/CoreMemory.antt) | For matching global values and resources, the evaluated offsets, bounds checks and ordered writes agree with WasmCert. |
+| [Loads](proofs/CoreMemory.antt) | The opcode selects the right source width, destination width and signedness. The little-endian value and its extension agree with the arithmetic rule. |
 | [Startup](proofs/Linked.antt) | Given an execution outcome, an expected trap retains the resulting store and fuel. Exhaustion cannot satisfy an expected trap. |
 | [Type tags](specs/Lib.antt) | WasmCert's value and block type parsers agree with the tag rules for all 256 bytes. The accepted lists of value tags are exactly the encodings of lists of WasmCert value types. This assumes the vector length has already been decoded. |
 | [Signatures](proofs/Binary.antt), [type indices](proofs/Declarations.antt) and [code entries](proofs/Instructions.antt) | The three section payloads determine the function signatures, grouped locals and expressions. All vectors consume exactly their declared counts. |
@@ -1772,7 +1793,7 @@ patterns for recursive cases. Python translates the terms, including matches and
 Missing, duplicate or unexpected cases fail the build.
 The script also checks archive digests, builds the required theories,
 copies the signature tables and examples into equalities checked by Coq,
-and rechecks all 23 proof files with `coqchk`.
+and rechecks all 24 proof files with `coqchk`.
 To reproduce it on Debian 12 with `ca-certificates`, `make`, `python3`,
 `coq`, `libcoq-mathcomp-ssreflect`, `libcoq-ext-lib` and `libcoq-flocq`
 installed, run
