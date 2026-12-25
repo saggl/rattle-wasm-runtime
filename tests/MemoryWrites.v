@@ -1,7 +1,7 @@
 (* SPDX-License-Identifier: Apache-2.0 *)
-From Coq Require Import List Arith NArith ZArith Lia Relations.Relation_Operators.
+From Coq Require Import List Arith NArith ZArith Lia.
 From Wasm Require Import bytes datatypes operations opsem interpreter_func.
-From Proof Require Import IndexDecoding BodyStream SegmentPlacement GlobalValues StoreViews LinkedStores Instantiation.
+From Proof Require Import IndexDecoding BodyStream SegmentPlacement GlobalValues StoreViews LinkedStores.
 Import ListNotations interpreter_func.EmptyHost.
 
 Definition flat dat := map octet (memory_list.ml_data dat).
@@ -183,63 +183,4 @@ Proof.
   - unfold code, access_width in *. destruct packed.
     + eapply r_store_packed_failure; eassumption.
     + eapply r_store_failure; eassumption.
-Qed.
-
-Definition store_code k v t packed align off rest :=
-  BI_const (VAL_int32 k) :: BI_const v :: BI_store t packed align off :: rest.
-
-(* Independent of the WasmCert store and reduction relation. A trap
-   discards the suffix, leaving the state reached by earlier writes. *)
-Inductive stores (inst : instance) :
-    state -> list basic_instruction -> state -> stop -> Prop :=
-| ended st code how :
-    simple_body code = Some how -> stores inst st code st how
-| stored st i size pages k v t packed align off rest final how :
-    types_agree t v = true ->
-    nth_error (inst_memory inst) 0 = Some i ->
-    nth_error (memories st) i = Some (size,pages) ->
-    effective k off + access_width t packed <= size ->
-    let updated := StoreViews.write_bytes pages (effective k off)
-      (map octet (payload (access_width t packed) v)) in
-    stores inst (State (globals st) (StoreViews.set (memories st) i (size,updated))
-      (histories st)) rest final how ->
-    stores inst st (store_code k v t packed align off rest) final how
-| outside st i size pages k v t packed align off rest :
-    types_agree t v = true ->
-    nth_error (inst_memory inst) 0 = Some i ->
-    nth_error (memories st) i = Some (size,pages) ->
-    size < effective k off + access_width t packed ->
-    stores inst st (store_code k v t packed align off rest) st Trapped.
-
-Lemma store_steps bases inst st code final how locals caller :
-  stores inst st code final how ->
-  forall s, agrees bases st s ->
-    exists after, agrees bases final after /\
-      reduce_trans (host_instance:=host_instance)
-        (running s caller (Build_frame locals inst) code)
-        (tt,after,caller,terminal_code how).
-Proof.
-  intros steps. induction steps as [st code how end_ok|
-    st i size pages k v t packed align off rest final how typed index hit fits updated _ ih|
-    st i size pages k v t packed align off rest typed index hit outside]; intros s same.
-  - exists s. split; [exact same|now apply simple_steps].
-  - pose proof (execute_store _ _ _ (Build_frame locals inst) _ _ _ k v t packed align off
-      same typed index hit) as step_ok.
-    cbn zeta in step_ok.
-    rewrite (proj2 (Nat.leb_le _ _) fits) in step_ok.
-    destruct step_ok as [mid [step_ok next]].
-    destruct (ih mid next) as [after [post finish]].
-    exists after. split; [exact post|]. eapply rt_trans; [|exact finish].
-    apply rt_step. unfold reduce_tuple,running. apply r_local.
-    eapply r_label with (lh:=LH_rec [] 0 [] (LH_base [] (to_e_list rest)) []);
-      [exact step_ok|reflexivity|reflexivity].
-  - pose proof (execute_store _ _ _ (Build_frame locals inst) _ _ _ k v t packed align off
-      same typed index hit) as step_ok.
-    cbn zeta in step_ok.
-    rewrite (proj2 (Nat.leb_gt _ _) outside) in step_ok.
-    exists s. split; [exact same|].
-    eapply rt_trans; [|apply propagate_trap with (callee:=Build_frame locals inst) (rest:=rest)].
-    apply rt_step. unfold reduce_tuple,running. apply r_local.
-    eapply r_label with (lh:=LH_rec [] 0 [] (LH_base [] (to_e_list rest)) []);
-      [exact step_ok|reflexivity|reflexivity].
 Qed.

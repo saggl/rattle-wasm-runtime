@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Check typing and instantiation against a fresh WasmCert-Coq v1.0 build."""
+"""Check typing, instantiation and execution against a fresh WasmCert-Coq v1.0 build."""
 
 from pathlib import Path
 import re
@@ -536,6 +536,7 @@ def prove(work):
         "GlobalWrites": Path(__file__).with_name("GlobalWrites.v").read_text(),
         "MemoryWrites": Path(__file__).with_name("MemoryWrites.v").read_text(),
         "MemoryLoads": memory_loads(),
+        "MemoryExecution": Path(__file__).with_name("MemoryExecution.v").read_text(),
         "LinkedExports": linked_exports(),
     }
     for name, text in proofs.items():
@@ -552,6 +553,7 @@ def prove(work):
     print("Checked exports, start, element and data sections against WasmCert module validation")
     print("Checked projected import resolution, segment placement, ordered writes and a startup trap")
     print("Checked global values, sparse memory reads and shared table entries before startup")
+    print("Checked load results, Core sign extension and straight-line memory operations during startup")
 
 
 if __name__ == "__main__":

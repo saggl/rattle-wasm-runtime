@@ -1452,26 +1452,26 @@ run(header, 1, b"", *observe)
 run(header, 2, b"", "--expect-start-trap", "--invoke", "initial")
 run(b"bad", 1, b"", *observe)
 run(header, 3, b"", "--link", "bad", str(output / "trapping_start.0.wasm"), *observe)
-# A nested call and a successful byte store precede a trapping wide store.
-mutate_source = """(module
-  (import "counter" "count" (func $bump (result i32)))
-  (import "counter" "mem" (memory 1))
-  (func $start
-    (drop (call $bump))
-    (i32.store8 (i32.const 0) (i32.const 42))
-    (i64.store16 (i32.const 65534) (i64.const 0xabcdef))
-    (i32.store (i32.const 65535) (i32.const 42))
-    (i32.store8 (i32.const 0) (i32.const 7)))
-  (start $start))"""
-# The earlier two writes survive. The failed access cannot partially
-# overwrite the last byte, wrap to byte zero or reach the final store.
+# The provider's second byte is 255. Adding 43 and storing the low byte gives 42.
+# The failing instruction must leave both earlier writes visible to the provider.
 unchanged = [*provider, "--expect-link-failure", "--invoke-from", "counter", "initial"]
-for name, store in (
-    ("mutate", "i32.store (i32.const 65535)"),
-    ("packed", "i32.store16 offset=1 (i32.const 65534)"),
-    ("wrapped", "i32.store8 offset=1 (i32.const -1)"),
+for name, failing in (
+    ("mutate", "i32.const 65535 i32.const 42 i32.store"),
+    ("packed", "i32.const 65534 i32.const 42 i32.store16 offset=1"),
+    ("wrapped", "i32.const -1 i32.const 42 i32.store8 offset=1"),
+    ("read-past-end", "i32.const 0 i32.const 65535 i32.load16_u i32.store8"),
+    ("divide-zero", "i32.const 0 i32.const 0 i32.load8_u i32.const 0 i32.div_u i32.store8"),
 ):
-    source = mutate_source.replace("i32.store (i32.const 65535)", store)
+    source = f"""(module
+      (import "counter" "count" (func $bump (result i32)))
+      (import "counter" "mem" (memory 1))
+      (func $start
+        (drop (call $bump))
+        i32.const 0 i32.const 1 i32.load8_u i32.const 43 i32.add i32.store8
+        i32.const 65534 i64.const 0xabcdef i64.store16
+        {failing}
+        i32.const 0 i32.const 7 i32.store8)
+      (start $start))"""
     mutate = helper_module(name, source).read_bytes()
     run(mutate, 0, b"1\n%d\n%d\n" % (0x0403FF2A, 0xCDEF << 48), *observe,
         "--invoke-from", "counter", "initial", "--invoke-from", "counter", "load", "65528")

@@ -5,7 +5,7 @@ From Wasm Require Import datatypes operations opsem binary_format_parser interpr
 From Proof Require Instantiation.
 From Proof Require Import IndexDecoding FunctionBridge BodyStream CodeSection ModuleFraming ContextDecoding
   ModuleContext ModuleValidation ImportResolution SegmentPlacement OffsetEvaluation
-  GlobalValues StoreViews SharedStore LinkedStores GlobalWrites MemoryWrites.
+  GlobalValues StoreViews SharedStore LinkedStores GlobalWrites MemoryExecution.
 Import ListNotations interpreter_func.EmptyHost.
 
 (* A provider's labels contain module-local indices. Keep the defining
@@ -422,7 +422,7 @@ Theorem run_memory_start all bases env st s d wasm vs initial inst exps addr own
     bind env d (linked (source d)) = Some r /\
     load (length env) r st = Some next /\
     target (bases ++ [length (s_funcs s)]) (start_target (length env) r) (Some addr) /\
-    forall final how caller, stores owner next code final how ->
+    forall final how caller, memory_body owner next code final how ->
       exists after, agrees (bases ++ [length (s_funcs s)]) final after /\
         reduce_trans (host_instance:=host_instance)
           (tt,initial,caller,[AI_invoke addr]) (tt,after,caller,Instantiation.terminal_code how) /\
@@ -435,7 +435,7 @@ Proof.
     as [r [next [bound [<- [imported [loaded [initialized selected]]]]]]].
   exists r,next. split; [exact bound|]. split; [exact loaded|]. split; [exact selected|].
   intros final how caller body.
-  destruct (store_steps _ _ _ _ _ _ (n_zeros ts) caller body _ initialized)
+  destruct (memory_steps _ _ _ _ _ _ (n_zeros ts) caller body _ initialized)
     as [after [post steps]].
   exists after. split; [exact post|]. split.
   - eapply rt_trans; [eapply Instantiation.enter_native; exact closure|exact steps].

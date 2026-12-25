@@ -39,10 +39,10 @@ as a parameter. The [instantiation comparison](#from-validation-to-instantiation
 checks named imports, global values, memory bytes and table entries
 across successful links from an empty store without start functions.
 For a final module it checks which start function is selected and proves
-WasmCert execution for some starts that write mutable globals or linear
-memory, return or trap. For [all 14 load instructions](#memory-loads),
-Coq checks byte order and bounds against WasmCert and sign extension
-against the Core arithmetic rule.
+WasmCert execution for some starts that update mutable globals or
+compute with values loaded from linear memory and store the results.
+For [all 14 load instructions](#memory-loads), Coq checks byte order and
+bounds against WasmCert and sign extension against the Core arithmetic rule.
 Agreement with the W3C specification on every rejected byte string
 and on general execution remains open.
 
@@ -1614,12 +1614,21 @@ reference memory. Out of bounds, the instruction traps with the store
 unchanged. The comparison uses WasmCert for numeric serialization
 and packed truncation.
 
-For starts consisting of constant address and value pairs followed by
-stores, `run_memory_start` carries this result through the sequence.
-A failed store leaves earlier writes visible and stops execution before
-the next instruction. The sequence can also end normally or with the
-simple control instructions above. This proof treats memory writes
-separately from global writes and excludes calls and computed operands.
+[MemoryExecution](tests/MemoryExecution.v) extends `run_memory_start`
+to straight-line sequences of loads, integer binary operations and stores.
+A load can supply a value or address for a later operation. A trap discards
+pending operands and skips the remaining instructions. Earlier writes
+stay visible through the original provider.
+
+For example, `load_add_store` proves the effect of three operations.
+A full-width or unsigned integer load reads the original bytes. Addition
+wraps at 32 or 64 bits. The store writes the requested bytes, even when
+the source and destination overlap.
+Other integer binary operations use WasmCert's arithmetic directly.
+The sequence proof covers successful signed loads only when sign
+extension leaves the value unchanged, due to the
+[reference limitation](#memory-loads). Calls and mixed sequences of
+memory and global writes remain open.
 
 The [shared startup examples](tests/context_cases.py) cover a locally
 defined start and a start imported through a relay. In the linked cases
@@ -1793,7 +1802,7 @@ patterns for recursive cases. Python translates the terms, including matches and
 Missing, duplicate or unexpected cases fail the build.
 The script also checks archive digests, builds the required theories,
 copies the signature tables and examples into equalities checked by Coq,
-and rechecks all 24 proof files with `coqchk`.
+and rechecks all 25 proof files with `coqchk`.
 To reproduce it on Debian 12 with `ca-certificates`, `make`, `python3`,
 `coq`, `libcoq-mathcomp-ssreflect`, `libcoq-ext-lib` and `libcoq-flocq`
 installed, run
