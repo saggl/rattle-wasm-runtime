@@ -39,7 +39,8 @@ as a parameter. The [instantiation comparison](#from-validation-to-instantiation
 checks named imports, global values, memory bytes and table entries
 across successful links from an empty store without start functions.
 For a final module it checks which start function is selected and proves
-WasmCert execution for starts limited to `nop`, `return` and `unreachable`.
+WasmCert execution for a subset of starts that write mutable globals,
+return or trap.
 Agreement with the W3C specification on every rejected byte string
 and on general execution remains open.
 
@@ -1589,20 +1590,29 @@ function even when the start is an import forwarded by another provider.
 Replay stops at this boundary, before registering the new exports.
 
 For a limited class of starts, `run_start` also proves a WasmCert
-execution from invocation to normal completion or a trap. The function
-may declare locals and execute any number of `nop` instructions before
-reaching its end, `return` or `unreachable`. Instructions after a
-return or trap do not run. In either case the initialized store stays
-unchanged. For normal completion the proof also establishes the
-correspondence of the extended provider registry. The classifier reads
-the WasmCert closure. General interpreter equivalence remains open.
+execution from invocation to normal completion or a trap.
+[GlobalWrites](tests/GlobalWrites.v) covers sequences of numeric
+constants immediately followed by `global.set`, interleaved with `nop`.
+The function may declare locals and end normally, return early or trap
+at `unreachable`. Each write must resolve through the defining instance
+to a mutable global of the same type. The proof relates the resulting
+global bits to the ordered updates and preserves the memories and tables.
+Writes before a trap survive. Later instructions do not run.
+
+This theorem starts from the WasmCert closure and a derivation of the
+supported instructions. It leaves general interpreter equivalence open.
+On normal completion it also establishes agreement for the extended
+provider registry.
 
 The [shared startup examples](tests/context_cases.py) cover a locally
 defined start and a start imported through a relay. In the linked cases
 the consumer starts at index zero. That import points to function one
 in the original provider. Function zero would give the opposite result.
 WasmCert parses and instantiates all three modules and its reduction
-rules establish the outcome. The CLI runs the same binaries.
+rules establish the outcome. The CLI runs the same binaries. In two
+cases the provider writes 1 and then 42 before returning or trapping.
+Its getter reads 42 in both cases, confirming that the later write of 7
+did not execute.
 
 Separately, the translated startup rules retain the post-trap store and
 remaining fuel for an expected trap. An expected link failure preserves
@@ -1747,7 +1757,7 @@ patterns for recursive cases. Python translates the terms, including matches and
 Missing, duplicate or unexpected cases fail the build.
 The script also checks archive digests, builds the required theories,
 copies the signature tables and examples into equalities checked by Coq,
-and rechecks all 21 proof files with `coqchk`.
+and rechecks all 22 proof files with `coqchk`.
 To reproduce it on Debian 12 with `ca-certificates`, `make`, `python3`,
 `coq`, `libcoq-mathcomp-ssreflect`, `libcoq-ext-lib` and `libcoq-flocq`
 installed, run

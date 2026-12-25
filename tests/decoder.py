@@ -12,7 +12,7 @@ from time import perf_counter_ns
 from context_cases import (
     bad_globals, bad_sections, constants, custom, global_get, header, imported_context, padded_whole, parts,
     imported_start, indirect_writer, missing_imports, origin, relay, resource_section, resources, small_section,
-    start_cases, start_relay, trapping_start, whole,
+    start_cases, start_relay, trapping_start, whole, write_return, write_trap,
 )
 
 
@@ -1434,6 +1434,12 @@ for start_bytes, expected in ((trap, 3), (returned, 0), (ended, 0)):
     start_origin.write_bytes(start_bytes)
     run(header, 0, b"", *start_chain, "--instantiate")
     run(imported_start, expected, b"", *start_chain, "--instantiate")
+
+read_global = ["--invoke-from", "env", "g"]
+for start_bytes, mode in ((write_trap, ["--expect-start-trap"]), (write_return, [])):
+    start_origin.write_bytes(start_bytes)
+    run(header, 0, b"0\n", *start_chain, *read_global)
+    run(imported_start, 0, b"42\n", *start_chain, *mode, *read_global)
 
 # Neither startup failure nor a later fault exposes the failed module's exports.
 observe = [*provider, "--expect-start-trap", "--get-from", "counter", "current"]

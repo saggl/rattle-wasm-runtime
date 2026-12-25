@@ -242,6 +242,21 @@ Definition simple_start (s : store_record) a :=
   | _ => None
   end.
 
+Lemma enter_native (s : store_record) a inst ts code f :
+  nth_error (s_funcs s) a = Some (FC_func_native inst (Tf [] []) ts code) ->
+  reduce_trans (host_instance:=host_instance)
+    (tt,s,f,[AI_invoke a]) (running s f (Build_frame (n_zeros ts) inst) code).
+Proof.
+  intros closure. set (callee := Build_frame (n_zeros ts) inst).
+  eapply rt_trans with (y:=(tt,s,f,[AI_local 0 callee [AI_basic (BI_block (Tf [] []) code)]])).
+  - apply rt_step. unfold reduce_tuple.
+    eapply r_invoke_native with (cl:=FC_func_native inst (Tf [] []) ts code)
+      (ves:=[]) (vcs:=[]) (n:=0) (k:=length ts) (zs:=n_zeros ts) (t1s:=[]);
+      [exact closure|..]; reflexivity.
+  - apply rt_step. unfold reduce_tuple, running. apply r_local. apply r_simple.
+    eapply rs_block with (vs:=[]) (n:=0); reflexivity.
+Qed.
+
 Theorem simple_invocation s a how f :
   simple_start s a = Some how ->
   reduce_trans (host_instance:=host_instance)
@@ -250,14 +265,6 @@ Proof.
   unfold simple_start.
   destruct (nth_error (s_funcs s) a) as [[inst [[|t args] [|r results]] ts code|]|]
     eqn:closure; try discriminate.
-  intros recognized. set (callee := Build_frame (n_zeros ts) inst).
-  eapply rt_trans with (y:=(tt,s,f,[AI_local 0 callee [AI_basic (BI_block (Tf [] []) code)]])).
-  - apply rt_step. unfold reduce_tuple.
-    eapply r_invoke_native with (cl:=FC_func_native inst (Tf [] []) ts code)
-      (ves:=[]) (vcs:=[]) (n:=0) (k:=length ts) (zs:=n_zeros ts) (t1s:=[]);
-      [exact closure|..]; reflexivity.
-  - eapply rt_trans with (y:=running s f callee code).
-    + apply rt_step. unfold reduce_tuple, running. apply r_local. apply r_simple.
-      eapply rs_block with (vs:=[]) (n:=0); reflexivity.
-    + now apply simple_steps.
+  intros recognized. eapply rt_trans; [eapply enter_native; exact closure|].
+  now apply simple_steps.
 Qed.

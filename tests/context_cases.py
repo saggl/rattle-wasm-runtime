@@ -32,8 +32,13 @@ def start_provider(first, second):
         payload = b"\x01\x01\x7e" + code + b"\x0b"
         return bytes([len(payload)]) + payload
 
-    code = small_section(10, b"\x02" + body(first) + body(second))
-    return header + parts[0] + small_section(3, bytes.fromhex("02 00 00")) + parts[6] + code
+    types = small_section(1, bytes.fromhex("02 600000 6000017f"))
+    functions = small_section(3, bytes.fromhex("03 00 00 01"))
+    globals_ = small_section(6, bytes.fromhex("01 7f01 41000b"))
+    exports = small_section(7, bytes.fromhex("02 0166 00 01 0167 00 02"))
+    getter = bytes.fromhex("04 00 2300 0b")
+    code = small_section(10, b"\x03" + body(first) + body(second) + getter)
+    return header + types + functions + globals_ + exports + code
 
 
 start_cases = [
@@ -41,6 +46,11 @@ start_cases = [
     start_provider(b"\x00", b"\x01\x01\x0f\x00"),
     start_provider(b"\x00", b"\x01"),
 ]
+# Two writes before termination. The final write of 7 must never run.
+writes = bytes.fromhex("4101 2400 01 412a 2400")
+skipped = bytes.fromhex("4107 2400")
+write_trap = start_provider(b"", writes + b"\x00" + skipped)
+write_return = start_provider(b"\x00", writes + b"\x0f" + skipped)
 start_relay = header + parts[0] + parts[1] + small_section(7, bytes.fromhex("01 0166 00 00"))
 imported_start = (header + parts[0] + small_section(2, bytes.fromhex("01 0162 0166 00 00"))
                   + small_section(8, b"\0"))

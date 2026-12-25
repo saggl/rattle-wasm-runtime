@@ -425,14 +425,27 @@ Proof. lazy. reflexivity. Qed.
 Example shared_imported_start :
   let b := {byte_list(cases.start_relay)} in
   let c := {byte_list(cases.imported_start)} in
-  let check := fun a first second how =>
-    start_example a b c = Some (0,1) /\\ start_modules a b c first second how in
-  check {byte_list(trap)} [] [BI_nop; BI_unreachable; BI_return] Instantiation.Trapped /\\
+  let check := fun a first second changes last how =>
+    start_example a b c = Some (0,1) /\\ start_modules a b c first second changes last how in
+  let write := fun n => [BI_const (int_value n); BI_set_global 0] in
+  let prefix := write 1%Z ++ [BI_nop] ++ write 42%Z in
+  let changed := [(0,int_value 1%Z); (0,int_value 42%Z)] in
+  check {byte_list(trap)} [] [BI_nop; BI_unreachable; BI_return] [] 0%Z Instantiation.Trapped /\\
   check {byte_list(returned)} [BI_unreachable] [BI_nop; BI_nop; BI_return; BI_unreachable]
-    Instantiation.Finished /\\
-  check {byte_list(ended)} [BI_unreachable] [BI_nop] Instantiation.Finished.
+    [] 0%Z Instantiation.Finished /\\
+  check {byte_list(ended)} [BI_unreachable] [BI_nop] [] 0%Z Instantiation.Finished /\\
+  check {byte_list(cases.write_trap)} [] (prefix ++ [BI_unreachable] ++ write 7%Z)
+    changed 42%Z Instantiation.Trapped /\\
+  check {byte_list(cases.write_return)} [BI_unreachable] (prefix ++ [BI_return] ++ write 7%Z)
+    changed 42%Z Instantiation.Finished.
 Proof.
-  repeat split; try reflexivity; apply Instantiation.simple_invocation; reflexivity.
+  repeat split; try reflexivity.
+  all: try eapply write_invocation.
+  all: unfold start_writes; do 3 eexists; split; [reflexivity|].
+  all: first [apply end_writes; reflexivity |
+      eapply write_global; [reflexivity|reflexivity|reflexivity|];
+      apply skip_nop; eapply write_global; [reflexivity|reflexivity|reflexivity|];
+      apply end_writes; reflexivity].
 Qed.
 """
 
@@ -512,6 +525,7 @@ def prove(work):
         "StoreViews": store_views(),
         "SharedStore": Path(__file__).with_name("SharedStore.v").read_text(),
         "LinkedStores": Path(__file__).with_name("LinkedStores.v").read_text(),
+        "GlobalWrites": Path(__file__).with_name("GlobalWrites.v").read_text(),
         "LinkedExports": linked_exports(),
     }
     for name, text in proofs.items():

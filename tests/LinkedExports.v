@@ -1,11 +1,11 @@
 (* SPDX-License-Identifier: Apache-2.0 *)
-From Coq Require Import List Arith Lia Strings.Byte.
+From Coq Require Import List Arith Lia Strings.Byte ZArith Relations.Relation_Operators.
 From Wasm Require Import datatypes operations opsem binary_format_parser interpreter_func instantiation_spec instantiation_func
   instantiation_properties interp_instantiate_sound.
 From Proof Require Instantiation.
 From Proof Require Import IndexDecoding FunctionBridge BodyStream CodeSection ModuleFraming ContextDecoding
   ModuleContext ModuleValidation ImportResolution SegmentPlacement OffsetEvaluation
-  GlobalValues StoreViews SharedStore LinkedStores.
+  GlobalValues StoreViews SharedStore LinkedStores GlobalWrites.
 Import ListNotations interpreter_func.EmptyHost.
 
 (* A provider's labels contain module-local indices. Keep the defining
@@ -384,31 +384,31 @@ Proof.
     rewrite size. eapply register_agrees; eassumption.
 Qed.
 
-(* For recognized starts the WasmCert reduction reaches a terminal
-   configuration without changing the initialized store. Only normal
-   completion makes the new provider available to subsequent links. *)
-Theorem run_start all bases env st s d wasm vs final inst exps addr how :
+(* Replay the selected closure's writes even if it eventually traps.
+   Only normal completion extends the published registry. *)
+Theorem run_start all bases env st s d wasm vs final inst exps addr changes after how :
   registry bases env all -> agrees bases st s -> corresponding d wasm ->
   addresses all (linked (source d)) = Some vs ->
   interp_instantiate s wasm vs = Some (final,inst,exps,Some addr) ->
-  Instantiation.simple_start final addr = Some how ->
+  start_writes final addr changes after how ->
   exists r next,
     bind env d (linked (source d)) = Some r /\
     load (length env) r st = Some next /\
     target (bases ++ [length (s_funcs s)]) (start_target (length env) r) (Some addr) /\
     (forall f, reduce_trans (host_instance:=host_instance)
-      (tt,final,f,[AI_invoke addr]) (tt,final,f,Instantiation.terminal_code how)) /\
-    agrees (bases ++ [length (s_funcs s)]) next final /\
+      (tt,final,f,[AI_invoke addr]) (tt,after,f,Instantiation.terminal_code how)) /\
+    agrees (bases ++ [length (s_funcs s)]) (commit_globals next changes) after /\
     (how = Instantiation.Finished ->
       registry (bases ++ [length (s_funcs s)]) (env ++ [register (length env) r st])
         (all ++ [Provider (name d) exps])).
 Proof.
   intros reg same pair resolve ok recognized.
   destruct (prepare_next _ _ _ _ _ _ _ _ _ _ _ _ reg same pair resolve ok)
-    as [r [next [bound [<- [imported [loaded [after selected]]]]]]].
+    as [r [next [bound [<- [imported [loaded [initialized selected]]]]]]].
   exists r,next. split; [exact bound|]. split; [exact loaded|]. split; [exact selected|].
-  split; [intros f; now apply Instantiation.simple_invocation|].
-  split; [exact after|]. intros _. eapply extend_registry; eassumption.
+  split; [intro f; eapply write_invocation; exact recognized|].
+  split; [eapply write_effects; eassumption|].
+  intros _. eapply extend_registry; eassumption.
 Qed.
 
 Lemma replay_agrees all bases s ds modules providers final_bases final :
@@ -494,18 +494,24 @@ Definition start_example provider relay consumer :=
   | _, _, _ => None
   end.
 
-Definition start_modules a b c first second how :=
+Definition int_value n := VAL_int32 (Wasm_int.Int32.repr n).
+
+Definition start_modules a b c first second changes last how :=
   let ty := [Tf [] []] in
-  let owner := Build_instance ty [0;1] [] [] [] in
+  let owner := Build_instance [Tf [] []; Tf [] [T_i32]] [0;1;2] [] [] [0] in
   let alias := Build_instance ty [1] [] [] [] in
   let fn := MED_func (Mk_funcidx 1) in
   let exports := [Build_module_export [x66] fn] in
-  let s := (Build_store_record
+  let getter := Build_module_export [x67] (MED_func (Mk_funcidx 2)) in
+  let store := fun n => (Build_store_record
     [FC_func_native owner (Tf [] []) [T_i64] first;
-     FC_func_native owner (Tf [] []) [T_i64] second] [] [] [] : store_record) in
+     FC_func_native owner (Tf [] []) [T_i64] second;
+     FC_func_native owner (Tf [] [T_i32]) [] [BI_get_global 0]]
+    [] [] [Build_global MUT_mut (int_value n)] : store_record) in
+  let s := store 0%Z in
   option_bind (fun m => interp_instantiate empty_store_record m [])
-    (binary_format_parser.run_parse_module a) = Some (s,owner,exports,None) /\
-  let env := [Provider [101;110;118] exports] in
+    (binary_format_parser.run_parse_module a) = Some (s,owner,exports ++ [getter],None) /\
+  let env := [Provider [101;110;118] (exports ++ [getter])] in
   let by_name registry bytes :=
     match decode_named [] bytes, binary_format_parser.run_parse_module bytes with
     | Some d, Some m => Instantiation.by_name registry s (source d) m
@@ -513,9 +519,10 @@ Definition start_modules a b c first second how :=
     end in
   by_name env b = Some (s,alias,exports,None) /\
   by_name (env ++ [Provider [98] exports]) c = Some (s,alias,[],Some 1) /\
-  let frame := Build_frame [] alias in
+  start_writes s 1 changes (store last) how /\
   reduce_trans (host_instance:=host_instance)
-    (tt,s,frame,[AI_invoke 1]) (tt,s,frame,Instantiation.terminal_code how).
+    (tt,s,Build_frame [] alias,[AI_invoke 1])
+    (tt,store last,Build_frame [] alias,Instantiation.terminal_code how).
 
 Print Assumptions run_start.
 Print Assumptions linked_stores.
