@@ -4,7 +4,7 @@ From Wasm Require Import datatypes operations opsem typing typing_inversion inte
 From Wasm Require type_preservation.
 From Proof Require Import IndexDecoding FunctionBridge BodyStream ControlExecution
   HostExecution MeteredCalls EntryExecution FrameExecution.
-From Proof Require FunctionExecution FrameSteps LocalValues.
+From Proof Require CallDispatch FunctionExecution FrameSteps LocalValues.
 Import ListNotations interpreter_func.EmptyHost.
 Local Open Scope bool_scope.
 Module T := ControlTargets.
@@ -14,10 +14,17 @@ Local Notation surround := MemoryExecution.surround.
 Local Notation reduces := (reduce_trans (host_instance:=host_instance)).
 Local Notation config := (unit * store_record * datatypes.frame * list administrative_instruction)%type.
 
+(* The single-frame theorem excludes calls and works for any store.
+   With calls enabled, progress also describes the transfer and the
+   typed resumption. CallExecution resolves these in the linked store. *)
+Section Instructions.
+Variable calls : bool.
+
 Fixpoint supported i :=
   match i with
   | BI_block _ xs | BI_loop _ xs => forallb supported xs
   | BI_if _ xs ys => forallb supported xs && forallb supported ys
+  | BI_call _ | BI_call_indirect _ => calls
   | BI_br _ | BI_br_if _ | BI_br_table _ _ | BI_return => true
   | _ => straight_line i
   end.
@@ -98,7 +105,17 @@ Definition complete result callers s :=
   | None => Done (Err (Trap,s))
   end.
 
+Definition call_type C (selector : option Wasm_int.Int32.int) j :=
+  nth_error (match selector with None => tc_func_t C | Some _ => tc_types_t C end) j.
+
+Definition pick all m index (selector : option Wasm_int.Int32.int) j s :=
+  match selector with
+  | None => Some (ImportResolution.FunctionAddresses.address index (functions (refs m)) j)
+  | Some c => resolve all m (entries s) j (word (VAL_int32 c) mod 2 ^ 32)
+  end.
+
 Section Function.
+Variable bound : nat -> datatypes.instance -> Prop.
 Variable all : list instance.
 Variable m : instance.
 Variable body : MeteredCalls.body.
@@ -114,7 +131,7 @@ Local Notation finish result := (tt,w,caller,FunctionExecution.result_code resul
 
 Definition matches f ref :=
   current all m f body /\ length rs = (if returns f then 1 else 0) /\
-  FrameExecution.agrees C (locals f) ref.
+  FrameExecution.agrees C (locals f) ref /\ bound (fst (address f)) (f_inst ref).
 
 (* A jump may leave one end marker or a function return for the
    metered machine to consume after WasmCert has already unwound. *)
@@ -140,6 +157,20 @@ Inductive progress (f : activation) (before : config) : Prop :=
     (forall callers s, step_once all f callers s = complete result callers s) ->
     reduces before (finish result) ->
     (match result with Some vs => map typeof vs = rs | None => True end) ->
+    progress f before
+| calling ref ls below rest selector j args results tail :
+    calls = true ->
+    bound (fst (address f)) (f_inst ref) ->
+    call_type C selector j = Some (Tf (map typeof args) results) ->
+    before = body_at w caller ref (length rs) ls
+      (surround below (FunctionExecution.call_code args selector j) rest) ->
+    (forall callers s, step_once all f callers s =
+      match pick all m (fst (address f)) selector j s with
+      | None => Done (Err (Trap,s))
+      | Some addr => enter all addr (continued f (words args ++ tail) (locals f)) callers s
+      end) ->
+    (forall vs, map typeof vs = results ->
+      synced (continued f (words vs ++ tail) (locals f)) (start_at ref ls (below ++ vs) rest)) ->
     progress f before.
 
 Lemma moved f ref p : matches f ref -> matches (positioned f p) ref.
@@ -167,7 +198,7 @@ Lemma plain f ref ls vs i rest op bs tree tail :
   T.context code tail (labels f) ls ->
   progress f (start_at ref ls vs (i::rest)).
 Proof.
-  intros [loaded [size same]] nested typed allowed ins corr stack here context.
+  intros [loaded [size [same linked]]] nested typed allowed ins corr stack here context.
   destruct (split_head _ _ _ _ _ typed) as (ts & one & _ & more).
   assert (pair : Forall2 encoded [(op,bytes bs)] [i]).
   { constructor; [now exists op,bs|constructor]. }
@@ -181,7 +212,8 @@ Proof.
       (after:=start_at after ls values rest).
     + intros. now rewrite (operand_step _ _ _ _ _ _ _ hit pure), stack, move.
     + exact (reduced w caller (length rs) ls rest).
-    + apply running; [split; [exact loaded|now split]|assumption|assumption|].
+    + apply running; [|assumption|assumption|].
+      { split; [exact loaded|]. split; [exact size|]. split; [exact ok|now rewrite kept]. }
       split; [reflexivity|]. exists tree,tail. split; [exact corr|]. split.
       * exact (T.advance_pc _ _ _ _ here).
       * exact context.
@@ -446,8 +478,8 @@ Proof.
     (conditional_branch ref ls below rest d c)) as choose.
   unfold MemoryExecution.surround in choose |- *. rewrite map_app, <- app_assoc.
   destruct (condition c).
-  - eapply branch_progress with (stack:=below) (base:=base) (rest:=rest); [exact frame|exact nested|exact lookup|rewrite same; exact types|
-      now split|exact step|exact choose].
+  - eapply branch_progress with (stack:=below) (base:=base) (rest:=rest);
+      [exact frame|exact nested|exact lookup|rewrite same; exact types|now split|exact step|exact choose].
   - eapply continuing; [exact step|exact choose|].
     apply (running _ ref ls below rest); [now apply moved|assumption|now rewrite same|now split].
 Qed.
@@ -481,13 +513,17 @@ Lemma leaf_cases op bs i :
   (op = 15 /\ bs = [] /\ i = BI_return) \/
   (exists d, op = 12 /\ i = BI_br d /\ field_at bs d []) \/
   (exists d, op = 13 /\ i = BI_br_if d /\ field_at bs d []) \/
-  (exists ids d, op = 14 /\ i = BI_br_table ids d /\ table_bytes bs ids d).
+  (exists ids d, op = 14 /\ i = BI_br_table ids d /\ table_bytes bs ids d) \/
+  (exists j, op = 16 /\ i = BI_call j /\ field_at bs j []) \/
+  (exists j, op = 17 /\ i = BI_call_indirect j /\ field_at bs j [Byte.x00]).
 Proof.
   intros ins allowed. destruct ins; try (left; exact allowed); try discriminate.
   - now right; left.
   - right. right. left. eauto.
   - right. right. right. left. eauto.
-  - right. right. right. right. eauto.
+  - do 4 right. left. eauto.
+  - do 5 right. left. eauto.
+  - do 6 right. eauto.
   - left. match goal with r : row _ _ _ _ |- _ =>
       cbn [row seq combine In] in r;
       destruct r as [e|[e|[e|[e|[e|[]]]]]]; inversion e; subst; exact allowed
@@ -507,6 +543,20 @@ Proof.
     end.
 Qed.
 
+Lemma resumed_call f ref ls below rest results vs :
+  matches f ref -> scopes C rs ls ->
+  segment (context_at C rs ls) rest (map typeof below ++ results) (expected_types rs ls) ->
+  (exists tree tail, corresponds tree rest /\ skipn (pc f+1) code = emit tree tail /\
+    T.context code tail (labels f) ls) ->
+  map typeof vs = results ->
+  synced (continued f (words vs ++ words below ++ T.saved ls) (locals f))
+    (start_at ref ls (below ++ vs) rest).
+Proof.
+  intros frame nested typed aligned same. apply running; [exact frame|exact nested| |].
+  - now rewrite map_app,same.
+  - split; [now rewrite T.words_app, <- app_assoc|exact aligned].
+Qed.
+
 Lemma leaf_progress f ref ls vs op bs i tree rest tail :
   tc_return C = Some rs ->
   matches f ref -> scopes C rs ls ->
@@ -523,12 +573,32 @@ Proof.
   { split; [assumption|]. exists tree,tail. split; [assumption|].
     split; [exact (T.advance_pc _ _ _ _ here)|assumption]. }
   destruct (leaf_cases _ _ _ ins allowed) as
-    [ok|[(-> & -> & ->)|[(d & -> & -> & index)|[(d & -> & -> & index)|(ids & d & -> & -> & index)]]]].
+    [ok|[(-> & -> & ->)|[(d & -> & -> & index)|[(d & -> & -> & index)|[(ids & d & -> & -> & index)|
+     [(j & -> & -> & index)|(j & -> & -> & index)]]]]]].
   - exact (plain _ _ _ _ _ _ _ _ _ _ frame nested typed ok ins linked stack here ctx).
   - eapply return_progress; [assumption|assumption|assumption|eexists; exact here|assumption].
   - exact (br_progress _ _ _ _ _ _ _ _ frame nested typed index here after).
   - exact (br_if_progress _ _ _ _ _ _ _ _ frame nested typed index here after).
   - exact (br_table_progress _ _ _ _ _ _ _ _ _ frame nested typed index here after).
+  - destruct (Call_typing one) as (base & ps & results & _ & signature & input & ->).
+    destruct (split_types _ _ _ input) as (below & args & -> & <- & <-).
+    apply (calling _ _ ref ls below rest None j args results (words below ++ T.saved ls));
+      [exact allowed|exact (proj2 (proj2 (proj2 frame)))|exact signature| | |].
+    + unfold FunctionExecution.call_code,MemoryExecution.surround. rewrite map_app, <- !app_assoc. reflexivity.
+    + intros. rewrite (direct _ _ _ _ _ _ (at_cursor _ _ _ _ _ _ (proj1 frame) here)),
+        (proj1 (T.decoded _ _ _ index)).
+      unfold pick. unfold MeteredCalls.next. rewrite stack,T.words_app, <- app_assoc. reflexivity.
+    + intros. eapply resumed_call; [exact frame|exact nested|exact more|exact (proj2 after)|assumption].
+  - destruct (Call_indirect_typing one) as (ps & results & base & _ & _ & signature & input & ->).
+    rewrite seq.catA in input. destruct (pop_condition _ _ input) as (stack' & c & -> & types).
+    destruct (split_types _ _ _ types) as (below & args & -> & <- & <-).
+    apply (calling _ _ ref ls below rest (Some c) j args results (words below ++ T.saved ls));
+      [exact allowed|exact (proj2 (proj2 (proj2 frame)))|exact signature| | |].
+    + unfold FunctionExecution.call_code,MemoryExecution.surround. rewrite !map_app, <- !app_assoc. reflexivity.
+    + intros. rewrite !T.words_app, <- !app_assoc in stack.
+      rewrite (indirect _ _ _ _ _ _ (word (VAL_int32 c)) _ (at_cursor _ _ _ _ _ _ (proj1 frame) here) stack),
+        (proj1 (T.decoded _ _ _ index)). reflexivity.
+    + intros. eapply resumed_call; [exact frame|exact nested|exact more|exact (proj2 after)|assumption].
 Qed.
 
 Theorem one_step f cfg :
@@ -560,7 +630,7 @@ Qed.
    prefix ending at the first return or trap. The result is independent
    of the store and any suspended callers for these instructions. *)
 Theorem prefixes n f cfg :
-  tc_return C = Some rs -> synced f cfg ->
+  calls = false -> tc_return C = Some rs -> synced f cfg ->
   (exists g after, reduces cfg after /\ synced g after /\
     forall callers s, prefix all f callers s n g callers s) \/
   (exists k g result, k < n /\
@@ -569,11 +639,11 @@ Theorem prefixes n f cfg :
     forall callers s, prefix all f callers s k g callers s /\
       step_once all g callers s = complete result callers s).
 Proof.
-  intros declared. revert f cfg. induction n as [|n ih]; intros f cfg state.
+  intros closed declared. revert f cfg. induction n as [|n ih]; intros f cfg state.
   - left. exists f,cfg. split; [apply rt_refl|]. split; [exact state|intros; constructor].
-  - destruct (one_step _ _ declared state) as [g after step reduced next|result stop reduced typed].
+  - destruct (one_step _ _ declared state) as [g after step reduced next|result stop reduced typed|]; [| |congruence].
     + destruct (ih _ _ next) as [(h & last & more & ok & cut)|
-        (k & h & result & bound & typed & more & done)].
+        (k & h & result & within & typed & more & done)].
       * left. exists h,last. split; [eapply rt_trans; eassumption|]. split; [exact ok|].
         intros. econstructor; [apply step|apply cut].
       * right. exists (S k),h,result. split; [lia|]. split; [exact typed|].
@@ -583,11 +653,14 @@ Proof.
       intros. split; [constructor|apply stop].
 Qed.
 End Function.
+End Instructions.
+
+Definition unbound (_ : nat) (_ : datatypes.instance) := True.
 
 Definition agreement all m body C addr args rs (w : store_record) caller (cfg : config) (budget : fuel) :=
   let n := allowance m addr budget in
   let f := start addr (map word args) (result_tags rs) in
-  (exists g after, reduces cfg after /\ synced all m body C rs w caller g after /\
+  (exists g after, reduces cfg after /\ synced false unbound all m body C rs w caller g after /\
     forall s, prefix all f [] s n g [] s /\
       run all addr (map word args) s budget = (Err (Exhausted,s),billed (fst budget) (snd budget) n)) \/
   (exists k result, k < n /\
@@ -607,7 +680,7 @@ Qed.
 
 Lemma run_prefixes all m body C addr args rs w caller cfg initial budget :
   tc_return C = Some rs ->
-  synced all m body C rs w caller (start addr (map word args) (result_tags rs)) initial ->
+  synced false unbound all m body C rs w caller (start addr (map word args) (result_tags rs)) initial ->
   reduces cfg initial ->
   (forall s, run all addr (map word args) s budget =
      expected all m addr (map word args) (result_tags rs) s budget) ->
@@ -615,7 +688,7 @@ Lemma run_prefixes all m body C addr args rs w caller cfg initial budget :
 Proof.
   intros declared state enter entry. destruct budget as [limit spent].
   unfold agreement. cbn [fst snd]. set (n := allowance m addr (limit,spent)).
-  destruct (prefixes _ _ _ _ _ _ _ n _ _ declared state) as
+  destruct (prefixes false unbound _ _ _ _ _ _ _ n _ _ eq_refl declared state) as
     [(g & after & steps & next & run)|(k & g & result & enough & types & steps & done)].
   - left. exists g,after. split; [eapply rt_trans; eassumption|]. split; [assumption|].
     intros s. split; [apply run|]. rewrite entry.
@@ -635,6 +708,31 @@ Lemma return_arity addr args rs : FunctionTyping.small rs = true ->
   length rs = if returns (start addr args (result_tags rs)) then 1 else 0.
 Proof. destruct rs as [|[] [|t ts]]; try discriminate; reflexivity. Qed.
 
+Lemma initial_frame calls (bound : nat -> datatypes.instance -> Prop) all m addr id args rs groups tree instrs owner C w caller :
+  nth_error all (fst addr) = Some m ->
+  entry_body m (snd addr) id (map typeof args) rs groups tree ->
+  corresponds tree instrs -> FunctionTyping.small rs = true ->
+  let ts := TypingBridge.Indexed.flatten_groups groups in
+  instantiation_spec.module_func_typing C
+    (Build_module_func (Mk_typeidx id) ts instrs) (Tf (map typeof args) rs) ->
+  forallb (supported calls) instrs = true -> bound (fst addr) owner ->
+  synced calls bound all m (CodeSection.render groups tree)
+    (FunctionTyping.function_context C (map typeof args) ts rs) rs w caller
+    (start addr (map word args) (result_tags rs))
+    (Instantiation.active_body w caller (FunctionExecution.callee_frame owner args ts) (length rs) instrs).
+Proof.
+  intros here body corr small ts [_ [_ typed]] allowed linked.
+  apply (running calls bound _ _ _ _ _ _ _ _ _ [] [] instrs).
+  - split; [split; [exact here|exact (proj2 (proj2 body))]|].
+    split; [now apply return_arity|]. split; [|exact linked]. split.
+    + change (map typeof (args ++ n_zeros ts) = map typeof args ++ ts).
+      rewrite map_app. f_equal. apply type_preservation.n_zeros_typing.
+    + exists [],(map word args). split; [apply FrameSteps.initial|apply LocalValues.initial_frame].
+  - exact I.
+  - now split.
+  - exact (T.start_aligned _ _ corr).
+Qed.
+
 Theorem invoke all m addr id args rs groups tree instrs owner C :
   nth_error all (fst addr) = Some m ->
   entry_body m (snd addr) id (map typeof args) rs groups tree ->
@@ -642,25 +740,17 @@ Theorem invoke all m addr id args rs groups tree instrs owner C :
   let ts := TypingBridge.Indexed.flatten_groups groups in
   instantiation_spec.module_func_typing C
     (Build_module_func (Mk_typeidx id) ts instrs) (Tf (map typeof args) rs) ->
-  forallb supported instrs = true ->
+  forallb (supported false) instrs = true ->
   forall (w : store_record) a caller budget,
     nth_error (s_funcs w) a = Some (FC_func_native owner (Tf (map typeof args) rs) ts instrs) ->
     agreement all m (CodeSection.render groups tree)
       (FunctionTyping.function_context C (map typeof args) ts rs) addr args rs w caller
       (tt,w,caller,seq.cat (v_to_e_list args) [AI_invoke a]) budget.
 Proof.
-  intros here body corr small ts [_ [_ typed]] allowed w a caller budget closure.
+  intros here body corr small ts typed allowed w a caller budget closure.
   destruct (start_call _ _ _ _ _ _ _ _ _ owner here body corr) as [_ [entry enter]].
   eapply run_prefixes; [reflexivity| |exact (enter w a caller closure)|intros s; exact (proj1 (entry s budget))].
-  apply (running _ _ _ _ _ _ _ _ _ [] [] instrs).
-  - split; [split; [exact here|exact (proj2 (proj2 body))]|].
-    split; [now apply return_arity|]. split.
-    + change (map typeof (args ++ n_zeros ts) = map typeof args ++ ts).
-      rewrite map_app. f_equal. apply type_preservation.n_zeros_typing.
-    + exists [],(map word args). split; [apply FrameSteps.initial|apply LocalValues.initial_frame].
-  - exact I.
-  - now split.
-  - exact (T.start_aligned _ _ corr).
+  exact (initial_frame false unbound _ _ _ _ _ _ _ _ _ _ _ _ _ here body corr small typed allowed I).
 Qed.
 
 (* Neither termination nor an instruction trace is a premise. The same
@@ -679,7 +769,7 @@ Theorem from_bytes input source extra name bindings i id sig :
     nth_error fs i = Some (Build_module_func (Mk_typeidx id) ts instrs) /\
     (valid = true <-> exists ins outs,
       instantiation_spec.module_typing (ModuleValidation.build source tfs fs gs es ds extra) ins outs) /\
-    (valid = true -> forallb supported instrs = true ->
+    (valid = true -> forallb (supported false) instrs = true ->
       exists C, forall all j args owner (w : store_record) a caller budget,
         nth_error all j = Some m -> map typeof args = ps ->
         nth_error (s_funcs w) a = Some (FC_func_native owner (Tf ps rs) ts instrs) ->

@@ -42,11 +42,11 @@ across successful links from an empty store without start functions.
 For a final module it checks which start function is selected and proves
 WasmCert execution for [starts with direct and indirect calls](#calls-and-control-flow-during-startup)
 that update globals and memory, return results or trap.
-For [functions with structured control flow](#host-calls-and-resource-limits),
-locals, stack operations and 87 numeric instructions, Coq derives the
-return, first trap or a resumable state at fuel exhaustion from the
-decoded body and its typing derivation. This includes loops that never
-terminate.
+For [functions with loops and recursive calls](#host-calls-and-resource-limits),
+Coq derives the return, trap or resource cutoff from the decoded module
+and WasmCert instantiation. This covers locals, structured control,
+direct and indirect calls, stack operations and 87 numeric instructions.
+The proof works for every fuel allowance, including in infinite loops.
 For [all 14 load instructions](#memory-loads), Coq checks byte order and
 bounds against WasmCert and sign extension against the Core arithmetic rule.
 It also checks [float truncation](#float-to-integer-truncation) from raw
@@ -1878,10 +1878,27 @@ a loop resumes at the first instruction in its body.
 The theorem requires a decoded and validated module, matching arguments
 and an installed WasmCert closure. It gives the result or trap and the
 exact fuel charge, or a corresponding live state after all available
-steps. It requires no termination assumption. Calls, globals, memory
-operations and the remaining numeric instructions still have separate
-proofs. Relating the whole evaluator and all linked host addresses to
-one WasmCert execution remains open.
+steps. It requires no termination assumption.
+
+[ModuleExecution.from_bytes](tests/ModuleExecution.v) also covers
+`call` and `call_indirect`, including mutual recursion. It derives
+the installed closures from successful WasmCert instantiation. Every
+function in the module must use the supported instructions. This theorem
+requires no function imports and matching table entries in both stores.
+For a module without a table, `no_table` discharges the table condition.
+
+[CallExecution.invoke](tests/CallExecution.v) handles a set of linked
+functions given corresponding bindings, signatures, tables and typed
+closures. The proof follows suspended callers, restores their stacks
+on return and propagates traps through the entire call chain. An invalid
+indirect target traps even at the depth limit. A valid call at that
+limit charges one last step and reports exhaustion with 1,023 suspended
+callers. Running out of fuel earlier leaves a resumable execution prefix.
+
+The functions in these proofs leave the store unchanged. Globals,
+memory operations, host calls and the remaining numeric instructions
+still have separate proofs. Relating them to a single execution of
+the linked evaluator remains open.
 
 #### Float-to-integer truncation
 
@@ -2081,7 +2098,7 @@ patterns for recursive cases. Python translates the terms, including matches and
 Missing, duplicate or unexpected cases fail the build.
 The script also checks archive digests, builds the required theories,
 copies the signature tables and examples into equalities checked by Coq,
-and rechecks all 51 proof files with `coqchk`.
+and rechecks all 53 proof files with `coqchk`.
 To reproduce it on Debian 12 with `ca-certificates`, `make`, `python3`,
 `coq`, `libcoq-mathcomp-ssreflect`, `libcoq-ext-lib` and `libcoq-flocq`
 installed, run

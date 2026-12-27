@@ -1,0 +1,247 @@
+(* SPDX-License-Identifier: Apache-2.0 *)
+From Coq Require Import List Arith Lia.
+From Wasm Require Import datatypes operations typing instantiation_spec interpreter_func.
+From Proof Require Import IndexDecoding FunctionBridge BodyStream HostExecution
+  MeteredCalls EntryExecution StructuredExecution CallExecution.
+From Wasm Require instantiation_properties.
+Module IP := instantiation_properties.
+Import ListNotations interpreter_func.EmptyHost.
+Local Notation tags := TypingBridge.Indexed.tags_of.
+Local Notation flatten := TypingBridge.Indexed.flatten_groups.
+
+Lemma paired_right {A B} (R : A -> B -> Prop) xs ys i y :
+  Forall2 R xs ys -> nth_error ys i = Some y ->
+  exists x, nth_error xs i = Some x /\ R x y.
+Proof.
+  intros rel. revert i. induction rel as [|a b xs ys ab more ih]; intros [|i] hit; try discriminate.
+  - injection hit as ->. exists a. now split.
+  - exact (ih i hit).
+Qed.
+
+Lemma declaration_at fs fts i fn tf :
+  nth_error fs i = Some fn -> nth_error fts i = Some tf ->
+  let 'Mk_typeidx id := modfunc_type fn in
+  nth_error (TypingBridge.Indexed.declarations fs fts) i = Some (id,tags tf).
+Proof.
+  revert i fts. induction fs as [|[[j] ts body] fs ih];
+    intros [|i] [|ty fts] found hit; try discriminate.
+  - injection found as <-. injection hit as <-. reflexivity.
+  - exact (ih _ _ found hit).
+Qed.
+
+Definition executable fn := forallb (supported true) (modfunc_body fn).
+
+(* Every function in the validated module uses the same context.
+   An index into its signatures identifies both the original flat
+   function body and the corresponding typed WasmCert code. *)
+Definition functions_at m C fs fts :=
+  forall i ps rs, nth_error fts i = Some (Tf ps rs) ->
+  exists id groups tree instrs,
+    let fn := Build_module_func (Mk_typeidx id) (flatten groups) instrs in
+    nth_error fs i = Some fn /\
+    entry_body m i id ps rs groups tree /\
+    corresponds tree instrs /\ FunctionTyping.small rs = true /\
+    module_func_typing C fn (Tf ps rs).
+
+Lemma functions_ready m C fs fts defs :
+  funcs m = TypingBridge.Indexed.declarations fs fts ->
+  types m = map tags (tc_types_t C) ->
+  code m = Wasm (map CodeSection.flatten defs) ->
+  Forall2 same_function defs fs ->
+  Forall2 (module_func_typing C) fs fts ->
+  (forall ps rs, In (Tf ps rs) (tc_types_t C) -> FunctionTyping.small rs = true) ->
+  functions_at m C fs fts.
+Proof.
+  intros declarations sigs bodies paired_defs legal small i ps rs hit.
+  destruct (paired_right _ _ _ _ _ legal hit) as (fn & found & typed).
+  destruct (paired_right _ _ _ _ _ paired_defs found) as (d & emitted & corr).
+  destruct corr as [id groups tree instrs region].
+  pose proof (declaration_at _ _ _ _ _ found hit) as declared.
+  destruct typed as [bound [same valid]].
+  assert (lookup : nth_error (tc_types_t C) id = Some (Tf ps rs)).
+  { rewrite (nth_error_nth' _ (Tf [] []) (ssrbool.elimT ssrnat.ltP bound)).
+    now rewrite (ssrbool.elimT eqtype.eqP same). }
+  exists id,groups,tree,instrs. split; [assumption|]. split.
+  - unfold entry_body. rewrite declarations,sigs,nth_error_map,lookup. split; [exact declared|].
+    split; [reflexivity|]. exists (map CodeSection.flatten defs).
+    split; [assumption|now rewrite nth_error_map,emitted].
+  - split; [assumption|]. split; [apply (small ps); exact (nth_error_In _ _ lookup)|].
+    exact (conj bound (conj same valid)).
+Qed.
+
+Definition decoded_functions m tfs fs fts ins :=
+  types m = map tags tfs /\
+  exists C, tc_types_t C = tfs /\ tc_func_t C = ext_t_funcs ins ++ fts /\ functions_at m C fs fts.
+
+Theorem decoded input source extra name bindings :
+  ModuleValidation.decode UnicodeNames.utf8 (bytes input) = Some (source,extra) ->
+  exists tfs fs gs es ds fts defs ins outs,
+    let valid := seq.all (FunctionBridge.validate tfs fs gs (ModuleValidation.imported source)
+      (ModuleValidation.tabs source) (ModuleValidation.mems source) fts) defs in
+    let wasm := ModuleValidation.build source tfs fs gs es ds extra in
+    (valid = true <-> module_typing wasm ins outs) /\
+    (valid = true -> decoded_functions (guest name source extra bindings) tfs fs fts ins).
+Proof.
+  intros decoded.
+  destruct (ModuleValidation.module_validation _ _ _ _ decoded) as
+    (tfs & fs & gs & fts & defs & ins & es & ds & outs & sigs & decl & types & imports &
+      bodies & paired_defs & _ & _ & _ & _ & (xs & _ & layout & _) & checked).
+  exists tfs,fs,gs,es,ds,fts,defs,ins,outs.
+  split.
+  - split; [exact (proj2 checked)|]. intros ok.
+    apply (proj2 (proj1 (ModuleCompleteness.validation_exact _ _ _ _ checked))).
+    now exists ins,outs.
+  - intros valid. split; [exact sigs|].
+    destruct (proj2 checked valid) as (actual & gts & typed & _).
+    pose proof (proj1 (ModuleCompleteness.functions_complete _ _ _ typed eq_refl eq_refl)) as gather.
+    cbn [tc_types_t] in gather. rewrite types in gather. injection gather as <-.
+    match type of typed with Forall2 (module_func_typing ?C) _ _ => exists C end.
+    split; [reflexivity|]. split; [reflexivity|].
+    apply (functions_ready _ _ _ _ defs); [exact (eq_sym decl)|exact sigs| |exact paired_defs|exact typed|].
+    + unfold guest. cbn [code]. now rewrite bodies.
+    + exact (FunctionSections.signatures_core _ _ layout).
+Qed.
+
+(* Derive the entire native closure slice from the specification's
+   allocation and initialization rules, including a nonempty old store. *)
+Definition addresses vs base count :=
+  map (fun '(Mk_funcidx i) => i) (ext_funcs vs) ++ IP.gen_index base count.
+
+Lemma allocated (old next : store_record) wasm vs values owner exports :
+  alloc_module host_function_eqType old wasm vs values (next,owner,exports) = true ->
+  length values = length (mod_globals wasm) ->
+  inst_types owner = mod_types wasm /\
+  inst_funcs owner = addresses vs (length (s_funcs old)) (length (mod_funcs wasm)) /\
+  s_funcs next = s_funcs old ++
+    map (fun fn => IP.gen_func_instance host_function_eqType fn owner) (mod_funcs wasm).
+Proof.
+  unfold alloc_module. intros alloc size.
+  repeat match type of alloc with
+    context [let '(_,_) := ?p in _] => destruct p eqn:?
+  end.
+  repeat rewrite Bool.andb_true_iff in alloc.
+  destruct alloc as [[[[[[same types] funcs] _] _] _] _].
+  apply (ssrbool.elimT eqtype.eqP) in same,types,funcs.
+  match goal with
+  | f : alloc_funcs _ _ _ _ = _, t : alloc_tabs _ _ _ = _,
+    m : alloc_mems _ _ _ = _, g : alloc_globs _ _ _ _ = _ |- _ =>
+    apply IP.alloc_func_gen_index in f as [indices [created _]];
+    apply IP.alloc_tab_gen_index in t as [_ [_ [tabs _]]];
+    apply IP.alloc_mem_gen_index in m as [_ [_ [mems _]]];
+    apply IP.alloc_glob_gen_index in g as [_ [_ [globals _]]]; [|exact size]
+  end.
+  split; [assumption|]. split.
+  - unfold addresses. now rewrite funcs,map_app,indices.
+  - now rewrite same, <- globals, <- mems, <- tabs.
+Qed.
+
+Lemma instantiated (old w : store_record) wasm vs owner exports start :
+  instantiate host_function_eqType host_instance old wasm vs (w,owner,exports,start) ->
+  inst_types owner = mod_types wasm /\
+  inst_funcs owner = addresses vs (length (s_funcs old)) (length (mod_funcs wasm)) /\
+  s_funcs w = s_funcs old ++
+    map (fun fn => IP.gen_func_instance host_function_eqType fn owner) (mod_funcs wasm).
+Proof.
+  intros (ins & outs & hs & next & values & eo & ds & _ & _ & alloc & globals &
+    _ & _ & _ & _ & _ & finish).
+  apply (ssrbool.elimT eqtype.eqP) in finish.
+  rewrite finish. erewrite <- (proj1 (IP.init_mems_preserve host_function_eqType _ _ _ _ _ eq_refl)).
+  erewrite <- (proj1 (IP.init_tabs_preserve host_function_eqType _ _ _ _ _ eq_refl)).
+  apply (allocated _ _ _ _ _ _ _ alloc). symmetry.
+  exact (ModuleValidation.paired_length _ _ _ globals).
+Qed.
+
+Definition local_program index base fts : program :=
+  fun addr a tf => fst addr = index /\ a = base + snd addr /\ nth_error fts (snd addr) = Some tf.
+
+Definition slots s m w owner index base fts :=
+  forall c, let k := Wasm_int.nat_of_uint i32m c in
+    let element := CallDispatch.element (MemoryExecution.layout w) (Build_frame [] owner) c in
+    match table_entry s m k with
+    | None => element = None
+    | Some addr => exists a tf, element = Some a /\ local_program index base fts addr a tf
+    end.
+
+Lemma no_table s m w owner index base fts :
+  table (refs m) = None -> inst_tab owner = [] ->
+  slots s m w owner index base fts.
+Proof.
+  intros missing empty c. unfold table_entry,CallDispatch.element. cbn [f_inst]. now rewrite missing,empty.
+Qed.
+
+Lemma local_address index i :
+  ImportResolution.FunctionAddresses.address index [] i = (index,i).
+Proof.
+  unfold ImportResolution.FunctionAddresses.address, ImportResolution.FunctionAddresses.get_or.
+  rewrite Nat.sub_0_r. now destruct i.
+Qed.
+
+Lemma closures all m s w index fs fts C owner prior :
+  nth_error all index = Some m ->
+  functions (refs m) = [] -> tc_func_t C = fts ->
+  types m = map tags (tc_types_t C) ->
+  functions_at m C fs fts -> forallb executable fs = true ->
+  inst_types owner = tc_types_t C ->
+  inst_funcs owner = IP.gen_index (length prior) (length fs) ->
+  s_funcs w = prior ++ map (fun fn => IP.gen_func_instance host_function_eqType fn owner) fs ->
+  slots s m w owner index (length prior) fts ->
+  closed all s w (local_program index (length prior) fts).
+Proof.
+  intros loaded no_imports funcs sigs entries enabled types addresses store table.
+  intros [mid i] a [ps rs] [same [at_i found]]. cbn [fst snd] in *. subst mid a.
+  destruct (entries _ _ _ found) as (id & groups & tree & body & hit & entry & corr & small & typed).
+  exists m,id,groups,tree,body,owner,C. do 5 (split; [assumption|]). split.
+  - apply forallb_forall with (x:=Build_module_func (Mk_typeidx id) (flatten groups) body) in enabled;
+      [exact enabled|exact (nth_error_In _ _ hit)].
+  - split.
+    + rewrite store,nth_error_app2 by lia.
+      rewrite Nat.add_sub_swap by lia.
+      rewrite Nat.sub_diag, Nat.add_0_l, nth_error_map, hit.
+      unfold IP.gen_func_instance. cbn [modfunc_type modfunc_locals modfunc_body option_map].
+      rewrite types, (ssrbool.elimT eqtype.eqP (proj1 (proj2 typed))). reflexivity.
+    + split; [|exact (conj types (conj sigs table))].
+      intros j [params results] at_j. rewrite funcs in at_j.
+      destruct (entries _ _ _ at_j) as (k & locals & code & instrs & fn & _).
+      exists (length prior+j). rewrite addresses,no_imports,local_address.
+      split; [apply IP.gen_index_lookup; apply nth_error_Some; congruence|].
+      unfold local_program. now cbn [fst snd].
+Qed.
+
+(* The instantiation premise supplies actual function addresses, including
+   the offset of every closure in a nonempty WasmCert store. The table
+   premise is only about data, never the outcome of an indirect call. *)
+Theorem from_bytes input source extra name bindings :
+  ModuleValidation.decode UnicodeNames.utf8 (bytes input) = Some (source,extra) ->
+  let m := guest name source extra bindings in
+  exists tfs fs gs es ds fts defs ins outs,
+    let valid := seq.all (FunctionBridge.validate tfs fs gs (ModuleValidation.imported source)
+      (ModuleValidation.tabs source) (ModuleValidation.mems source) fts) defs in
+    let wasm := ModuleValidation.build source tfs fs gs es ds extra in
+    (valid = true <-> module_typing wasm ins outs) /\
+    (valid = true -> ext_t_funcs ins = [] -> functions bindings = [] ->
+      forallb executable fs = true ->
+      forall all index s (old w : store_record) vs owner exports start,
+        let base := length (s_funcs old) in
+        nth_error all index = Some m -> ext_funcs vs = [] ->
+        instantiate host_function_eqType host_instance old wasm vs (w,owner,exports,start) ->
+        slots s m w owner index base fts ->
+        forall i args rs caller budget, nth_error fts i = Some (Tf (map typeof args) rs) ->
+          agreement all s w (local_program index base fts) caller rs m (index,i) (base+i) args budget).
+Proof.
+  intros hit m. destruct (decoded _ _ _ name bindings hit) as
+    (tfs & fs & gs & es & ds & fts & defs & ins & outs & checked & functions).
+  exists tfs,fs,gs,es,ds,fts,defs,ins,outs. split; [exact checked|].
+  intros valid no_functions empty enabled all index s old w vs owner exports start base
+    loaded externals allocation table i args rs caller budget found.
+  destruct (functions valid) as [sigs (C & types & context & entries)].
+  rewrite no_functions in context.
+  destruct (instantiated _ _ _ _ _ _ _ allocation) as (owner_types & addresses_ok & store).
+  unfold addresses in addresses_ok. rewrite externals in addresses_ok.
+  assert (ready : closed all s w (local_program index base fts)).
+  { apply (closures all m s w index fs fts C owner (s_funcs old));
+      first [assumption|rewrite types; assumption]. }
+  apply invoke; [assumption|exact loaded|]. unfold local_program. now cbn [fst snd].
+Qed.
+
+Print Assumptions instantiated.
+Print Assumptions from_bytes.
