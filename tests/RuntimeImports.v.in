@@ -1,0 +1,458 @@
+(* SPDX-License-Identifier: Apache-2.0 *)
+From Coq Require Import List Arith Lia.
+From Wasm Require Import datatypes operations instantiation_spec instantiation_func interpreter_func.
+From Proof Require Import IndexDecoding FunctionBridge BodyStream ContextDecoding
+  HostExecution MeteredCalls EntryExecution CallExecution LinkedExecution.
+From Proof Require Initialization Requests.
+Import ListNotations interpreter_func.EmptyHost.
+Import Requests (provider, exported, func_addr).
+Local Notation tags := TypingBridge.Indexed.tags_of.
+Local Open Scope bool_scope.
+Local Opaque Nat.pow.
+
+Definition matches_function (instances : list instance) (addr : nat * nat)
+    (sig : TypingBridge.Indexed.tags) := @matches_function instances addr sig@.
+Definition within_limits size (max : option nat) min (limit : option nat) :=
+  @within_limits size max min limit@.
+Definition bind_import instances (memories : list linear) (types : list TypingBridge.Indexed.tags)
+    (refs : bindings) (item : item_type) :=
+  @bind_import instances memories types refs item@.
+Fixpoint resolve_imports instances memories types refs items :=
+  match items with
+  | [] => @resolve_imports _ _ _ refs []@
+  | item :: rest => @resolve_imports instances memories types refs (item ∷ rest)@
+  end.
+
+Lemma matches instances addr sig :
+  matches_function instances addr sig = MeteredCalls.matches instances addr sig.
+Proof.
+  unfold matches_function,MeteredCalls.matches,signature. rewrite lookup.
+  destruct (nth_error instances _); [rewrite lookup|reflexivity].
+  now destruct (nth_error (funcs _) _).
+Qed.
+
+Lemma exported_exact labels key k : exported labels key k = R.field labels key k.
+Proof.
+  induction labels as [|[[name tag] n] labels ih]; [reflexivity|].
+  cbn [exported fst snd R.field]. unfold eqb. now rewrite ih,Nat.eqb_sym,Bool.andb_comm.
+Qed.
+
+Lemma redirect id fs i : func_addr id fs i = F.address id fs i.
+Proof.
+  unfold func_addr,F.address,F.get_or. rewrite lookup.
+  destruct (nth_error fs i) as [addr|] eqn:hit.
+  - symmetry. now apply nth_error_nth.
+  - apply nth_error_None in hit. now rewrite nth_overflow.
+Qed.
+
+(* Export names were decoded from bytes and the kind selected a nonempty
+   index space. Consequently re-encoding cannot change either field. *)
+Lemma labels input d wasm :
+  binary input d wasm ->
+  let xs := ModuleValidation.labels (L.sections d) in
+  map R.expose (map ModuleValidation.export_of xs) = xs.
+Proof.
+  intros [_ (tfs & fs & gs & es & ds & fts & defs & ins & outs & encoding & _)].
+  destruct (ModuleExecution.fields _ _ _ _ _ _ _ _ _ _ _ encoding) as [sections layout].
+  pose proof (SectionPayloads.export_entries _ _ _ _ _ _ _ _ _ layout) as entries.
+  clear -entries. destruct entries as [|bytes tail xs size entries]; [reflexivity|].
+  clear size bytes. induction entries as [|bs x tail xs entry entries ih]; [reflexivity|].
+  cbn [map]. rewrite ih. f_equal.
+  destruct entry as [bs name mid kind i rest (raw & _ & -> & _) _ valid].
+  unfold R.expose, ModuleValidation.export_of. cbn [modexp_name modexp_desc]. rewrite unpack_bytes.
+  destruct (Byte.to_nat kind) as [|[|[|[|k]]]]; try reflexivity.
+  destruct k; change (i < 0) in valid; lia.
+Qed.
+
+Definition same_fields scope m :=
+  R.provider_name (E.public scope) = name m /\
+  R.provider_exports (E.public scope) = exports m /\
+  E.refs scope = functions (refs m).
+
+Definition directory env all :=
+  Forall2 same_fields env all /\ map E.id env = List.seq 0 (length env).
+
+Lemma register env all st r input wasm b :
+  directory env all -> binary input (L.input r) wasm ->
+  functions b = L.functions r ->
+  let d := L.input r in
+  directory (env ++ [E.register (length env) r st])
+    (all ++ [guest (L.name d) (L.source d) (L.sections d) b]).
+Proof.
+  intros [fields order] decoded bound d. split.
+  - apply Forall2_app; [exact fields|]. constructor; [|constructor].
+    split; [reflexivity|]. split; [exact (labels _ _ _ decoded)|now symmetry].
+  - rewrite map_app,order,app_length,seq_app. reflexivity.
+Qed.
+
+Definition find env key :=
+  List.find (fun p => ModuleFraming.equal (R.provider_name (E.public p)) key) env.
+
+Lemma first all key env tail :
+  Forall2 same_fields env tail -> forall n,
+  map E.id env = List.seq n (length env) ->
+  length all = n + length tail ->
+  match find env key with
+  | None => provider all key tail = None
+  | Some scope => provider all key tail = Some (E.id scope) /\
+      exists m, nth_error tail (E.id scope - n) = Some m /\ same_fields scope m
+  end.
+Proof.
+  intros pairs. induction pairs as [|p m env tail fields rest ih]; intros n order size; [reflexivity|].
+  cbn [map length List.seq] in order. injection order as id more.
+  cbn [length] in size. cbn [find List.find provider]. unfold cond. rewrite (proj1 fields).
+  destruct (ModuleFraming.equal (name m) key).
+  - split; [cbn [length]; f_equal; lia|]. exists m. rewrite id,Nat.sub_diag. auto.
+  - specialize (ih _ more ltac:(lia)). unfold find in ih.
+    destruct (List.find _ env) as [scope|] eqn:chosen; [|exact ih].
+    destruct ih as [picked (other & at_i & pair)]. split; [exact picked|].
+    exists other. split; [|exact pair].
+    apply find_some in chosen as [member _].
+    pose proof (in_map E.id _ _ member) as pos. rewrite more,in_seq in pos.
+    replace (E.id scope - n) with (S (E.id scope - S n)) by lia. exact at_i.
+Qed.
+
+Lemma provider_at env all key :
+  directory env all ->
+  match find env key with
+  | None => provider all key all = None
+  | Some scope => provider all key all = Some (E.id scope) /\
+      exists m, at_index all (E.id scope) = Some m /\ same_fields scope m
+  end.
+Proof.
+  intros [pairs order]. pose proof (first _ key _ _ pairs _ order eq_refl) as result.
+  destruct (find _ _); [|assumption].
+  destruct result as [chosen (m & slot & fields)].
+  split; [assumption|]. exists m. now rewrite lookup, Nat.sub_0_r in *.
+Qed.
+
+Definition selected all source key :=
+  match provider all source all with
+  | None => None
+  | Some id =>
+    match at_index all id with
+    | None => None
+    | Some m => option_map (func_addr id (functions (refs m))) (exported (exports m) key 0)
+    end
+  end.
+
+Definition target pair :=
+  let '(scope,i) := pair in F.address (E.id scope) (E.refs scope) i.
+
+Lemma selection env all source key t :
+  directory env all ->
+  selected all source key = option_map target (E.find_field env (source,key,Func t)).
+Proof.
+  intros index. pose proof (provider_at _ _ source index) as found.
+  unfold selected,E.find_field. fold (find env source).
+  destruct (find _ _) as [scope|]; [|now rewrite found].
+  destruct found as [choice (m & slot & _ & same & functions)].
+  rewrite choice,slot,exported_exact,<- same,<- functions. cbn [R.kind].
+  destruct (R.field _ _ _); [cbn [option_map target]; now rewrite redirect|reflexivity].
+Qed.
+
+Definition add refs fs := bind (functions refs ++ fs) (global_refs refs) (table refs) (memory refs).
+
+Lemma bind_function all ms ts b source key t tf :
+  nth_error ts t = Some tf ->
+  bind_import all ms (map tags ts) b (source,key,Func t) =
+    match selected all source key with
+    | None => None
+    | Some addr => if MeteredCalls.matches all addr (tags tf) then Some (add b [addr]) else None
+    end.
+Proof.
+  intros hit. unfold bind_import. cbn [fst snd]. unfold selected.
+  destruct (provider _ _ _); [|reflexivity]. destruct (at_index _ _); [|reflexivity].
+  rewrite nth_error_map,hit. cbn [option_map].
+  destruct (exported _ _ _); [now rewrite matches|reflexivity].
+Qed.
+
+Section Imports.
+Variables (bases : list nat) (providers : list R.provider) (w : store_record)
+  (env : list E.scope) (all : list instance) (p : program) (s : store).
+Hypothesis listing : directory env all.
+Hypothesis registry : Forall2 (E.registered_at bases) env providers.
+Hypothesis visible : LinkedExecution.visible p env.
+Hypothesis index : indexed bases w p.
+Hypothesis ready : closed all s w p true true.
+
+Lemma signature_check scope i key a expected :
+  In scope env -> R.field (R.provider_exports (E.public scope)) key 0 = Some i ->
+  let addr := target (scope,i) in
+  F.project bases addr = Some a ->
+  MeteredCalls.matches all addr (tags expected) =
+    external_type_checker w (MED_func (Mk_funcidx a)) (ET_func expected).
+Proof.
+  intros member field addr projected.
+  destruct (visible _ member _ _ field) as (n & actual & known).
+  destruct (index _ _ _ known) as (mapped & cl & stored & actual_type).
+  change (F.project bases addr = Some n) in mapped. rewrite projected in mapped. injection mapped as <-.
+  pose proof (proj1 (registered _ _ _ _ _ _ _ _ _ (ready _ _ _ known))) as sig.
+  unfold addr. cbn [target]. rewrite (checked_type _ _ _ _ sig),<- R.accepts_agrees.
+  cbn [R.accepts]. unfold R.test. rewrite stored,actual_type. symmetry. apply R.signature_agrees.
+Qed.
+
+Lemma check_function ms ts b source key t tf :
+  nth_error ts t = Some tf ->
+  let item := (source,key,Func t) in
+  bind_import all ms (map tags ts) b item =
+  match R.resolve providers w ts item with
+  | None => None
+  | Some _ => option_map (fun pair => add b [target pair]) (E.find_field env item)
+  end.
+Proof.
+  intros declared item. unfold item.
+  rewrite (bind_function _ _ _ _ _ _ _ _ declared), (selection _ _ _ _ t listing).
+  assert (ty : module_import_typer ts (imp_desc (import_of item)) = Some (ET_func tf)).
+  { unfold item,module_import_typer. cbn [import_of imp_desc convert].
+    assert (t < length ts) by (apply nth_error_Some; congruence).
+    pose proof (ssrbool.introT ssrnat.ltP H) as lt. unfold is_true in lt. now rewrite lt,declared. }
+  rewrite (R.resolve_agrees _ _ _ _ _ ty).
+  pose proof (E.find_projected _ _ _ item registry) as paired. fold item.
+  destruct (R.lookup providers item) as [v|]; [|now rewrite paired].
+  destruct paired as (scope & i & found & a & -> & projected).
+  destruct (member_field _ _ _ _ _ _ found) as [member hit].
+  rewrite found. cbn [option_map].
+  rewrite (signature_check _ _ _ _ tf member hit projected).
+  now destruct (external_type_checker _ _ _).
+Qed.
+
+(* A list can fail even when every name was present. Check the actual
+   declaration of each defining function before adding its reference. *)
+Lemma collect d ms ts items ins :
+  Forall function_import items ->
+  Forall2 (fun imp t => module_import_typing
+    (Build_t_context ts [] [] [] [] [] [] None) (imp_desc imp) t = true)
+    (map import_of items) ins ->
+  forall b, resolve_imports all ms (map tags ts) b items =
+    match R.externals providers w ts items with
+    | None => None
+    | Some _ => option_map (fun r => add b (L.functions r)) (E.bind env d items)
+    end.
+Proof.
+  intros kinds. revert ins.
+  induction kinds as [|[[source key] [t|lo hi|lo hi|tag mut]] items kind tail ih];
+    try contradiction; intros ins typed b.
+  - destruct b as [fs gs tab mem]. cbn [resolve_imports R.externals E.bind option_map L.functions].
+    unfold add. cbn [functions global_refs table memory]. now rewrite app_nil_r.
+  - inversion typed as [|? ty ? rest valid more]; subst.
+    destruct ty as [tf| | | ]; try discriminate.
+    apply Bool.andb_true_iff in valid as [_ at_t].
+    cbn [import_of imp_desc convert tc_types_t] in at_t.
+    destruct (nth_error ts t) as [actual|] eqn:decl; [|discriminate].
+    cbn [resolve_imports R.externals E.bind].
+    rewrite (check_function _ _ _ _ _ _ _ decl).
+    destruct (R.resolve _ _ _ _); [|reflexivity].
+    destruct (E.find_field _ _) as [[scope i]|]; [|now destruct (R.externals _ _ _ _)].
+    cbn [option_map]. rewrite (ih _ more).
+    destruct (R.externals _ _ _ _); [|reflexivity].
+    destruct (E.bind _ _ _); [|reflexivity].
+    cbn [option_map E.install snd L.functions target].
+    unfold add. cbn [functions global_refs table memory]. now rewrite <- app_assoc.
+Qed.
+
+Definition imports all s d :=
+  resolve_imports all (memories s) (ModuleContext.signatures (L.source d))
+    Initialization.fresh (ModuleContext.linked (L.source d)).
+
+Lemma resolve_exact input d wasm :
+  binary input d wasm -> Forall function_import (ModuleContext.linked (L.source d)) ->
+  forall state, imports all state d =
+      match module_imports_typer (mod_types wasm) (mod_imports wasm),
+            R.addresses providers (ModuleContext.linked (L.source d)) with
+      | Some ins, Some vs =>
+        if seq.all2 (external_type_checker w) vs ins
+        then option_map (fun r => add Initialization.fresh (L.functions r))
+               (E.bind env d (ModuleContext.linked (L.source d)))
+        else None
+      | _,_ => None
+      end.
+Proof.
+  intros [_ (ts & fs & gs & es & ds & fts & defs & ins & outs & encoding & -> & _)] kinds.
+  destruct (ModuleExecution.fields _ _ _ _ _ _ _ _ _ _ _ encoding) as [sections layout].
+  pose proof (SectionPayloads.type_tags _ _ _ _ _ _ _ _ _ layout) as sigs.
+  pose proof (SectionPayloads.imported_types _ _ _ _ _ _ _ _ _ layout) as typed.
+  pose proof (ModuleCompleteness.imports_complete _ _ _ typed) as check.
+  cbn [tc_types_t] in check. intros state.
+  cbn [ModuleValidation.build mod_types mod_imports]. rewrite check.
+  unfold imports. rewrite sigs,(collect d _ _ _ _ kinds typed).
+  rewrite (R.imports_agree providers w _ _ _ check).
+  destruct (R.addresses providers _); [now destruct (seq.all2 _ _ _)|reflexivity].
+Qed.
+
+Theorem accepts_exact input d wasm state :
+  binary input d wasm -> Forall function_import (ModuleContext.linked (L.source d)) ->
+  ((exists b, imports all state d = Some b) <->
+    exists ins vs, module_imports_typer (mod_types wasm) (mod_imports wasm) = Some ins /\
+      R.addresses providers (ModuleContext.linked (L.source d)) = Some vs /\
+      seq.all2 (external_type_checker w) vs ins = true).
+Proof.
+  intros encoded kinds. rewrite (resolve_exact _ _ _ encoded kinds state).
+  split.
+  - intros [b hit]. destruct (module_imports_typer _ _) as [ins|]; [|discriminate].
+    destruct (R.addresses _ _) as [vs|]; [|discriminate].
+    destruct (seq.all2 _ _ _) eqn:ok; [now exists ins,vs|discriminate].
+  - intros (ins & vs & typed & found & checked).
+    destruct (E.resolve_refs _ _ _ d _ _ registry found) as (r & bound & _).
+    rewrite typed,found,checked,bound. now eexists.
+Qed.
+End Imports.
+
+(* Successful no-start case of Lib.instantiate, on decoded modules.
+   Keep the reservation and allocation in the same order as the runtime. *)
+Definition install all s d :=
+  let source := L.source d in let extra := L.sections d in
+  match imports all s d with
+  | None => None
+  | Some imported =>
+    match Initialization.budget (ModuleContext.memory source) (pages_left s) with
+    | None => None
+    | Some remaining =>
+      match Initialization.initialize (length all) imported s source extra with
+      | None => None
+      | Some (b,t) => Some (all ++ [guest (L.name d) source extra b],
+          shared (memories t) remaining (globals t) (entries t) (output t))
+      end
+    end
+  end.
+
+Fixpoint link all s ds :=
+  match ds with
+  | [] => Some (all,s)
+  | d :: ds =>
+    match install all s d, ModuleValidation.startup (L.sections d) with
+    | Some (next,t), None => link next t ds
+    | _,_ => None
+    end
+  end.
+
+Definition plain := fun _ : nat => Initialization.fresh.
+Lemma allocation all d r quota next :
+  functions_alone d -> L.input r = d ->
+  L.load (length all) r Initialization.blank = Some next ->
+  imports all (Initialization.empty quota) d = Some (add Initialization.fresh (L.functions r)) ->
+  install all (Initialization.empty quota) d = Some
+    (all ++ [module_at plain (length all) r],Initialization.empty quota).
+Proof.
+  intros only <- loaded resolved. destruct (blank _ _ _ _ only eq_refl loaded) as [_ [data elements]].
+  destruct only as [_ [empty [tab mem]]].
+  unfold install. rewrite resolved,mem. cbn [Initialization.empty pages_left Initialization.budget
+    Initialization.pages cond ltb Nat.ltb Nat.leb].
+  unfold Initialization.initialize. rewrite tab,mem,empty,elements,data.
+  now rewrite Nat.sub_0_r.
+Qed.
+
+Lemma no_data bases providers w env all p objects quota :
+  library bases providers w env Initialization.blank all p objects ->
+  Forall independent objects ->
+  let s := Initialization.empty quota in
+  closed all s w p true true /\ initial_stores s w true.
+Proof.
+  intros lib detached s. split.
+  - apply (close _ _ _ _ _ (definitions _ _ _ _ _ _ _ _ lib)).
+    apply Forall_forall. intros obj member.
+    exact (unbound _ (proj1 (Forall_forall _ _) detached _ member) _ _ _).
+  - intros _. split.
+    + exists bases,[]. exact (stores _ _ _ _ _ _ _ _ lib).
+    + split; [constructor|discriminate].
+Qed.
+
+Lemma resolved bases providers w env all p objects input d wasm r quota vs u owner exports start :
+  library bases providers w env Initialization.blank all p objects ->
+  Forall independent objects -> directory env all ->
+  binary input d wasm -> functions_alone d ->
+  E.bind env d (ModuleContext.linked (L.source d)) = Some r ->
+  R.addresses providers (ModuleContext.linked (L.source d)) = Some vs ->
+  interp_instantiate w wasm vs = Some (u,owner,exports,start) ->
+  imports all (Initialization.empty quota) d = Some (add Initialization.fresh (L.functions r)).
+Proof.
+  intros lib detached paired encoded only bound addresses loaded.
+  pose proof (proj1 (no_data _ _ _ _ _ _ _ quota lib detached)) as closed.
+  destruct lib as [_ [_ registry] _ visible index _].
+  rewrite (resolve_exact _ _ _ _ _ _ _ paired registry visible index closed _ _ _ encoded (proj1 only)).
+  destruct (proj1 encoded) as [_ (ts & fs & gs & fts & defs & ins & es & ds & outs &
+    shape & _ & _ & _ & check & _ & _ & _ & _ & _ & typed)].
+  pose proof (proj2 (checked_types _ _ _ _ _ _ _ _ _ _ typed loaded)) as compatible.
+  rewrite shape. cbn [ModuleValidation.build mod_types mod_imports].
+  now rewrite check,addresses,compatible,bound.
+Qed.
+
+Lemma replay quota providers bases w ds modules providers' bases' u :
+  E.links providers bases w ds modules providers' bases' u ->
+  forall inputs env all p objects,
+    encodings inputs ds modules -> Forall functions_alone ds ->
+    library bases providers w env Initialization.blank all p objects ->
+    Forall independent objects -> directory env all ->
+    exists env' all' q objects',
+      link all (Initialization.empty quota) ds = Some (all',Initialization.empty quota) /\
+      library bases' providers' u env' Initialization.blank all' q objects' /\
+      Forall independent objects' /\ directory env' all'.
+Proof.
+  intros linked. induction linked as
+    [providers bases w|providers bases w d wasm vs mid owner exports ds modules final end_bases u
+      addresses loaded more ih]; intros inputs env all p objects encoded only current detached pairs.
+  - exists env,all,p,objects. now split.
+  - inversion encoded as [|input decl module' tail ds' modules' first rest]; subst.
+    inversion only as [|? ? this later]; subst.
+    destruct (E.prepare_next _ _ _ _ _ _ _ _ _ _ _ _
+      (registry _ _ _ _ _ _ _ _ current) (stores _ _ _ _ _ _ _ _ current)
+      (proj1 first) addresses loaded)
+      as (r & next & bound & same & imported & placed & paired & start).
+    pose proof (resolved _ _ _ _ _ _ _ _ _ _ _ quota _ _ _ _ _ current detached pairs
+      first this bound addresses loaded) as got.
+    destruct (blank _ _ _ _ this same placed) as [same_store _]. subst next.
+    destruct (extend plain _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ current first
+        bound same imported loaded paired) as (q & obj & library' & free).
+    assert (plain_objects : Forall independent (objects ++ [obj])).
+    { apply Forall_app. split; [exact detached|]. constructor; [now apply free|constructor]. }
+    assert (directory' : directory (env ++ [E.register (length env) r Initialization.blank])
+        (all ++ [module_at plain (length env) r])).
+    { apply (register _ _ _ _ input wasm _ pairs); [now rewrite same|reflexivity]. }
+    pose proof (lengths _ _ _ _ _ _ _ _ current) as size.
+    rewrite <- size in placed.
+    pose proof (allocation _ _ _ _ _ this same placed got) as done. rewrite size in done.
+    unfold E.start_target in start. rewrite same in start.
+    destruct (ModuleValidation.startup (L.sections d)) eqn:none; [contradiction|].
+    cbn [link]. rewrite done,none.
+    exact (ih _ _ _ _ _ rest later library' plain_objects directory').
+Qed.
+
+Definition public providers all s (w : store_record) (p : program) :=
+  forall name key a,
+    R.lookup providers (name,key,Func 0) = Some (MED_func (Mk_funcidx a)) ->
+    exists addr m cl,
+      selected all name key = Some addr /\
+      nth_error (s_funcs w) a = Some cl /\
+      nth_error all (fst addr) = Some m /\ p addr a (cl_type cl) /\
+      forall args results caller budget, cl_type cl = Tf (map typeof args) results ->
+        agreement all s w p true true caller results m addr a args budget.
+
+Theorem from_bytes inputs ds :
+  Forall2 (L.decoded_request UnicodeNames.utf8) inputs ds ->
+  Forall functions_alone ds ->
+  exists modules, encodings inputs ds modules /\
+    forall providers bases w,
+      E.links [] [] empty_store_record ds modules providers bases w ->
+      forall quota, let s := Initialization.empty quota in
+      exists all p,
+        link [] s ds = Some (all,s) /\
+        closed all s w p true true /\ initial_stores s w true /\
+        public providers all s w p.
+Proof.
+  intros decoded only. destruct (choose_all _ _ decoded) as [modules pairs].
+  exists modules. split; [assumption|]. intros providers bases w linked quota s.
+  destruct (replay quota _ _ _ _ _ _ _ _ linked _ _ _ _ _ pairs only empty_library
+    (Forall_nil _) (conj (Forall2_nil _) eq_refl))
+    as (env & all & p & objects & built & lib & detached & directory).
+  destruct (no_data _ _ _ _ _ _ _ quota lib detached) as [closed good].
+  exists all,p. do 3 (split; [assumption|]). intros name key a chosen.
+  assert (data : Forall (connected s w p) objects).
+  { apply Forall_forall. intros obj member.
+    exact (unbound _ (proj1 (Forall_forall _ _) detached _ member) _ _ _). }
+  destruct (public_execution _ _ _ _ _ _ _ _ _ lib good data _ _ _ chosen)
+    as (scope & i & m & cl & stored & field & here & provided & execution).
+  exists (target (scope,i)),m,cl. split; [now rewrite (selection _ _ _ _ 0 directory),field|].
+  exact (conj stored (conj here (conj provided execution))).
+Qed.
+
+Print Assumptions from_bytes.

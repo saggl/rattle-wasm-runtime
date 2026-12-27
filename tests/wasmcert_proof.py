@@ -373,6 +373,33 @@ def requests():
     return fill("Requests", [], [], clauses)
 
 
+def runtime_imports():
+    specs = Path(__file__).resolve().parents[1] / "specs/Lib.antt"
+    rules = equations(specs, "abbrev pub matches_function :", "abbrev pub resolve_imports :")
+    rules += equations(specs, "Bindings → List Import → Option Bindings", "abbrev pub read_global :")
+    clauses = []
+    for rule in rules:
+        lhs, rhs = rule.split(" =", 1)
+        for field, term in (
+            ("list_eq eqb", "ModuleFraming.equal"), ("lookup types", "List.nth_error types"),
+            ("addr.0", "(fst addr)"), ("addr.1", "(snd addr)"), ("m.funcs", "(funcs m)"),
+            ("f.1.1", "(snd (snd f))"), ("sig.0", "(fst sig)"), ("sig.1", "(snd sig)"),
+            ("item.0", "(fst (fst item))"), ("item.1", "(snd (fst item))"),
+            ("item.2", "(snd item)"), ("m.exports", "(exports m)"),
+            ("tab.1", "(snd (fst tab))"), ("tab.2", "(snd tab)"),
+            ("mem.0", "(fst mem)"), ("mem.1", "(snd mem)"), ("actual.0", "(fst (fst actual))"),
+            ("g.1", "(snd (fst g))"), ("g.2", "(snd g)"),
+            ("[ addr ]", "(addr :: nil)"), ("[ g ]", "(g :: nil)"), ("bindings ", "bind "),
+        ):
+            rhs = rhs.replace(field, term)
+        for field in ("functions", "globals", "table", "memory"):
+            project = "global_refs" if field == "globals" else field
+            rhs = rhs.replace("m.refs." + field, f"({project} (MeteredCalls.refs m))")
+            rhs = rhs.replace("refs." + field, f"({project} refs)")
+        clauses.append(lhs + " =" + rhs)
+    return fill("RuntimeImports", [], [], clauses)
+
+
 def store_effects():
     proofs = Path(__file__).resolve().parents[1] / "proofs"
     memory = proofs / "ArrayMemory.antt"
@@ -862,6 +889,7 @@ def prove(work):
         "Requests": requests(),
         "LinkedExports": linked_exports(),
         "LinkedExecution": Path(__file__).with_name("LinkedExecution.v").read_text(),
+        "RuntimeImports": runtime_imports(),
         "CallExample": call_example(),
     }
     for name, text in proofs.items():

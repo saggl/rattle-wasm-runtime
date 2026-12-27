@@ -359,7 +359,9 @@ Qed.
 
 Lemma blank d r next id :
   functions_alone d -> L.input r = d ->
-  L.load id r Initialization.blank = Some next -> next = Initialization.blank.
+  L.load id r Initialization.blank = Some next ->
+  next = Initialization.blank /\
+  ModuleValidation.data (L.sections d) = [] /\ ModuleValidation.elements (L.sections d) = [].
 Proof.
   intros [_ [no_globals [no_table no_memory]]] same.
   unfold L.load, L.load_tables, L.load_memories, ModuleValidation.tabs, ModuleValidation.mems.
@@ -367,7 +369,7 @@ Proof.
   destruct (L.select (L.memory_addrs r) _ _) as [[|i]|],
     (L.select (L.table_addrs r) _ _) as [[|j]|];
     destruct (ModuleValidation.data (L.sections d)), (ModuleValidation.elements (L.sections d));
-    try discriminate; now intros [= <-].
+    try discriminate; intros [= <-]; auto.
 Qed.
 
 Lemma extend supply bases providers w env st all p objects input d wasm vs u owner exports start r next :
@@ -484,7 +486,7 @@ Proof.
       destruct (E.start_target _ _) eqn:chosen; [contradiction|exact built].
     + split; [exact lib|]. intros initial prior none group.
       inversion group as [|? ? this later]; subst st.
-      apply independent'; [exact (blank _ _ _ _ this same placed)| |assumption|assumption].
+      apply independent'; [exact (proj1 (blank _ _ _ _ this same placed))| |assumption|assumption].
       apply Forall_app. split; [exact prior|]. constructor; [now apply free|constructor].
 Qed.
 
@@ -516,6 +518,16 @@ Definition public_calls env providers all s (w : store_record) p :=
       forall args results caller budget, cl_type cl = Tf (map typeof args) results ->
         agreement all s w p true true caller results m addr a args budget.
 
+Lemma member_field env name key t scope i :
+  E.find_field env (name,key,Func t) = Some (scope,i) ->
+  In scope env /\ R.field (R.provider_exports (E.public scope)) key 0 = Some i.
+Proof.
+  unfold E.find_field. destruct (List.find _ env) as [p|] eqn:chosen; [|discriminate].
+  apply find_some in chosen as [member _].
+  destruct (R.field _ _ _) as [j|] eqn:field; [|discriminate].
+  intros [= <- <-]. now split.
+Qed.
+
 Lemma public_execution bases providers w env st all p objects s :
   library bases providers w env st all p objects ->
   initial_stores s w true -> Forall (connected s w p) objects ->
@@ -525,12 +537,7 @@ Proof.
   pose proof (E.find_projected _ _ _ (name,key,Func 0) registered) as agreement.
   rewrite selected in agreement. destruct agreement as (scope & i & lookup & b & eq & projection).
   injection eq as <-.
-  assert (In scope env /\ R.field (R.provider_exports (E.public scope)) key 0 = Some i) as [member hit].
-  { unfold E.find_field in lookup. destruct (List.find _ env) as [provider|] eqn:chosen;
-      [|discriminate].
-    apply find_some in chosen as [member _].
-    destruct (R.field _ _ _) as [j|] eqn:field; [|discriminate].
-    injection lookup as <- <-. now split. }
+  destruct (member_field _ _ _ _ _ _ lookup) as [member hit].
   destruct (visible _ member _ _ hit) as (c & tf & provided).
   destruct (index _ _ _ provided) as (flat & cl & stored & type).
   rewrite flat in projection. injection projection as ->.
