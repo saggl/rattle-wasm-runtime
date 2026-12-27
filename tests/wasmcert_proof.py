@@ -20,7 +20,7 @@ def equations(path, first, last=None):
     for line in text.splitlines():
         if not line or line.startswith("--") or re.fullmatch(r"(abbrev|unfoldable) (pub )?\w+ : [^=]+", line):
             continue
-        if not re.fullmatch(r"[a-zA-Z0-9_ (),=∷\[\]|&.?:↦%/ℕℤ×+λ{};^*\-]+", line):
+        if not re.fullmatch(r"[a-zA-Z0-9_ (),=∷\[\]|&.?:↦%/ℕℤ×≡⊥⊎+λ{};^*\-]+", line):
             raise ValueError(f"Unsupported equation in {path}: {line}")
         if line.startswith((" ", "}", "]")) and rules:
             rules[-1] += "\n" + line
@@ -591,6 +591,25 @@ def numeric_steps():
     return fill("NumericSteps", [], [], clauses)
 
 
+def trace_equations():
+    machine = Path(__file__).resolve().parents[1] / "proofs/Machine.antt"
+    rules = equations(machine, "abbrev pub Derives :", "pub unique :")
+    rules += equations(machine, "abbrev pub Prefix :", "trace_step :")
+    return rules
+
+
+def machine_trace():
+    # A dependent pair with a list or store witness becomes an existential.
+    clauses = []
+    for rule in trace_equations():
+        rule = rule.replace("out.0", "(fst out)").replace("out.1", "(snd out)")
+        rule = rule.replace("(states : List Store) ×", "exists states : list store,")
+        rule = rule.replace("(stop : Store) ×", "exists stop : store,")
+        rule = rule.replace(" ≡ ", " = ").replace(" × ", " /\\ ").replace(" ⊎", " \\/")
+        clauses.append(rule.replace("⊥", "False"))
+    return fill("MachineTrace", [], [], clauses)
+
+
 def metered_calls():
     proofs = Path(__file__).resolve().parents[1] / "proofs"
     machine = proofs / "Machine.antt"
@@ -995,6 +1014,7 @@ def prove(work):
         "BindingSafety": Path(__file__).with_name("BindingSafety.v").read_text(),
         "CapabilitySafety": Path(__file__).with_name("CapabilitySafety.v").read_text(),
         "GuestTransitions": Path(__file__).with_name("GuestTransitions.v").read_text(),
+        "MachineTrace": machine_trace(),
         "MixedExecution": Path(__file__).with_name("MixedExecution.v").read_text(),
         "MixedBatch": Path(__file__).with_name("MixedBatch.v").read_text(),
         "HostHistory": Path(__file__).with_name("HostHistory.v").read_text(),

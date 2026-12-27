@@ -1,0 +1,46 @@
+(* SPDX-License-Identifier: Apache-2.0 *)
+From Coq Require Import List Arith Lia.
+From Proof Require Import HostExecution MeteredCalls StoreEffects.
+Import ListNotations.
+
+(* These are the trace predicates from Machine.antt. A terminal step
+   records the last store. A live prefix has no terminal step. *)
+Fixpoint Derives all f prev s (result : outcome) (states : list store) :=
+  match states with
+  | [] => @Derives all f prev s result []@
+  | state :: xs => @Derives all f prev s result (state ∷ xs)@
+  end.
+Fixpoint Prefix all f prev s n (stop : store) :=
+  match n with
+  | 0 => @Prefix all f prev s zero stop@
+  | S n => @Prefix all f prev s (suc n) stop@
+  end.
+Definition Witness all f prev s fuel (out : outcome * nat) :=
+  @Witness all f prev s fuel out@.
+
+Theorem exact all n :
+  forall f prev s out left,
+  Witness all f prev s n (out,left) <-> evaluate n all f prev s = (out,left).
+Proof.
+  induction n as [|n ih]; intros f prev s out left; unfold Witness; cbn [fst snd evaluate].
+  - split.
+    + intros [([|u xs] & run & count)|(t & -> & same)]; [contradiction|discriminate|].
+      cbn [Prefix] in same. now subst.
+    + intros [= <- <-]. right. exists s. now split.
+  - destruct (step_once all f prev s) as [g saved t|done] eqn:move.
+    + rewrite <- ih. unfold Witness. cbn [fst snd].
+      split.
+      * intros [([|u xs] & run & count)|(v & cut & path)]; [contradiction| |].
+        -- cbn [Derives] in run. rewrite move in run. cbn [length] in count. injection count as rest.
+           left. exists xs. tauto.
+        -- cbn [Prefix] in path. rewrite move in path. right. now exists v.
+      * intros [(xs & run & count)|(v & cut & path)].
+        -- left. exists (t :: xs). cbn [Derives length Nat.add]. rewrite move,count. auto.
+        -- right. exists v. cbn [Prefix]. rewrite move. auto.
+    + split.
+      * intros [([|u xs] & run & count)|(v & cut & path)]; [contradiction| |].
+        -- cbn [Derives] in run. rewrite move in run. destruct run as [-> [_ ->]].
+           cbn [length] in count. now injection count as ->.
+        -- cbn [Prefix] in path. now rewrite move in path.
+      * intros [= <- <-]. left. exists [final_store done]. cbn [Derives]. now rewrite move; auto.
+Qed.

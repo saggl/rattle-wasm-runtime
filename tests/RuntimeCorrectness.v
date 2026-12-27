@@ -1,7 +1,7 @@
 (* SPDX-License-Identifier: Apache-2.0 *)
 From Coq Require Import List.
 From Proof Require CoreModule LinkedStartup LinkedRequests Requests CapabilitySafety MixedBatch ReadIsolation
-  HostHistory Command.
+  HostHistory Command MixedExecution MachineTrace.
 Import ListNotations.
 Module S := LinkedStartup.
 Module R := LinkedRequests.
@@ -90,7 +90,10 @@ Definition behavior inputs input mode items limit pages reply :=
 Record protections plan pages limit : Prop := {
   permissions : C.guarded plan pages limit;
   isolation : ReadIsolation.isolated plan pages limit;
-  host_calls : HostHistory.recorded plan pages limit
+  host_calls : HostHistory.recorded plan pages limit;
+  traces : forall all s budget, C.stage plan pages limit (all,s,budget) ->
+    forall n f prev out left, MixedExecution.trace plan all n f prev s out left <->
+      MachineTrace.Witness all f prev s n (out,left)
 }.
 
 Definition command_result inputs input mode items limit pages result :=
@@ -119,7 +122,12 @@ Proof.
   exists plan,main. split; [assumption|]. split; [assumption|].
   split; [exact (guest_exact _ _ _ _ checked good valid)|].
   intros limit pages. split.
-  { constructor; [now apply C.guards|now apply ReadIsolation.staged|now apply HostHistory.staged]. }
+  { constructor.
+    - now apply C.guards.
+    - now apply ReadIsolation.staged.
+    - now apply HostHistory.staged.
+    - intros all s budget path n f prev out left. rewrite MachineTrace.exact.
+      exact (MixedExecution.trace_exact _ _ _ _ _ _ _ _ _ (proj1 (C.stages _ _ _ _ good path))). }
   intros mode items actual.
   assert (forall reply, behavior inputs input mode items limit pages reply <-> actual = reply) as reports.
   { intros reply. unfold actual. rewrite <- (MixedBatch.batch_exact _ _ _ _ _ _ reply good approved).

@@ -216,7 +216,7 @@ Prefix all f prev s (suc n) stop =
       | More next callers after ↦ Prefix all next callers after n stop
     ]
 
-abbrev Witness : List Instance → Frame → List Frame → Store → ℕ → Outcome × ℕ → Type 0
+abbrev pub Witness : List Instance → Frame → List Frame → Store → ℕ → Outcome × ℕ → Type 0
 Witness all f prev s fuel out =
     ((states : List Store) × Derives all f prev s out.0 states × (length states + out.1 ≡ fuel)) ⊎
     ((stop : Store) × (out ≡ (Err (Exhausted, stop), 0)) × Prefix all f prev s fuel stop)
@@ -234,11 +234,29 @@ trace_step all f prev s fuel (More next callers after) took rest =
       | inr cut ↦ inr (cut.0, grind only (auto, took, cut.1), grind only (auto, took, cut.2))
     ]
 
-trace_of : (all : List Instance) (fuel : ℕ) (f : Frame) (prev : List Frame) (s : Store) →
+pub trace_of : (all : List Instance) (fuel : ℕ) (f : Frame) (prev : List Frame) (s : Store) →
     Witness all f prev s fuel (evaluate fuel all f prev s)
 trace_of all zero f prev s = inr (s, refl, refl)
 trace_of all (suc fuel) f prev s =
     trace_step all f prev s fuel (step_once all f prev s) refl (trace_of all fuel)
+
+prefix_result : (all : List Instance) (fuel : ℕ) (f : Frame) (prev : List Frame) (s stop : Store) →
+    Prefix all f prev s fuel stop → evaluate fuel all f prev s ≡ (Err (Exhausted, stop), 0)
+prefix_result all zero f prev s stop h = grind auto
+prefix_result all (suc fuel) f prev s stop h =
+    let tail = λ (next : Frame) (callers : List Frame) (after : Store).
+        prefix_result all fuel next callers after stop in
+    grind only (auto, h, tail)
+
+-- A trace determines the entire answer, including fuel left after a
+-- terminal step or the exact store at the end of a live prefix.
+pub witness_result : (all : List Instance) (fuel : ℕ) (f : Frame) (prev : List Frame) (s : Store)
+    (out : Outcome × ℕ) → Witness all f prev s fuel out → evaluate fuel all f prev s ≡ out
+witness_result all fuel f prev s (result, left) h =
+    elim h [
+      | inl path ↦ grind only (auto, path.2, replay all f prev s result path.0 fuel path.1)
+      | inr cut ↦ grind only (auto, cut.1, prefix_result all fuel f prev s cut.0 cut.2)
+    ]
 
 -- Translation of a reachable runtime state into reference values.
 abbrev pub frame : Invocation → Frame

@@ -18,7 +18,7 @@ gets an error and no partial results.
 [Run an example](#build-and-test) · [Run a Rust guest](#run-a-rust-guest) ·
 [CLI reference](#cli-reference) · [Proofs and tests](#proofs-and-tests) ·
 [WasmCert comparison](#independent-comparison-with-wasmcert) ·
-[Lean 4 arithmetic](#lean-4-arithmetic)
+[Lean 4 checks](#lean-4-checks)
 
 ## What the proofs cover
 
@@ -930,6 +930,12 @@ consulting a fuel budget. Each charged step records its resulting store.
 terminal resource failure from a well-typed linked call. If fuel runs
 out first, the proof gives the exact number of steps and the resulting
 store, even for an infinite loop. This covers recursion and host calls.
+`Machine.trace_of` and `Machine.witness_result` prove both directions.
+Every evaluation has a trace or a live prefix, and every such witness
+determines the exact outcome and remaining fuel. [Coq](tests/MachineTrace.v.in)
+also connects this characterization to [mixed execution](tests/MixedExecution.v)
+at every reachable stage of loading and running a batch.
+
 `Machine.metered_call` proves that replay under any budget agrees with
 the runtime. A shorter budget stops at the corresponding store and
 reports exhaustion. The usage counter saturates at the maximum `u64`.
@@ -1310,7 +1316,7 @@ Rattle is an unmaintained research preview. Its [trusted base and known gaps](ht
 apply, including the assumptions about the machine, scheduling and resource
 exhaustion.
 
-### Lean 4 arithmetic
+### Lean 4 checks
 
 [Lean](lean/Integer.lean) checks all 50 binary integer opcodes against
 its built-in bit vectors. The proofs cover every pair of `i32` or `i64`
@@ -1319,6 +1325,13 @@ division, remainder, bitwise operations, shifts and rotations. A zero
 divisor traps. Dividing the smallest signed integer by −1 traps too,
 while the corresponding remainder is zero. Shifts and rotations reduce
 the count modulo the word width.
+
+[Machine.lean](lean/Machine.lean) checks nine equations from
+[Machine.antt](proofs/Machine.antt) for any deterministic step function.
+For every budget, a trace or live prefix describes exactly the result
+the evaluator returns. Coq instantiates the argument with the actual
+step rules of the model. [Command.lean](lean/Command.lean) checks the
+five cases that turn a report into a public result or error code.
 
 With Python 3 and [Elan](https://github.com/leanprover/elan) or the
 [pinned Lean version](lean/lean-toolchain) on your path, run
@@ -1896,7 +1909,7 @@ execution succeeds.
 
 [GuestTransitions](tests/GuestTransitions.v) checks call dispatch,
 including indirect calls through the final table after all segment
-writes. It uses the [shared integer rules](#lean-4-arithmetic) for
+writes. It uses the [shared integer rules](#lean-4-checks) for
 bounded binary integer operands. The mixed proof still shares control,
 state, other numeric, import, allocation and export primitives with
 the translated model. Host steps use WasmCert's byte host. The separate
@@ -2300,7 +2313,7 @@ discrepancies described above.
 
 #### Shared equations
 
-The Coq proofs use 375 distinct equations from the AnTT sources.
+The Coq proofs use 380 distinct equations from the AnTT sources.
 For example, the loop rule puts an empty label on the label stack even
 when the loop returns a value. Coq checks that equation for arbitrary
 loop bodies, enclosing labels and parent stacks.

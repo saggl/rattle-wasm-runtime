@@ -28,7 +28,7 @@ jobs:
           apt-get update
           apt-get install -y --no-install-recommends ca-certificates make python3 \
             coq libcoq-mathcomp-ssreflect libcoq-ext-lib libcoq-flocq
-      - name: Check typing and instantiation against WasmCert-Coq v1.0
+      - name: Check typing, instantiation and execution against WasmCert-Coq v1.0
         run: python3 -B tests/wasmcert_proof.py
 
   lean:
@@ -38,7 +38,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Check integer operations and command results with Lean 4
+      - name: Check integer operations, execution traces and command results with Lean 4
         run: |
           version=$(sed 's/^leanprover\/lean4:v//' lean/lean-toolchain)
           archive="lean-$version-linux.tar.zst"
