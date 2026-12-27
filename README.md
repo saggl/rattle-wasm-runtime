@@ -51,6 +51,8 @@ with no imports, Coq derives those bindings and stores from successful
 WasmCert instantiation in an empty store. The [batch proof](tests/Requests.v.in)
 then follows the optional start function and any list of parsed requests,
 including invalid requests, traps and resource limits.
+For [function-only links](tests/LinkedExecution.v) without starts, the
+comparison follows imports and re-exports to the defining instance.
 The [reference rules](tests/Reference.v)
 use WasmCert reductions and explicit rules for 36 numeric instructions
 and five signed loads. Those rules address differences in the pinned
@@ -1942,6 +1944,20 @@ indirect target traps even at the depth limit. A valid call at that
 limit charges one last step and reports exhaustion with 1,023 suspended
 callers. Running out of fuel earlier leaves a resumable execution prefix.
 
+[LinkedExecution.from_bytes](tests/LinkedExecution.v) derives the function
+bindings for a chain of decoded modules. It assumes successful WasmCert
+links from an empty store and no start functions. The proof follows
+named imports through re-exports, checks the signature of each resolved
+function and keeps earlier code available as new modules append their
+functions. With matching initial stores and data bindings, a public
+function selected by provider and export name has a corresponding
+execution for any matching arguments and fuel budget.
+
+For modules that import and define only functions,
+`LinkedExecution.functions_only` derives those initial conditions too.
+It uses the Coq registry and import resolver. The comparison with the
+runtime's instance records and import checks is a separate obligation.
+
 [StateExecution](tests/StateExecution.v) extends both call theorems
 with global reads and writes, full-width and unsigned loads, all stores,
 `memory.size` and `memory.grow`. This requires matching initial values,
@@ -2178,7 +2194,7 @@ patterns for recursive cases. Python translates the terms, including matches and
 Missing, duplicate or unexpected cases fail the build.
 The script also checks archive digests, builds the required theories,
 copies the signature tables and examples into equalities checked by Coq,
-and rechecks all 60 proof files with `coqchk`.
+and rechecks all 61 proof files with `coqchk`.
 To reproduce it on Debian 12 with `ca-certificates`, `make`, `python3`,
 `coq`, `libcoq-mathcomp-ssreflect`, `libcoq-ext-lib` and `libcoq-flocq`
 installed, run

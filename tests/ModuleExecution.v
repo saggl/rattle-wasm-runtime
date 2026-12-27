@@ -257,6 +257,55 @@ Definition resources s w m owner gs ms :=
   StateExecution.links (map StoreEffects.maximum (memories s)) (MemoryExecution.layout w)
     m owner gs ms.
 
+Definition slice (w : store_record) base owner fs :=
+  forall i fn, nth_error fs i = Some fn ->
+    nth_error (s_funcs w) (base+i) =
+      Some (IP.gen_func_instance host_function_eqType fn owner).
+
+Lemma stored_slice (w : store_record) prior owner fs :
+  s_funcs w = prior ++ map (fun fn => IP.gen_func_instance host_function_eqType fn owner) fs ->
+  slice w (length prior) owner fs.
+Proof.
+  intros store i fn found. rewrite store,nth_error_app2 by lia.
+  rewrite Nat.add_sub_swap by lia.
+  now rewrite Nat.sub_diag,Nat.add_0_l,nth_error_map,found.
+Qed.
+
+Lemma native owner C id ts body tf :
+  inst_types owner = tc_types_t C ->
+  module_func_typing C (Build_module_func (Mk_typeidx id) ts body) tf ->
+  IP.gen_func_instance host_function_eqType (Build_module_func (Mk_typeidx id) ts body) owner =
+    FC_func_native owner tf ts body.
+Proof.
+  destruct tf. intros types [_ [same _]].
+  unfold IP.gen_func_instance. cbn [modfunc_type modfunc_locals modfunc_body].
+  now rewrite types,(ssrbool.elimT eqtype.eqP same).
+Qed.
+
+(* The definitions occupy a contiguous range in the reference store.
+   Imported functions affect the caller's indices but never this range. *)
+Lemma definition_slice all m s w index fs fts C owner base mutable core program :
+  nth_error all index = Some m ->
+  functions_at m C fs fts -> fragment mutable core fs ->
+  slice w base owner fs ->
+  bindings_match s w program mutable m C index owner ->
+  forall addr a tf, local_program index base fts addr a tf ->
+    installed all s w program mutable core addr a tf.
+Proof.
+  intros loaded entries enabled store bindings.
+  pose proof (proj1 (proj2 (proj2 bindings))) as types.
+  intros [mid i] a [ps rs] [same [at_i found]]. cbn [fst snd] in *. subst mid a.
+  destruct (entries _ _ _ found) as (id & groups & tree & body & hit & entry & corr & small & typed).
+  exists m,id,groups,tree,body,owner,C. do 5 (split; [assumption|]). split.
+  - unfold fragment in enabled. destruct (mutable && core)%bool eqn:complete.
+    + apply Bool.andb_true_iff in complete as [-> ->]. exact (all_supported _ _ corr).
+    + apply forallb_forall with (x:=Build_module_func (Mk_typeidx id) (flatten groups) body) in enabled;
+      [exact enabled|exact (nth_error_In _ _ hit)].
+  - split.
+    + rewrite (store _ _ hit). now rewrite (native _ _ _ _ _ _ types typed).
+    + exact bindings.
+Qed.
+
 Lemma closures all m s w index fs fts C owner prior mutable core :
   nth_error all index = Some m ->
   functions (refs m) = [] -> tc_func_t C = fts ->
@@ -270,25 +319,14 @@ Lemma closures all m s w index fs fts C owner prior mutable core :
   closed all s w (local_program index (length prior) fts) mutable core.
 Proof.
   intros loaded no_imports funcs sigs entries enabled types addresses store table links.
-  intros [mid i] a [ps rs] [same [at_i found]]. cbn [fst snd] in *. subst mid a.
-  destruct (entries _ _ _ found) as (id & groups & tree & body & hit & entry & corr & small & typed).
-  exists m,id,groups,tree,body,owner,C. do 5 (split; [assumption|]). split.
-  - unfold fragment in enabled. destruct (mutable && core)%bool eqn:complete.
-    + apply Bool.andb_true_iff in complete as [-> ->]. exact (all_supported _ _ corr).
-    + apply forallb_forall with (x:=Build_module_func (Mk_typeidx id) (flatten groups) body) in enabled;
-      [exact enabled|exact (nth_error_In _ _ hit)].
-  - split.
-    + rewrite store,nth_error_app2 by lia.
-      rewrite Nat.add_sub_swap by lia.
-      rewrite Nat.sub_diag, Nat.add_0_l, nth_error_map, hit.
-      unfold IP.gen_func_instance. cbn [modfunc_type modfunc_locals modfunc_body option_map].
-      rewrite types, (ssrbool.elimT eqtype.eqP (proj1 (proj2 typed))). reflexivity.
-    + split; [exact links|]. split; [|exact (conj types (conj sigs table))].
-      intros j [params results] at_j. rewrite funcs in at_j.
-      destruct (entries _ _ _ at_j) as (k & locals & code & instrs & fn & _).
-      exists (length prior+j). rewrite addresses,no_imports,local_address.
-      split; [apply IP.gen_index_lookup; apply nth_error_Some; congruence|].
-      unfold local_program. now cbn [fst snd].
+  refine (definition_slice all m s w index fs fts C owner (length prior) mutable core _
+    loaded entries enabled (stored_slice _ _ _ _ store) _).
+  split; [exact links|]. split; [|exact (conj types (conj sigs table))].
+  intros j [params results] at_j. rewrite funcs in at_j.
+  destruct (entries _ _ _ at_j) as (k & locals & code & instrs & fn & _).
+  exists (length prior+j). rewrite addresses,no_imports,local_address.
+  split; [apply IP.gen_index_lookup; apply nth_error_Some; congruence|].
+  unfold local_program. now cbn [fst snd].
 Qed.
 
 (* The instantiation premise supplies actual function addresses, including

@@ -861,6 +861,7 @@ def prove(work):
         "CallSequence": Path(__file__).with_name("CallSequence.v").read_text(),
         "Requests": requests(),
         "LinkedExports": linked_exports(),
+        "LinkedExecution": Path(__file__).with_name("LinkedExecution.v").read_text(),
         "CallExample": call_example(),
     }
     for name, text in proofs.items():
