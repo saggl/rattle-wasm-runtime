@@ -2025,3 +2025,7 @@ tests, build script, CI workflow and documentation.
 ## License
 
 [Apache License 2.0](LICENSE)
+
+## Support
+
+If you find this project useful, you can [support my open-source work through GitHub Sponsors](https://github.com/sponsors/saggl).
