@@ -51,7 +51,8 @@ command turns that report into a success value or a status code.
 Every guest step preserves memories and globals outside the executing
 module's bindings. Changing data outside the bindings of the modules
 a call enters cannot affect its result or fuel use. The proof covers
-cuts through loops and recursion.
+cuts through loops and recursion. After linking, changing unread input
+bytes has no effect as long as out-of-range reads still fail.
 
 For [WebAssembly-only providers](tests/LinkedRequests.v.in), Coq also
 follows the same execution through WasmCert stores and frames, including
@@ -1898,6 +1899,16 @@ the previous one. Adding a provider preserves earlier host addresses.
 A trap ends the sequence. A full sink stops a valid write without a
 Core reduction. Even for a malformed frame, an argument too large for
 an i32 must trap without changing the channel.
+
+[HostHistory.unread](tests/HostHistory.v) compares two executions after
+the host has installed the input buffers. For each read the first run
+attempts, the replacement buffer must return the same byte or fail at
+the same index. All other bytes can change. Coq proves the second run
+then makes the same host calls in the same order, leaves the same store
+and returns the same result or fault with the same fuel left.
+`unread_call` carries this guarantee through call entry and billing.
+The comparison starts at the same linked state. Loading a new provider
+can itself fail, for example if its input is too long.
 
 [MixedBatch.batch_exact](tests/MixedBatch.v) extends this equivalence
 to every start and request. The final page count comes from the sizes

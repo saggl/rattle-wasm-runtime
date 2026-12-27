@@ -195,6 +195,16 @@ Qed.
 Definition argument f := StoreViews.get_or (arguments f) 0 0.
 Definition read_result s data x :=
   match nth_error data x with Some n => Ok (s,Some n) | None => Err (Trap,s) end.
+
+Lemma read_exact s data x : read s data x = read_result s data x.
+Proof.
+  unfold read_result,read,cond,ltb.
+  destruct (nth_error data x) as [n|] eqn:lookup.
+  - assert (x < length data) as inside by (apply nth_error_Some; congruence).
+    unfold StoreViews.get_or. now rewrite (proj2 (Nat.ltb_lt _ _) inside),(nth_error_nth _ _ 0 lookup).
+  - apply nth_error_None in lookup. now rewrite (proj2 (Nat.ltb_ge _ _) lookup).
+Qed.
+
 Definition write_result s limit buf x :=
   if Nat.ltb x 256 then
     if Nat.ltb (length buf) limit then
@@ -230,11 +240,7 @@ Proof.
     apply E.initial; [exact (images _ _ _ _ safe)|exact (capacity _ _ _ _ safe)].
   - unfold step_once. fold i. rewrite hit,impl.
     destruct grant as [source [valid _]]. split; [assumption|]. split; [assumption|].
-    unfold read_result,read,cond,ltb. unfold argument in x. fold x.
-    destruct (nth_error data x) as [n|] eqn:lookup.
-    + assert (x < length data) as inside by (apply nth_error_Some; congruence).
-      unfold StoreViews.get_or. now rewrite (proj2 (Nat.ltb_lt _ _) inside),(nth_error_nth _ _ 0 lookup).
-    + apply nth_error_None in lookup. now rewrite (proj2 (Nat.ltb_ge _ _) lookup).
+    now rewrite read_exact.
   - unfold step_once. fold i. rewrite hit,impl.
     destruct grant as (limit & buf & source & out).
     exists limit,buf. split; [assumption|]. split; [assumption|].
