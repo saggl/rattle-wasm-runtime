@@ -342,6 +342,41 @@ Definition effects s m vs defs parts chunks final inst exps :=
         memory_result refs (words s) chunks inst allocated final /\
         table_result refs (words s) parts inst allocated final.
 
+(* The offset expression sees the allocated global vector in WasmCert.
+   Its encoding restricts every read to the original imported prefix. *)
+Lemma resolved_offsets s vs ins allocated local refs extra xs m parts chunks eo ds :
+  seq.all2 (external_type_checker s) vs ins = true ->
+  map R.slot refs = GlobalValues.imports vs ->
+  globals_match allocated local (refs ++ extra) (words s ++ xs) ->
+  Forall2 (element_match (ext_t_globs ins)) parts (mod_elem m) ->
+  Forall2 (data_match (ext_t_globs ins)) chunks (mod_data m) ->
+  list_extra.those (seq.map (fun e => interp_get_i32 allocated local (modelem_offset e))
+    (mod_elem m)) = Some eo ->
+  list_extra.those (seq.map (fun d => interp_get_i32 allocated local (moddata_offset d))
+    (mod_data m)) = Some ds ->
+  Forall2 (resolved (value refs (words s))) parts eo /\
+  Forall2 (resolved (value refs (words s))) chunks ds.
+Proof.
+  intros checked imported agree em dm el dat.
+  destruct (imported_globals _ _ _ checked) as [count valid].
+  rewrite <- imported in count, valid. rewrite map_length in count.
+  assert (Forall2 (resolved (value refs (words s))) parts eo) as er.
+  { eapply prefix_resolved with (extra:=extra) (xs:=xs);
+      [exact count|exact valid| |exact em|].
+    - intros i op raw ys e [code [_ [ok _]]]. eauto.
+    - eapply evaluated_offsets with (expr_of:=modelem_offset) (gs:=ext_t_globs ins);
+        [exact agree| |exact em|exact el].
+      intros i op raw ys e [code [_ [ok ->]]]. exact ok. }
+  assert (Forall2 (resolved (value refs (words s))) chunks ds) as dr.
+  { eapply prefix_resolved with (extra:=extra) (xs:=xs);
+      [exact count|exact valid| |exact dm|].
+    - intros i op raw ys d [code [_ [ok _]]]. eauto.
+    - eapply evaluated_offsets with (expr_of:=moddata_offset) (gs:=ext_t_globs ins);
+        [exact agree| |exact dm|exact dat].
+      intros i op raw ys d [code [_ [ok [_ [_ ->]]]]]. exact ok. }
+  now split.
+Qed.
+
 Theorem successful s m vs ins outs defs parts chunks final inst exps start :
   module_type_checker m = Some (ins,outs) ->
   Forall2 (ModuleContext.corresponds (ext_t_globs ins)) defs (mod_globals m) ->
@@ -376,22 +411,8 @@ Proof.
   intros refs imported.
   destruct (initialized_globals _ _ _ _ _ _ _ _ _ _ imported gm init alloc)
     as [extra [xs [globals [store [refs_ok agree]]]]].
-  destruct (imported_globals _ _ _ checked) as [count valid].
-  rewrite <- imported in count, valid. rewrite map_length in count.
-  assert (Forall2 (resolved (value refs (words s))) parts eo) as er.
-  { eapply prefix_resolved with (extra:=extra) (xs:=xs);
-      [exact count|exact valid| |exact em|].
-    - intros i op raw ys e [code [_ [ok _]]]. eauto.
-    - eapply evaluated_offsets with (expr_of:=modelem_offset) (gs:=ext_t_globs ins);
-        [exact agree| |exact em|exact el].
-      intros i op raw ys e [code [_ [ok ->]]]. exact ok. }
-  assert (Forall2 (resolved (value refs (words s))) chunks ds) as dr.
-  { eapply prefix_resolved with (extra:=extra) (xs:=xs);
-      [exact count|exact valid| |exact dm|].
-    - intros i op raw ys d [code [_ [ok _]]]. eauto.
-    - eapply evaluated_offsets with (expr_of:=moddata_offset) (gs:=ext_t_globs ins);
-        [exact agree| |exact dm|exact dat].
-      intros i op raw ys d [code [_ [ok [_ [_ ->]]]]]. exact ok. }
+  destruct (resolved_offsets _ _ _ _ _ _ _ _ _ _ _ _ _ checked imported agree em dm el dat)
+    as [er dr].
   apply module_type_checker_sound in typed.
   pose proof (element_indices _ _ _ _ _ _ _ _ _ _ typed checked alloc em) as valid_ids.
   destruct (written _ _ _ _ _ _ _ _ _ _ em dm er dr valid_ids eb db) as [unchanged rest].

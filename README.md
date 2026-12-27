@@ -43,8 +43,10 @@ For [WebAssembly providers and a main module](tests/LinkedRequests.v.in),
 Coq follows startup and a batch of parsed calls and global reads from
 an empty store. Earlier calls can change what later requests see. The
 proof covers every decoded Core 1.0 instruction and every fuel allowance,
-including cuts through loops and recursion. It assumes successful
-WasmCert instantiation where imports match and validation succeeds.
+including cuts through loops and recursion. It also covers rejected
+inputs, failed imports and out-of-bounds segments. The byte grammar
+includes static checks, so rejection here means rejection under that
+grammar and the WasmCert typing rules.
 [Host calls](#host-calls-and-resource-limits) have separate proofs for
 supplied bytes and bounded output.
 
@@ -1979,22 +1981,22 @@ sizes. With sufficient pages, every exported function found by provider
 and name has a corresponding execution for matching arguments and any
 fuel budget.
 
+[LinkedPlacement](tests/LinkedPlacement.v) proves that when imports match
+and a typed module initializes successfully, WasmCert can instantiate it.
+Both sides evaluate offsets using the same imported globals and check the
+actual size of each destination, including imported tables and memories.
+Together with the allocation proof, this accounts for rejected segments
+as well as successful writes. The runtime checks the page quota first.
+
 [LinkedStartup.from_bytes](tests/LinkedStartup.v.in) follows a list of
-WebAssembly providers with optional start functions. Each start may call
+named WebAssembly binaries from an empty store. Each start may call
 earlier providers, including through a re-export. The proof carries the
 resulting store and fuel into the next link. Memory growth can affect
 both the next import check and the pages left for a new allocation.
-Duplicate provider names, incompatible imports, traps and resource cuts
-stop the list. For a single module, `step` also covers an expected start
-trap. It retains writes and charges the steps taken before the trap.
-Exhaustion cannot satisfy that expectation.
-
-The proof uses the translated `instantiate` equation on checked modules.
-It requires each provider to instantiate in WasmCert after every possible
-successful reference start in the prefix, unless a duplicate name or
-failed import check ends the list. The proof derives the start executions.
-It does not cover rejection during segment placement or interleaved host
-providers.
+Duplicate names, decoding or typing failures, incompatible imports,
+out-of-bounds segments, traps and resource cuts stop the list.
+The theorem uses the translated `load_providers` and `instantiate`
+equations. Its provider list contains only WebAssembly modules.
 
 [LinkedRequests.from_bytes](tests/LinkedRequests.v.in) connects the
 provider chain to the main module and the translated `invoke` and
@@ -2005,12 +2007,11 @@ re-exports. Calls take typed arguments or reject the submitted words.
 Global reads use the store left by preceding calls. The result contains
 the ordered values and usage counters or the first failure.
 
-An expected import failure leaves the providers untouched. An expected
-start trap keeps the writes and fuel charges from startup. In both cases,
-only named providers remain available to requests. The proof covers
-decoded modules and parsed requests with 64-bit argument words. It
-assumes successful segment placement in WasmCert for well-typed modules
-whose imports match.
+An expected import or segment failure leaves the providers untouched.
+An expected start trap keeps the writes and fuel charges from startup.
+In both cases, only named providers remain available to requests.
+Exhaustion cannot satisfy either expectation. The theorem takes arbitrary
+binary inputs and parsed requests with 64-bit argument words.
 
 [StateExecution](tests/StateExecution.v) extends both call theorems
 with global reads and writes, full-width and unsigned loads, all stores,
@@ -2113,6 +2114,15 @@ succeeds, it constructs a WasmCert typing context and proves that both
 function checkers agree on whether all defined functions pass. A
 well-formed function can still fail typing.
 
+[ModuleUniqueness](tests/ModuleUniqueness.v) proves that the same bytes
+identify at most one module under the project's grammar. This includes
+branch tables and stores where the pinned parser differs from Core 1.0.
+[LinkedStartup.admission](tests/LinkedStartup.v.in) proves that the
+loader receives a module exactly when the bytes represent a module
+with a WasmCert typing derivation. A failed decode rules out every
+representation in this grammar. Equivalence with an independent Core
+binary grammar remains open.
+
 [ContextDecoding](tests/ContextDecoding.v.in) resolves imported functions
 against the decoded type section. It checks that imports and local
 definitions together provide at most one table and one memory. Global
@@ -2171,7 +2181,7 @@ discrepancies described above.
 
 #### Shared equations
 
-The Coq proofs use 358 distinct equations from the AnTT sources.
+The Coq proofs use 364 distinct equations from the AnTT sources.
 For example, the loop rule puts an empty label on the label stack even
 when the loop returns a value. Coq checks that equation for arbitrary
 loop bodies, enclosing labels and parent stacks.
@@ -2249,7 +2259,7 @@ patterns for recursive cases. Python translates the terms, including matches and
 Missing, duplicate or unexpected cases fail the build.
 The script also checks archive digests, builds the required theories,
 copies the signature tables and examples into equalities checked by Coq,
-and rechecks all 68 proof files with `coqchk`.
+and rechecks all 70 proof files with `coqchk`.
 To reproduce it on Debian 12 with `ca-certificates`, `make`, `python3`,
 `coq`, `libcoq-mathcomp-ssreflect`, `libcoq-ext-lib` and `libcoq-flocq`
 installed, run

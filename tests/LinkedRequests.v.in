@@ -3,7 +3,8 @@ From Coq Require Import List Arith Lia.
 From Wasm Require Import datatypes operations instantiation_spec instantiation_func interpreter_func.
 From Proof Require Import IndexDecoding FunctionBridge BodyStream ContextDecoding HostExecution
   MeteredCalls EntryExecution CallExecution LinkedExecution LinkedPrograms.
-From Proof Require Requests LinkedStartup CallSequence StoreEffects GlobalValues Instantiation.
+From Proof Require Requests LinkedStartup CallSequence StoreEffects GlobalValues Instantiation LinkedPlacement.
+Import LinkedPlacement (typed, result_address).
 Import ListNotations interpreter_func.EmptyHost.
 Module Q := Requests.
 Module S := LinkedStartup.
@@ -294,39 +295,33 @@ End Batch.
 Definition invoke providers input expect items budget pages :=
   @invoke providers input expect items budget pages@.
 
-Definition checked d (valid : bool) :=
-  if valid then Some (L.source d,L.sections d) else None.
 Definition hidden mode :=
   match mode with Instantiation.Success => false | _ => true end.
-Definition finish all s budget d valid mode items pages :=
-  match S.instantiate all s budget (L.name d) (checked d valid) mode with
+Definition finish all s budget submission mode items pages :=
+  match S.instantiate all s budget [] (S.checked submission) mode with
   | S.Failed fault => Q.Failure fault
   | S.Loaded (instances,t,remaining) =>
       Q.requests instances (length all) (hidden mode) t remaining pages [] items
   end.
-
-Definition typed wasm := exists ins outs, module_typing wasm ins outs.
-
-(* Until the placement converse is available, a well-typed main module
-   with matching imports must instantiate in the reference store. This
-   does not require the start or any of the later calls to succeed. *)
-Definition placeable ps (w : store_record) d wasm :=
-  typed wasm -> forall vs, B.result ps w d wasm = Some vs ->
-    exists mid owner exports start, interp_instantiate w wasm vs = Some (mid,owner,exports,start).
 
 Section Main.
 Variables (ps : list R.provider) (bases : list nat) (w : store_record)
   (all : list instance) (s : store) (budget : fuel) (root : datatypes.frame)
   (d : L.declaration) (wasm : module) (mode : Instantiation.expect) (items : list Q.request).
 
-(* The two expected failures have distinct stores. A missing import
-   leaves providers untouched. A trapping start keeps all earlier writes
-   and fuel charges, and only the providers can be named afterwards. *)
+(* Failed imports or segment placement leave providers untouched.
+   A trapping start keeps earlier writes and fuel charges. In both
+   cases only the providers can be named afterwards. *)
 Inductive main : Q.report -> Prop :=
 | ill_typed :
     ~ typed wasm -> main (Q.Failure Unsupported)
-| mismatch p reply :
-    typed wasm -> B.result ps w d wasm = None ->
+| no_pages vs :
+    typed wasm -> B.result ps w d wasm = Some vs -> interp_instantiate w wasm vs = None ->
+    pages_left s < cost d -> main (Q.Failure Exhausted)
+| link_failed p reply :
+    typed wasm ->
+    (B.result ps w d wasm = None \/ exists vs, B.result ps w d wasm = Some vs /\
+      interp_instantiate w wasm vs = None /\ cost d <= pages_left s) ->
     CallSequence.runnable all p true s w ->
     (match mode with
      | Instantiation.LinkFailure => answers ps (length all) true all p root s w budget [] items reply
@@ -353,30 +348,28 @@ Inductive main : Q.report -> Prop :=
       root after u remaining [] items reply ->
     main reply.
 
-Lemma result_address vs :
-  B.result ps w d wasm = Some vs ->
-  R.addresses ps (ModuleContext.linked (L.source d)) = Some vs.
-Proof.
-  unfold B.result. destruct (module_imports_typer _ _); [|discriminate].
-  destruct (R.addresses _ _); [|discriminate].
-  destruct (seq.all2 _ _ _); [now intros ->|discriminate].
-Qed.
-
 Theorem run_main env history p objects input valid pages :
   world ps bases w env s history all p objects ->
   StoreEffects.budget s = pages ->
   binary input d wasm -> (valid = true <-> typed wasm) ->
-  placeable ps w d wasm -> Forall Q.supplied items ->
-  main (finish all s budget d valid mode items pages).
+  L.name d = [] -> Forall Q.supplied items ->
+  main (finish all s budget (S.Decoded d wasm valid) mode items pages).
 Proof.
-  intros state total encoded iff_valid placement words.
+  intros state total encoded iff_valid unnamed words.
   destruct valid.
   2: { apply ill_typed. intros good. discriminate (proj2 iff_valid good). }
   pose proof (proj1 iff_valid eq_refl) as good.
-  unfold finish. cbn [checked]. fold (S.load all s budget d mode).
+  unfold finish. cbn [S.checked]. rewrite <- unnamed at 1. fold (S.load all s budget d mode).
   destruct (B.result ps w d wasm) as [vs|] eqn:bound.
-  - pose proof (result_address _ bound) as imports.
-    destruct (placement good _ bound) as (mid & owner & exports & start & ran).
+  - pose proof (result_address _ _ _ _ _ bound) as imports.
+    destruct (interp_instantiate w wasm vs) as [[[[mid owner] exports] start]|] eqn:ran.
+    2: { rewrite (S.placement_failed _ _ _ _ _ _ _ _ _ _ _ _ _ budget mode
+           state encoded good bound ran).
+      destruct (Nat.ltb _ _) eqn:enough.
+      - apply Nat.ltb_lt in enough. eapply no_pages; eassumption.
+      - apply Nat.ltb_ge in enough. apply (link_failed p);
+          [exact good|right; now exists vs|exact (ready _ _ _ _ _ _ _ _ _ state)|].
+        destruct mode; [reflexivity|reflexivity|]. eapply batch; eassumption. }
     pose proof (S.step _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ budget root mode state encoded imports ran)
       as loaded.
     destruct (S.load all s budget d mode) as [[[next after] remaining]|fault].
@@ -390,7 +383,7 @@ Proof.
       eapply batch; [exact words|exact later|exact (eq_trans charge total)].
     + eapply failed; eassumption.
   - rewrite (S.rejected _ _ _ _ _ _ _ _ _ _ _ _ budget mode state encoded bound).
-    apply (mismatch p); [exact good|exact bound|exact (ready _ _ _ _ _ _ _ _ _ state)|].
+    apply (link_failed p); [exact good|now left|exact (ready _ _ _ _ _ _ _ _ _ state)|].
     destruct mode; [reflexivity|reflexivity|].
     eapply batch; eassumption.
 Qed.
@@ -398,64 +391,47 @@ End Main.
 
 (* The selected WasmCert modules, including the main module, are fixed
    before choosing the caller, requests, startup policy or budgets. *)
-Definition validation input d wasm valid :=
-  exists ts fs gs es ds fts defs ins outs,
-    ModuleExecution.representation input (L.source d) (L.sections d) ts fs gs es ds fts defs ins /\
-    wasm = ModuleValidation.build (L.source d) ts fs gs es ds (L.sections d) /\
-    valid = seq.all (FunctionBridge.validate ts fs gs (ModuleValidation.imported (L.source d))
-      (ModuleValidation.tabs (L.source d)) (ModuleValidation.mems (L.source d)) fts) defs /\
-    (valid = true <-> module_typing wasm ins outs).
-
-Definition supported root ds modules d wasm :=
-  S.linkable root [] empty_store_record ds modules /\
-  forall ps w, S.sequence root [] empty_store_record ds modules ps w ->
-    placeable ps w d wasm.
-
-Definition comparison ds modules d wasm root mode items limit pages reply :=
+Definition comparison providers submission root mode items limit pages reply :=
   let s := Initialization.empty pages in
   let budget := (limit,0) in
-  exists loaded, S.chain root [] [] empty_store_record [] s budget ds modules loaded /\
+  let loaded := S.load_providers ([],s,budget) (map S.guest_input providers) in
+  S.chain root [] [] empty_store_record [] s budget providers loaded /\
     match loaded with
     | S.Failed fault => reply = Q.Failure fault
     | S.Loaded (all,t,remaining) =>
-        length all = length ds /\ StoreEffects.budget t = pages /\
+        length all = length providers /\ StoreEffects.budget t = pages /\
         exists ps w bases env history p objects,
-          S.sequence root [] empty_store_record ds modules ps w /\
+          S.sequence root [] empty_store_record providers ps w /\
           world ps bases w env t history all p objects /\
-          main ps bases w all t remaining root d wasm mode items reply
+          match submission with
+          | S.Unreadable _ => reply = Q.Failure Unsupported
+          | S.Decoded d wasm _ => main ps bases w all t remaining root d wasm mode items reply
+          end
     end.
 
-Theorem from_bytes inputs ds input source extra :
-  Forall2 (L.decoded_request UnicodeNames.utf8) inputs ds ->
-  ModuleValidation.decode UnicodeNames.utf8 (bytes input) = Some (source,extra) ->
-  let d := L.Declaration [] source extra in
-  exists modules wasm valid,
-    encodings inputs ds modules /\ binary input d wasm /\ validation input d wasm valid /\
-    forall root, supported root ds modules d wasm ->
-    forall mode items limit pages, Forall Q.supplied items ->
-      comparison ds modules d wasm root mode items limit pages
-        (invoke ds (checked d valid) mode items limit pages).
+Theorem from_bytes inputs input :
+  exists providers submission,
+    Forall2 S.validates inputs providers /\ S.validates ([],input) submission /\
+    forall root mode items limit pages, Forall Q.supplied items ->
+      comparison providers submission root mode items limit pages
+        (invoke (map S.guest_input providers) (S.checked submission) mode items limit pages).
 Proof.
-  intros decoded hit d.
-  destruct (choose_all _ _ decoded) as [modules pairs].
-  destruct (choose input d hit) as [wasm encoded].
-  destruct (proj2 encoded) as (ts & fs & gs & es & data & fts & defs & ins & outs & code & shape & check).
-  pose proof (proj1 (ModuleCompleteness.validation_exact _ _ _ _ check)) as same.
-  set (valid := seq.all _ _) in same,check.
-  exists modules,wasm,valid. split; [exact pairs|]. split; [exact encoded|]. split.
-  { exists ts,fs,gs,es,data,fts,defs,ins,outs. split; [assumption|]. split; [assumption|].
-    split; [reflexivity|]. split; [exact (proj2 check)|].
-    intros typed. apply same. now exists ins,outs. }
-  intros root [links place] mode items limit pages words.
-  pose proof (S.replay _ _ _ _ _ links _ _ _ _ _ _ _ _ (limit,0) pairs (empty pages)) as run.
-  unfold comparison,invoke. eexists. split; [exact run|].
-  destruct (S.providers _ _ _ _) as [[[all t] remaining]|fault]; [|reflexivity].
-  destruct (S.complete _ _ _ _ _ _ _ _ _ _ _ _ run)
+  destruct (S.submit_all inputs) as [providers pairs].
+  destruct (S.submit [] input) as [submission choice].
+  exists providers,submission. split; [exact pairs|]. split; [exact choice|].
+  intros root mode items limit pages words.
+  pose proof (S.replay root _ _ pairs _ _ _ _ _ _ _ _ _ (limit,0) (empty pages)) as run.
+  unfold comparison,invoke. split; [exact run|].
+  destruct (S.load_providers _ _) as [[[all t] remaining]|fault]; [|reflexivity].
+  destruct (S.complete _ _ _ _ _ _ _ _ _ _ _ run)
     as (size & total & ps & w & bases & env & history & p & objects & path & state).
   split; [exact size|]. split; [exact total|]. exists ps,w,bases,env,history,p,objects.
   split; [assumption|]. split; [assumption|].
+  destruct submission as [k|d wasm valid]; [reflexivity|].
+  destruct choice as [unnamed validation].
+  destruct (S.exact_validation _ _ _ _ validation) as [encoded same].
   exact (run_main ps bases w all t remaining root d wasm mode items _ _ _ _ _ _ pages
-    state total encoded same (place _ _ path) words).
+    state total encoded same (eq_sym unnamed) words).
 Qed.
 
 Print Assumptions batch.

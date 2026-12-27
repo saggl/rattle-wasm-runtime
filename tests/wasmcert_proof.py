@@ -427,7 +427,31 @@ def linked_startup():
         rhs = rhs.replace(field, term)
     rhs = re.sub(r"allocated\.(\w+)", r"(HostExecution.\1 allocated)", rhs)
     rhs = re.sub(r"\bErr (?!\()", "Failed ", rhs)
-    return fill("LinkedStartup", [], [], [lhs + " =" + rhs])
+    clauses = [lhs + " =" + rhs]
+    # The world is a left-associated triple. As in Requests, RefValue
+    # projects to the bytes supplied by the caller.
+    rules = equations(specs, "abbrev pub input_instance :", "abbrev pub Providers :")
+    rules += equations(specs, "abbrev pub load_providers :", "abbrev pub Octets :")
+    for rule in rules:
+        lhs, rhs = rule.split(" =", 1)
+        for field, term in (
+            ("let sig : List ℕ × List ℕ =", "let sig ="),
+            ("let exports : List Export =", "let exports ="),
+            ("let loaded : Result World Fault =", "let loaded ="),
+            ("[ (slot, 127, false) ]", "((slot, 127, false) :: nil)"),
+            ("[ sig ]", "(sig :: nil)"), ("[ (0, sig) ]", "((0, sig) :: nil)"),
+            ("[ length bytes ]", "(length bytes :: nil)"), ("[ m ]", "(m :: nil)"),
+            ("bindings ", "bind "), ("item.0.now", "(fst item)"), ("item.1", "(snd item)"),
+            ("provider world.0", "Requests.provider instances"), ("world.0", "instances"),
+            ("world", "(instances, store, budget)"), ("Ok ", "Loaded "), ("Err ", "Failed "),
+            ("instantiate (instances, store, budget)", "instantiate instances store budget"),
+        ):
+            rhs = rhs.replace(field, term)
+        rhs = re.sub(r"store\.(\w+)", r"(HostExecution.\1 store)", rhs)
+        rhs = re.sub(r"\[ (\(\[ .*?\], \d, \d\)(?:, \(\[ .*?\], \d, \d\))?) \]",
+                     lambda m: "(" + m[1].replace("), (", ") :: (") + " :: nil)", rhs)
+        clauses.append(lhs + " =" + rhs)
+    return fill("LinkedStartup", [], [], clauses)
 
 
 def linked_requests():
@@ -435,7 +459,7 @@ def linked_requests():
     rule, = equations(specs, "abbrev pub invoke :")
     lhs, rhs = rule.split(" =", 1)
     for field, term in (
-        ("load_providers ([], empty_store pages, (budget, 0))", "S.providers [] (Initialization.empty pages) (budget, 0)"),
+        ("load_providers ([], empty_store pages, (budget, 0))", "S.load_providers ([], Initialization.empty pages, (budget, 0))"),
         ("Ok world", "S.Loaded (all,s,remaining)"), ("world.0", "all"),
         ("instantiate world", "S.instantiate all s remaining"), ("Ok (instances,", "S.Loaded (instances,"),
         ("Err fault ↦ Err fault", "S.Failed fault ↦ Q.Failure fault"),
@@ -929,6 +953,7 @@ def prove(work):
         "StructuredExecution": Path(__file__).with_name("StructuredExecution.v").read_text(),
         "CallExecution": Path(__file__).with_name("CallExecution.v").read_text(),
         "ModuleExecution": Path(__file__).with_name("ModuleExecution.v").read_text(),
+        "ModuleUniqueness": Path(__file__).with_name("ModuleUniqueness.v").read_text(),
         "Initialization": initialization(),
         "CallSequence": Path(__file__).with_name("CallSequence.v").read_text(),
         "Requests": requests(),
@@ -939,6 +964,7 @@ def prove(work):
         "LinkedMetadata": Path(__file__).with_name("LinkedMetadata.v").read_text(),
         "LinkedBindings": Path(__file__).with_name("LinkedBindings.v").read_text(),
         "LinkedPrograms": Path(__file__).with_name("LinkedPrograms.v").read_text(),
+        "LinkedPlacement": Path(__file__).with_name("LinkedPlacement.v").read_text(),
         "LinkedStartup": linked_startup(),
         "LinkedRequests": linked_requests(),
         "CallExample": call_example(),

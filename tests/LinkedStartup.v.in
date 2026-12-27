@@ -4,7 +4,8 @@ From Wasm Require Import datatypes operations instantiation_spec instantiation_f
 From Proof Require Import IndexDecoding FunctionBridge BodyStream ContextDecoding HostExecution
   MeteredCalls EntryExecution CallExecution LinkedExecution LinkedPrograms.
 From Proof Require Initialization Instantiation RuntimeImports Requests CallSequence StoreEffects
-  Reference FunctionExecution.
+  Reference FunctionExecution LinkedPlacement ModuleUniqueness.
+Import LinkedPlacement (typed, result_address).
 Import ListNotations interpreter_func.EmptyHost.
 Import Instantiation (expect, Success, StartTrap, LinkFailure).
 Local Opaque Nat.pow Nat.div Nat.modulo.
@@ -75,6 +76,21 @@ Lemma limited all s budget d mode b :
 Proof.
   unfold load,instantiate,B.imports,Initialization.fresh,cost. intros -> short.
   unfold Initialization.budget,cond,ltb. now rewrite (proj2 (Nat.ltb_lt _ _) short).
+Qed.
+
+Lemma placement_failed ps bases w env s history all p objects input d wasm vs budget mode :
+  world ps bases w env s history all p objects ->
+  binary input d wasm -> typed wasm ->
+  B.result ps w d wasm = Some vs -> interp_instantiate w wasm vs = None ->
+  load all s budget d mode =
+    if Nat.ltb (pages_left s) (cost d) then Failed Exhausted else missing all s budget mode.
+Proof.
+  intros state encoded legal bound failure.
+  destruct (LinkedPlacement.rejection _ _ _ _ _ _ _ _ _ _ _ _ _ state encoded legal bound failure)
+    as (b & resolved & refused).
+  unfold load,instantiate,B.imports,Initialization.fresh,cost in *.
+  rewrite resolved. unfold Initialization.budget,cond,ltb.
+  destruct (Nat.ltb _ _); [reflexivity|]. now rewrite refused.
 Qed.
 
 Definition append all d b := all ++ [guest (L.name d) (L.source d) (L.sections d) b].
@@ -202,20 +218,31 @@ Proof.
     exact (after_call _ _ _ _ _ _ _ _ _ _ _ later paired).
 Qed.
 
+Definition payload := option (ModuleContext.decoded * ModuleValidation.remaining).
+Inductive provider :=
+| WasmModule : payload -> provider
+| Bytes : list nat -> provider
+| Sink : nat -> provider.
+
+Definition input_instance (name bytes : list nat) (slot : nat) :=
+  @input_instance name bytes slot@.
+Definition output_instance (name : list nat) :=
+  @output_instance name@.
+Definition session := (list instance * store * fuel)%type.
+Definition input_provider (state : session) name bytes :=
+  let '(instances,store,budget) := state in
+  @input_provider (instances, store, budget) name bytes@.
+Definition output_provider (state : session) name limit :=
+  let '(instances,store,budget) := state in
+  @output_provider (instances, store, budget) name limit@.
+
 (* A provider list rejects duplicate names before instantiating the new
    provider. No uniqueness check is imposed on the final unnamed module. *)
-Fixpoint providers all s budget ds :=
-  match ds with
-  | [] => Loaded (all,s,budget)
-  | d :: rest =>
-    match Requests.provider all (L.name d) all with
-    | Some _ => Failed Unsupported
-    | None =>
-      match load all s budget d Success with
-      | Failed fault => Failed fault
-      | Loaded (next,t,remaining) => providers next t remaining rest
-      end
-    end
+Fixpoint load_providers (state : session) (items : list (list nat * provider)) :=
+  let '(instances,store,budget) := state in
+  match items with
+  | [] => @load_providers world []@
+  | item :: rest => @load_providers world (item ∷ rest)@
   end.
 
 Lemma keys ps bases w env s history all p objects :
@@ -241,44 +268,148 @@ Proof.
     now rewrite ih; tauto.
 Qed.
 
-(* Each successful reference instantiation chooses the next start
-   address. Only its possible completed reference stores need to admit
-   the next link. No execution trace or metering premise is required. *)
-Inductive linkable root : list R.provider -> store_record -> list L.declaration -> list module -> Prop :=
-| empty_list ps w : linkable root ps w [] []
-| repeated ps w d wasm ds modules :
-    In (L.name d) (map R.provider_name ps) ->
-    linkable root ps w (d :: ds) (wasm :: modules)
-| incompatible ps w d wasm ins outs ds modules :
-    module_typing wasm ins outs -> B.result ps w d wasm = None ->
-    linkable root ps w (d :: ds) (wasm :: modules)
-| next_link ps w d wasm vs mid owner exports start ds modules :
-    R.addresses ps (ModuleContext.linked (L.source d)) = Some vs ->
-    interp_instantiate w wasm vs = Some (mid,owner,exports,start) ->
-    (forall u, reached root mid start Success u ->
-      linkable root (providers_after ps d exports) u ds modules) ->
-    linkable root ps w (d :: ds) (wasm :: modules).
+(* The translated decoder and function checks determine what is passed
+   to instantiate. Keep the corresponding module even for a failed body
+   check, so a failed decode and a failed typing judgment stay distinct. *)
+Inductive submission :=
+| Unreadable : list nat -> submission
+| Decoded : L.declaration -> module -> bool -> submission.
 
-(* Follow every link up to the first failure. The next provider uses the
-   actual remaining fuel and both stores left by the preceding start. *)
+Definition key item :=
+  match item with Unreadable k => k | Decoded d _ _ => L.name d end.
+Definition checked item : payload :=
+  match item with
+  | Decoded d _ true => Some (L.source d,L.sections d)
+  | _ => None
+  end.
+Definition guest_input item := (key item,WasmModule (checked item)).
+
+Definition validation input d wasm valid :=
+  L.corresponding d wasm /\
+  exists ts fs gs es ds fts defs ins outs,
+    ModuleExecution.representation input (L.source d) (L.sections d) ts fs gs es ds fts defs ins /\
+    wasm = ModuleValidation.build (L.source d) ts fs gs es ds (L.sections d) /\
+    valid = seq.all (FunctionBridge.validate ts fs gs (ModuleValidation.imported (L.source d))
+      (ModuleValidation.tabs (L.source d)) (ModuleValidation.mems (L.source d)) fts) defs /\
+    ModuleValidation.checked wasm valid ins outs.
+
+Definition validates (raw : list nat * list Byte.byte) item :=
+  fst raw = key item /\
+  match item with
+  | Unreadable _ =>
+      ModuleValidation.decode UnicodeNames.utf8 (bytes (snd raw)) = None /\
+      ~ exists source extra xs ts fts defs ins,
+        SectionPayloads.encoding UnicodeNames.utf8 (snd raw) source extra ts fts defs ins xs
+  | Decoded d wasm valid => validation (snd raw) d wasm valid
+  end.
+
+Lemma exact_validation input d wasm valid :
+  validation input d wasm valid ->
+  binary input d wasm /\ (valid = true <-> typed wasm).
+Proof.
+  intros [layout (ts & fs & gs & es & ds & fts & defs & ins & outs & code & shape & -> & check)].
+  split; [|exact (proj1 (ModuleCompleteness.validation_exact _ _ _ _ check))].
+  split; [assumption|]. exists ts,fs,gs,es,ds,fts,defs,ins,outs. now split.
+Qed.
+
+Lemma represented input d wasm valid :
+  validation input d wasm valid -> ModuleUniqueness.represents input wasm.
+Proof.
+  intros [_ (ts & fs & gs & es & ds & fts & defs & ins & outs & code & shape & _)].
+  now exists (L.source d),(L.sections d),ts,fs,gs,es,ds,fts,defs,ins.
+Qed.
+
+Lemma no_module input :
+  ModuleValidation.decode UnicodeNames.utf8 (bytes input) = None ->
+  forall wasm, ~ ModuleUniqueness.represents input wasm.
+Proof.
+  intros hit wasm (source & extra & ts & fs & gs & es & ds & fts & defs & ins & [[xs layout] _ _ _ _] & _).
+  assert (ModuleValidation.decode UnicodeNames.utf8 (bytes input) = Some (source,extra)).
+  { apply ModuleEncoding.encoding_exact. now exists xs,ts,fts,defs,ins. }
+  congruence.
+Qed.
+
+Theorem unique_submission raw item other :
+  validates raw item -> validates raw other -> item = other.
+Proof.
+  destruct item as [name|[name m x] a v],other as [k|[k n y] b w];
+    intros [same first] [also second]; cbn [key L.name] in same,also; rewrite same in also; subst k.
+  - reflexivity.
+  - contradiction (no_module _ (proj1 first) _ (represented _ _ _ _ second)).
+  - contradiction (no_module _ (proj1 second) _ (represented _ _ _ _ first)).
+  - destruct first as [_ (ts & fs & gs & es & ds & fts & defs & ins & outs & rep & shape & -> & _)].
+    destruct second as [_ (ts' & fs' & gs' & es' & ds' & fts' & defs' & ins' & outs' & rep' & shape' & -> & _)].
+    pose proof (ModuleUniqueness.unique_representation _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+      rep rep') as eq. cbn [L.source L.sections] in eq.
+    injection eq as <- <- <- <- <- <- <- <- <- <-. now subst a b.
+Qed.
+
+Theorem admission raw item :
+  validates raw item ->
+  (checked item <> None <-> exists wasm, ModuleUniqueness.represents (snd raw) wasm /\ typed wasm).
+Proof.
+  intros [_ valid]. destruct item as [k|d wasm accepted].
+  - split; [now intros impossible|].
+    intros (wasm & rep & _). contradiction (no_module _ (proj1 valid) _ rep).
+  - pose proof (represented _ _ _ _ valid) as rep.
+    destruct (exact_validation _ _ _ _ valid) as [_ iff_valid]. split.
+    + destruct accepted; [|now intros impossible].
+      intros _. exists wasm. now split; [|apply iff_valid].
+    + intros (other & same & legal). rewrite <- (ModuleUniqueness.unique_module _ _ _ rep same) in legal.
+      now rewrite (proj2 iff_valid legal).
+Qed.
+
+Lemma submit name input : exists item, validates (name,input) item.
+Proof.
+  destruct (ModuleValidation.decode UnicodeNames.utf8 (bytes input)) as [[source extra]|] eqn:hit.
+  - set (d := L.Declaration name source extra).
+    destruct (choose input d hit) as [wasm [layout (ts & fs & gs & es & ds & fts & defs &
+      ins & outs & code & shape & check)]].
+    eexists (Decoded d wasm _). split; [reflexivity|]. split; [assumption|].
+    exists ts,fs,gs,es,ds,fts,defs,ins,outs. split; [exact code|]. split; [exact shape|].
+    split; [|exact check]. reflexivity.
+  - exists (Unreadable name). split; [reflexivity|]. split; [exact hit|].
+    intros (source & extra & xs & ts & fts & defs & ins & encoded).
+    assert (ModuleValidation.decode UnicodeNames.utf8 (bytes input) = Some (source,extra)).
+    { apply ModuleEncoding.encoding_exact. now exists xs,ts,fts,defs,ins. }
+    congruence.
+Qed.
+
+Lemma submit_all inputs : exists items, Forall2 validates inputs items.
+Proof.
+  induction inputs as [|[name input] inputs [items rest]]; [exists []; constructor|].
+  destruct (submit name input) as [item head]. exists (item :: items). now constructor.
+Qed.
+
+(* Follow each provider up to the first failure. The next provider uses
+   the actual remaining fuel and both stores left by the preceding start. *)
 Inductive chain root : list R.provider -> list nat -> store_record -> list instance ->
-    store -> fuel -> list L.declaration -> list module -> result -> Prop :=
+    store -> fuel -> list submission -> result -> Prop :=
 | done ps bases w all s budget env history p objects :
     world ps bases w env s history all p objects ->
-    chain root ps bases w all s budget [] [] (Loaded (all,s,budget))
-| duplicate ps bases w all s budget d wasm ds modules :
-    In (L.name d) (map R.provider_name ps) ->
-    chain root ps bases w all s budget (d::ds) (wasm::modules) (Failed Unsupported)
-| mismatch ps bases w all s budget d wasm ds modules ins outs :
-    module_typing wasm ins outs -> B.result ps w d wasm = None ->
-    chain root ps bases w all s budget (d::ds) (wasm::modules) (Failed Unsupported)
-| stopped ps bases w all s budget d wasm ds modules vs mid owner exports start fault :
+    chain root ps bases w all s budget [] (Loaded (all,s,budget))
+| duplicate ps bases w all s budget item rest :
+    In (key item) (map R.provider_name ps) ->
+    chain root ps bases w all s budget (item::rest) (Failed Unsupported)
+| unreadable ps bases w all s budget k rest :
+    chain root ps bases w all s budget (Unreadable k::rest) (Failed Unsupported)
+| invalid ps bases w all s budget d wasm rest :
+    ~ typed wasm ->
+    chain root ps bases w all s budget (Decoded d wasm false::rest) (Failed Unsupported)
+| mismatch ps bases w all s budget d wasm rest :
+    typed wasm -> B.result ps w d wasm = None ->
+    chain root ps bases w all s budget (Decoded d wasm true::rest) (Failed Unsupported)
+| misplaced ps bases w all s budget d wasm rest vs :
+    typed wasm -> B.result ps w d wasm = Some vs -> interp_instantiate w wasm vs = None ->
+    chain root ps bases w all s budget (Decoded d wasm true::rest)
+      (Failed (if Nat.ltb (pages_left s) (cost d) then Exhausted else Unsupported))
+| stopped ps bases w all s budget d wasm rest vs mid owner exports start fault :
     ~ In (L.name d) (map R.provider_name ps) ->
     R.addresses ps (ModuleContext.linked (L.source d)) = Some vs ->
     interp_instantiate w wasm vs = Some (mid,owner,exports,start) ->
     comparison ps bases w all s budget root d Success mid exports start (Failed fault) ->
-    chain root ps bases w all s budget (d::ds) (wasm::modules) (Failed fault)
-| more ps bases w all s budget d wasm ds modules vs mid owner exports start b t u after remaining
+    chain root ps bases w all s budget (Decoded d wasm true::rest) (Failed fault)
+| more ps bases w all s budget d wasm rest vs mid owner exports start b t u after remaining
     env history p objects reply :
     ~ In (L.name d) (map R.provider_name ps) ->
     R.addresses ps (ModuleContext.linked (L.source d)) = Some vs ->
@@ -290,34 +421,37 @@ Inductive chain root : list R.provider -> list nat -> store_record -> list insta
     started (append all d b) t budget mid p root Success start u (Loaded (append all d b,after,remaining)) ->
     StoreEffects.budget after = StoreEffects.budget s ->
     chain root (providers_after ps d exports) (bases_after bases w) u
-      (append all d b) after remaining ds modules reply ->
-    chain root ps bases w all s budget (d::ds) (wasm::modules) reply.
+      (append all d b) after remaining rest reply ->
+    chain root ps bases w all s budget (Decoded d wasm true::rest) reply.
 
-Theorem replay root ps w ds modules :
-  linkable root ps w ds modules ->
-  forall inputs bases env s history all p objects budget,
-    encodings inputs ds modules ->
+Theorem replay root inputs items :
+  Forall2 validates inputs items ->
+  forall ps bases w env s history all p objects budget,
     world ps bases w env s history all p objects ->
-    chain root ps bases w all s budget ds modules (providers all s budget ds).
+    chain root ps bases w all s budget items (load_providers (all,s,budget) (map guest_input items)).
 Proof.
-  intros links. induction links as
-    [ps w|ps w d wasm ds modules repeated|ps w d wasm ins outs ds modules typed invalid|
-      ps w d wasm vs mid owner exports start ds modules addresses ran rest ih];
-    intros inputs bases env s history all p objects budget encoded state.
+  intros encoded. induction encoded as [|raw item inputs rest [_ validation] tail ih];
+    intros ps bases w env s history all p objects budget state.
   - eapply done. exact state.
-  - pose proof (fresh all (L.name d) all) as unique. rewrite (keys _ _ _ _ _ _ _ _ _ state) in unique.
-    cbn [providers]. destruct (Requests.provider _ _ _).
-    + now apply duplicate.
-    + contradiction (proj1 unique eq_refl).
-  - inversion encoded as [|input d' wasm' tail ds' modules' first others]; subst.
-    cbn [providers]. rewrite (rejected _ _ _ _ _ _ _ _ _ _ _ _ budget Success state first invalid).
-    destruct (Requests.provider _ _ _); eapply mismatch; eassumption.
-  - inversion encoded as [|input d' wasm' tail ds' modules' first others]; subst.
-    pose proof (fresh all (L.name d) all) as unique. rewrite (keys _ _ _ _ _ _ _ _ _ state) in unique.
-    cbn [providers]. destruct (Requests.provider _ _ _) as [old|] eqn:prior.
-    + apply duplicate. destruct (in_dec (list_eq_dec Nat.eq_dec) (L.name d) (map R.provider_name ps));
+  - pose proof (fresh all (key item) all) as unique. rewrite (keys _ _ _ _ _ _ _ _ _ state) in unique.
+    cbn [map guest_input load_providers fst snd].
+    destruct (Requests.provider _ _ _) as [old|] eqn:prior.
+    + apply duplicate. destruct (in_dec (list_eq_dec Nat.eq_dec) (key item) (map R.provider_name ps));
         [assumption|exfalso; apply (proj2 unique) in n; discriminate].
     + pose proof (proj1 unique eq_refl) as free.
+      destruct item as [k|d wasm valid]; [apply unreadable|].
+      destruct (exact_validation _ _ _ _ validation) as [first iff_valid].
+      destruct valid; [|apply invalid; intros good; discriminate (proj2 iff_valid good)].
+      pose proof (proj1 iff_valid eq_refl) as good.
+      cbn [checked key]. fold (load all s budget d Success).
+      destruct (B.result ps w d wasm) as [vs|] eqn:bound.
+      2: { rewrite (rejected _ _ _ _ _ _ _ _ _ _ _ _ budget Success state first bound).
+        now apply mismatch. }
+      pose proof (result_address _ _ _ _ _ bound) as addresses.
+      destruct (interp_instantiate w wasm vs) as [[[[mid owner] exports] start]|] eqn:ran.
+      2: { rewrite (placement_failed _ _ _ _ _ _ _ _ _ _ _ _ _ budget Success state first good bound ran).
+        pose proof (misplaced root ps bases w all s budget d wasm rest vs good bound ran) as fail.
+        now destruct (Nat.ltb _ _). }
       pose proof (step _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ budget root Success
         state first addresses ran) as current.
       destruct (load _ _ _ _ _) as [[[next after] remaining]|fault] eqn:loaded.
@@ -327,35 +461,35 @@ Proof.
           started & -> & path & charge & later).
         eapply more; [exact free|exact addresses|exact ran|exact enough|exact pages|exact balance|
           exact initialized|exact started|exact charge|].
-        exact (ih u path _ _ _ _ _ _ _ _ remaining others later).
+        exact (ih _ _ _ _ _ _ _ _ _ remaining later).
       * eapply stopped; eassumption.
 Qed.
 
 (* Project a successful chain onto reference instantiations and start
    reductions alone, ending at the store available to later requests. *)
-Inductive sequence root : list R.provider -> store_record -> list L.declaration -> list module ->
+Inductive sequence root : list R.provider -> store_record -> list submission ->
     list R.provider -> store_record -> Prop :=
-| end_of_chain ps w : sequence root ps w [] [] ps w
-| linked ps w d wasm vs mid owner exports start u ds modules final last :
+| end_of_chain ps w : sequence root ps w [] ps w
+| linked ps w d wasm vs mid owner exports start u items final last :
     ~ In (L.name d) (map R.provider_name ps) ->
     R.addresses ps (ModuleContext.linked (L.source d)) = Some vs ->
     interp_instantiate w wasm vs = Some (mid,owner,exports,start) ->
     reached root mid start Success u ->
-    sequence root (providers_after ps d exports) u ds modules final last ->
-    sequence root ps w (d::ds) (wasm::modules) final last.
+    sequence root (providers_after ps d exports) u items final last ->
+    sequence root ps w (Decoded d wasm true::items) final last.
 
-Lemma complete root ps bases w all s budget ds modules next t remaining :
-  chain root ps bases w all s budget ds modules (Loaded (next,t,remaining)) ->
-  length next = length all + length ds /\
+Lemma complete root ps bases w all s budget items next t remaining :
+  chain root ps bases w all s budget items (Loaded (next,t,remaining)) ->
+  length next = length all + length items /\
   StoreEffects.budget t = StoreEffects.budget s /\
   exists final last addresses env history p objects,
-    sequence root ps w ds modules final last /\
+    sequence root ps w items final last /\
     world final addresses last env t history next p objects.
 Proof.
   intros steps. remember (Loaded (next,t,remaining)) as reply eqn:ok.
   induction steps as
-    [ps bases w all s budget env history p objects state| | | |
-     ps bases w all s budget d wasm ds modules vs mid owner exports start b allocated u after left
+    [ps bases w all s budget env history p objects state| | | | | | |
+     ps bases w all s budget d wasm items vs mid owner exports start b allocated u after left
        env history p objects reply fresh found entered fits pages balance ready ran charge rest ih];
     try discriminate.
   - injection ok as <- <- <-. rewrite Nat.add_0_r. split; [reflexivity|]. split; [reflexivity|].
@@ -367,30 +501,29 @@ Proof.
     exact (proj1 (proj2 (finished _ _ _ _ _ _ _ _ _ _ _ _ ran))).
 Qed.
 
-Theorem from_bytes inputs ds :
-  Forall2 (L.decoded_request UnicodeNames.utf8) inputs ds ->
-  exists modules, encodings inputs ds modules /\
-    forall root, linkable root [] empty_store_record ds modules ->
-    forall quota budget, let s := Initialization.empty quota in
-    let reply := providers [] s budget ds in
-    chain root [] [] empty_store_record [] s budget ds modules reply /\
+Theorem from_bytes inputs :
+  exists items, Forall2 validates inputs items /\
+    forall root quota budget, let s := Initialization.empty quota in
+    let reply := load_providers ([],s,budget) (map guest_input items) in
+    chain root [] [] empty_store_record [] s budget items reply /\
     match reply with
     | Failed _ => True
     | Loaded (all,t,remaining) =>
-        length all = length ds /\ StoreEffects.budget t = quota /\
+        length all = length inputs /\ StoreEffects.budget t = quota /\
         exists ps w bases env history p objects,
-          sequence root [] empty_store_record ds modules ps w /\
+          sequence root [] empty_store_record items ps w /\
           world ps bases w env t history all p objects /\
           CallSequence.runnable all p true t w /\ B.public ps all t w p
     end.
 Proof.
-  intros decoded. destruct (choose_all _ _ decoded) as [modules pairs].
-  exists modules. split; [exact pairs|]. intros root links quota budget s reply.
-  pose proof (replay _ _ _ _ _ links _ _ _ _ _ _ _ _ budget pairs (empty quota)) as proof.
+  destruct (submit_all inputs) as [items pairs].
+  exists items. split; [exact pairs|]. intros root quota budget s reply.
+  pose proof (replay root _ _ pairs _ _ _ _ _ _ _ _ _ budget (empty quota)) as proof.
   fold s reply in proof. split; [exact proof|].
   destruct reply as [[[all t] remaining]|fault]; [|exact I].
-  destruct (complete _ _ _ _ _ _ _ _ _ _ _ _ proof)
+  destruct (complete _ _ _ _ _ _ _ _ _ _ _ proof)
     as (size & total & ps & w & bases & env & history & p & objects & path & state).
+  rewrite (ModuleValidation.paired_length _ _ _ pairs).
   split; [exact size|]. split; [exact total|]. exists ps,w,bases,env,history,p,objects.
   split; [assumption|]. split; [assumption|].
   exact (conj (ready _ _ _ _ _ _ _ _ _ state) (public _ _ _ _ _ _ _ _ _ state)).
