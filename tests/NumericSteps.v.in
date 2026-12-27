@@ -1,0 +1,208 @@
+(* SPDX-License-Identifier: Apache-2.0 *)
+From Coq Require Import List Arith Lia ZArith.
+From Wasm Require Import datatypes operations opsem interpreter_func.
+From Proof Require Import IndexDecoding FunctionBridge BodyStream MemoryLoads MemoryExecution FrameSteps.
+From Proof Require GlobalValues TruncationBits Truncation.
+Import ListNotations interpreter_func.EmptyHost.
+Local Open Scope bool_scope.
+Local Notation word := GlobalValues.word.
+Local Notation binary32 := TruncationBits.binary32.
+Local Notation binary64 := TruncationBits.binary64.
+Local Notation format := TruncationBits.format.
+Module T := TruncationBits.
+
+Definition signed (n x : nat) :=
+  if Nat.ltb x (2 ^ (n-1)) then Z.of_nat x else (Z.of_nat x - 2 ^ Z.of_nat n)%Z.
+Definition unsigned (n : nat) (x : Z) := Z.to_nat (x mod 2 ^ Z.of_nat n).
+Definition by_width (n first second : nat) := @by_width n first second@.
+Definition truth b := @truth b@.
+
+(* Retain the input format and bits across the call to an IEEE
+   operation. Its output is the word in the chosen result format. *)
+Definition raw := (format * nat)%type.
+Definition of_bits (f : format) (x : nat) := (f,x).
+Definition to_bits (_ : format) (x : nat) := x.
+Definition top f := 2 ^ T.select f 31 63.
+
+(* The raw representation follows CoreFloat.integer_word. *)
+Definition truncate_bits n sign (v : raw) :=
+  let f := fst v in
+  T.trunc_word n sign (2 ^ T.select f 23 52) (T.select f 255 2047) (T.select f 149 1074) (snd v).
+
+Record operators := {
+  count : nat -> nat -> nat -> nat;
+  compare_int : nat -> nat -> nat -> nat -> bool;
+  calculate_int : nat -> nat -> nat -> nat -> option nat;
+  whole : format -> nat -> raw -> nat;
+  convert_float : format -> nat -> nat -> nat;
+  compare_float : nat -> raw -> raw -> bool;
+  calculate_float : format -> nat -> raw -> raw -> nat
+}.
+
+Definition unary ops op x := @one op x@.
+Definition binary_value ops op x y := @two op x y@.
+Definition step ops := move (unary ops) (binary_value ops).
+
+Local Opaque T.trunc_word Nat.pow.
+
+Lemma trunc_dispatch ops op x :
+  T.is_trunc op -> unary ops op x = T.trunc_raw op x.
+Proof.
+  intros range. unfold T.is_trunc in range.
+  assert (op = 168 \/ op = 169 \/ op = 170 \/ op = 171 \/
+          op = 174 \/ op = 175 \/ op = 176 \/ op = 177) as cases by lia.
+  destruct cases as [->|[->|[->|[->|[->|[->|[->| ->]]]]]]]; unfold unary, truncate_bits, T.trunc_raw; reflexivity.
+Qed.
+
+Theorem truncation ops op v stack env :
+  T.is_trunc op -> typeof v = T.input_type op ->
+  let r := T.trunc_raw op (word v) in
+  step ops (op,[]) (word v :: stack) env = option_map (fun x => (x :: stack,env)) r /\
+  option_map Z.of_nat r =
+    option_bind (Truncation.range (Truncation.target op) (T.signed op)) (Truncation.signed_source v) /\
+  (Truncation.compatible (T.output_type op) (T.extension op) v ->
+   MemoryExecution.numeric [BI_const v; T.opcode op] (computed (T.converted op v))).
+Proof.
+  intros valid kind r. split.
+  - unfold step, r. rewrite (numeric_move _ _ _ _ _ _ _ (T.numeric_row op valid)).
+    rewrite (trunc_dispatch _ _ _ valid). destruct (T.trunc_raw op (word v)); reflexivity.
+  - split; [now apply T.raw_range|]. intros ok. exact (proj2 (T.truncation_step op v valid kind ok)).
+Qed.
+
+Lemma wrap_word x :
+  word (VAL_int32 (wasm_wrap x)) = word (VAL_int64 x) mod 2 ^ 32.
+Proof.
+  unfold wasm_wrap.
+  change (Z.to_nat (Wasm_int.Int32.unsigned
+    (Wasm_int.Int32.repr (Wasm_int.Int64.unsigned x))) =
+    Z.to_nat (Wasm_int.Int64.unsigned x) mod 2 ^ 32).
+  rewrite Wasm_int.Int32.unsigned_repr_eq.
+  apply Nat2Z.inj. rewrite Nat2Z.inj_mod, Nat2Z.inj_pow, !Z2Nat.id.
+  - reflexivity.
+  - apply Wasm_int.Int64.unsigned_range.
+  - apply Z.mod_pos_bound. reflexivity.
+Qed.
+
+Lemma unsigned_extension x :
+  word (VAL_int64 (wasm_extend_u x)) = word (VAL_int32 x).
+Proof.
+  change (Z.to_nat (Wasm_int.Int64.unsigned
+    (Wasm_int.Int64.repr (Wasm_int.Int32.unsigned x))) =
+    Z.to_nat (Wasm_int.Int32.unsigned x)).
+  rewrite Wasm_int.Int64.unsigned_repr_eq. rewrite Z.mod_small; [reflexivity|].
+  pose proof (Wasm_int.Int32.unsigned_range x) as range.
+  change (0 <= Wasm_int.Int32.unsigned x < 4294967296)%Z in range.
+  change (0 <= Wasm_int.Int32.unsigned x < 18446744073709551616)%Z. lia.
+Qed.
+
+Lemma sign_word x : signed 32 (word (VAL_int32 x)) = Wasm_int.Int32.signed x.
+Proof.
+  unfold signed, Wasm_int.Int32.signed.
+  change (word (VAL_int32 x)) with (Z.to_nat (Wasm_int.Int32.unsigned x)).
+  rewrite Z2Nat.id by apply Wasm_int.Int32.unsigned_range.
+  destruct (Nat.ltb _ _) eqn:lt; destruct Coqlib.zlt; try reflexivity;
+    [apply Nat.ltb_lt in lt; apply Nat2Z.inj_lt in lt|
+     apply Nat.ltb_ge in lt; apply Nat2Z.inj_le in lt];
+    rewrite Nat2Z.inj_pow, Z2Nat.id in lt by apply Wasm_int.Int32.unsigned_range;
+    change (Z.of_nat 2 ^ Z.of_nat (32 - 1))%Z with Wasm_int.Int32.half_modulus in lt; lia.
+Qed.
+
+Lemma signed_extension x :
+  word (VAL_int64 (wasm_extend_s x)) = unsigned 64 (signed 32 (word (VAL_int32 x))).
+Proof.
+  rewrite sign_word. unfold unsigned.
+  change (Z.to_nat (Wasm_int.Int64.unsigned
+    (Wasm_int.Int64.repr (Wasm_int.Int32.signed x))) = Z.to_nat (Wasm_int.Int32.signed x mod 2 ^ Z.of_nat 64)).
+  rewrite Wasm_int.Int64.unsigned_repr_eq. reflexivity.
+Qed.
+
+(* These are all three integer-to-integer conversions in Core 1.0.
+   The same theorem includes the decoded opcode and the stack update. *)
+Inductive int_conversion : nat -> datatypes.value -> datatypes.value -> option sx -> Prop :=
+| wrap x : int_conversion 167 (VAL_int64 x) (VAL_int32 (wasm_wrap x)) (Some SX_U)
+| extend_signed x : int_conversion 172 (VAL_int32 x) (VAL_int64 (wasm_extend_s x)) (Some SX_S)
+| extend_unsigned x : int_conversion 173 (VAL_int32 x) (VAL_int64 (wasm_extend_u x)) (Some SX_U).
+
+Theorem cast ops op v w ext stack env :
+  int_conversion op v w ext ->
+  let i := BI_cvtop (typeof w) CVO_convert (typeof v) ext in
+  instruction op [] i /\
+  step ops (op,[]) (word v :: stack) env = Some (word w :: stack,env) /\
+  MemoryExecution.numeric [BI_const v;i] (MemoryExecution.one w).
+Proof.
+  intros conv i.
+  assert (row : FunctionBridge.numeric op (Some i)).
+  { unfold i, FunctionBridge.numeric, FunctionBridge.row, StackTyping.instructions.
+    apply nth_error_In with (n:=op-69). destruct conv; vm_compute; reflexivity. }
+  split; [now apply Numeric|]. split.
+  - unfold step. rewrite (numeric_move _ _ _ _ _ _ _ row).
+    unfold i. destruct conv; [rewrite wrap_word|rewrite signed_extension|rewrite unsigned_extension];
+      reflexivity.
+  - unfold i. change (MemoryExecution.numeric [BI_const v;BI_cvtop (typeof w) CVO_convert (typeof v) ext]
+      (computed (Some w))).
+    assert (cvt (typeof w) ext v = Some w) as same by (destruct conv; reflexivity).
+    rewrite <- same. apply convert; destruct conv; reflexivity.
+Qed.
+
+Lemma serialized_word v : Memdata.decode_int (bits v) = Z.of_nat (word v).
+Proof.
+  destruct v as [i|i|x|x]; cbn [bits GlobalValues.word];
+    unfold serialise_i32, serialise_i64, serialise_f32, serialise_f64;
+    rewrite Memdata.decode_encode_int, Z.mod_small.
+  - change (Wasm_int.Int32.unsigned i = Z.of_nat (Z.to_nat (Wasm_int.Int32.unsigned i))).
+    rewrite Z2Nat.id; [reflexivity|apply Wasm_int.Int32.unsigned_range].
+  - apply Wasm_int.Int32.unsigned_range.
+  - rewrite Z2Nat.id; [reflexivity|apply Wasm_int.Int64.unsigned_range].
+  - apply Wasm_int.Int64.unsigned_range.
+  - rewrite Z2Nat.id; [reflexivity|apply Integers.Int.unsigned_range].
+  - apply Integers.Int.unsigned_range.
+  - rewrite Z2Nat.id; [reflexivity|apply Integers.Int64.unsigned_range].
+  - apply Integers.Int64.unsigned_range.
+Qed.
+
+Lemma bits_bound v :
+  word v < 2 ^ (t_length (typeof v) * 8).
+Proof.
+  apply Nat2Z.inj_lt. rewrite <- serialized_word, Nat2Z.inj_pow.
+  destruct v; cbn [bits typeof t_length];
+    unfold serialise_i32, serialise_i64, serialise_f32, serialise_f64;
+    rewrite Memdata.decode_encode_int; apply Z.mod_pos_bound; reflexivity.
+Qed.
+
+Lemma bit_preserving v t :
+  t_length (typeof v) = t_length t -> word (wasm_deserialise (bits v) t) = word v.
+Proof.
+  intros length. rewrite decoded_word, word_bits, <- length.
+  rewrite <- (Nat2Z.id (little _)), <- decoded_bytes, serialized_word, Nat2Z.id.
+  rewrite Nat.mul_comm. apply Nat.mod_small, bits_bound.
+Qed.
+
+Inductive same_bits : nat -> value_type -> value_type -> Prop :=
+| raw_i32 : same_bits 188 T_f32 T_i32
+| raw_i64 : same_bits 189 T_f64 T_i64
+| raw_f32 : same_bits 190 T_i32 T_f32
+| raw_f64 : same_bits 191 T_i64 T_f64.
+
+Theorem reinterpret_bits ops op v out stack env :
+  same_bits op (typeof v) out ->
+  let i := BI_cvtop out CVO_reinterpret (typeof v) None in
+  let w := wasm_deserialise (bits v) out in
+  instruction op [] i /\
+  step ops (op,[]) (word v :: stack) env = Some (word w :: stack,env) /\
+  word w = word v /\ MemoryExecution.numeric [BI_const v;i] (MemoryExecution.one w).
+Proof.
+  intros same i w.
+  assert (bits_eq : word w = word v) by (apply bit_preserving; destruct same; reflexivity).
+  assert (row : FunctionBridge.numeric op (Some i)).
+  { unfold i, FunctionBridge.numeric, FunctionBridge.row, StackTyping.instructions.
+    apply nth_error_In with (n:=op-69). destruct same; vm_compute; reflexivity. }
+  split; [now apply Numeric|]. split.
+  - unfold step. rewrite (numeric_move _ _ _ _ _ _ _ row), bits_eq.
+    unfold i. destruct same; reflexivity.
+  - split; [assumption|]. apply reinterpret. destruct v;
+    reflexivity.
+Qed.
+
+Print Assumptions truncation.
+Print Assumptions cast.
+Print Assumptions reinterpret_bits.

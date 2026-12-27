@@ -2,7 +2,7 @@
 From Coq Require Import List Arith Lia.
 From Wasm Require Import datatypes operations host opsem.
 From Proof Require Import IndexDecoding BodyStream StoreViews HostExecution StoreEffects.
-From Proof Require ControlTargets.
+From Proof Require ControlTargets FrameSteps NumericSteps.
 Import ListNotations.
 Local Notation "'not'" := negb (at level 10).
 Local Open Scope bool_scope.
@@ -28,7 +28,6 @@ Inductive transition :=
 | More : activation -> list activation -> store -> transition
 | Done : outcome -> transition.
 
-Definition initial (args : list nat) i := @start args i@.
 Definition start (addr : nat * nat) (args results : list nat) : activation :=
   @start addr args results@.
 Definition update (f : activation) (xs : list nat) : activation := @update f xs@.
@@ -79,7 +78,7 @@ Variable code : instance -> implementation.
 Variable memory : bindings -> option (nat * option nat).
 Variable global_refs : bindings -> list global_ref.
 Definition global_step (r : bindings) := StoreEffects.global_step (global_refs r).
-Variable move : item -> list nat -> (nat -> nat) -> option (list nat * (nat -> nat)).
+Variable ops : NumericSteps.operators.
 
 Definition signature (all : list instance) (addr : nat * nat) := @signature all addr@.
 Definition matches all addr (sig : list nat * list nat) := @matches all addr sig@.
@@ -139,6 +138,61 @@ Definition fetched all m f (ins : item) :=
 
 Definition next (f : activation) : activation :=
   (address f, arguments f, returns f, (pc f + 1, labels f, operands f), locals f).
+Definition continued f xs env : activation :=
+  (address f,arguments f,returns f,(pc f+1,labels f,xs),env).
+
+(* Fetch and execute any pure or local instruction. Even a failed
+   conversion consumes exactly one unit of fuel. *)
+Lemma operand_step all m f callers s op bs :
+  fetched all m f (op,bs) -> (FrameSteps.pure op || FrameSteps.variable op) = true ->
+  step_once all f callers s =
+  match NumericSteps.step ops (op,bs) (operands f) (locals f) with
+  | None => Done (Err (Trap,s))
+  | Some (xs,env) => More (continued f xs env) callers s
+  end.
+Proof.
+  intros [at_m (bodies & body & impl & at_body & item_at)] pure.
+  unfold step_once. rewrite at_m, impl, at_body, item_at.
+  unfold instruction, ordinary, structure, opens, memory_op, global, cond.
+  unfold FrameSteps.pure, FrameSteps.variable, eqb, leb in pure.
+  repeat rewrite Bool.orb_true_iff in pure. repeat rewrite Bool.andb_true_iff in pure.
+  repeat rewrite Nat.eqb_eq in pure. repeat rewrite Nat.leb_le in pure.
+  unfold eqb, leb.
+  destruct pure as [[[[->| ->]| ->]|[lo hi]]|[lo hi]]; try reflexivity.
+  - rewrite (proj2 (Nat.leb_gt op 64) ltac:(lia)), Bool.andb_false_r,
+      (proj2 (Nat.leb_gt op 15) ltac:(lia)), Bool.andb_false_r,
+      (proj2 (Nat.leb_gt op 4) ltac:(lia)), Bool.andb_false_r.
+    repeat match goal with
+    | |- context [Nat.eqb op ?k] => rewrite (proj2 (Nat.eqb_neq op k) ltac:(lia))
+    end. reflexivity.
+  - assert (op = 32 \/ op = 33 \/ op = 34) as choices by lia.
+    destruct choices as [->|[->| ->]]; reflexivity.
+Qed.
+
+Theorem truncation all m f callers s op v stack fuel :
+  fetched all m f (op,[]) ->
+  TruncationBits.is_trunc op -> typeof v = TruncationBits.input_type op ->
+  operands f = GlobalValues.word v :: stack ->
+  let r := TruncationBits.trunc_raw op (GlobalValues.word v) in
+  evaluate (S fuel) all f callers s =
+    match r with
+    | None => (Err (Trap,s),fuel)
+    | Some x => evaluate fuel all (continued f (x :: stack) (locals f)) callers s
+    end /\
+  option_map BinInt.Z.of_nat r =
+    option_bind (Truncation.range (Truncation.target op) (TruncationBits.signed op))
+      (Truncation.signed_source v).
+Proof.
+  intros hit valid kind operands_eq r.
+  destruct (NumericSteps.truncation ops op v stack (locals f) valid kind) as [step [range _]].
+  split; [|exact range]. cbn [evaluate].
+  assert ((FrameSteps.pure op || FrameSteps.variable op) = true) as pure.
+  { unfold FrameSteps.pure. apply Bool.orb_true_iff. left. apply Bool.orb_true_iff. right.
+    apply Bool.andb_true_iff. split; apply Nat.leb_le; unfold TruncationBits.is_trunc in valid; lia. }
+  rewrite (operand_step _ _ _ _ _ _ _ hit pure), operands_eq, step.
+  unfold r. destruct (TruncationBits.trunc_raw _ _); reflexivity.
+Qed.
+
 
 Lemma direct all m f callers s bs :
   fetched all m f (16,bs) ->
@@ -345,7 +399,7 @@ Proof.
         destruct (memory_effect _ _ _ _ _ _ _ _ ok hit) as [kept [_ [_ other]]].
         split; [exact kept|]. intros j apart. cbn [after].
         rewrite other by exact (apart m loaded). now apply untouched.
-      * destruct (move _ _ _) as [[xs env]|]; split; try solve [intros; assumption].
+      * destruct (NumericSteps.step ops _ _ _) as [[xs env]|]; split; try solve [intros; assumption].
         -- cbn [bounded]. lia.
         -- exact I.
 Qed.

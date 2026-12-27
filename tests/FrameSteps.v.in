@@ -1,0 +1,193 @@
+(* SPDX-License-Identifier: Apache-2.0 *)
+From Coq Require Import List Arith Lia ZArith.
+From Wasm Require Import datatypes operations opsem interpreter_func.
+From Proof Require Import IndexDecoding FunctionBridge BodyStream StoreViews OffsetEvaluation
+  MemoryExecution ControlExecution LocalValues ControlTargets.
+From Proof Require GlobalValues.
+Import ListNotations interpreter_func.EmptyHost.
+Local Open Scope bool_scope.
+Local Notation word := GlobalValues.word.
+
+Definition environment := nat -> nat.
+Definition start (args : list nat) i := @start args i@.
+Definition assign (env : environment) i x j := @assign env i x j@.
+Definition variable op := @variable op@.
+Definition access op i (env : environment) (stack : list nat) :=
+  @access op i env stack@.
+Definition binary op := @binary op@.
+Definition put (x : option nat) (tail : list nat) :=
+  match x with
+  | None => @put None _@
+  | Some x => @put (Some x) tail@
+  end.
+Definition pure op := @pure op@.
+
+(* The sparse frame and the interpreter's function on local indices
+   agree even away from the indices used by the current instruction. *)
+Definition reflects (env : environment) locals args :=
+  forall i, env i = local_read locals args i.
+
+Lemma initial args : reflects (start args) [] args.
+Proof.
+  intros i. unfold start, local_read, get_or. cbn [local_position]. unfold cond, ltb.
+  destruct (Nat.ltb i (length args)) eqn:lt; [|reflexivity].
+  apply Nat.ltb_lt in lt. rewrite (nth_error_nth' _ 0 lt). reflexivity.
+Qed.
+
+Lemma writes env locals args i x : reflects env locals args ->
+  reflects (assign env i x) (local_write locals i x) args.
+Proof.
+  intros same j. rewrite read_write. unfold assign, eqb, cond. rewrite same. reflexivity.
+Qed.
+
+Section Operators.
+Variable one : nat -> nat -> option nat.
+Variable two : nat -> nat -> nat -> option nat.
+Definition pop op (stack : list nat) :=
+  match stack with
+  | [] => @pop _ []@
+  | y :: tail => @pop op (y ∷ tail)@
+  end.
+Definition reduce (item : token) (stack : list nat) :=
+  match item with (op,bytes) => @reduce (op, bytes) stack@ end.
+Definition move (item : token) (stack : list nat) (env : environment) :=
+  match item with (op,bytes) => @move (op, bytes) stack env@ end.
+
+Lemma nop stack env : move (1,[]) stack env = Some (stack,env).
+Proof. reflexivity. Qed.
+
+Lemma drop_value x stack env : move (26,[]) (x :: stack) env = Some (stack,env).
+Proof. reflexivity. Qed.
+
+Theorem select_step x y c stack env :
+  typeof x = typeof y ->
+  move (27,[]) (word (VAL_int32 c) :: word y :: word x :: stack) env =
+    Some (word (if condition c then x else y) :: stack,env) /\
+  forall s caller f n ls vs rest,
+    reduce_trans (host_instance:=host_instance)
+      (body_at s caller f n ls (surround vs [BI_const x;BI_const y;BI_const (VAL_int32 c);BI_select] rest))
+      (body_at s caller f n ls (surround vs [BI_const (if condition c then x else y)] rest)).
+Proof.
+  intros types. split.
+  - change (Some ((if eqb (word (VAL_int32 c)) 0 then word y else word x) :: stack,env) =
+      Some (word (if condition c then x else y) :: stack,env)).
+    rewrite condition_word. now destruct (condition c).
+  - intros. now apply control_step, choose.
+Qed.
+
+Theorem read_local env locals args f rest bs i tail v :
+  reflects env locals args -> represents locals args f ->
+  IndexDecoding.read bs = Some (i,tail) -> nth_error (f_locs f) i = Some v ->
+  move (32,bs) (words rest) env = Some (words (rest ++ [v]),env) /\
+  local_access (map word rest) locals args 32 bs = Some (map word (rest ++ [v]),locals) /\
+  forall decls st, operation decls f st [BI_get_local i] (Some (st,[BI_const v])).
+Proof.
+  intros same rep index hit. split; [|exact (get_step _ _ _ _ _ _ _ _ rep index hit)].
+  change (Some (env (IndexDecoding.index bs) :: words rest,env) = Some (words (rest ++ [v]),env)).
+  rewrite words_app, (proj1 (decoded _ _ _ index)), same, (rep _ _ hit). reflexivity.
+Qed.
+
+Theorem write_local_step env locals args f stack bs i tail old v (tee : bool) :
+  reflects env locals args -> represents locals args f ->
+  IndexDecoding.read bs = Some (i,tail) ->
+  nth_error (f_locs f) i = Some old -> typeof v = typeof old ->
+  let op := if tee then 34 else 33 in
+  let values := if tee then stack ++ [v] else stack in
+  let next := local_write locals i (word v) in
+  move (op,bs) (words (stack ++ [v])) env = Some (words values,assign env i (word v)) /\
+  reflects (assign env i (word v)) next args /\
+  local_access (map word (stack ++ [v])) locals args op bs = Some (map word values,next) /\
+  represents next args (set_local f i v) /\
+  forall s caller n ls rest,
+    reduce_trans (host_instance:=host_instance)
+      (body_at s caller f n ls
+        (surround stack [BI_const v; if tee then BI_tee_local i else BI_set_local i] rest))
+      (body_at s caller (set_local f i v) n ls (surround values [] rest)).
+Proof.
+  intros same rep index hit typed op values next. split.
+  - rewrite words_app. unfold op, values, move. rewrite (proj1 (decoded _ _ _ index)).
+    destruct tee; [rewrite words_app|]; reflexivity.
+  - split; [now apply writes|]. exact (assign_step _ _ _ _ _ _ _ _ _ tee rep index hit typed).
+Qed.
+
+End Operators.
+
+Definition nonconstant i :=
+  match i with BI_const _ => false | _ => true end.
+
+Lemma immediate op bs v : instruction op bs (BI_const v) ->
+  65 <= op <= 68 /\ literal op (bytes bs) = word v.
+Proof.
+  intros ins. inversion ins; subst.
+  - match goal with r : row _ _ _ _ |- _ =>
+      apply in_combine_r in r; cbn [In] in r; intuition discriminate end.
+  - match goal with r : access_at _ _ |- _ =>
+      pose proof (in_combine_r _ _ _ _ r) as possible;
+      cbn [StackTyping.accesses In] in possible; intuition congruence end.
+  - split; [lia|]. cbn [GlobalValues.word]. rewrite <- GlobalValues.literal32.
+    unfold literal. destruct (signed_digits (bytes bs)) as [p n]. symmetry. apply Nat.mod_small.
+    change ((p + 2 ^ 32 - n mod 2 ^ 32) mod 2 ^ 32 < 2 ^ 64).
+    eapply Nat.lt_trans; [apply Nat.mod_upper_bound, Nat.pow_nonzero; discriminate|].
+    apply Nat.pow_lt_mono_r; lia.
+  - split; [lia|]. cbn [GlobalValues.word]. rewrite <- GlobalValues.literal64. unfold literal.
+    destruct (signed_digits (bytes bs)). apply eq_sym, Nat.mod_mod, Nat.pow_nonzero. discriminate.
+  - split; [lia|]. rewrite <- GlobalValues.float32 by assumption.
+    pose proof (GlobalValues.little_bound bs) as bound.
+    change (little (bytes bs) = little (bytes bs) mod 2 ^ 64).
+    symmetry. apply Nat.mod_small. eapply Nat.lt_trans; [exact bound|]. apply Nat.pow_lt_mono_r; lia.
+  - split; [lia|]. rewrite <- GlobalValues.float64.
+    pose proof (GlobalValues.little_bound bs) as bound.
+    change (little (bytes bs) = little (bytes bs) mod 2 ^ 64).
+    symmetry. apply Nat.mod_small. now replace 64 with (8 * length bs) by lia.
+  - match goal with r : FunctionBridge.numeric _ _ |- _ =>
+      pose proof (in_combine_r _ _ _ _ r) as possible end.
+    assert (all : forallb (fun i => match i with Some x => nonconstant x | _ => false end)
+        StackTyping.instructions = true) by reflexivity.
+    apply forallb_forall with (x:=Some (BI_const v)) in all; [discriminate|exact possible].
+Qed.
+
+Theorem push_constant one two op bs v stack env :
+  instruction op bs (BI_const v) ->
+  move one two (op,bytes bs) stack env = Some (word v :: stack,env).
+Proof.
+  intros ins. destruct (immediate _ _ _ ins) as [[lo hi] value].
+  unfold move, reduce, variable, cond, eqb, leb.
+  rewrite (proj2 (Nat.leb_gt op 34) ltac:(lia)), Bool.andb_false_r,
+    (proj2 (Nat.eqb_neq op 1) ltac:(lia)), (proj2 (Nat.leb_le _ _) lo),
+    (proj2 (Nat.leb_le _ _) hi), value. reflexivity.
+Qed.
+
+Definition pairwise i :=
+  match i with BI_binop _ _ | BI_relop _ _ => true | _ => false end.
+Definition numeric_tag (item : nat * option basic_instruction) :=
+  match item with
+  | (op,Some ins) => Bool.eqb (binary op) (pairwise ins)
+  | _ => false
+  end.
+
+Lemma arity op i : FunctionBridge.numeric op (Some i) ->
+  69 <= op < 192 /\ binary op = pairwise i.
+Proof.
+  intros row. split.
+  - pose proof (in_combine_l _ _ _ _ row) as range. now apply in_seq in range.
+  - assert (all : forallb numeric_tag (combine (seq 69 123) StackTyping.instructions) = true)
+      by (vm_compute; reflexivity).
+    apply forallb_forall with (x:=(op,Some i)) in all; [now apply Bool.eqb_prop|exact row].
+Qed.
+
+Lemma numeric_move one two op i env y stack :
+  FunctionBridge.numeric op (Some i) ->
+  move one two (op,[]) (y :: stack) env =
+    option_map (fun v => (v,env))
+      (if pairwise i then match stack with [] => None | x :: rest => put (two op x y) rest end
+       else put (one op y) stack).
+Proof.
+  intros row. destruct (arity _ _ row) as [range arity_eq].
+  unfold move, variable, reduce, pop, cond, leb, eqb.
+  rewrite (proj2 (Nat.leb_gt op 34) ltac:(lia)), Bool.andb_false_r,
+    (proj2 (Nat.eqb_neq op 1) ltac:(lia)), (proj2 (Nat.leb_gt op 68) ltac:(lia)),
+    Bool.andb_false_r, (proj2 (Nat.eqb_neq op 26) ltac:(lia)),
+    (proj2 (Nat.eqb_neq op 27) ltac:(lia)), arity_eq.
+  destruct (pairwise i); [destruct stack as [|x rest]; [reflexivity|destruct (two op x y)]|destruct (one op y)];
+    reflexivity.
+Qed.

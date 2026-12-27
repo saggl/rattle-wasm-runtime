@@ -1679,10 +1679,17 @@ whose value stays 7.
 The startup comparison uses WasmCert's empty host and unbounded call
 stack. The [metered call proof](#host-calls-and-resource-limits) checks
 host transitions and resource limits separately.
-[Numeric steps](tests/MemoryExecution.v)
-use WasmCert's unary and binary functions, comparisons, tests,
-conversions and reinterpretations. Agreement with Rattle's arithmetic
-for every floating-point value and conversion remains open.
+
+[FrameSteps](tests/FrameSteps.v.in) checks the interpreter's top-first
+operand stack against the sparse local frame and WasmCert's values.
+The proofs cover local access, `select`, all four constant formats and
+the operand counts of all 123 numeric instructions.
+[NumericSteps](tests/NumericSteps.v.in) checks the three integer casts
+and all four reinterpretations against WasmCert, preserving the exact
+bits of NaNs. It also connects the [truncation proofs](#float-to-integer-truncation)
+to the interpreter stack. The other [numeric steps](tests/MemoryExecution.v)
+use WasmCert's arithmetic directly. Agreement with Rattle for every
+operator remains open.
 
 `load_add_store` proves the effect of three operations.
 A full-width or unsigned integer load reads the original bytes. Addition
@@ -1740,8 +1747,12 @@ outside those selected by the linked instances. This last guarantee
 counts slot zero as selected for an absent binding, following the
 evaluator's default.
 
-The proof still takes operand and local updates and instance
-projections as parameters. Relating the whole evaluator
+The evaluator uses the translated operand and local rules. For each
+float-to-integer conversion, `MeteredCalls.truncation` proves that a
+failed conversion charges one step and traps, and a successful one
+continues with the converted word and the remaining fuel.
+Some arithmetic operations and instance projections are parameters.
+Relating the whole evaluator
 and all linked host addresses to one WasmCert execution remains open.
 
 #### Float-to-integer truncation
@@ -1861,7 +1872,7 @@ discrepancies described above.
 
 #### Shared equations
 
-The Coq proofs use 287 distinct equations from the AnTT sources.
+The Coq proofs use 302 distinct equations from the AnTT sources.
 For example, the loop rule puts an empty label on the label stack even
 when the loop returns a value. Coq checks that equation for arbitrary
 loop bodies, enclosing labels and parent stacks.
@@ -1877,6 +1888,7 @@ loop bodies, enclosing labels and parent stacks.
 | [Machine](proofs/Machine.antt) | The interpreter charges for calls, host access, traps and returns. Its input and output rules agree with a WasmCert host for supplied byte buffers. |
 | [Store updates](proofs/ArrayMemory.antt) | Every execution prefix preserves page accounting, memory limits, unselected memory slots and output permissions. |
 | [Control flow](proofs/Continuations.antt) | The flat instruction scan and label stack locate branch destinations and retain the carried operands for corresponding nested code. |
+| [Operand stack](proofs/Evaluation.antt) and [numeric dispatch](proofs/Reduction.antt) | Local changes agree with the sparse frame. Integer casts and reinterpretations preserve the specified bits. Truncation consumes fuel on success and on a trap. |
 | [Startup](proofs/Linked.antt) | Given an execution outcome, an expected trap retains the resulting store and fuel. Exhaustion cannot satisfy an expected trap. |
 | [Type tags](specs/Lib.antt) | WasmCert's value and block type parsers agree with the tag rules for all 256 bytes. The accepted lists of value tags are exactly the encodings of lists of WasmCert value types. This assumes the vector length has already been decoded. |
 | [Signatures](proofs/Binary.antt), [type indices](proofs/Declarations.antt) and [code entries](proofs/Instructions.antt) | The three section payloads determine the function signatures, grouped locals and expressions. All vectors consume exactly their declared counts. |
@@ -1931,7 +1943,7 @@ patterns for recursive cases. Python translates the terms, including matches and
 Missing, duplicate or unexpected cases fail the build.
 The script also checks archive digests, builds the required theories,
 copies the signature tables and examples into equalities checked by Coq,
-and rechecks all 37 proof files with `coqchk`.
+and rechecks all 39 proof files with `coqchk`.
 To reproduce it on Debian 12 with `ca-certificates`, `make`, `python3`,
 `coq`, `libcoq-mathcomp-ssreflect`, `libcoq-ext-lib` and `libcoq-flocq`
 installed, run

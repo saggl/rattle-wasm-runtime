@@ -136,14 +136,17 @@ Lemma width op : target op = 32 \/ target op = 64.
 Proof. unfold target, cond. destruct (leb op 171); auto. Qed.
 
 (* Connect the formula to the parser, including both sign choices. *)
-Lemma parsed op : is_trunc op -> instruction op [] (opcode op).
+Lemma numeric_row op : is_trunc op -> FunctionBridge.numeric op (Some (opcode op)).
 Proof.
-  intros h. apply Numeric. unfold FunctionBridge.numeric, row, StackTyping.instructions.
+  intros h. unfold FunctionBridge.numeric, row, StackTyping.instructions.
   apply nth_error_In with (n := op - 69).
   assert (op = 168 \/ op = 169 \/ op = 170 \/ op = 171 \/
           op = 174 \/ op = 175 \/ op = 176 \/ op = 177) as cases by (unfold is_trunc in h; lia).
   destruct cases as [->|[->|[->|[->|[->|[->|[->| ->]]]]]]]; vm_compute; reflexivity.
 Qed.
+
+Lemma parsed op : is_trunc op -> instruction op [] (opcode op).
+Proof. intros h. now apply Numeric, numeric_row. Qed.
 
 (* This statement covers all inputs, even when the pinned signed
    conversion has a different result. *)

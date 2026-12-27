@@ -18,7 +18,7 @@ def equations(path, first, last=None):
         text, _ = text.split(last)
     rules = []
     for line in text.splitlines():
-        if not line or line.startswith("--") or re.fullmatch(r"abbrev (pub )?\w+ : [^=]+", line):
+        if not line or line.startswith("--") or re.fullmatch(r"(abbrev|unfoldable) (pub )?\w+ : [^=]+", line):
             continue
         if not re.fullmatch(r"[a-zA-Z0-9_ (),=∷\[\]|&.?:↦%/ℕ×+λ{};^*\-]+", line):
             raise ValueError(f"Unsupported equation in {path}: {line}")
@@ -351,11 +351,44 @@ def control_targets():
     return fill("ControlTargets", [], [], clauses)
 
 
+def frame_steps():
+    proofs = Path(__file__).resolve().parents[1] / "proofs"
+    reduction = proofs / "Reduction.antt"
+    evaluation = proofs / "Evaluation.antt"
+    rules = equations(reduction, "abbrev pub binary :", "abbrev truth :")
+    rules += equations(reduction, "abbrev pub put :", "unfoldable pub reduce :")
+    rules += equations(reduction, "unfoldable pub reduce :", "-- The following bridge")
+    rules += equations(evaluation, "abbrev pub start :", "abbrev transfer :")
+    rules += equations(evaluation, "abbrev access :", "abbrev top :")
+    clauses = [rule.replace("R.reduce", "reduce").replace("index bytes", "IndexDecoding.index bytes")
+               for rule in rules]
+    return fill("FrameSteps", [], [], clauses)
+
+
+def numeric_steps():
+    proofs = Path(__file__).resolve().parents[1] / "proofs"
+    integer = proofs / "CoreInteger.antt"
+    rules = equations(integer, "abbrev pub by_width :", "abbrev pub type_code :")
+    rules += equations(proofs / "Reduction.antt", "abbrev truth :", "abbrev pub index :")
+    clauses = []
+    for rule in rules:
+        for field, term in (
+            ("I.by_width", "by_width"), ("I.count", "count ops"),
+            ("I.relation", "compare_int ops"), ("I.calculate", "calculate_int ops"),
+            ("F.select", "TruncationBits.select"), ("F.source", "TruncationBits.source"),
+            ("F.target", "Truncation.target"), ("F.integer", "truncate_bits"),
+            ("F.whole", "whole ops"), ("F.converted", "convert_float ops"),
+            ("F.relation", "compare_float ops"), ("F.calculate", "calculate_float ops"),
+        ):
+            rule = rule.replace(field, term)
+        clauses.append(rule)
+    return fill("NumericSteps", [], [], clauses)
+
+
 def metered_calls():
     proofs = Path(__file__).resolve().parents[1] / "proofs"
     machine = proofs / "Machine.antt"
-    rules = equations(proofs / "Evaluation.antt", "abbrev pub start :", "abbrev assign :")
-    rules += equations(machine, "abbrev pub start :", "abbrev read :")
+    rules = equations(machine, "abbrev pub start :", "abbrev read :")
     rules += equations(proofs / "Imports.antt", "abbrev pub signature :", "pub accepts :")
     rules += equations(proofs / "Structured.antt", "abbrev pub structure :", "abbrev pub allowed :")
     rules += equations(proofs / "Globals.antt", "abbrev pub global :", "abbrev pub value :")
@@ -369,14 +402,14 @@ def metered_calls():
             ("f.0.0", "(fst (address f))"), ("f.0.1", "(snd (address f))"),
             ("f.3.0", "(pc f)"), ("f.3.1", "(labels f)"), ("f.3.2", "(operands f)"),
             ("f.0", "(address f)"), ("f.1", "(arguments f)"), ("f.2", "(returns f)"),
-            ("f.3", "(snd (fst f))"), ("f.4", "(locals f)"), ("E.start", "initial"),
+            ("f.3", "(snd (fst f))"), ("f.4", "(locals f)"), ("E.start", "FrameSteps.start"),
             ("pos.0", "(fst (fst pos))"), ("pos.1", "(snd (fst pos))"), ("pos.2", "(snd pos)"),
             ("part.0", "(fst (fst part))"), ("part.1", "(snd (fst part))"), ("part.2", "(snd part)"),
             ("m.refs.table", "(table (refs m))"), ("m.refs.functions", "(functions (refs m))"),
             ("m.refs", "(refs m)"), ("tab.0", "(fst (fst tab))"), ("m.types", "(types m)"),
             ("I.matches", "matches"), ("I.address", "F.address"), ("K.advance", "ControlTargets.advance"),
             ("G.global", "global"), ("M.memory_op", "memory_op"),
-            ("E.global_step", "global_step"), ("A.reduce", "access"), ("E.move", "move"),
+            ("E.global_step", "global_step"), ("A.reduce", "access"), ("E.move", "(NumericSteps.step ops)"),
             ("refs.memory", "(memory refs)"), ("pair.1", "(snd pair)"), ("pair.0", "(fst pair)"),
             ("S.structure", "structure"), ("let next : Frame =", "let next ="),
             ("actual.0", "(fst actual)"), ("actual.1", "(snd actual)"),
@@ -677,6 +710,8 @@ def prove(work):
         "ControlExecution": Path(__file__).with_name("ControlExecution.v").read_text(),
         "LocalValues": local_values(),
         "ControlTargets": control_targets(),
+        "FrameSteps": frame_steps(),
+        "NumericSteps": numeric_steps(),
         "MeteredCalls": metered_calls(),
         "CallDispatch": Path(__file__).with_name("CallDispatch.v").read_text(),
         "FunctionExecution": Path(__file__).with_name("FunctionExecution.v").read_text(),
