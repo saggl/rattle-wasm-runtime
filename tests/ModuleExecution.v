@@ -4,7 +4,7 @@ From Wasm Require Import datatypes operations typing instantiation_spec interpre
 From Proof Require Import IndexDecoding FunctionBridge BodyStream HostExecution
   MeteredCalls EntryExecution StructuredExecution CallExecution.
 From Wasm Require instantiation_properties.
-From Proof Require StoreEffects StateExecution.
+From Proof Require StoreEffects StateExecution ModuleEncoding.
 Module IP := instantiation_properties.
 Import ListNotations interpreter_func.EmptyHost.
 Local Notation tags := TypingBridge.Indexed.tags_of.
@@ -118,35 +118,65 @@ Definition decoded_functions m tfs fs fts ins wasm :=
     tc_memory C = ext_t_mems ins ++ mod_mems wasm /\
     functions_at m C fs fts.
 
-Theorem decoded input source extra name bindings :
+(* The same witnesses name the encoded fields, the module that was
+   typed, and the functions and initializers used in instantiation. *)
+Record representation input source extra tfs fs gs es ds fts defs ins : Prop := {
+  fields : exists xs, SectionPayloads.encoding UnicodeNames.utf8 input source extra tfs fts defs ins xs;
+  functions_encoded : Forall2 same_function defs fs;
+  globals_encoded : Forall2 (ModuleContext.corresponds (ext_t_globs ins)) (ModuleContext.variables source) gs;
+  elements_encoded : Forall2 (ModuleValidation.element_match (ext_t_globs ins)) (ModuleValidation.elements extra) es;
+  data_encoded : Forall2 (ModuleValidation.data_match (ext_t_globs ins)) (ModuleValidation.data extra) ds
+}.
+
+Definition validates source tfs fs gs fts defs :=
+  seq.all (FunctionBridge.validate tfs fs gs (ModuleValidation.imported source)
+    (ModuleValidation.tabs source) (ModuleValidation.mems source) fts) defs = true.
+
+Lemma functions_typed input source extra tfs fs gs es ds fts defs ins outs name bindings :
+  representation input source extra tfs fs gs es ds fts defs ins ->
+  let wasm := ModuleValidation.build source tfs fs gs es ds extra in
+  module_typing wasm ins outs ->
+  decoded_functions (guest name source extra bindings) tfs fs fts ins wasm.
+Proof.
+  intros [[xs layout] paired_defs _ _ _] wasm typed_module.
+  pose proof (SectionPayloads.type_tags _ _ _ _ _ _ _ _ _ layout) as sigs.
+  pose proof (SectionPayloads.code_bytes _ _ _ _ _ _ _ _ _ layout) as code_ok.
+  assert (exists bs, CodeSection.entries (ModuleContext.declarations source) bs defs)
+    as [bs entries_ok] by (destruct code_ok; eauto).
+  destruct (CodeSection.entries_functions _ _ _ _ _ entries_ok
+      (SectionPayloads.function_types _ _ _ _ _ _ _ _ _ layout)) as (other & related & decl & types).
+  rewrite <- (SectionPayloads.same_types _ _ _ _ paired_defs related) in types.
+  assert (declared : TypingBridge.Indexed.declarations fs fts = ModuleContext.declarations source).
+  { rewrite <- decl. unfold TypingBridge.Indexed.declarations.
+    now rewrite (SectionPayloads.same_indices _ _ paired_defs), (SectionPayloads.same_indices _ _ related). }
+  split; [exact sigs|].
+  unfold wasm in typed_module.
+  destruct typed_module as (actual & gts & typed & _ & _ & globals & _).
+  pose proof (proj1 (ModuleCompleteness.functions_complete _ _ _ typed eq_refl eq_refl)) as gather.
+  cbn [tc_types_t] in gather. rewrite types in gather. injection gather as <-.
+  match type of typed with Forall2 (module_func_typing ?C) _ _ => exists C end.
+  split; [reflexivity|]. split; [reflexivity|].
+  split; [now rewrite <- (proj1 (ModuleCompleteness.globals_complete _ _ _ globals))|].
+  split; [reflexivity|].
+  apply (functions_ready _ _ _ _ defs); [exact (eq_sym declared)|exact sigs| |exact paired_defs|exact typed|].
+  - unfold guest. cbn [code]. now rewrite (SectionPayloads.rendered _ _ _ _ _ _ _ _ _ layout).
+  - exact (FunctionSections.signatures_core _ _ (SectionPayloads.type_bytes _ _ _ _ _ _ _ _ _ layout)).
+Qed.
+
+Theorem decoded input source extra :
   ModuleValidation.decode UnicodeNames.utf8 (bytes input) = Some (source,extra) ->
   exists tfs fs gs es ds fts defs ins outs,
-    let valid := seq.all (FunctionBridge.validate tfs fs gs (ModuleValidation.imported source)
-      (ModuleValidation.tabs source) (ModuleValidation.mems source) fts) defs in
-    let wasm := ModuleValidation.build source tfs fs gs es ds extra in
-    (valid = true <-> module_typing wasm ins outs) /\
-    (valid = true -> decoded_functions (guest name source extra bindings) tfs fs fts ins wasm).
+    representation input source extra tfs fs gs es ds fts defs ins /\
+    (validates source tfs fs gs fts defs <->
+      module_typing (ModuleValidation.build source tfs fs gs es ds extra) ins outs).
 Proof.
-  intros decoded.
-  destruct (ModuleValidation.module_validation _ _ _ _ decoded) as
-    (tfs & fs & gs & fts & defs & ins & es & ds & outs & sigs & decl & types & imports &
-      bodies & paired_defs & _ & _ & _ & _ & (xs & _ & layout & _) & checked).
-  exists tfs,fs,gs,es,ds,fts,defs,ins,outs.
-  split.
-  - split; [exact (proj2 checked)|]. intros ok.
-    apply (proj2 (proj1 (ModuleCompleteness.validation_exact _ _ _ _ checked))).
-    now exists ins,outs.
-  - intros valid. split; [exact sigs|].
-    destruct (proj2 checked valid) as (actual & gts & typed & _ & _ & globals & _).
-    pose proof (proj1 (ModuleCompleteness.functions_complete _ _ _ typed eq_refl eq_refl)) as gather.
-    cbn [tc_types_t] in gather. rewrite types in gather. injection gather as <-.
-    match type of typed with Forall2 (module_func_typing ?C) _ _ => exists C end.
-    split; [reflexivity|]. split; [reflexivity|].
-    split; [now rewrite <- (proj1 (ModuleCompleteness.globals_complete _ _ _ globals))|].
-    split; [reflexivity|].
-    apply (functions_ready _ _ _ _ defs); [exact (eq_sym decl)|exact sigs| |exact paired_defs|exact typed|].
-    + unfold guest. cbn [code]. now rewrite bodies.
-    + exact (FunctionSections.signatures_core _ _ layout).
+  intros hit.
+  destruct (ModuleEncoding.decoded_validation _ _ _ _ hit) as
+    (xs & tfs & fs & gs & fts & defs & ins & es & ds & outs & layout & paired & glob &
+      elem & dat & checked & unique).
+  exists tfs,fs,gs,es,ds,fts,defs,ins,outs. split; [constructor; [now exists xs|..]; assumption|].
+  unfold validates. rewrite checked. split; [|intros typed; now exists ins,outs].
+  intros (inputs & outputs & typed). destruct (unique _ _ typed) as [<- <-]. exact typed.
 Qed.
 
 (* Derive the entire native closure slice from the specification's
@@ -264,34 +294,31 @@ Qed.
 (* The instantiation premise supplies actual function addresses, including
    the offset of every closure in a nonempty WasmCert store. The table
    premise is only about data, never the outcome of an indirect call. *)
-Theorem from_bytes mutable core input source extra name bindings :
-  ModuleValidation.decode UnicodeNames.utf8 (bytes input) = Some (source,extra) ->
-  let m := guest name source extra bindings in
-  exists tfs fs gs es ds fts defs ins outs,
-    let valid := seq.all (FunctionBridge.validate tfs fs gs (ModuleValidation.imported source)
-      (ModuleValidation.tabs source) (ModuleValidation.mems source) fts) defs in
-    let wasm := ModuleValidation.build source tfs fs gs es ds extra in
-    (valid = true <-> module_typing wasm ins outs) /\
-    (valid = true -> ext_t_funcs ins = [] -> functions bindings = [] ->
-      fragment mutable core fs ->
-      forall all index s (old w : store_record) vs owner exports start,
-        let base := length (s_funcs old) in
-        nth_error all index = Some m -> ext_funcs vs = [] ->
-        instantiate host_function_eqType host_instance old wasm vs (w,owner,exports,start) ->
-        slots s m w owner index base fts ->
-        initial_stores s w mutable ->
-        (mutable = true -> resources s w m owner
-          (ext_t_globs ins ++ map modglob_type (mod_globals wasm))
-          (ext_t_mems ins ++ mod_mems wasm)) ->
-        forall i args rs caller budget, nth_error fts i = Some (Tf (map typeof args) rs) ->
-          agreement all s w (local_program index base fts) mutable core caller rs m (index,i) (base+i) args budget).
+Definition executions mutable core m ins fts wasm :=
+  ext_t_funcs ins = [] -> functions (refs m) = [] ->
+  forall all index s (old w : store_record) vs owner exports start,
+    let base := length (s_funcs old) in
+    nth_error all index = Some m -> ext_funcs vs = [] ->
+    instantiate host_function_eqType host_instance old wasm vs (w,owner,exports,start) ->
+    slots s m w owner index base fts ->
+    initial_stores s w mutable ->
+    (mutable = true -> resources s w m owner
+      (ext_t_globs ins ++ map modglob_type (mod_globals wasm))
+      (ext_t_mems ins ++ mod_mems wasm)) ->
+    forall i args rs caller budget, nth_error fts i = Some (Tf (map typeof args) rs) ->
+      agreement all s w (local_program index base fts) mutable core caller rs m (index,i) (base+i) args budget.
+
+Lemma execute_typed mutable core input source extra tfs fs gs es ds fts defs ins outs name bindings :
+  representation input source extra tfs fs gs es ds fts defs ins ->
+  let wasm := ModuleValidation.build source tfs fs gs es ds extra in
+  module_typing wasm ins outs -> fragment mutable core fs ->
+  executions mutable core (guest name source extra bindings) ins fts wasm.
 Proof.
-  intros hit m. destruct (decoded _ _ _ name bindings hit) as
-    (tfs & fs & gs & es & ds & fts & defs & ins & outs & checked & functions).
-  exists tfs,fs,gs,es,ds,fts,defs,ins,outs. split; [exact checked|].
-  intros valid no_functions empty enabled all index s old w vs owner exports start base
+  intros encoded wasm typed enabled no_functions empty all index s old w vs owner exports start base
     loaded externals allocation table initial links i args rs caller budget found.
-  destruct (functions valid) as [sigs (C & types & context & globals & memories & entries)].
+  pose (m := guest name source extra bindings).
+  destruct (functions_typed _ _ _ _ _ _ _ _ _ _ _ _ name bindings encoded typed)
+    as [sigs (C & types & context & globals & memories & entries)].
   rewrite no_functions in context.
   destruct (instantiated _ _ _ _ _ _ _ allocation) as (owner_types & addresses_ok & store).
   unfold addresses in addresses_ok. rewrite externals in addresses_ok.
@@ -301,6 +328,41 @@ Proof.
   apply invoke; [assumption|exact initial|exact loaded|]. unfold local_program. now cbn [fst snd].
 Qed.
 
+Theorem from_bytes mutable core input source extra name bindings :
+  ModuleValidation.decode UnicodeNames.utf8 (bytes input) = Some (source,extra) ->
+  exists tfs fs gs es ds fts defs ins outs,
+    let wasm := ModuleValidation.build source tfs fs gs es ds extra in
+    representation input source extra tfs fs gs es ds fts defs ins /\
+    (validates source tfs fs gs fts defs <-> module_typing wasm ins outs) /\
+    (validates source tfs fs gs fts defs -> fragment mutable core fs ->
+      executions mutable core (guest name source extra bindings) ins fts wasm).
+Proof.
+  intros hit. destruct (decoded _ _ _ hit) as
+    (tfs & fs & gs & es & ds & fts & defs & ins & outs & encoded & checked).
+  exists tfs,fs,gs,es,ds,fts,defs,ins,outs. split; [exact encoded|]. split; [exact checked|].
+  intros valid. exact (execute_typed _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ encoded (proj1 checked valid)).
+Qed.
+
+(* Start instead with a particular well-typed module and its encoding.
+   Keep the supplied bodies, globals, elements, data, and function types
+   throughout, without asking for decoder or validator success. *)
+Theorem accepted_execution input source extra tfs fs gs es ds fts defs ins outs name bindings :
+  representation input source extra tfs fs gs es ds fts defs ins ->
+  let wasm := ModuleValidation.build source tfs fs gs es ds extra in
+  module_typing wasm ins outs ->
+  ModuleValidation.decode UnicodeNames.utf8 (bytes input) = Some (source,extra) /\
+  validates source tfs fs gs fts defs /\
+  executions true true (guest name source extra bindings) ins fts wasm.
+Proof.
+  intros encoded wasm typed.
+  destruct (fields _ _ _ _ _ _ _ _ _ _ _ encoded) as [xs layout].
+  destruct (SectionPayloads.accepted _ _ _ _ _ _ _ _ _ _ _ _ _ _ layout
+    (functions_encoded _ _ _ _ _ _ _ _ _ _ _ encoded) typed) as [hit valid].
+  split; [exact hit|]. split; [exact valid|].
+  exact (execute_typed true true _ _ _ _ _ _ _ _ _ _ _ _ _ _ encoded typed I).
+Qed.
+
+Print Assumptions accepted_execution.
 Print Assumptions instantiated.
 Print Assumptions from_bytes.
 

@@ -1897,6 +1897,12 @@ theorem requires no function imports and matching table entries in both
 stores. For a module without a table, `no_table` discharges the table
 condition.
 
+`ModuleExecution.accepted_execution` starts with a particular well-typed
+WasmCert module and its encoding in the project's grammar. It proves
+that decoding and function validation succeed and applies the execution
+theorem to that same module. The encoding relates the function bodies,
+global initializers, elements and data to the bytes in both directions.
+
 [CallExecution.invoke](tests/CallExecution.v) handles a set of linked
 functions given corresponding bindings, signatures, tables and typed
 closures. The proof follows suspended callers, restores their stacks
