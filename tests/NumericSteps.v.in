@@ -14,6 +14,7 @@ Module T := TruncationBits.
 Definition signed (n x : nat) :=
   if Nat.ltb x (2 ^ (n-1)) then Z.of_nat x else (Z.of_nat x - 2 ^ Z.of_nat n)%Z.
 Definition unsigned (n : nat) (x : Z) := Z.to_nat (x mod 2 ^ Z.of_nat n).
+Definition compare_int n k x y := @relation n k x y@.
 Definition by_width (n first second : nat) := @by_width n first second@.
 Definition truth b := @truth b@.
 
@@ -31,7 +32,6 @@ Definition truncate_bits n sign (v : raw) :=
 
 Record operators := {
   count : nat -> nat -> nat -> nat;
-  compare_int : nat -> nat -> nat -> nat -> bool;
   calculate_int : nat -> nat -> nat -> nat -> option nat;
   whole : format -> nat -> raw -> nat;
   convert_float : format -> nat -> nat -> nat;
@@ -203,6 +203,180 @@ Proof.
     reflexivity.
 Qed.
 
+Lemma sign_word64 x : signed 64 (word (VAL_int64 x)) = Wasm_int.Int64.signed x.
+Proof.
+  unfold signed, Wasm_int.Int64.signed.
+  change (word (VAL_int64 x)) with (Z.to_nat (Wasm_int.Int64.unsigned x)).
+  rewrite Z2Nat.id by apply Wasm_int.Int64.unsigned_range.
+  destruct (Nat.ltb _ _) eqn:lt; destruct Coqlib.zlt; try reflexivity;
+    [apply Nat.ltb_lt in lt; apply Nat2Z.inj_lt in lt|
+     apply Nat.ltb_ge in lt; apply Nat2Z.inj_le in lt];
+    rewrite Nat2Z.inj_pow, Z2Nat.id in lt by apply Wasm_int.Int64.unsigned_range;
+    change (Z.of_nat 2 ^ Z.of_nat (64 - 1))%Z with Wasm_int.Int64.half_modulus in lt; lia.
+Qed.
+
+Definition int_relations :=
+  [ROI_eq;ROI_ne;ROI_lt SX_S;ROI_lt SX_U;ROI_gt SX_S;ROI_gt SX_U;
+   ROI_le SX_S;ROI_le SX_U;ROI_ge SX_S;ROI_ge SX_U].
+
+Local Ltac decide_integer :=
+  repeat match goal with
+    | |- context [Coqlib.zlt ?a ?b] => destruct (Coqlib.zlt a b)
+    | |- context [Coqlib.zeq ?a ?b] => destruct (Coqlib.zeq a b)
+    | |- context [Nat.eqb ?a ?b] => destruct (Nat.eqb a b) eqn:E; [apply Nat.eqb_eq in E|apply Nat.eqb_neq in E]
+    end; cbn [negb cond];
+    try reflexivity; try lia;
+  first [apply Z.ltb_lt | apply Z.ltb_ge | apply Z.leb_le | apply Z.leb_gt |
+         apply Nat.eqb_eq | apply Nat.eqb_neq | apply Nat.ltb_lt | apply Nat.ltb_ge |
+         apply Nat.leb_le | apply Nat.leb_gt]; lia.
+
+Lemma relation32 x y k r :
+  nth_error int_relations k = Some r ->
+  compare_int 32 k (word (VAL_int32 x)) (word (VAL_int32 y)) =
+    app_relop_i (e:=i32t) r x y.
+Proof.
+  intros row. unfold compare_int. rewrite !sign_word.
+  change (word (VAL_int32 x)) with (Z.to_nat (Wasm_int.Int32.unsigned x)).
+  change (word (VAL_int32 y)) with (Z.to_nat (Wasm_int.Int32.unsigned y)).
+  pose proof (Wasm_int.Int32.unsigned_range x) as X.
+  pose proof (Wasm_int.Int32.unsigned_range y) as Y.
+  destruct k as [|[|[|[|[|[|[|[|[|[|k]]]]]]]]]];
+    inversion row; subst; clear row; try (destruct k; discriminate).
+  all: cbn [cond eqb Nat.eqb]; unfold app_relop_i; cbn [i32t i32m i32r Wasm_int.Int32.class Wasm_int.Int32.cT
+      Wasm_int.Int32.Tmixin Wasm_int.int_ne Wasm_int.int_eq Wasm_int.int_lt_u Wasm_int.int_lt_s
+      Wasm_int.int_gt_u Wasm_int.int_gt_s Wasm_int.int_le_u Wasm_int.int_le_s
+      Wasm_int.int_ge_u Wasm_int.int_ge_s];
+    unfold Wasm_int.Int32.eq, Wasm_int.Int32.lt, Wasm_int.Int32.ltu, leb, ltb, eqb.
+
+  all: decide_integer.
+Qed.
+
+Lemma relation64 x y k r :
+  nth_error int_relations k = Some r ->
+  compare_int 64 k (word (VAL_int64 x)) (word (VAL_int64 y)) =
+    app_relop_i (e:=i64t) r x y.
+Proof.
+  intros row. unfold compare_int. rewrite !sign_word64.
+  change (word (VAL_int64 x)) with (Z.to_nat (Wasm_int.Int64.unsigned x)).
+  change (word (VAL_int64 y)) with (Z.to_nat (Wasm_int.Int64.unsigned y)).
+  pose proof (Wasm_int.Int64.unsigned_range x) as X.
+  pose proof (Wasm_int.Int64.unsigned_range y) as Y.
+  destruct k as [|[|[|[|[|[|[|[|[|[|k]]]]]]]]]];
+    inversion row; subst; clear row; try (destruct k; discriminate).
+  all: cbn [cond eqb Nat.eqb]; unfold app_relop_i; cbn [i64t i64m i64r Wasm_int.Int64.class Wasm_int.Int64.cT
+      Wasm_int.Int64.Tmixin Wasm_int.int_ne Wasm_int.int_eq Wasm_int.int_lt_u Wasm_int.int_lt_s
+      Wasm_int.int_gt_u Wasm_int.int_gt_s Wasm_int.int_le_u Wasm_int.int_le_s
+      Wasm_int.int_ge_u Wasm_int.int_ge_s];
+    unfold Wasm_int.Int64.eq, Wasm_int.Int64.lt, Wasm_int.Int64.ltu, leb, ltb, eqb.
+
+  all: decide_integer.
+Qed.
+
+Lemma truth_word b : truth b = Some (word (VAL_int32 (wasm_bool b))).
+Proof. destruct b; reflexivity. Qed.
+
+Inductive integer_pair : nat -> nat -> datatypes.value -> datatypes.value -> Prop :=
+| integers32 x y : integer_pair 70 32 (VAL_int32 x) (VAL_int32 y)
+| integers64 x y : integer_pair 81 64 (VAL_int64 x) (VAL_int64 y).
+
+(* Prove an opcode interval once by computing its table slice. *)
+Lemma opcode_row start n xs i v :
+  firstn n (skipn start (combine (seq 69 123) StackTyping.instructions)) = xs ->
+  nth_error xs i = Some v -> In v (combine (seq 69 123) StackTyping.instructions).
+Proof.
+  intros <- hit. apply nth_error_In in hit.
+  rewrite <- (firstn_skipn start _). apply in_or_app. right.
+  rewrite <- (firstn_skipn n _). apply in_or_app. now left.
+Qed.
+
+Lemma relation_tag base width x y k r :
+  integer_pair base width x y -> nth_error int_relations k = Some r ->
+  FunctionBridge.numeric (base+k) (Some (BI_relop (typeof x) (Relop_i r))).
+Proof.
+  intros operands row. unfold FunctionBridge.numeric, FunctionBridge.row.
+  eapply opcode_row with (start:=base-69) (n:=10) (i:=k)
+    (xs:=map (fun p => (base+fst p,Some (BI_relop (typeof x) (Relop_i (snd p)))))
+      (combine (seq 0 10) int_relations)).
+  - destruct operands; vm_compute; reflexivity.
+  - rewrite nth_error_map. destruct k as [|[|[|[|[|[|[|[|[|[|[|k]]]]]]]]]]];
+      inversion row; reflexivity.
+Qed.
+
+Lemma comparison ops base width x y k r :
+  integer_pair base width x y -> nth_error int_relations k = Some r ->
+  binary_value ops (base+k) (word x) (word y) =
+    Some (word (VAL_int32 (wasm_bool (app_relop (Relop_i r) x y)))).
+Proof.
+  intros operands row.
+  assert (bound : k < 10) by (change (k < length int_relations); apply nth_error_Some; congruence).
+  assert (code : base + k < 91) by (destruct operands; lia).
+  unfold binary_value, ltb. rewrite (proj2 (Nat.ltb_lt _ _) code). cbn [cond].
+  destruct operands as [x y|x y].
+  - rewrite (proj2 (Nat.ltb_lt (70+k) 81) ltac:(lia)). cbn [cond].
+    change (by_width 32 70 81) with 70.
+    replace (70+k-70) with k by lia.
+    rewrite (relation32 _ _ _ _ row). apply truth_word.
+  - rewrite (proj2 (Nat.ltb_ge (81+k) 81) ltac:(lia)). cbn [cond].
+    change (by_width 64 70 81) with 81.
+    replace (81+k-81) with k by lia.
+    rewrite (relation64 _ _ _ _ row). apply truth_word.
+Qed.
+
+Theorem compare_step ops base width x y k r stack env :
+  integer_pair base width x y -> nth_error int_relations k = Some r ->
+  let i := BI_relop (typeof x) (Relop_i r) in
+  let v := VAL_int32 (wasm_bool (app_relop (Relop_i r) x y)) in
+  instruction (base+k) [] i /\
+  step ops (base+k,[]) (word y :: word x :: stack) env = Some (word v :: stack,env) /\
+  MemoryExecution.numeric [BI_const x;BI_const y;i] (MemoryExecution.one v).
+Proof.
+  intros operands row i v. pose proof (relation_tag _ _ _ _ _ _ operands row) as tag.
+  split; [now apply Numeric|]. split.
+  - unfold step. rewrite (numeric_move _ _ _ _ _ _ _ tag), (comparison _ _ _ _ _ _ _ operands row).
+    reflexivity.
+  - apply compare_values; destruct operands; reflexivity.
+Qed.
+
+Lemma zero32 x :
+  eqb (word (VAL_int32 x)) 0 = app_testop_i (e:=i32t) TO_eqz x.
+Proof.
+  change ((Z.to_nat (Wasm_int.Int32.unsigned x) =? 0) = Wasm_int.Int32.eq Wasm_int.Int32.zero x).
+  unfold Wasm_int.Int32.eq. change (Wasm_int.Int32.unsigned Wasm_int.Int32.zero) with 0%Z.
+  pose proof (Wasm_int.Int32.unsigned_range x). decide_integer.
+Qed.
+
+Lemma zero64 x :
+  eqb (word (VAL_int64 x)) 0 = app_testop_i (e:=i64t) TO_eqz x.
+Proof.
+  change ((Z.to_nat (Wasm_int.Int64.unsigned x) =? 0) = Wasm_int.Int64.eq Wasm_int.Int64.zero x).
+  unfold Wasm_int.Int64.eq. change (Wasm_int.Int64.unsigned Wasm_int.Int64.zero) with 0%Z.
+  pose proof (Wasm_int.Int64.unsigned_range x). decide_integer.
+Qed.
+
+Theorem zero_test ops base width v stack env :
+  integer_pair base width v v ->
+  let op := base-1 in
+  let i := BI_testop (typeof v) TO_eqz in
+  let w := VAL_int32 (wasm_bool (eqb (word v) 0)) in
+  instruction op [] i /\
+  step ops (op,[]) (word v :: stack) env = Some (word w :: stack,env) /\
+  MemoryExecution.numeric [BI_const v;i] (MemoryExecution.one w).
+Proof.
+  intros operands op i w.
+  assert (tag : FunctionBridge.numeric op (Some i)).
+  { unfold op, i, FunctionBridge.numeric, FunctionBridge.row, StackTyping.instructions.
+    apply nth_error_In with (n:=base-1-69). inversion operands; vm_compute; reflexivity. }
+  split; [now apply Numeric|]. split.
+  - unfold step, w. rewrite (numeric_move _ _ _ _ _ _ _ tag).
+    assert (unary ops op (word v) = truth (eqb (word v) 0)) by (unfold op; inversion operands; reflexivity).
+    rewrite H, truth_word. reflexivity.
+  - unfold w, i. inversion operands; subst.
+    + rewrite zero32. apply test32.
+    + rewrite zero64. apply test64.
+Qed.
+
 Print Assumptions truncation.
 Print Assumptions cast.
 Print Assumptions reinterpret_bits.
+Print Assumptions compare_step.
+Print Assumptions zero_test.

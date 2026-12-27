@@ -138,6 +138,7 @@ Definition fetched all m f (ins : item) :=
 
 Definition next (f : activation) : activation :=
   (address f, arguments f, returns f, (pc f + 1, labels f, operands f), locals f).
+
 Definition continued f xs env : activation :=
   (address f,arguments f,returns f,(pc f+1,labels f,xs),env).
 
@@ -193,6 +194,81 @@ Proof.
   unfold r. destruct (TruncationBits.trunc_raw _ _); reflexivity.
 Qed.
 
+(* A body cursor lets the fetch proof follow a visible prefix of the
+   flat code, without postulating the results of either machine step. *)
+Definition current all m f body :=
+  nth_error all (fst (address f)) = Some m /\
+  exists bodies, code m = Wasm bodies /\ nth_error bodies (snd (address f)) = Some body.
+
+Lemma cursor_index {A} (xs : list A) n x rest :
+  skipn n xs = x :: rest -> nth_error xs n = Some x.
+Proof.
+  revert xs. induction n; intros [|y ys] at_pc; try discriminate;
+    [now inversion at_pc|exact (IHn ys at_pc)].
+Qed.
+
+Lemma at_cursor all m f body ins rest :
+  current all m f body -> skipn (pc f) (snd body) = ins :: rest ->
+  fetched all m f ins.
+Proof.
+  intros [at_m (bodies & impl & at_body)] at_pc. split; [assumption|].
+  exists bodies,body. repeat split; try assumption. exact (cursor_index _ _ _ _ at_pc).
+Qed.
+
+Definition positioned f (p : ControlTargets.position) : activation :=
+  (address f,arguments f,returns f,p,locals f).
+
+Lemma branch_if all m f body callers s bs d c stack rest :
+  current all m f body ->
+  skipn (pc f) (snd body) = (13,bytes bs) :: rest ->
+  IndexDecoding.field_at bs d [] ->
+  operands f = GlobalValues.word (VAL_int32 c) :: stack ->
+  let p := if ControlExecution.condition c
+    then ControlTargets.jump (snd body) (pc f+1) (labels f) stack d (returns f)
+    else (pc f+1,labels f,stack) in
+  step_once all f callers s = More (positioned f p) callers s.
+Proof.
+  intros [at_m (bodies & impl & located)] at_pc depth cond_word.
+  unfold step_once. rewrite at_m, impl, located, (cursor_index _ _ _ _ at_pc).
+  match goal with |- _ = ?rhs =>
+    change (More (positioned f (ControlTargets.advance (snd body) (pc f) (labels f)
+      (operands f) (13,bytes bs) (returns f))) callers s = rhs)
+  end.
+  rewrite cond_word, (ControlTargets.conditional _ _ _ _ _ _ _ _ depth). reflexivity.
+Qed.
+
+Definition tested x y r := wasm_bool (app_relop (Relop_i r) x y).
+
+Theorem compare_branch all m f body callers s bs d base width x y k r stack rest fuel :
+  current all m f body ->
+  skipn (pc f) (snd body) = (base+k,[]) :: (13,bytes bs) :: rest ->
+  NumericSteps.integer_pair base width x y -> nth_error NumericSteps.int_relations k = Some r ->
+  IndexDecoding.field_at bs d [] ->
+  operands f = GlobalValues.word y :: GlobalValues.word x :: stack ->
+  let target := if ControlExecution.condition (tested x y r)
+    then ControlTargets.jump (snd body) (pc f+1+1) (labels f) stack d (returns f)
+    else (pc f+1+1,labels f,stack) in
+  let after := positioned f target in
+  current all m after body /\
+  evaluate (S (S fuel)) all f callers s = evaluate fuel all after callers s.
+Proof.
+  intros loaded at_pc pair row depth input target after. split; [exact loaded|].
+  pose proof (at_cursor _ _ _ _ _ _ loaded at_pc) as fetch.
+  assert (pure : (FrameSteps.pure (base+k) || FrameSteps.variable (base+k)) = true).
+  { unfold FrameSteps.pure. apply Bool.orb_true_iff. left. apply Bool.orb_true_iff. right.
+    pose proof (proj1 (FrameSteps.arity _ _ (NumericSteps.relation_tag _ _ _ _ _ _ pair row))).
+    apply Bool.andb_true_iff. split; apply Nat.leb_le; lia. }
+  destruct (NumericSteps.compare_step ops _ _ _ _ _ _ stack (locals f) pair row) as [_ [cmp _]].
+  set (next_f := continued f (GlobalValues.word (VAL_int32 (tested x y r)) :: stack) (locals f)).
+  pose proof (branch_if all m next_f body callers s bs d (tested x y r) stack rest
+    loaded (ControlTargets.advance_pc _ _ _ _ at_pc) depth eq_refl) as taken.
+  cbn [evaluate]. rewrite (operand_step _ _ _ _ _ _ _ fetch pure), input, cmp.
+  change (match step_once all next_f callers s with
+    | Done outcome => (outcome,fuel)
+    | More g gs t => evaluate fuel all g gs t
+    end = evaluate fuel all after callers s).
+  now rewrite taken.
+Qed.
 
 Lemma direct all m f callers s bs :
   fetched all m f (16,bs) ->

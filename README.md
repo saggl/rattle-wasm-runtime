@@ -1684,9 +1684,10 @@ host transitions and resource limits separately.
 operand stack against the sparse local frame and WasmCert's values.
 The proofs cover local access, `select`, all four constant formats and
 the operand counts of all 123 numeric instructions.
-[NumericSteps](tests/NumericSteps.v.in) checks the three integer casts
-and all four reinterpretations against WasmCert, preserving the exact
-bits of NaNs. It also connects the [truncation proofs](#float-to-integer-truncation)
+[NumericSteps](tests/NumericSteps.v.in) checks both integer zero tests,
+all 20 integer comparisons, the three integer casts and all four
+reinterpretations against WasmCert. Reinterpretation preserves the
+exact bits of NaNs. It also connects the [truncation proofs](#float-to-integer-truncation)
 to the interpreter stack. The other [numeric steps](tests/MemoryExecution.v)
 use WasmCert's arithmetic directly. Agreement with Rattle for every
 operator remains open.
@@ -1751,6 +1752,9 @@ The evaluator uses the translated operand and local rules. For each
 float-to-integer conversion, `MeteredCalls.truncation` proves that a
 failed conversion charges one step and traps, and a successful one
 continues with the converted word and the remaining fuel.
+`compare_branch` checks two consecutive instructions. Given their
+bytes and typed operands, the interpreter spends two units of fuel
+and takes the branch selected by WasmCert's integer comparison.
 Some arithmetic operations and instance projections are parameters.
 Relating the whole evaluator
 and all linked host addresses to one WasmCert execution remains open.
@@ -1872,7 +1876,7 @@ discrepancies described above.
 
 #### Shared equations
 
-The Coq proofs use 302 distinct equations from the AnTT sources.
+The Coq proofs use 303 distinct equations from the AnTT sources.
 For example, the loop rule puts an empty label on the label stack even
 when the loop returns a value. Coq checks that equation for arbitrary
 loop bodies, enclosing labels and parent stacks.

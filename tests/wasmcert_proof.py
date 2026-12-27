@@ -20,7 +20,7 @@ def equations(path, first, last=None):
     for line in text.splitlines():
         if not line or line.startswith("--") or re.fullmatch(r"(abbrev|unfoldable) (pub )?\w+ : [^=]+", line):
             continue
-        if not re.fullmatch(r"[a-zA-Z0-9_ (),=∷\[\]|&.?:↦%/ℕ×+λ{};^*\-]+", line):
+        if not re.fullmatch(r"[a-zA-Z0-9_ (),=∷\[\]|&.?:↦%/ℕℤ×+λ{};^*\-]+", line):
             raise ValueError(f"Unsupported equation in {path}: {line}")
         if line.startswith((" ", "}", "]")) and rules:
             rules[-1] += "\n" + line
@@ -368,13 +368,15 @@ def frame_steps():
 def numeric_steps():
     proofs = Path(__file__).resolve().parents[1] / "proofs"
     integer = proofs / "CoreInteger.antt"
-    rules = equations(integer, "abbrev pub by_width :", "abbrev pub type_code :")
+    rules = equations(integer, "abbrev pub relation :", "pub compare_value :")
+    rules += equations(integer, "abbrev pub by_width :", "abbrev pub type_code :")
     rules += equations(proofs / "Reduction.antt", "abbrev truth :", "abbrev pub index :")
     clauses = []
     for rule in rules:
         for field, term in (
             ("I.by_width", "by_width"), ("I.count", "count ops"),
-            ("I.relation", "compare_int ops"), ("I.calculate", "calculate_int ops"),
+            ("ltb_ℤ", "Z.ltb"), ("leb_ℤ", "Z.leb"),
+            ("I.relation", "compare_int"), ("I.calculate", "calculate_int ops"),
             ("F.select", "TruncationBits.select"), ("F.source", "TruncationBits.source"),
             ("F.target", "Truncation.target"), ("F.integer", "truncate_bits"),
             ("F.whole", "whole ops"), ("F.converted", "convert_float ops"),
