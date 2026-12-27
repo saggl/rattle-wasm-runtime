@@ -1,0 +1,128 @@
+(* SPDX-License-Identifier: Apache-2.0 *)
+From Coq Require Import List.
+From Proof Require CoreModule LinkedStartup LinkedRequests Requests CapabilitySafety MixedBatch.
+Import ListNotations.
+Module S := LinkedStartup.
+Module R := LinkedRequests.
+Module C := CapabilitySafety.
+Module Q := Requests.
+
+(* Pin each accepted binary to the module described by the Core grammar.
+   The same provider plan is used for every request and resource limit. *)
+Definition admission raw item :=
+  S.validates raw item /\
+  (S.checked item <> None <-> exists wasm, CoreModule.valid (snd raw) wasm) /\
+  (forall wasm, CoreModule.valid (snd raw) wasm -> exists d, item = S.Decoded d wasm true).
+
+Definition supplied (raw : list nat * C.source) item :=
+  match raw with
+  | (key,C.Binary bytes) =>
+      exists m, admission (key,bytes) m /\ item = S.guest_input m
+  | (key,C.Buffer bytes) => item = (key,S.Bytes (IndexDecoding.bytes bytes))
+  | (key,C.Writer cap) => item = (key,S.Sink cap)
+  end.
+
+Lemma exact_plan inputs plan :
+  Forall2 C.supplied inputs plan <-> Forall2 supplied inputs plan.
+Proof.
+  split; intros pairs; induction pairs as [|[key raw] item inputs plan given _ ih];
+    constructor; try assumption.
+  - inversion given; subst; try reflexivity.
+    eexists. split; [split; [eassumption|now apply CoreModule.decision]|reflexivity].
+  - destruct raw; cbn [supplied] in given.
+    + destruct given as (m & [ok _] & ->). now constructor.
+    + subst. constructor.
+    + subst. constructor.
+Qed.
+
+Lemma unique_plan inputs plan other :
+  Forall2 supplied inputs plan -> Forall2 supplied inputs other -> plan = other.
+Proof.
+  intros checked. revert other. induction checked as [|[key raw] item inputs plan grant _ ih];
+    intros other same; inversion same as [|? another ? rest source tail]; subst; [reflexivity|].
+  f_equal; [|now apply ih]. destruct raw; cbn [supplied] in grant,source; try congruence.
+  destruct grant as (a & [ok _] & ->),source as (b & [valid _] & ->).
+  now rewrite (S.unique_submission _ _ _ ok valid).
+Qed.
+
+Definition binaries (inputs : list (list nat * list Byte.byte)) :=
+  map (fun '(key,raw) => (key,C.Binary raw)) inputs.
+
+Lemma binary_plan inputs providers :
+  Forall2 S.validates inputs providers ->
+  Forall2 supplied (binaries inputs) (map S.guest_input providers).
+Proof.
+  intros validated. induction validated as [|[key raw] item inputs providers ok _ ih];
+    constructor; try assumption.
+  exists item. split; [split; [exact ok|now apply CoreModule.decision]|reflexivity].
+Qed.
+
+(* On a Wasm-only plan, the same answer additionally has a derivation
+   using WasmCert stores, frames and the explicit Core instruction rules.
+   The raw arguments supplied by the CLI are 64-bit words. *)
+Definition guest_comparison inputs plan main :=
+  forall raw, inputs = binaries raw ->
+    exists providers, Forall2 S.validates raw providers /\ plan = map S.guest_input providers /\
+      forall root mode items limit pages reply,
+        Forall Q.supplied items ->
+        MixedBatch.batch plan (S.checked main) mode items limit pages reply ->
+        R.comparison providers main root mode items limit pages reply.
+
+Lemma guest_exact inputs plan input main :
+  Forall2 supplied inputs plan -> Forall C.suitable plan -> S.validates ([],input) main ->
+  guest_comparison inputs plan main.
+Proof.
+  intros pairs good valid raw ->.
+  destruct (R.from_bytes raw input) as (providers & m & checked & ok & runs).
+  pose proof (unique_plan _ _ _ pairs (binary_plan _ _ checked)) as same.
+  rewrite (S.unique_submission _ _ _ ok valid) in runs.
+  exists providers. split; [assumption|]. split; [assumption|].
+  intros root mode items limit pages reply words path.
+  apply (MixedBatch.batch_exact _ _ _ _ _ _ _ good (C.checked _ _ _ valid)) in path.
+  rewrite <- path,same. now apply runs.
+Qed.
+
+Definition behavior inputs input mode items limit pages reply :=
+  exists plan main, Forall2 supplied inputs plan /\ admission ([],input) main /\
+    MixedBatch.batch plan (S.checked main) mode items limit pages reply.
+
+(* No decoding, successful linking, termination or sufficiency of fuel
+   is assumed. The iff covers all failures as well as successful reports. *)
+Theorem from_bytes inputs input :
+  exists plan main,
+    Forall2 supplied inputs plan /\ admission ([],input) main /\
+    guest_comparison inputs plan main /\
+    forall limit pages, C.guarded plan pages limit /\
+      forall mode items,
+        let actual := R.invoke plan (S.checked main) mode items limit pages in
+        (forall reply, behavior inputs input mode items limit pages reply <-> actual = reply) /\
+        C.report plan pages limit actual /\ C.limits inputs pages limit actual.
+Proof.
+  destruct (C.supplied_plan inputs) as (plan & paired & good).
+  destruct (S.submit [] input) as [main valid].
+  pose proof (proj1 (exact_plan _ _) paired) as checked.
+  pose proof (C.checked _ _ _ valid) as approved.
+  assert (admission ([],input) main) as decision by (split; [exact valid|now apply CoreModule.decision]).
+  exists plan,main. split; [assumption|]. split; [assumption|].
+  split; [exact (guest_exact _ _ _ _ checked good valid)|].
+  intros limit pages. split; [now apply C.guards|]. intros mode items actual.
+  split.
+  - intros reply. unfold actual. rewrite <- (MixedBatch.batch_exact _ _ _ _ _ _ reply good approved).
+    split.
+    + intros (other & m & sources & [ok _] & execution).
+      now rewrite (unique_plan _ _ _ checked sources),(S.unique_submission _ _ _ valid ok).
+    + intros path. now exists plan,main.
+  - pose proof (C.invocation _ _ pages limit mode items good approved) as result.
+    exact (conj result (C.within_limits _ _ _ _ _ paired result)).
+Qed.
+
+Corollary deterministic inputs input mode items limit pages :
+  exists! reply, behavior inputs input mode items limit pages reply.
+Proof.
+  destruct (from_bytes inputs input) as (plan & main & _ & _ & _ & run).
+  destruct (proj2 (run limit pages) mode items) as [exact _].
+  exists (R.invoke plan (S.checked main) mode items limit pages).
+  split; [now apply exact|intros reply; now apply exact].
+Qed.
+
+Print Assumptions from_bytes.

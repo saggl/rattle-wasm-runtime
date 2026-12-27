@@ -384,6 +384,47 @@ Qed.
 Definition admissible (input : S.payload) :=
   match input with None => True | Some (source,extra) => BindingSafety.approved source extra end.
 
+(* Separate allocation from execution so that the start function can
+   be checked from the store it actually receives. Only a page shortage
+   is exhaustion. Failed imports and bad segments are link failures. *)
+Inductive placement :=
+| Rejected
+| Short
+| Ready : bindings -> store -> placement.
+
+Definition prepare all s d :=
+  match B.imports all s d with
+  | None => Rejected
+  | Some imported =>
+    match I.budget (ModuleContext.memory (L.source d)) (pages_left s) with
+    | None => Short
+    | Some pages =>
+      match I.initialize (length all) imported s (L.source d) (L.sections d) with
+      | None => Rejected
+      | Some (b,t) => Ready b (P.reserved t pages)
+      end
+    end
+  end.
+
+Lemma prepared all s budget d mode :
+  match prepare all s d with
+  | Rejected => S.load all s budget d mode = S.missing all s budget mode
+  | Short => S.load all s budget d mode = S.Failed Exhausted
+  | Ready b t => B.install all s d = Some (S.append all d b,t) /\
+      S.load all s budget d mode = S.installed (S.append all d b) t budget (length all) b (L.sections d) mode
+  end.
+Proof.
+  unfold prepare. destruct (B.imports all s d) as [b|] eqn:imports; [|now apply S.unavailable].
+  destruct (I.budget _ _) as [pages|] eqn:fits.
+  2: { unfold I.budget,cond,ltb in fits. destruct (Nat.ltb _ _) eqn:short; [|discriminate].
+       apply Nat.ltb_lt in short. now apply (S.limited _ _ _ _ _ _ imports). }
+  destruct (I.initialize _ _ _ _ _) as [[out t]|] eqn:init.
+  - assert (B.install all s d = Some (S.append all d out,P.reserved t pages)) as made
+      by (unfold B.install; now rewrite imports,fits,init).
+    split; [assumption|now apply S.initialized].
+  - unfold S.load,S.instantiate. unfold B.imports,I.fresh in imports. now rewrite imports,fits,init.
+Qed.
+
 Lemma instantiate plan quota limit all s budget key input mode next :
   session_ok plan quota limit (all,s,budget) ->
   admissible input ->
@@ -394,26 +435,16 @@ Proof.
   intros safe. destruct input as [[source extra]|]; [|discriminate].
   intros valid. set (d := L.Declaration key source extra).
   change (S.instantiate all s budget key (Some (source,extra)) mode) with (S.load all s budget d mode).
-  destruct (B.imports all s d) as [b|] eqn:imports.
-  2: { rewrite (S.unavailable _ _ _ _ _ imports). destruct mode; try discriminate.
-       intros [= <-]. split; [exact safe|discriminate]. }
-  destruct (I.budget (ModuleContext.memory source) (pages_left s)) as [pages|] eqn:fits.
-  2: { unfold I.budget,cond,ltb in fits. destruct (Nat.ltb _ _) eqn:short; [|discriminate].
-       apply Nat.ltb_lt in short.
-       now rewrite (S.limited _ _ _ _ _ _ imports short). }
-  destruct (I.initialize (length all) b s source extra) as [[out t]|] eqn:init.
-  2: { unfold B.imports,d in imports. cbn [L.source] in imports.
-       unfold S.load,S.instantiate,d. cbn [L.source L.name L.sections].
-       unfold I.fresh in imports. rewrite imports,fits,init. destruct mode; try discriminate.
-       intros [= <-]. split; [exact safe|discriminate]. }
-  assert (B.install all s d = Some (S.append all d out,P.reserved t pages)) as made.
-  { unfold B.install. rewrite imports. unfold d. cbn [L.source L.sections]. now rewrite fits,init. }
-  destruct safe as [state clock].
-  assert (session_ok plan quota limit (S.append all d out,P.reserved t pages,budget)) as start.
-  { split; [exact (before_start _ _ _ _ d _ _ state valid made)|exact clock]. }
-  rewrite (S.initialized _ _ _ _ _ _ _ made). intros got.
-  destruct (installed _ _ _ _ _ _ _ _ _ _ _ start got) as [after ->].
-  split; [assumption|]. intros _. unfold S.append. rewrite app_length. cbn [length]. lia.
+  pose proof (prepared all s budget d mode) as start.
+  destruct (prepare all s d) as [| |out t].
+  - rewrite start. destruct mode; try discriminate. intros [= <-]. split; [exact safe|discriminate].
+  - now rewrite start.
+  - destruct start as [made ->].
+    destruct safe as [state clock].
+    assert (session_ok plan quota limit (S.append all d out,t,budget)) as start.
+    { split; [exact (before_start _ _ _ _ d _ _ state valid made)|exact clock]. }
+    intros got. destruct (installed _ _ _ _ _ _ _ _ _ _ _ start got) as [after ->].
+    split; [assumption|]. intros _. unfold S.append. rewrite app_length. cbn [length]. lia.
 Qed.
 
 Definition suitable (item : list nat * S.provider) :=

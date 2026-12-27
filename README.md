@@ -40,17 +40,19 @@ The proof covers all eleven standard sections. Coq also proves that the
 UTF-8 scalar encodings. The [instantiation comparison](#from-validation-to-instantiation)
 checks imports, global values, memory bytes and table entries.
 
-For [WebAssembly providers and a main module](tests/LinkedRequests.v.in),
-Coq follows startup and a batch of parsed calls and global reads from
-an empty store. Earlier calls can change what later requests see. The
-proof covers every decoded Core 1.0 instruction and every fuel allowance,
-including cuts through loops and recursion. It also covers rejected
-inputs, failed imports and out-of-bounds segments.
-For mixed lists of WebAssembly modules and [host capabilities](#host-calls-and-resource-limits),
-Coq checks where each byte buffer comes from and enforces the supplied
-output, page and fuel limits. Every guest step preserves memories and
-globals outside the executing module's bindings. The full execution comparison still
-excludes host calls.
+[RuntimeCorrectness.from_bytes](tests/RuntimeCorrectness.v) connects
+admission, startup and all requests in a batch. For any supplied
+modules, [host capabilities](#host-calls-and-resource-limits) and
+budgets, Coq proves there is exactly one report. It contains the
+ordered results or output bytes and usage counts, or the first failure.
+Every guest step preserves memories and globals outside the executing
+module's bindings. The proof covers cuts through loops and recursion.
+
+For [WebAssembly-only providers](tests/LinkedRequests.v.in), Coq also
+follows the same execution through WasmCert stores and frames, including
+failed imports and out-of-bounds segments. Mixed batches use the
+interpreter model's guest instruction rules and check host operations
+against a separate WasmCert host.
 
 The [reference rules](tests/Reference.v) use WasmCert reductions and
 explicit rules for 36 numeric instructions and five signed loads.
@@ -1827,10 +1829,10 @@ cases the provider writes 1 and then 42 before returning or trapping.
 Its getter reads 42 in both cases, confirming that the later write of 7
 did not execute.
 
-Separately, the translated startup rules retain the post-trap store and
-remaining fuel for an expected trap. An expected link failure preserves
-the original state. Agreement across an entire linked batch, including
-general start execution and fuel accounting, remains open.
+The [linked batch proof](tests/LinkedRequests.v.in) carries these
+effects across startup and subsequent requests. An expected start
+trap retains the post-trap store and remaining fuel. An expected link
+failure preserves the original state.
 
 #### Host calls and resource limits
 
@@ -1856,9 +1858,27 @@ The proof covers stores between links, after allocation and before
 startup, and after calls. At every execution prefix it checks which
 host operation the next frame can perform, including prefixes before
 traps and resource cuts. It also checks the page balance and the shared
-fuel counter. This establishes access and resource bounds for mixed
-providers. Comparing the complete sequence of guest and host steps
-with WasmCert remains open.
+fuel counter.
+
+[MixedExecution.trace_exact](tests/MixedExecution.v) proves that a
+sequence of steps with saved callers gives exactly the evaluator's
+outcome and unused fuel. A zero budget stops before dispatch. A host
+step requires the matching capability at its original provider index.
+For an i32 argument, it also requires a WasmCert host application and
+invocation step for the installed function, or evidence of a full sink.
+
+[MixedBatch.batch_exact](tests/MixedBatch.v) extends this equivalence
+to every start and request. The final page count comes from the sizes
+of distinct memory objects, so importing a memory twice cannot double
+the charge. [RuntimeCorrectness.deterministic](tests/RuntimeCorrectness.v)
+proves existence and uniqueness of the report from the raw modules,
+buffers and limits. It needs no assumption that decoding, linking or
+execution succeeds.
+
+The mixed proof shares guest instruction, import, allocation and export
+primitives with the translated model. Host steps use WasmCert's byte
+host. The separate guest simulation uses its empty host. A simulation
+of both kinds of steps in a single WasmCert store remains open.
 
 [MeteredCalls](tests/MeteredCalls.v.in) checks the call and evaluation
 equations in [Machine.antt](proofs/Machine.antt). For any fuel budget,
@@ -2111,8 +2131,7 @@ The two reference modes have different guarantees.
 
 The second mode proves a forward simulation to the project's reference
 rules. Some floating-point primitives are shared. Proving independent
-agreement with the full W3C semantics and composing host calls with
-recursive execution remain open.
+agreement with the full W3C semantics remains open.
 
 #### Float-to-integer truncation
 
@@ -2325,7 +2344,7 @@ patterns for recursive cases. Python translates the terms, including matches and
 Missing, duplicate or unexpected cases fail the build.
 The script also checks archive digests, builds the required theories,
 copies the signature tables and examples into equalities checked by Coq,
-and rechecks all 71 proof files with `coqchk`.
+and rechecks every proof file with `coqchk`.
 To reproduce it on Debian 12 with `ca-certificates`, `make`, `python3`,
 `coq`, `libcoq-mathcomp-ssreflect`, `libcoq-ext-lib` and `libcoq-flocq`
 installed, run
@@ -2344,8 +2363,9 @@ v1.0 parser differs from Core. The Coq proofs inherit classical logic,
 functional extensionality and equality of dependent transports
 (`Eqdep.Eq_rect_eq.eq_rect_eq`). The build log prints the assumptions
 for individual theorems.
-Full agreement on instantiation failures and general execution,
-including traps, remains open.
+The combined theorem uses classical logic, functional extensionality
+and the Coq real-number library’s decision principles. It does not
+establish correctness of the compiler or the native executable.
 
 #### Executable comparisons
 

@@ -989,6 +989,9 @@ def prove(work):
         "CoreModule": Path(__file__).with_name("CoreModule.v").read_text(),
         "BindingSafety": Path(__file__).with_name("BindingSafety.v").read_text(),
         "CapabilitySafety": Path(__file__).with_name("CapabilitySafety.v").read_text(),
+        "MixedExecution": Path(__file__).with_name("MixedExecution.v").read_text(),
+        "MixedBatch": Path(__file__).with_name("MixedBatch.v").read_text(),
+        "RuntimeCorrectness": Path(__file__).with_name("RuntimeCorrectness.v").read_text(),
         "CallExample": call_example(),
     }
     for name, text in proofs.items():
@@ -1007,6 +1010,7 @@ def prove(work):
     print("Checked projected import resolution, segment placement, ordered writes and a startup trap")
     print("Checked global values, sparse memory reads and shared table entries before startup")
     print("Checked loads, Core sign extension, growth, local updates, structured control and calls")
+    print("Checked unique batch reports, host permissions and resource limits from supplied bytes")
 
 
 if __name__ == "__main__":
