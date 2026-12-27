@@ -1966,8 +1966,17 @@ type checks. It covers missing names, wrong export kinds, function
 signatures, global types and mutability, table limits and the current
 size and maximum of a memory. `resolve_exact` also relates each resulting
 binding to its defining address. These comparisons assume corresponding
-provider stores and resource bindings. Deriving them across linked
-allocations with shared state remains open.
+provider stores and resource bindings.
+
+[LinkedAllocation.from_bytes](tests/LinkedAllocation.v) follows the next
+successful WasmCert instantiation up to the start function. Given matching
+providers and stores, it derives the runtime imports, initialized globals,
+sparse memories and table entries. An imported memory costs no additional
+pages. A new memory must fit the remaining quota. The proof relates the
+shared entry log to each table's own writes, including overwrites through
+an imported table, and checks that every installed target belongs to the
+extended program. It remains to derive all provider bindings again for
+the following link and compose execution across stateful links.
 
 [StateExecution](tests/StateExecution.v) extends both call theorems
 with global reads and writes, full-width and unsigned loads, all stores,
@@ -2206,7 +2215,7 @@ patterns for recursive cases. Python translates the terms, including matches and
 Missing, duplicate or unexpected cases fail the build.
 The script also checks archive digests, builds the required theories,
 copies the signature tables and examples into equalities checked by Coq,
-and rechecks all 62 proof files with `coqchk`.
+and rechecks all 63 proof files with `coqchk`.
 To reproduce it on Debian 12 with `ca-certificates`, `make`, `python3`,
 `coq`, `libcoq-mathcomp-ssreflect`, `libcoq-ext-lib` and `libcoq-flocq`
 installed, run

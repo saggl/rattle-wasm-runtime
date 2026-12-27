@@ -186,21 +186,23 @@ Qed.
 
 Definition valid_indices n (parts : list ModuleValidation.chunk) :=
   Forall (fun p => Forall (fun i => i < n) (snd p)) parts.
-Definition valid_slot size n k (addr : option (nat * nat)) :=
-  match addr with None => True | Some a => k < size /\ fst a = 0 /\ snd a < n end.
+Definition slot_ok (allowed : nat * nat -> Prop) size k addr :=
+  match addr with None => True | Some a => k < size /\ allowed a end.
+Definition valid_slot size n := slot_ok (fun a => fst a = 0 /\ snd a < n) size.
 
 Lemma inside k start len size : start + len <= size -> k - start < len -> k < size.
 Proof. lia. Qed.
 
-Lemma payloads size n parts writes :
-  place value [] [] size false parts = Some writes -> valid_indices n parts ->
-  Forall (fun p : nat * list nat => Forall (fun i => i < n) (snd p)) writes.
+Lemma payloads (test : nat -> Prop) refs old size parts writes :
+  place value refs old size false parts = Some writes ->
+  Forall (fun part => Forall test (snd part)) parts ->
+  Forall (fun p : nat * list nat => Forall test (snd p)) writes.
 Proof.
   intros placed valid. revert writes placed.
   induction valid as [|[[[idx op] raw] ids] parts within more ih]; intros writes placed.
   - injection placed as <-. constructor.
   - cbn [place fst snd] in placed. unfold cond in placed.
-    destruct (value [] [] op raw) as [v|]; [|discriminate].
+    destruct (value refs old op raw) as [v|]; [|discriminate].
     destruct (_ || _)%bool; [discriminate|].
     destruct (place _ _ _ _ _ _) as [tail|]; [|discriminate].
     injection placed as <-. constructor; [exact within|exact (ih _ eq_refl)].
@@ -208,14 +210,16 @@ Qed.
 
 (* Later segments override earlier ones. Every hit must be in bounds,
    including when the same slot has been initialized more than once. *)
-Lemma valid_lookup size n parts writes k :
-  place value [] [] size false parts = Some writes -> valid_indices n parts ->
-  forall previous, valid_slot size n k previous ->
-    valid_slot size n k (table_lookup (map (segment 0 [] 0) writes) 0 k previous).
+Lemma valid_lookup (test : nat -> Prop) (allowed : nat * nat -> Prop) id fs owner refs old size parts writes k :
+  place value refs old size false parts = Some writes ->
+  Forall (fun part => Forall test (snd part)) parts ->
+  (forall i, test i -> allowed (ImportResolution.FunctionAddresses.address id fs i)) ->
+  forall previous, slot_ok allowed size k previous ->
+    slot_ok allowed size k (table_lookup (map (segment id fs owner) writes) owner k previous).
 Proof.
-  intros placed valid.
+  intros placed valid checked.
   pose proof (prepared _ _ _ _ _ _ _ placed) as fits_all.
-  pose proof (payloads _ _ _ _ placed valid) as ids_ok.
+  pose proof (payloads _ _ _ _ _ _ placed valid) as ids_ok.
   clear placed valid parts. revert ids_ok.
   induction fits_all as [|[start ids] rest room more ih]; intros ids_ok previous ok; [exact ok|].
   inversion ids_ok as [|? ? within tail]; subst. unfold fits in room. cbn [fst snd] in room.
@@ -224,7 +228,7 @@ Proof.
   destruct (_ && _)%bool eqn:hit; [|exact ok].
   apply Bool.andb_true_iff in hit as [_ covered]. apply Nat.ltb_lt in covered.
   rewrite nth_error_map. destruct (nth_error ids _) as [i|] eqn:found; [|exact I].
-  cbn [option_map]. rewrite local_address. split; [exact (inside _ _ _ _ room covered)|]. split; [reflexivity|].
+  split; [exact (inside _ _ _ _ room covered)|]. apply checked.
   exact (proj1 (Forall_forall _ _) within _ (nth_error_In _ _ found)).
 Qed.
 
@@ -254,7 +258,9 @@ Proof.
   rewrite Nat2N.id in result. destruct (place _ _ _ _ _ _) as [writes|] eqn:placed; [|discriminate].
   injection result as <-. exists (map (segment 0 [] 0) writes).
   split; [cbn [R.table entries]; now rewrite placed|].
-  split; [reflexivity|]. intros k. exact (valid_lookup _ _ _ _ k placed valid None I).
+  split; [reflexivity|]. intros k. unfold valid_slot.
+  eapply valid_lookup; [exact placed|exact valid| |exact I].
+  intros i within. rewrite local_address. now split.
 Qed.
 
 Lemma table_agreement s m w owner fts histories d :

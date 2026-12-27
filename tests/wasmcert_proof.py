@@ -890,6 +890,7 @@ def prove(work):
         "LinkedExports": linked_exports(),
         "LinkedExecution": Path(__file__).with_name("LinkedExecution.v").read_text(),
         "RuntimeImports": runtime_imports(),
+        "LinkedAllocation": Path(__file__).with_name("LinkedAllocation.v").read_text(),
         "CallExample": call_example(),
     }
     for name, text in proofs.items():
