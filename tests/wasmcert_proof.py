@@ -298,6 +298,50 @@ def truncation_bits():
     return fill("TruncationBits", [], [], rules)
 
 
+def host_execution():
+    machine = Path(__file__).resolve().parents[1] / "proofs/Machine.antt"
+    rules = equations(machine, "abbrev read :", "abbrev slot :")
+    return fill("HostExecution", [], [], rules)
+
+
+def metered_calls():
+    proofs = Path(__file__).resolve().parents[1] / "proofs"
+    machine = proofs / "Machine.antt"
+    rules = equations(proofs / "Evaluation.antt", "abbrev pub start :", "abbrev assign :")
+    rules += equations(machine, "abbrev pub start :", "abbrev read :")
+    rules += equations(proofs / "Imports.antt", "abbrev pub signature :", "pub accepts :")
+    rules += equations(proofs / "Structured.antt", "abbrev pub structure :", "abbrev pub allowed :")
+    rules += equations(proofs / "Globals.antt", "abbrev pub global :", "abbrev pub value :")
+    rules += equations(proofs / "MemoryEffects.antt", "abbrev pub memory_op :", "abbrev pub writes :")
+    rules += equations(machine, "abbrev slot :", "abbrev final_store :")
+    # AnTT indexes each tuple from the left. Coq nests pairs on the left.
+    clauses = []
+    for rule in rules:
+        rule = rule.replace("Some f.1", "Some (snd f)")
+        for field, term in (
+            ("f.0.0", "(fst (address f))"), ("f.0.1", "(snd (address f))"),
+            ("f.3.0", "(pc f)"), ("f.3.1", "(labels f)"), ("f.3.2", "(operands f)"),
+            ("f.0", "(address f)"), ("f.1", "(arguments f)"), ("f.2", "(returns f)"),
+            ("f.3", "(snd (fst f))"), ("f.4", "(locals f)"), ("E.start", "initial"),
+            ("pos.0", "(fst (fst pos))"), ("pos.1", "(snd (fst pos))"), ("pos.2", "(snd pos)"),
+            ("part.0", "(fst (fst part))"), ("part.1", "(snd (fst part))"), ("part.2", "(snd part)"),
+            ("m.refs.table", "(table (refs m))"), ("m.refs.functions", "(functions (refs m))"),
+            ("m.refs", "(refs m)"), ("tab.0", "(fst (fst tab))"), ("m.types", "(types m)"),
+            ("I.matches", "matches"), ("I.address", "F.address"), ("K.advance", "advance"),
+            ("G.global", "global"), ("M.memory_op", "memory_op"),
+            ("E.global_step", "global_step"), ("A.reduce", "access"), ("E.move", "move"),
+            ("refs.memory", "(memory refs)"), ("pair.1", "(snd pair)"), ("pair.0", "(fst pair)"),
+            ("S.structure", "structure"), ("let next : Frame =", "let next ="),
+            ("actual.0", "(fst actual)"), ("actual.1", "(snd actual)"),
+            ("sig.0", "(fst sig)"), ("sig.1", "(snd sig)"),
+            ("addr.0", "(fst addr)"), ("addr.1", "(snd addr)"), ("body.1", "(snd body)"),
+            ("m.funcs", "(funcs m)"), ("m.code", "(code m)"),
+        ):
+            rule = rule.replace(field, term)
+        clauses.append(rule)
+    return fill("MeteredCalls", [], [], clauses)
+
+
 def local_values():
     specs = Path(__file__).resolve().parents[1] / "specs/Lib.antt"
     rules = equations(specs, "abbrev pub local_position :", "abbrev pub local_access :")
@@ -581,6 +625,8 @@ def prove(work):
         "Truncation": truncation(),
         "MemoryExecution": Path(__file__).with_name("MemoryExecution.v").read_text(),
         "TruncationBits": truncation_bits(),
+        "HostExecution": host_execution(),
+        "MeteredCalls": metered_calls(),
         "ControlExecution": Path(__file__).with_name("ControlExecution.v").read_text(),
         "LocalValues": local_values(),
         "CallDispatch": Path(__file__).with_name("CallDispatch.v").read_text(),

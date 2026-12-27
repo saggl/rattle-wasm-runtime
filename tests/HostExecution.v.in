@@ -1,0 +1,176 @@
+(* SPDX-License-Identifier: Apache-2.0 *)
+From Coq Require Import List Arith Lia ZArith.
+From Wasm Require Import datatypes operations host opsem properties.
+From Proof Require Import IndexDecoding StoreViews.
+Import ListNotations.
+
+(* The fields observed by Machine.read and Machine.write. The host can
+   change only the output. A missing channel differs from a full one. *)
+Definition channel := option (nat * list nat).
+Record store := shared {
+  memories : list (nat * nat * pages_type);
+  pages_left : nat;
+  globals : list nat;
+  entries : list entry_type;
+  output : channel
+}.
+Inductive fault := Exhausted | Trap | Unsupported.
+Inductive outcome :=
+| Ok : store * option nat -> outcome
+| Err : fault * store -> outcome.
+Definition read (s : store) (bytes : list nat) i := @read s bytes i@.
+Definition write (s : store) x := @write s x@.
+
+(* A function address carries the immutable bytes it may read, or
+   authorizes the single bounded output channel. The Wasm store stays
+   separate from the host state in the reference semantics. *)
+Definition buffer_type := seq.seq_eqType ssrnat.nat_eqType.
+Definition capability := eqtype.option_eqType buffer_type.
+Definition sink := eqtype.option_eqType (eqtype.prod_eqType ssrnat.nat_eqType buffer_type).
+Definition wasm_store := datatypes.store_record (eqtype.Equality.sort capability).
+Definition read_type := Tf [T_i32] [T_i32].
+Definition write_type := Tf [T_i32] [].
+Definition index i := Z.to_nat (Wasm_int.Int32.unsigned i).
+Definition byte_value n := VAL_int32 (Wasm_int.Int32.repr (Z.of_nat n)).
+
+Inductive apply_host : channel -> wasm_store -> function_type -> option (list nat) ->
+    list datatypes.value -> channel -> option (wasm_store * result) -> Prop :=
+| read_at c w bytes i n :
+    nth_error bytes (index i) = Some n -> n < 256 ->
+    apply_host c w read_type (Some bytes) [VAL_int32 i] c (Some (w,result_values [byte_value n]))
+| read_past_end c w bytes i :
+    length bytes <= index i ->
+    apply_host c w read_type (Some bytes) [VAL_int32 i] c (Some (w,result_trap))
+| write_next limit bytes w i :
+    index i < 256 -> length bytes < limit ->
+    apply_host (Some (limit,bytes)) w write_type None [VAL_int32 i]
+      (Some (limit,bytes ++ [index i])) (Some (w,result_values []))
+| write_invalid limit bytes w i :
+    256 <= index i ->
+    apply_host (Some (limit,bytes)) w write_type None [VAL_int32 i]
+      (Some (limit,bytes)) (Some (w,result_trap)).
+
+Definition byte_host : host capability.
+Proof.
+  refine {| host_state := sink; host_application := apply_host |}.
+  - intros c t w h vs c' w' r step. inversion step; subst; apply store_extension_same.
+  - intros c t w h vs c' w' r step. inversion step; subst; auto.
+  - intros c ts rs w h vs c' w' r types step. inversion step; subst; reflexivity.
+Defined.
+
+Definition signature (h : option (list nat)) := match h with
+  | Some _ => read_type
+  | None => write_type
+  end.
+Definition request (s : store) (h : option (list nat)) i :=
+  match h with Some bytes => read s bytes (index i) | None => write s (index i) end.
+Definition supplied (h : option (list nat)) :=
+  match h with Some bytes => Forall (fun n => n < 256) bytes | None => True end.
+
+(* Exhaustion and a missing capability cannot be treated as Wasm traps. *)
+Definition response out :=
+  match out with
+  | Ok (s,Some n) => Some (output s, result_values [byte_value n])
+  | Ok (s,None) => Some (output s, result_values [])
+  | Err (Trap,s) => Some (output s,result_trap)
+  | Err _ => None
+  end.
+
+Lemma read_hit s bytes i n :
+  nth_error bytes (index i) = Some n -> read s bytes (index i) = Ok (s,Some n).
+Proof.
+  intros hit. unfold read, cond, ltb, get_or.
+  assert (index i < length bytes) as valid by (apply nth_error_Some; congruence).
+  now rewrite (proj2 (Nat.ltb_lt _ _) valid), (nth_error_nth _ _ 0 hit).
+Qed.
+
+Lemma read_miss s bytes i :
+  length bytes <= index i -> read s bytes (index i) = Err (Trap,s).
+Proof. intro outside. unfold read, cond, ltb. now rewrite (proj2 (Nat.ltb_ge _ _) outside). Qed.
+
+Theorem host_iff s w h i c w' r :
+  supplied h ->
+  (apply_host (output s) w (signature h) h [VAL_int32 i] c (Some (w',r)) <->
+    w' = w /\ response (request s h i) = Some (c,r)).
+Proof.
+  intros valid. split.
+  - destruct s as [ms pages gs entries c0]. cbn [output].
+    intros step. inversion step; subst; split; try reflexivity; cbn [request].
+    + erewrite read_hit by eassumption. reflexivity.
+    + rewrite read_miss by assumption. reflexivity.
+    + unfold write, cond, ltb. cbn [output].
+      rewrite (proj2 (Nat.ltb_ge 255 (index i)) ltac:(lia)), (proj2 (Nat.ltb_lt (length bytes) limit) ltac:(lia)).
+      reflexivity.
+    + unfold write, cond, ltb. cbn [output].
+      rewrite (proj2 (Nat.ltb_lt 255 (index i)) ltac:(lia)). reflexivity.
+  - intros [-> reply]. destruct h as [bytes|]; cbn [request] in reply.
+    + destruct (nth_error bytes (index i)) as [n|] eqn:hit.
+      * rewrite (read_hit s _ _ _ hit) in reply. injection reply as <- <-.
+        apply read_at; [assumption|]. apply (proj1 (Forall_forall _ _) valid).
+        now apply nth_error_In in hit.
+      * apply nth_error_None in hit. rewrite (read_miss s _ _ hit) in reply.
+        injection reply as <- <-. now apply read_past_end.
+    + unfold write, cond, ltb in reply.
+      destruct (output s) as [[limit bytes]|] eqn:sink_ok; [|discriminate].
+      destruct (Nat.ltb 255 (index i)) eqn:invalid.
+      * injection reply as <- <-. rewrite sink_ok. apply write_invalid. now apply Nat.ltb_lt.
+      * destruct (Nat.ltb (length bytes) limit) eqn:room; [|discriminate].
+        injection reply as <- <-. apply write_next; [apply Nat.ltb_ge in invalid; lia|now apply Nat.ltb_lt].
+Qed.
+
+Theorem invoke_host s (w : wasm_store) f addr h i c r :
+  supplied h ->
+  nth_error (s_funcs w) addr = Some (FC_func_host (signature h) h) ->
+  response (request s h i) = Some (c,r) ->
+  reduce (host_instance:=byte_host) (output s) w f
+    [AI_basic (BI_const (VAL_int32 i)); AI_invoke addr] c w f (result_to_stack r).
+Proof.
+  intros valid found reply.
+  pose proof (proj2 (host_iff s w h i c w r valid) (conj eq_refl reply)) as application.
+  destruct h; (eapply r_invoke_host_success with (vcs:=[VAL_int32 i]) (n:=1)
+    (ves:=v_to_e_list [VAL_int32 i]);
+    [exact found|reflexivity|reflexivity|reflexivity|reflexivity|reflexivity|exact application]).
+Qed.
+
+Definition unchanged s t :=
+  memories t = memories s /\ pages_left t = pages_left s /\
+  globals t = globals s /\ entries t = entries s.
+
+Theorem confined s h i :
+  match request s h i with
+  | Err (_,t) => t = s
+  | Ok (t,Some n) => t = s /\ exists bytes, h = Some bytes /\ nth_error bytes (index i) = Some n
+  | Ok (t,None) => unchanged s t /\ h = None /\ index i < 256 /\
+      exists limit bytes, output s = Some (limit,bytes) /\
+        output t = Some (limit,bytes ++ [index i]) /\ length (bytes ++ [index i]) <= limit
+  end.
+Proof.
+  destruct h as [xs|]; cbn [request].
+  - destruct (nth_error xs (index i)) as [n|] eqn:hit.
+    + rewrite (read_hit s _ _ _ hit). split; [reflexivity|exists xs; auto].
+    + apply nth_error_None in hit. now rewrite (read_miss s _ _ hit).
+  - unfold write, cond, ltb. destruct (output s) as [[limit bytes]|] eqn:channel; [|reflexivity].
+    destruct (Nat.ltb 255 (index i)) eqn:valid; [reflexivity|].
+    destruct (Nat.ltb (length bytes) limit) eqn:room; [|reflexivity].
+    apply Nat.ltb_ge in valid. apply Nat.ltb_lt in room.
+    split; [repeat split|]. split; [reflexivity|]. split; [lia|].
+    exists limit,bytes. split; [reflexivity|]. split; [reflexivity|].
+    rewrite app_length. cbn. lia.
+Qed.
+
+Lemma quota s limit bytes i :
+  output s = Some (limit,bytes) ->
+  (request s None i = Err (Exhausted,s) <-> index i < 256 /\ limit <= length bytes).
+Proof.
+  intros out. unfold request, write, cond, ltb. rewrite out.
+  destruct (Nat.ltb 255 (index i)) eqn:valid;
+    [apply Nat.ltb_lt in valid|apply Nat.ltb_ge in valid].
+  - split; [discriminate|lia].
+  - destruct (Nat.ltb (length bytes) limit) eqn:room.
+    + apply Nat.ltb_lt in room. split; [discriminate|lia].
+    + apply Nat.ltb_ge in room. split; [lia|reflexivity].
+Qed.
+
+Print Assumptions host_iff.
+Print Assumptions invoke_host.
+Print Assumptions confined.

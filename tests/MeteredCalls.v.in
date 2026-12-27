@@ -1,0 +1,393 @@
+(* SPDX-License-Identifier: Apache-2.0 *)
+From Coq Require Import List Arith Lia.
+From Wasm Require Import datatypes operations host opsem.
+From Proof Require Import IndexDecoding BodyStream StoreViews HostExecution.
+Import ListNotations.
+Local Notation "'not'" := negb (at level 10).
+Local Open Scope bool_scope.
+Local Notation equal := ModuleFraming.equal.
+Local Notation reverse := List.rev.
+Local Notation result_type := TypingBridge.FrameRules.result_type.
+
+(* Machine.Frame stores operands and suspended callers top first. *)
+Definition label := (option nat * nat * bool)%type.
+Definition position := (nat * list label * list nat)%type.
+Definition activation := (nat * nat * (list nat) * bool * position * (nat -> nat))%type.
+Definition address (f : activation) := fst (fst (fst (fst f))).
+Definition arguments (f : activation) := snd (fst (fst (fst f))).
+Definition returns (f : activation) := snd (fst (fst f)).
+Definition pc (f : activation) := fst (fst (snd (fst f))).
+Definition labels (f : activation) := snd (fst (snd (fst f))).
+Definition operands (f : activation) := snd (snd (fst f)).
+Definition locals (f : activation) := snd f.
+Definition item := (nat * list nat)%type.
+Definition body := (list (nat * nat) * list item)%type.
+Definition declaration := (nat * (list nat * list nat))%type.
+Inductive implementation := Wasm : list body -> implementation
+  | Input : list nat -> implementation | Output.
+Inductive transition :=
+| More : activation -> list activation -> store -> transition
+| Done : outcome -> transition.
+
+Definition initial (args : list nat) i := @start args i@.
+Definition start (addr : nat * nat) (args results : list nat) : activation :=
+  @start addr args results@.
+Definition update (f : activation) (xs : list nat) : activation := @update f xs@.
+Definition leave (xs : list nat) callers s :=
+  match callers with
+  | [] => @leave xs [] s@
+  | f :: rest => @leave xs (f ∷ rest) s@
+  end.
+Definition host callers out :=
+  match out with
+  | Err failure => @host callers (Err failure)@
+  | Ok (s,None) => @host callers (Ok (s, None))@
+  | Ok (s,Some x) => @host callers (Ok (s, Some x))@
+  end.
+
+Definition global op := @global op@.
+Definition memory_op op := @memory_op op@.
+Definition structure op := @structure op@.
+Fixpoint slot (parts : list entry_type) table i :=
+  match parts with
+  | [] => @slot [] _ _@
+  | part :: rest => @slot (part ∷ rest) table i@
+  end.
+
+(* Search in reverse segment order, as in Machine.slot. The forward
+   pass in the shared-store proof overwrites an earlier hit. *)
+Lemma latest entries table i :
+  slot (rev entries) table i = table_lookup entries table i None.
+Proof.
+  induction entries using rev_ind; [reflexivity|].
+  destruct x as [[id offset] data]. rewrite rev_app_distr, lookup_app.
+  cbn [slot table_lookup rev app fst snd]. unfold cond, eqb, leb, ltb.
+  rewrite IHentries, (Nat.eqb_sym table id). destruct (Nat.eqb id table); [|reflexivity].
+  destruct (Nat.leb offset i) eqn:ok; [apply Nat.leb_le in ok|reflexivity].
+  assert ((i <? offset + length data) = (i - offset <? length data)).
+  { apply Bool.eq_true_iff_eq. rewrite !Nat.ltb_lt. lia. }
+  now rewrite H.
+Qed.
+
+Section Dispatch.
+Context {instance bindings : Type}.
+Variable refs : instance -> bindings.
+Variable table : bindings -> option (nat * nat * option nat).
+Variable functions : bindings -> list (nat * nat).
+Variable types : instance -> list (list nat * list nat).
+Variable funcs : instance -> list declaration.
+Variable code : instance -> implementation.
+Variable advance : list item -> nat -> list label -> list nat -> item -> bool -> position.
+Variable memory : bindings -> option (nat * option nat).
+Variable global_step : bindings -> store -> nat -> list nat -> list nat -> store * list nat.
+Variable access : option (nat * option nat) -> store -> nat -> list nat -> list nat ->
+    option (store * list nat).
+Variable move : item -> list nat -> (nat -> nat) -> option (list nat * (nat -> nat)).
+
+Definition signature (all : list instance) (addr : nat * nat) := @signature all addr@.
+Definition matches all addr (sig : list nat * list nat) := @matches all addr sig@.
+Definition resolve all m entries index i := @resolve all m entries index i@.
+
+Definition enter (all : list instance) (addr : nat * nat) f callers s :=
+  @enter all addr f callers s@.
+Definition call all m f callers s op index := @call all m f callers s op index@.
+Definition ordinary refs f callers s (item : item) :=
+  match item with
+  | (op,bs) => @ordinary refs f callers s (op, bs)@
+  end.
+Definition instruction all m code f callers s (item : item) :=
+  match item with
+  | (op,bs) => @instruction all m code f callers s (op, bs)@
+  end.
+Definition step_once (all : list instance) f callers s :=
+  @step_once all f callers s@.
+Fixpoint evaluate n all f callers s :=
+  match n with
+  | O => @evaluate zero _ _ _ s@
+  | S fuel => @evaluate (suc fuel) all f callers s@
+  end.
+
+Lemma signature_match all addr sig :
+  matches all addr sig = true <-> signature all addr = Some sig.
+Proof.
+  unfold matches. destruct (signature all addr) as [[ps rs]|], sig as [qs ts].
+  - cbn [fst snd]. rewrite Bool.andb_true_iff, !ModuleFraming.equal_exact.
+    split; [intros [-> ->]|intros [= -> ->]]; auto.
+  - split; discriminate.
+Qed.
+
+Theorem resolved all m es j k addr :
+  resolve all m es j k = Some addr <->
+  exists t size limit sig,
+    table (refs m) = Some (t,size,limit) /\
+    table_lookup es t k None = Some addr /\
+    nth_error (types m) j = Some sig /\ signature all addr = Some sig.
+Proof.
+  unfold resolve, cond. split.
+  - destruct (table (refs m)) as [[[t size] limit]|]; [|discriminate].
+    cbn [fst]. rewrite latest.
+    destruct (table_lookup es t k None) as [a|] eqn:lookup; [|discriminate].
+    destruct (nth_error (types m) j) as [sig|] eqn:hit; [|discriminate].
+    destruct (matches all a sig) eqn:ok; [|discriminate].
+    intros [= <-]. exists t,size,limit,sig. apply signature_match in ok. auto.
+  - intros (t & size & limit & sig & tab & slot_ok & found & same).
+    rewrite tab. cbn [fst]. rewrite latest, slot_ok, found.
+    now rewrite (proj2 (signature_match _ _ _) same).
+Qed.
+
+Definition fetched all m f (ins : item) :=
+  nth_error all (fst (address f)) = Some m /\
+  exists bodies body, code m = Wasm bodies /\
+    nth_error bodies (snd (address f)) = Some body /\ nth_error (snd body) (pc f) = Some ins.
+
+Definition next (f : activation) : activation :=
+  (address f, arguments f, returns f, (pc f + 1, labels f, operands f), locals f).
+
+Lemma direct all m f callers s bs :
+  fetched all m f (16,bs) ->
+  step_once all f callers s =
+    enter all (F.address (fst (address f)) (functions (refs m)) (IndexDecoding.index bs))
+      (next f) callers s.
+Proof.
+  intros [at_m (bodies & body & impl & at_body & item_at)].
+  unfold step_once. now rewrite at_m, impl, at_body, item_at.
+Qed.
+
+Lemma indirect all m f callers s bs k args :
+  fetched all m f (17,bs) -> operands f = k :: args ->
+  step_once all f callers s =
+    match resolve all m (entries s) (IndexDecoding.index bs) (k mod 2 ^ 32) with
+    | None => Done (Err (Trap,s))
+    | Some addr => enter all addr (update (next f) args) callers s
+    end.
+Proof.
+  intros [at_m (bodies & body & impl & at_body & item_at)] stack.
+  unfold step_once. rewrite at_m, impl, at_body, item_at.
+  match goal with |- _ = ?rhs => change (match resolve all m (entries s) (IndexDecoding.index bs)
+            (get_or (operands f) 0 0 mod 2 ^ 32) with
+          | None => Done (Err (Trap,s))
+          | Some addr => enter all addr (update (next f) (drop 1 (operands f))) callers s
+          end = rhs) end.
+  now rewrite stack.
+Qed.
+
+(* Dispatch failure has priority even at maximum depth. *)
+Theorem indirect_trap all m f callers s bs k args fuel :
+  fetched all m f (17,bs) -> operands f = k :: args ->
+  resolve all m (entries s) (IndexDecoding.index bs) (k mod 2 ^ 32) = None ->
+  evaluate (S fuel) all f callers s = (Err (Trap,s),fuel).
+Proof.
+  intros hit stack miss. cbn [evaluate].
+  now rewrite (indirect _ _ _ _ _ _ _ _ hit stack), miss.
+Qed.
+
+(* Once dispatch resolves the address, both kinds of call use enter.
+   A lookup failure occurs before the depth test. *)
+Lemma enter_call all addr m id ps rs f args rest callers s :
+  nth_error all (fst addr) = Some m ->
+  nth_error (funcs m) (snd addr) = Some (id,(ps,rs)) ->
+  length args = length ps ->
+  operands f = rev args ++ rest ->
+  enter all addr f callers s =
+    if Nat.ltb (length callers) 1023
+    then More (start addr args rs) (update f rest :: callers) s
+    else Done (Err (Exhausted,s)).
+Proof.
+  intros here found arity stack. unfold enter, cond, ltb, take, drop.
+  rewrite here, found, stack, <- arity, <- (rev_length args).
+  rewrite firstn_app, firstn_all, skipn_app, skipn_all, Nat.sub_diag.
+  now rewrite app_nil_r, rev_involutive.
+Qed.
+
+Lemma depth_limit all addr m id ps rs f callers s :
+  nth_error all (fst addr) = Some m ->
+  nth_error (funcs m) (snd addr) = Some (id,(ps,rs)) ->
+  (enter all addr f callers s = Done (Err (Exhausted,s)) <-> 1023 <= length callers).
+Proof.
+  intros here found. unfold enter, cond, ltb. rewrite here, found.
+  destruct (Nat.ltb (length callers) 1023) eqn:ok.
+  - apply Nat.ltb_lt in ok. split; [discriminate|lia].
+  - apply Nat.ltb_ge in ok. split; auto.
+Qed.
+
+Definition provider (h : option (list nat)) :=
+  match h with Some bytes => Input bytes | None => Output end.
+
+Lemma host_step all m addr h rs i callers s :
+  nth_error all (fst addr) = Some m ->
+  code m = provider h ->
+  step_once all (start addr [index i] rs) callers s = host callers (request s h i).
+Proof.
+  intros here supplied_by. unfold step_once.
+  cbn [address arguments start fst snd get_or nth]. rewrite here, supplied_by.
+  destruct h; reflexivity.
+Qed.
+
+(* Top-level host calls have one transition. Zero fuel cannot touch
+   the channel, including on an invalid read or a full output buffer. *)
+Theorem host_entry all m addr h rs i s fuel :
+  nth_error all (fst addr) = Some m ->
+  code m = provider h ->
+  evaluate fuel all (start addr [index i] rs) [] s =
+    match fuel with
+    | O => (Err (Exhausted,s),0)
+    | S n => (request s h i,n)
+    end.
+Proof.
+  intros here linked. destruct fuel; [reflexivity|].
+  cbn [evaluate]. rewrite (host_step _ _ _ _ _ _ _ _ here linked).
+  destruct (request s h i) as [[t [x|]]|[failure t]]; reflexivity.
+Qed.
+
+Definition resume all fuel f rest callers out :=
+  match out with
+  | Err failure => (Err failure,fuel)
+  | Ok (s,None) => evaluate fuel all (update f rest) callers s
+  | Ok (s,Some x) => evaluate fuel all (update f (x :: rest)) callers s
+  end.
+
+(* The first charged transition enters the call. The second runs the
+   host and either returns to the saved frame or terminates the run.
+   No assumption about the return path or later instructions is needed. *)
+Theorem nested_host all m addr id rs h i active f rest callers s fuel :
+  nth_error all (fst addr) = Some m ->
+  nth_error (funcs m) (snd addr) = Some (id,([127],rs)) ->
+  code m = provider h ->
+  operands f = index i :: rest ->
+  step_once all active callers s = enter all addr f callers s ->
+  evaluate (S fuel) all active callers s =
+    if Nat.ltb (length callers) 1023 then
+      match fuel with
+      | O => (Err (Exhausted,s),0)
+      | S n => resume all n f rest callers (request s h i)
+      end
+    else (Err (Exhausted,s),fuel).
+Proof.
+  intros here decl linked stack dispatch.
+  cbn [evaluate]. rewrite dispatch,
+    (enter_call all addr m id [127] rs f [index i] rest callers s here decl eq_refl stack).
+  destruct (Nat.ltb (length callers) 1023); [|reflexivity].
+  destruct fuel; [reflexivity|]. cbn [evaluate].
+  rewrite (host_step _ _ _ _ _ _ _ _ here linked).
+  destruct (request s h i) as [[t [x|]]|[failure t]]; reflexivity.
+Qed.
+
+Theorem metered_invocation all m addr h rs i s n (w : wasm_store) reference f c r :
+  supplied h ->
+  nth_error all (fst addr) = Some m ->
+  code m = provider h ->
+  nth_error (s_funcs w) reference = Some (FC_func_host (HostExecution.signature h) h) ->
+  let out := evaluate (S n) all (start addr [index i] rs) [] s in
+  snd out = n /\ (response (fst out) = Some (c,r) ->
+    reduce (host_instance:=byte_host) (output s) w f
+      [AI_basic (BI_const (VAL_int32 i)); AI_invoke reference] c w f (result_to_stack r)).
+Proof.
+  intros valid here linked present. rewrite (host_entry _ _ _ _ _ _ _ _ here linked).
+  split; [reflexivity|]. now apply (invoke_host s w f reference h i c r valid present).
+Qed.
+
+(* Inspect all possible transitions, including indirect dispatch,
+   fall-through, and a return into a suspended caller. *)
+Definition full s :=
+  exists limit bytes, output s = Some (limit,bytes) /\ limit <= length bytes.
+
+Definition bounded (callers : list activation) s step :=
+  match step with
+  | More _ prev _ =>
+      length prev <= S (length callers) /\ (length callers <= 1023 -> length prev <= 1023)
+  | Done (Err (Exhausted,t)) => t = s /\ (1023 <= length callers \/ full s)
+  | _ => True
+  end.
+
+Lemma enter_bound all addr f callers s : bounded callers s (enter all addr f callers s).
+Proof.
+  unfold enter, cond, ltb. destruct (nth_error all _) as [m|]; [|exact I].
+  destruct (nth_error (funcs m) _) as [[id [ps rs]]|]; [|exact I].
+  destruct (Nat.ltb (length callers) 1023) eqn:ok.
+  - apply Nat.ltb_lt in ok. cbn [bounded length]. lia.
+  - apply Nat.ltb_ge in ok. now split; [|left].
+Qed.
+
+Lemma instruction_bound all m items f callers s op bs :
+  bounded callers s (instruction all m items f callers s (op,bs)).
+Proof.
+  unfold instruction, cond. destruct (eqb op 16 || eqb op 17).
+  - unfold call, cond. destruct (eqb op 16); [apply enter_bound|].
+    destruct (resolve _ _ _ _ _); [apply enter_bound|exact I].
+  - destruct (structure op); [cbn [bounded]; lia|].
+    destruct (eqb op 0); [exact I|].
+    unfold ordinary, cond. destruct (global op); [cbn [bounded]; lia|].
+    destruct (memory_op op).
+    + destruct (access _ _ _ _ _) as [[t xs]|]; [cbn [bounded]; lia|exact I].
+    + destruct (move _ _ _) as [[xs env]|]; [cbn [bounded]; lia|exact I].
+Qed.
+
+Lemma leave_bound callers s xs t : bounded callers s (leave xs callers t).
+Proof. destruct callers; [reflexivity|cbn [leave bounded length]; lia]. Qed.
+
+Theorem step_bound all f callers s : bounded callers s (step_once all f callers s).
+Proof.
+  unfold step_once. destruct (nth_error all _) as [m|]; [|exact I].
+  destruct (code m) as [bodies|bytes|].
+  - destruct (nth_error bodies _) as [[groups items]|]; [|exact I].
+    destruct (nth_error _ _) as [[op bs]|]; [apply instruction_bound|apply leave_bound].
+  - unfold read, cond. destruct (ltb _ _); [apply leave_bound|exact I].
+  - unfold write, cond. destruct (output s) as [[limit bytes]|] eqn:out; [|exact I].
+    destruct (ltb 255 _); [exact I|].
+    destruct (ltb (length bytes) limit) eqn:ok; [apply leave_bound|].
+    split; [reflexivity|right]. exists limit,bytes. split; [assumption|now apply Nat.ltb_ge].
+Qed.
+
+(* Account for the exact number of charged transitions, including the
+   terminal one. Every prefix up to the fuel cut has a bounded stack. *)
+Inductive prefix (all : list instance) :
+  activation -> list activation -> store -> nat -> activation -> list activation -> store -> Prop :=
+| zero_steps f prev s : prefix all f prev s 0 f prev s
+| more_steps f prev s g callers t n last saved final :
+    step_once all f prev s = More g callers t ->
+    prefix all g callers t n last saved final ->
+    prefix all f prev s (S n) last saved final.
+
+Lemma prefix_bound all f prev s n last saved final :
+  prefix all f prev s n last saved final ->
+  length prev <= 1023 ->
+  length saved <= 1023 /\ length saved <= length prev + n.
+Proof.
+  intros run. induction run; intros initial; [lia|].
+  pose proof (step_bound all f prev s) as bound. rewrite H in bound.
+  cbn [bounded] in bound. specialize (IHrun (proj2 bound initial)). lia.
+Qed.
+
+Theorem accounting all f prev s fuel out left :
+  evaluate fuel all f prev s = (out,left) ->
+  (left = 0 /\ exists last saved final,
+     prefix all f prev s fuel last saved final /\ out = Err (Exhausted,final)) \/
+  (exists n last saved final, fuel = S n + left /\
+     prefix all f prev s n last saved final /\ step_once all last saved final = Done out).
+Proof.
+  revert f prev s. induction fuel as [|fuel ih]; intros f prev s result.
+  - injection result as <- <-. left. split; [reflexivity|]. exists f,prev,s. split; constructor.
+  - cbn [evaluate] in result. destruct (step_once all f prev s) as [g callers t|done] eqn:step.
+    + destruct (ih _ _ _ result) as [[used (last & saved & final & run & cut)]|
+        (n & last & saved & final & cost & run & stop)].
+      * left. split; [exact used|]. exists last,saved,final. split; [econstructor; eassumption|exact cut].
+      * right. exists (S n),last,saved,final. split; [lia|]. split; [econstructor; eassumption|exact stop].
+    + injection result as <- <-. right. exists 0,f,prev,s. split; [reflexivity|]. split; [constructor|exact step].
+Qed.
+
+Theorem exhaustion all f s fuel t left :
+  evaluate fuel all f [] s = (Err (Exhausted,t),left) ->
+  left = 0 \/ 1024 + left <= fuel \/ full t.
+Proof.
+  intros result. destruct (accounting _ _ _ _ _ _ _ result) as [[used _]|
+    (n & last & saved & final & cost & steps & stop)]; [auto|].
+  pose proof (prefix_bound _ _ _ _ _ _ _ _ steps (Nat.le_0_l _)) as depth.
+  pose proof (step_bound all last saved final) as end_step. rewrite stop in end_step.
+  destruct end_step as [-> [limit|quota]]; [right; left; cbn [length] in depth; lia|auto].
+Qed.
+
+End Dispatch.
+
+Print Assumptions exhaustion.
+Print Assumptions nested_host.
+Print Assumptions metered_invocation.

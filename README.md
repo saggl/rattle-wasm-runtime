@@ -43,6 +43,9 @@ WasmCert execution for [starts with direct and indirect calls](#calls-and-contro
 that update globals and memory, return results or trap.
 For [all 14 load instructions](#memory-loads), Coq checks byte order and
 bounds against WasmCert and sign extension against the Core arithmetic rule.
+It also checks [float truncation](#float-to-integer-truncation) from raw
+bits and [host calls and resource limits](#host-calls-and-resource-limits)
+against explicit rules for supplied inputs and bounded output.
 Agreement with the W3C specification on every rejected byte string
 and on general execution remains open.
 
@@ -1663,8 +1666,10 @@ whose value stays 7.
 | Returns 42 | `2a 2a` | Stores the return value in byte one |
 | Traps after the write | `2a 00` | Skips the store and propagates the trap |
 
-The WasmCert comparison leaves host calls, fuel exhaustion and the
-runtime's call depth limit open. [Numeric steps](tests/MemoryExecution.v)
+The startup comparison uses WasmCert's empty host and unbounded call
+stack. The [metered call proof](#host-calls-and-resource-limits) checks
+host transitions and resource limits separately.
+[Numeric steps](tests/MemoryExecution.v)
 use WasmCert's unary and binary functions, comparisons, tests,
 conversions and reinterpretations. Agreement with Rattle's arithmetic
 for every floating-point value and conversion remains open.
@@ -1691,6 +1696,32 @@ Separately, the translated startup rules retain the post-trap store and
 remaining fuel for an expected trap. An expected link failure preserves
 the original state. Agreement across an entire linked batch, including
 general start execution and fuel accounting, remains open.
+
+#### Host calls and resource limits
+
+[HostExecution](tests/HostExecution.v.in) defines a WasmCert host with
+two capabilities. An input function carries its immutable bytes. An
+output function can append a byte to a bounded channel. Coq proves
+that the host relation admits exactly the returns and traps of the
+translated AnTT read and write equations for a supplied byte buffer.
+It also checks the WasmCert invocation step. Neither operation changes
+the Wasm store. A failed operation preserves the output prefix.
+An invalid byte traps even if the channel is full. A valid byte at the
+limit causes resource exhaustion, which has no Core trap step.
+
+[MeteredCalls](tests/MeteredCalls.v.in) checks the call and evaluation
+equations in [Machine.antt](proofs/Machine.antt). For any fuel budget,
+execution either stops at a terminal transition with an exact step count
+or uses all its fuel and retains the store at that point. From an empty
+caller stack, every prefix has at most 1,023 suspended callers. Exhaustion
+with fuel left requires at least 1,024 charged steps or a full output
+channel. An indirect call checks the slot and signature before testing
+depth. Entering a host function and running it cost one step each.
+
+The proof takes the effects of non-call instructions as parameters.
+It covers the metering of those instructions independently of their
+results. Relating every such effect and all linked host addresses to
+one WasmCert execution remains open.
 
 #### Float-to-integer truncation
 
@@ -1809,7 +1840,7 @@ discrepancies described above.
 
 #### Shared equations
 
-The Coq proofs use 234 distinct equations from the AnTT sources.
+The Coq proofs use 259 distinct equations from the AnTT sources.
 For example, the loop rule puts an empty label on the label stack even
 when the loop returns a value. Coq checks that equation for arbitrary
 loop bodies, enclosing labels and parent stacks.
@@ -1822,6 +1853,7 @@ loop bodies, enclosing labels and parent stacks.
 | [Placement](proofs/Initialization.antt) and [initialization](proofs/CoreMemory.antt) | For matching global values and resources, the evaluated offsets, bounds checks and ordered writes agree with WasmCert. |
 | [Loads](proofs/CoreMemory.antt) | The opcode selects the right source width, destination width and signedness. The little-endian value and its extension agree with the arithmetic rule. |
 | [Truncation](proofs/CoreFloat.antt) | The input fields, truncation toward zero, range checks and output bits agree with the arithmetic rule for all eight float-to-integer conversions. |
+| [Machine](proofs/Machine.antt) | The interpreter charges for calls, host access, traps and returns. Its input and output rules agree with a WasmCert host for supplied byte buffers. |
 | [Startup](proofs/Linked.antt) | Given an execution outcome, an expected trap retains the resulting store and fuel. Exhaustion cannot satisfy an expected trap. |
 | [Type tags](specs/Lib.antt) | WasmCert's value and block type parsers agree with the tag rules for all 256 bytes. The accepted lists of value tags are exactly the encodings of lists of WasmCert value types. This assumes the vector length has already been decoded. |
 | [Signatures](proofs/Binary.antt), [type indices](proofs/Declarations.antt) and [code entries](proofs/Instructions.antt) | The three section payloads determine the function signatures, grouped locals and expressions. All vectors consume exactly their declared counts. |
@@ -1876,7 +1908,7 @@ patterns for recursive cases. Python translates the terms, including matches and
 Missing, duplicate or unexpected cases fail the build.
 The script also checks archive digests, builds the required theories,
 copies the signature tables and examples into equalities checked by Coq,
-and rechecks all 33 proof files with `coqchk`.
+and rechecks all 35 proof files with `coqchk`.
 To reproduce it on Debian 12 with `ca-certificates`, `make`, `python3`,
 `coq`, `libcoq-mathcomp-ssreflect`, `libcoq-ext-lib` and `libcoq-flocq`
 installed, run

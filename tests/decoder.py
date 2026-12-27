@@ -1071,6 +1071,12 @@ program = """(module
     end)
   (func (export "dispatch") (param i32) (result i64)
     i64.const 4294967296 i32.const 2 local.get 0 call_indirect (type $walk))
+  (func $deep (export "deep") (param i32 i32) (result i64)
+    local.get 0 if (result i64)
+      local.get 0 i32.const 1 i32.sub local.get 1 call $deep
+    else
+      i64.const 0 i32.const 0 local.get 1 call_indirect (type $walk)
+    end)
   (func (export "table-exit") (param i32) (result i32)
     i64.const -1 i32.const 7 local.get 0 br_table 0 0 0 unreachable)
   (func (export "arms") (param i32) (result i32)
@@ -1149,9 +1155,15 @@ check_fuel(composition, 5 + 2 * 13 + 5, b"4294967298\n", "--invoke", "dispatch",
 check_fuel(composition, 3 + 5 + 2 * 13 + 5, b"7\n4294967298\n", "--invoke", "early", "--invoke", "dispatch", "0")
 check_fuel(composition, 1023 * 13 + 5, b"4294968319\n", "--invoke", "walk", "4294967296", "1023")
 run(composition, 4, b"", "--fuel", "20000", "--invoke", "walk", "0", "1024")
+# With 1,023 suspended callers, only a resolved target reaches the depth check.
+# Each descent costs seven steps. The sixth base-case step performs dispatch.
+dispatch_cost = 1023 * 7 + 6
+run(composition, 4, b"", "--fuel", "20000", "--invoke", "deep", "1023", "0")
 for slot in ("1", "2", "3"):  # Wrong signature, empty entry, outside the table.
     run(composition, 4, b"", "--fuel", "3", "--invoke", "dispatch", slot)
     run(composition, 3, b"", "--fuel", "4", "--invoke", "dispatch", slot)
+    run(composition, 4, b"", "--fuel", str(dispatch_cost - 1), "--invoke", "deep", "1023", slot)
+    run(composition, 3, b"", "--fuel", str(dispatch_cost), "--invoke", "deep", "1023", slot)
 for selector in ("1", "4294967295"):
     check_fuel(composition, 5, b"7\n", "--invoke", "table-exit", selector)
 check_fuel(composition, 6, b"7\n7\n", "--invoke", "early", "--invoke", "early")
@@ -1710,6 +1722,8 @@ run(binary, 1, b"", *sink, "--instantiate")
 run(binary, 1, b"", *supplied, "--output", "other", "3", "--instantiate")
 for value in ("256", "4294967295"):
     run(binary, 3, b"", *supplied, *sink, "--invoke", "put", value)
+    # The start filled the sink. Invalid bytes still trap before the quota check.
+    run(binary, 3, b"", *supplied, "--output", "sink", "1", "--invoke", "put", value)
 linked = ["--link", "writer", str(writer)]
 send = ["--invoke-from", "sink", "write", "10"]
 run(header, 0, b"\x00\n\xff", *supplied, *sink, *linked, *send, "--invoke-from", "writer", "put", "255")
