@@ -2,13 +2,20 @@
 From Coq Require Import List Arith ZArith Relations.Relation_Operators.
 From Wasm Require Import datatypes operations opsem interpreter_func.
 From Proof Require Import FunctionBridge SegmentPlacement Instantiation GlobalValues
-  StoreViews LinkedStores GlobalWrites MemoryWrites MemoryLoads.
+  StoreViews LinkedStores GlobalWrites MemoryWrites MemoryLoads MemoryGrowth.
 Import ListNotations interpreter_func.EmptyHost.
 
 (* Global values change during execution. Their types and the functions
    in the linked store remain fixed across every call. *)
 Definition declaration g := Build_global_type (g_mut g) (typeof (g_val g)).
-Definition layout (s : store_record) := (s_funcs s, map declaration (s_globals s)).
+Record environment := Environment {
+  functions_of : list function_closure;
+  declarations : list global_type;
+  slots_of : list (list (option funcaddr));
+  memory_limits : list (Integers.Byte.int * option BinNums.N)
+}.
+Definition layout (s : store_record) :=
+  Environment (s_funcs s) (map declaration (s_globals s)) (GlobalValues.tables s) (limits (s_mems s)).
 
 Lemma decode_global v : of_word (typeof v) (GlobalValues.word v) = v.
 Proof.
@@ -27,14 +34,56 @@ Proof.
 Qed.
 
 Lemma assign_layout (s : store_record) k v :
-  nth_error (snd (layout s)) k = Some (Build_global_type MUT_mut (typeof v)) ->
+  nth_error (declarations (layout s)) k = Some (Build_global_type MUT_mut (typeof v)) ->
   layout (assign s k v) = layout s.
 Proof.
-  unfold layout, assign. cbn [s_funcs s_globals snd]. intros hit. f_equal.
+  unfold layout, assign. cbn [s_funcs s_globals declarations GlobalValues.tables s_tables s_mems]. intros hit. f_equal.
   remember (s_globals s) as gs. clear Heqgs s. revert gs hit.
   induction k as [|k ih]; intros [|g gs] hit; try discriminate.
   - injection hit as m t. cbn [map StoreViews.set]. unfold declaration. now rewrite m,t.
   - cbn [map StoreViews.set]. f_equal. apply ih. exact hit.
+Qed.
+
+(* The arithmetic functions below are WasmCert's. Keep their results
+   and failures explicit so that calls and control consume the right stack. *)
+Definition one v := Some [BI_const v].
+Definition computed x := option_bind one x.
+Inductive numeric : list basic_instruction -> option (list basic_instruction) -> Prop :=
+| unary t op v :
+    types_agree t v = true ->
+    numeric [BI_const v; BI_unop t op] (one (app_unop op v))
+| binary t op a b :
+    types_agree t a = true -> types_agree t b = true ->
+    numeric [BI_const a; BI_const b; BI_binop t op] (computed (app_binop op a b))
+| test32 op x :
+    numeric [BI_const (VAL_int32 x); BI_testop T_i32 op]
+      (one (VAL_int32 (wasm_bool (@app_testop_i i32t op x))))
+| test64 op x :
+    numeric [BI_const (VAL_int64 x); BI_testop T_i64 op]
+      (one (VAL_int32 (wasm_bool (@app_testop_i i64t op x))))
+| compare_values t op a b :
+    types_agree t a = true -> types_agree t b = true ->
+    numeric [BI_const a; BI_const b; BI_relop t op]
+      (one (VAL_int32 (wasm_bool (app_relop op a b))))
+| convert a b sign v :
+    types_agree a v = true ->
+    numeric [BI_const v; BI_cvtop b CVO_convert a sign] (computed (cvt b sign v))
+| reinterpret a b v :
+    types_agree a v = true ->
+    numeric [BI_const v; BI_cvtop b CVO_reinterpret a None] (one (wasm_deserialise (bits v) b)).
+
+Lemma numeric_step code out :
+  numeric code out ->
+  reduce_simple (to_e_list code) (match out with Some xs => to_e_list xs | None => [AI_trap] end).
+Proof.
+  intros op. destruct op.
+  - apply rs_unop.
+  - destruct (app_binop op a b) eqn:ok; [now apply rs_binop_success|now apply rs_binop_failure].
+  - apply rs_testop_i32.
+  - apply rs_testop_i64.
+  - apply rs_relop.
+  - destruct (cvt b sign v) eqn:ok; [now apply rs_convert_success|now apply rs_convert_failure].
+  - now apply rs_reinterpret.
 Qed.
 
 (* On a trap the current store is retained. A successful instruction
@@ -65,10 +114,9 @@ Inductive operation (decls : list global_type) (f : frame) (st : state) : list b
       (if Nat.leb (start + n) size then
         Some (State (globals st) (StoreViews.set (memories st) i (size,updated))
           (histories st),[]) else None)
-| calculate t op a b :
-    is_int_t t = true -> types_agree t a = true -> types_agree t b = true ->
-    operation decls f st [BI_const a; BI_const b; BI_binop t (Binop_i op)]
-      (option_map (fun v => (st,[BI_const v])) (app_binop (Binop_i op) a b))
+| pure code out :
+    numeric code out ->
+    operation decls f st code (option_map (fun values => (st,values)) out)
 | get_global j k m t x :
     nth_error (inst_globs (f_inst f)) j = Some k ->
     nth_error decls k = Some (Build_global_type m t) ->
@@ -89,7 +137,7 @@ Inductive operation (decls : list global_type) (f : frame) (st : state) : list b
     operation decls f st [BI_unreachable] None.
 
 Lemma operation_step bases st s f code out :
-  agrees bases st s -> operation (snd (layout s)) f st code out ->
+  agrees bases st s -> operation (declarations (layout s)) f st code out ->
   match out with
   | Some (next,values) => exists after, agrees bases next after /\ layout after = layout s /\
       reduce (host_instance:=host_instance) tt s f (to_e_list code) tt after f (to_e_list values)
@@ -99,7 +147,7 @@ Proof.
   intros same step. destruct step as
     [i size pages k op t packed align off row index image start x result unchanged|
      i size pages k v t packed align off typed index image start n updated|
-     t op a b integer left right|j k m t x index decl raw|j k v index decl|
+     code out pure_step|j k m t x index decl raw|j k v index decl|
      j v arg|v| |].
   - pose proof (execute_load _ _ _ f _ _ _ k _ _ _ align off same row index image) as load.
     cbn zeta in load. fold start in load. fold x in load.
@@ -108,18 +156,21 @@ Proof.
   - pose proof (execute_store _ _ _ f _ _ _ k v t packed align off same typed index image) as store.
     cbn zeta in store. fold start n in store.
     destruct (Nat.leb _ _) eqn:ok; [|exact store].
-    destruct store as [ms [step post]]. exists (upd_s_mem s ms). auto.
-  - destruct (app_binop (Binop_i op) a b) as [v|] eqn:computed.
-    + exists s. split; [exact same|]. split; [reflexivity|]. apply r_simple. now apply rs_binop_success.
-    + apply r_simple. now apply rs_binop_failure.
+    destruct store as [ms [limits_ok [step post]]]. exists (upd_s_mem s ms).
+    split; [exact post|]. split; [|exact step].
+    unfold layout, GlobalValues.tables. cbn [upd_s_mem s_funcs s_globals s_tables s_mems].
+    now rewrite limits_ok.
+  - apply numeric_step in pure_step. destruct out as [values|].
+    + exists s. split; [exact same|]. split; [reflexivity|]. now apply r_simple.
+    + now apply r_simple.
   - exists s. split; [exact same|]. split; [reflexivity|].
     rewrite (proj1 same) in raw. unfold GlobalValues.words in raw.
-    unfold layout in decl. cbn [snd] in decl.
+    unfold layout in decl. cbn [declarations] in decl.
     rewrite nth_error_map in decl, raw.
     destruct (nth_error (s_globals s) k) as [g|] eqn:hit; [|discriminate].
     cbn [option_map declaration] in decl, raw. injection decl as <- <-. injection raw as <-.
     rewrite decode_global. apply r_get_global. unfold sglob_val, sglob, sglob_ind. rewrite index. cbn [option_bind]. now rewrite hit.
-  - unfold layout in decl. cbn [snd] in decl.
+  - unfold layout in decl. cbn [declarations] in decl.
     pose proof decl as hit. rewrite nth_error_map in hit.
     destruct (nth_error (s_globals s) k) as [[m old]|] eqn:current; [|discriminate].
     cbn [option_map declaration g_mut g_val] in hit. injection hit as -> _.
@@ -152,7 +203,8 @@ Lemma addition decls f st t x y :
 Proof.
   intros integer.
   assert (forall z, types_agree t (of_word t z) = true) as typed by (destruct t; reflexivity).
-  pose proof (calculate decls f st t BOI_add _ _ integer (typed x) (typed y)) as add.
+  pose proof (pure decls f st _ _
+    (binary t (Binop_i BOI_add) _ _ (typed x) (typed y))) as add.
   enough (app_binop (Binop_i BOI_add) (of_word t x) (of_word t y) =
     Some (of_word t (x+y))) as sum by (rewrite sum in add; exact add).
   unfold of_word. rewrite Nat2Z.inj_add.

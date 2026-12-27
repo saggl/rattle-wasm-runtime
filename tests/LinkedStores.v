@@ -75,8 +75,25 @@ End Update.
    address refers back to the same history, even after re-export. *)
 Definition image := (nat * pages_type)%type.
 Definition history := (nat * nat * list entry_type)%type.
+(* Unallocated sparse pages also represent the zeros that become
+   visible after memory.grow. Preserve this across initialization. *)
+Definition zero_tail pages size :=
+  forall j, size <= j -> read_byte pages j = 0.
+
+Lemma committed_tail pages size writes :
+  size <= 2^32 -> zero_tail pages size -> Forall (fits size) writes ->
+  zero_tail (commit pages writes) size.
+Proof.
+  intros limit zeros ok. revert pages zeros.
+  induction ok as [|[off bytes] rest bound tail ih]; intros pages zeros; [exact zeros|].
+  cbn [commit fst snd]. apply ih. intros j beyond.
+  unfold fits in bound. cbn [fst snd] in bound.
+  rewrite write_read by (eapply Nat.le_trans; eassumption).
+  rewrite (proj2 (Nat.ltb_ge (j-off) (length bytes)) ltac:(clear limit; lia)), Bool.andb_false_r. now apply zeros.
+Qed.
+
 Definition memory_agrees (m : image) flat :=
-  fst m = length flat /\ fst m <= 2 ^ 32 /\ same_bytes (snd m) flat.
+  fst m = length flat /\ fst m <= 2 ^ 32 /\ same_bytes (snd m) flat /\ zero_tail (snd m) (fst m).
 Definition table_agrees bases (t : history) slots :=
   snd (fst t) = length slots /\ same_table bases (fst (fst t)) (snd t) slots.
 
@@ -154,8 +171,8 @@ Proof.
   intros bound. induction bound as [|m ms size rest ih]; [constructor|].
   constructor; [|exact ih]. unfold memory_agrees, new_memory, initial_bytes.
   cbn [fst snd]. rewrite repeat_length. split; [reflexivity|].
-  split; [now apply size_bound|]. intros i inside. rewrite nth_repeat.
-  unfold read_byte, get_or. destruct (i / 65536), (i mod 65536); reflexivity.
+  split; [now apply size_bound|]. split; intros i inside; try rewrite nth_repeat;
+    unfold read_byte, get_or; destruct (i / 65536), (i mod 65536); reflexivity.
 Qed.
 
 Lemma fresh_tables bases id ts :
@@ -202,8 +219,8 @@ Proof.
       rewrite old_mems, ms. apply Forall2_app; [exact memory_ok|now apply fresh_memories].
     - exact other_mems.
     - exact dest_m.
-    - intros i [size pages] mem addr hit [len [bound same]].
-      cbn [fst snd] in len, bound, same. rewrite map_length in len. subst size.
+    - intros i [size pages] mem addr hit [len [bound [same zeros]]].
+      cbn [fst snd] in len, bound, same, zeros. rewrite map_length in len. subst size.
       destruct (mem_result i mem addr hit bound)
         as [result [writes [placed [found [_ [size same']]]]]].
       specialize (same' pages same).
@@ -211,7 +228,8 @@ Proof.
       split. { exact (f_equal (option_map (fun items =>
         (length (contents mem), commit pages items))) placed). }
       split; [exact found|]. unfold memory_agrees. cbn [fst snd].
-      rewrite map_length. auto. }
+      rewrite map_length. split; [now symmetry|]. split; [exact bound|]. split; [exact same'|].
+      apply committed_tail; [exact bound|exact zeros|eapply prepared; exact placed]. }
   assert (exists result, load_tables (length bases) r st = Some result /\
     Forall2 (table_agrees (bases ++ [length (s_funcs s)])) result (tables final))
     as [entries [installed slots_ok]].

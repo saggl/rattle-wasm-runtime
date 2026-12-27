@@ -422,8 +422,8 @@ Theorem run_mixed_start all bases env st s d wasm vs initial inst exps addr owne
     bind env d (linked (source d)) = Some r /\
     load (length env) r st = Some next /\
     target (bases ++ [length (s_funcs s)]) (start_target (length env) r) (Some addr) /\
-    forall final result caller,
-      executes (MemoryExecution.layout initial) (callee_frame owner [] ts) [] next code final result ->
+    forall budget final result caller,
+      executes budget (MemoryExecution.layout initial) (callee_frame owner [] ts) [] next code final result ->
       (result = Some [] \/ result = None) /\
       exists after, agrees (bases ++ [length (s_funcs s)]) final after /\
         reduce_trans (host_instance:=host_instance)
@@ -436,10 +436,10 @@ Proof.
   destruct (prepare_next _ _ _ _ _ _ _ _ _ _ _ _ reg same pair resolve ok)
     as [r [next [bound [<- [imported [loaded [initialized selected]]]]]]].
   exists r,next. split; [exact bound|]. split; [exact loaded|]. split; [exact selected|].
-  intros final result caller body. split.
-  { pose proof (result_types _ _ _ _ _ _ _ body) as typed.
+  intros budget final result caller body. split.
+  { pose proof (result_types _ _ _ _ _ _ _ _ body) as typed.
     destruct result as [[|v rest]|]; [now left|discriminate|now right]. }
-  destruct (execute_invocation _ _ _ addr [] _ _ _ _ _ _ caller initialized closure body)
+  destruct (execute_invocation _ budget _ _ addr [] _ _ _ _ _ _ caller initialized closure body)
     as [after [post [_ steps]]].
   exists after. split; [exact post|]. split; [exact steps|].
   intros _. eapply extend_registry; eassumption.

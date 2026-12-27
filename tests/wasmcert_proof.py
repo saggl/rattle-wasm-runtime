@@ -55,6 +55,10 @@ def coq_term(term):
         ("I.equal", "equal"), ("W.parts", "Parts"),
         ("W.matches", "matches"), ("B.container", "container is_utf8"),
         ("B.type_section", "type_section"), ("Some (zero, rest)", "Some (O, rest)"),
+        ("item.0", "(fst item)"), ("index.0", "(fst index)"), ("x.1", "(snd x)"),
+        ("[ (index, value) ]", "((index, value) :: nil)"),
+        ("[ local_read locals args (fst index) ]", "((local_read locals args (fst index)) :: nil)"),
+        ("read_u32 bytes", "IndexDecoding.read bytes"),
         ("x.0", "(fst (fst x))"), ("[ x ]", "(x :: nil)"),
         ("[ counts.0, counts.1, counts.2, counts.3 ]",
          "(counts.0 :: counts.1 :: counts.2 :: counts.3 :: nil)"),
@@ -280,6 +284,14 @@ def store_views():
     return fill("StoreViews", [], definitions, clauses)
 
 
+def local_values():
+    specs = Path(__file__).resolve().parents[1] / "specs/Lib.antt"
+    rules = equations(specs, "abbrev pub local_position :", "abbrev pub local_access :")
+    rules += equations(specs, "List ℕ → LocalState → List ℕ → ℕ → List ℕ → Option (List ℕ × LocalState)",
+                       "abbrev pub apply_memory :")
+    return fill("LocalValues", [], [], rules)
+
+
 def memory_loads():
     core = Path(__file__).resolve().parents[1] / "proofs/CoreMemory.antt"
     rules = equations(core, "abbrev pub word :", "pub memory_size :")
@@ -460,13 +472,17 @@ Qed.
 
 def call_example():
     cases = context_cases
-    return Path(__file__).with_name("CallExample.v").read_text() + f"""
-Example shared_call :
-  let caller := {byte_list(cases.calling_start)} in
-  call_effect false {byte_list(cases.updating_provider(False))} caller /\\
-  call_effect true {byte_list(cases.updating_provider(True))} caller.
+    source = Path(__file__).with_name("CallExample.v").read_text()
+    for indirect in (False, True):
+        mode = str(indirect).lower()
+        source += f"""
+Example shared_call_{mode} :
+  let caller := {byte_list(cases.calling_start(indirect))} in
+  call_effect {mode} false {byte_list(cases.updating_provider(False))} caller /\\
+  call_effect {mode} true {byte_list(cases.updating_provider(True))} caller.
 Proof. split; apply run_linked_call; reflexivity. Qed.
 """
+    return source
 
 
 def shared_sections():
@@ -547,7 +563,11 @@ def prove(work):
         "GlobalWrites": Path(__file__).with_name("GlobalWrites.v").read_text(),
         "MemoryWrites": Path(__file__).with_name("MemoryWrites.v").read_text(),
         "MemoryLoads": memory_loads(),
+        "MemoryGrowth": Path(__file__).with_name("MemoryGrowth.v").read_text(),
         "MemoryExecution": Path(__file__).with_name("MemoryExecution.v").read_text(),
+        "ControlExecution": Path(__file__).with_name("ControlExecution.v").read_text(),
+        "LocalValues": local_values(),
+        "CallDispatch": Path(__file__).with_name("CallDispatch.v").read_text(),
         "FunctionExecution": Path(__file__).with_name("FunctionExecution.v").read_text(),
         "LinkedExports": linked_exports(),
         "CallExample": call_example(),
@@ -566,7 +586,7 @@ def prove(work):
     print("Checked exports, start, element and data sections against WasmCert module validation")
     print("Checked projected import resolution, segment placement, ordered writes and a startup trap")
     print("Checked global values, sparse memory reads and shared table entries before startup")
-    print("Checked load results, Core sign extension and mixed memory and global operations across direct calls")
+    print("Checked loads, Core sign extension, growth, local updates, structured control and calls")
 
 
 if __name__ == "__main__":

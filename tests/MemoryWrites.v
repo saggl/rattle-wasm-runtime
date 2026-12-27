@@ -4,19 +4,32 @@ From Wasm Require Import bytes datatypes operations opsem interpreter_func.
 From Proof Require Import IndexDecoding BodyStream SegmentPlacement GlobalValues StoreViews LinkedStores.
 Import ListNotations interpreter_func.EmptyHost.
 
+Definition memory_info m := (memory_list.ml_init (mem_data m),mem_max_opt m).
+Definition limits ms := map memory_info ms.
+
+Lemma limits_update ms i m next :
+  nth_error ms i = Some m -> memory_info next = memory_info m ->
+  limits (seq.set_nth next ms i next) = limits ms.
+Proof.
+  unfold limits. revert i. induction ms as [|x xs ih]; intros [|i] hit same; try discriminate.
+  - injection hit as ->. cbn [seq.set_nth map]. now rewrite same.
+  - cbn [seq.set_nth map]. f_equal. now apply ih.
+Qed.
+
 Definition flat dat := map octet (memory_list.ml_data dat).
 
 Lemma byte_step dat i b pages size :
   memory_agrees (size,pages) (flat dat) -> i < size ->
   exists next, memory_list.mem_update (N.of_nat i) b dat = Some next /\
+    memory_list.ml_init next = memory_list.ml_init dat /\
     memory_agrees (size,put pages i (octet b)) (flat next).
 Proof.
-  intros [len [small same]] bound. cbn [fst snd] in len, small, same.
+  intros [len [small [same zeros]]] bound. cbn [fst snd] in len, small, same, zeros.
   assert (i < List.length (memory_list.ml_data dat)) as inside.
   { unfold flat in len. rewrite map_length in len. now subst size. }
   assert ((N.of_nat i <? N.of_nat (List.length (memory_list.ml_data dat)))%N = true) as lt by (clear -inside; apply N.ltb_lt; lia).
   unfold memory_list.mem_update. rewrite lt, Nat2N.id.
-  eexists. split; [reflexivity|].
+  eexists. split; [reflexivity|]. split; [reflexivity|].
   assert (forall n xs, map octet (seq.take n xs) = firstn n (map octet xs)) as take_map.
   { induction n; intros [|x xs]; cbn; auto. now rewrite IHn. }
   assert (forall n xs, map octet (seq.drop n xs) = skipn n (map octet xs)) as drop_map.
@@ -24,10 +37,14 @@ Proof.
   unfold memory_agrees, flat. cbn [memory_list.ml_data fst snd].
   rewrite !map_app, take_map, drop_map.
   change (size = List.length (splice (flat dat) i [octet b]) /\
-    size <= 2^32 /\ same_bytes (put pages i (octet b)) (splice (flat dat) i [octet b])).
+    size <= 2^32 /\ same_bytes (put pages i (octet b)) (splice (flat dat) i [octet b]) /\
+    zero_tail (put pages i (octet b)) size).
   assert (i + List.length [octet b] <= List.length (flat dat)) as fits.
   { clear -len bound. cbn [List.length]. lia. }
   rewrite splice_size by exact fits. split; [exact len|]. split; [exact small|].
+  split.
+  2: { intros j beyond. rewrite put_read. destruct (Nat.eq_dec j i);
+       [subst; exact (False_rect _ (Nat.lt_irrefl _ (Nat.lt_le_trans _ _ _ bound beyond)))|now apply zeros]. }
   intros j ok. rewrite splice_size in ok by exact fits.
   rewrite put_read, splice_read by exact fits.
   specialize (same j ok). clear -same. cbn [List.length].
@@ -47,17 +64,18 @@ Lemma byte_steps start bs i dat pages size :
   memory_agrees (size,pages) (flat dat) ->
   N.to_nat start + i + List.length bs <= size ->
   exists count next, fold_left (step start) bs (i,Some dat) = (count,Some next) /\
+    memory_list.ml_init next = memory_list.ml_init dat /\
     memory_agrees (size,StoreViews.write_bytes pages (N.to_nat start + i) (map octet bs)) (flat next).
 Proof.
   revert i dat pages. induction bs as [|b bs ih]; intros i dat pages same bound.
   - exists i,dat. auto.
   - cbn [List.length] in bound. set (j:=N.to_nat start + i) in *.
     assert (j < size) as inside by lia.
-    destruct (byte_step dat j b pages size same inside) as [next [changed updated]].
+    destruct (byte_step dat j b pages size same inside) as [next [changed [init updated]]].
     cbn [fold_left step map StoreViews.write_bytes]. unfold cond, ltb.
     replace (start + N.of_nat i)%N with (N.of_nat j) by (unfold j; lia).
     rewrite changed, (proj2 (Nat.ltb_lt j _) (Nat.lt_le_trans _ _ _ inside (proj1 (proj2 same)))).
-    unfold j. rewrite <- Nat.add_assoc. apply ih; [exact updated|unfold j in bound; lia].
+    unfold j. rewrite <- Nat.add_assoc, <- init. apply ih; [exact updated|unfold j in bound; lia].
 Qed.
 
 Definition payload width v :=
@@ -85,6 +103,7 @@ Lemma store_bytes m n off width v pages size :
   let start := N.to_nat (n + off) in
   if Nat.leb (start + width) size then
     exists next, store m n off (bits v) width = Some next /\
+      memory_info next = memory_info m /\
       memory_agrees (size,StoreViews.write_bytes pages start (map octet (payload width v)))
         (flat (mem_data next))
   else store m n off (bits v) width = None.
@@ -93,21 +112,22 @@ Proof.
   destruct (Nat.leb _ _) eqn:ok.
   - apply Nat.leb_le in ok.
     destruct (byte_steps (n+off)%N (payload width v) 0 (mem_data m) pages size same)
-      as [count [next [written agree]]]; [now rewrite Nat.add_0_r,payload_size|].
+      as [count [next [written [init agree]]]]; [now rewrite Nat.add_0_r,payload_size|].
     rewrite Nat.add_0_r in agree. exists (Build_memory next (mem_max_opt m)).
-    split; [|exact agree]. unfold operations.write_bytes, list_extra.fold_lefti.
+    split; [|split; [unfold memory_info; cbn [mem_data mem_max_opt]; now rewrite init|exact agree]].
+    unfold operations.write_bytes, list_extra.fold_lefti.
     change (match (let '(_,acc) := fold_left (step (n+off)%N) (payload width v) (0,Some (mem_data m)) in acc) with
             | Some d => Some (Build_memory d (mem_max_opt m)) | None => None end = Some (Build_memory next (mem_max_opt m))).
     now rewrite written.
   - reflexivity.
 Qed.
 
-Lemma replace_memory bases st s i m size pages next updated :
+Lemma replace_memory bases st s i m size pages next new_size updated :
   agrees bases st s ->
   nth_error (memories st) i = Some (size,pages) ->
   nth_error (s_mems s) i = Some m ->
-  memory_agrees (size,updated) (flat (mem_data next)) ->
-  agrees bases (State (globals st) (StoreViews.set (memories st) i (size,updated)) (histories st))
+  memory_agrees (new_size,updated) (flat (mem_data next)) ->
+  agrees bases (State (globals st) (StoreViews.set (memories st) i (new_size,updated)) (histories st))
     (upd_s_mem s (seq.set_nth next (s_mems s) i next)).
 Proof.
   intros [gs [ms ts]] image found written. split; [exact gs|]. split; [|exact ts].
@@ -161,6 +181,7 @@ Theorem execute_store bases st s f i size pages k v t packed align off :
   if Nat.leb (start + width) size then
     let updated := StoreViews.write_bytes pages start (map octet (payload width v)) in
     exists ms, let final := upd_s_mem s ms in
+      limits ms = limits (s_mems s) /\
       reduce (host_instance:=host_instance) tt s f code tt final f [] /\
       agrees bases (State (globals st) (StoreViews.set (memories st) i (size,updated))
         (histories st)) final
@@ -174,8 +195,8 @@ Proof.
   pose proof (store_bytes m (Wasm_int.N_of_uint i32m k) off width v pages size old) as effect.
   cbn zeta in effect. unfold effective in start. fold start in effect.
   destruct (Nat.leb _ _) eqn:ok.
-  - destruct effect as [next [changed updated]].
-    exists (seq.set_nth next (s_mems s) i next). split.
+  - destruct effect as [next [changed [stable updated]]].
+    exists (seq.set_nth next (s_mems s) i next). split; [eapply limits_update; eassumption|]. split.
     + unfold code, access_width in *. destruct packed.
       * eapply r_store_packed_success; eassumption.
       * eapply r_store_success; eassumption.

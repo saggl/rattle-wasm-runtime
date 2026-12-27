@@ -39,7 +39,7 @@ as a parameter. The [instantiation comparison](#from-validation-to-instantiation
 checks named imports, global values, memory bytes and table entries
 across successful links from an empty store without start functions.
 For a final module it checks which start function is selected and proves
-WasmCert execution for [starts with direct calls](#direct-calls-during-startup)
+WasmCert execution for [starts with direct and indirect calls](#calls-and-control-flow-during-startup)
 that update globals and memory, return results or trap.
 For [all 14 load instructions](#memory-loads), Coq checks byte order and
 bounds against WasmCert and sign extension against the Core arithmetic rule.
@@ -1614,25 +1614,44 @@ reference memory. Out of bounds, the instruction traps with the store
 unchanged. The comparison uses WasmCert for numeric serialization
 and packed truncation.
 
-#### Direct calls during startup
+#### Calls and control flow during startup
 
-For a start function and its callees, `run_mixed_start` connects the
-linked store to WasmCert's execution rules. The
-[instruction proof](tests/MemoryExecution.v) covers `local.get`,
-`global.get`, `global.set`, loads, stores, integer binary operations,
-`drop`, `nop` and `unreachable`. A global write must preserve its type
-and target a mutable global.
+Given a finite execution in the Coq model, `run_mixed_start` proves
+that the selected function can take the corresponding WasmCert steps
+and reach a matching store. This includes nested calls that trap after
+a write. The proof does not yet show that the native interpreter always
+produces such an execution.
 
-The [call proof](tests/FunctionExecution.v) resolves each direct call in
-the caller's instance. The callee receives its arguments and zeroed
-locals and uses the globals and memory of its defining instance.
-On normal completion or an explicit `return`, the result types match
-the signature and the caller resumes with its pending operands.
-A trap skips the remaining instructions in both functions. Earlier
-writes remain visible to the provider.
+[LocalValues](tests/LocalValues.v.in) checks the translated AnTT
+equations for `local.get`, `local.set` and `local.tee` against WasmCert
+frames. The sparse representation starts with arguments and implicit
+zeros. A write updates one local, preserving all other slots and types.
 
-[One example](tests/CallExample.v) runs the same binaries through Coq
-and the native tests. A start function passes 41 to an imported function.
+[ControlExecution](tests/ControlExecution.v) checks how blocks, loops
+and conditionals save and restore operands. A branch to a loop restarts
+its body. A branch to a block or function exits it. The proof handles
+`br_if`, the default and indexed targets of `br_table`, early returns
+and traps through nested labels.
+
+[CallDispatch](tests/CallDispatch.v) resolves calls through the current
+instance. It checks table entries against the history of element writes
+and covers missing entries and signature mismatches. The
+[execution proof](tests/FunctionExecution.v) switches to the callee's
+defining instance and returns typed results to the caller. A separate
+induction checks a recursive countdown for every unsigned i32 input
+under WasmCert's unbounded call semantics.
+
+[MemoryGrowth](tests/MemoryGrowth.v) compares page counts and growth
+for page-aligned memories with zero initialization. The model checks
+the declared maximum, the Core limit and the remaining shared budget.
+Successful growth preserves the old bytes and exposes zeros. A failed
+request returns all ones and leaves the store unchanged. In WasmCert,
+growth may fail even when the size is within the limits.
+
+The [shared example](tests/CallExample.v) runs the same binaries through
+Coq and the native tests. One caller passes 41 directly. A second
+caller takes a loop back edge, gets the old size with `memory.grow 0`
+and calls through its table. Both use the same provider.
 The provider adds its own global value of 1, writes 42 to that global
 and stores a byte in shared memory. The caller has a separate global
 whose value stays 7.
@@ -1642,15 +1661,16 @@ whose value stays 7.
 | Returns 42 | `2a 2a` | Stores the return value in byte one |
 | Traps after the write | `2a 00` | Skips the store and propagates the trap |
 
-The proof requires a finite derivation for the supported instructions.
-It leaves local writes, structured control flow, indirect and host calls,
-fuel exhaustion and the runtime's call depth limit open.
+The WasmCert comparison leaves host calls, fuel exhaustion and the
+runtime's call depth limit open. [Numeric steps](tests/MemoryExecution.v)
+use WasmCert's unary and binary functions, comparisons, tests,
+conversions and reinterpretations. Agreement with Rattle's arithmetic
+for every floating-point value and conversion remains open.
 
 `load_add_store` proves the effect of three operations.
 A full-width or unsigned integer load reads the original bytes. Addition
 wraps at 32 or 64 bits. The store writes the requested bytes, even when
 the source and destination overlap.
-Other integer binary operations use WasmCert's arithmetic directly.
 The sequence proof covers successful signed loads only when sign
 extension leaves the value unchanged, due to the
 [reference limitation](#memory-loads).
@@ -1762,7 +1782,7 @@ discrepancies described above.
 
 #### Shared equations
 
-The Coq proofs use 220 distinct equations from the AnTT sources.
+The Coq proofs use 225 distinct equations from the AnTT sources.
 For example, the loop rule puts an empty label on the label stack even
 when the loop returns a value. Coq checks that equation for arbitrary
 loop bodies, enclosing labels and parent stacks.
@@ -1779,6 +1799,7 @@ loop bodies, enclosing labels and parent stacks.
 | [Signatures](proofs/Binary.antt), [type indices](proofs/Declarations.antt) and [code entries](proofs/Instructions.antt) | The three section payloads determine the function signatures, grouped locals and expressions. All vectors consume exactly their declared counts. |
 | [Imports and resources](proofs/Declarations.antt) and [global initializers](proofs/Sections.antt) | Accepted declarations produce a WasmCert context with resolved imports, valid resource limits and well-typed global initializers. |
 | [Numeric and memory operators](specs/Operators.antt) | Coq uses the four AnTT definitions directly to check the stack updates for all four constant types, 123 numeric operators and 23 load and store constructors. The proofs cover arbitrary stacks, memory presence, alignments and offsets. |
+| [Local variables](specs/Lib.antt) | For decoded indices and typed writes, sparse local reads, assignments and operand stack updates agree with WasmCert frames. |
 | [Operand frames](proofs/FrameRules.antt) | The top-first stack operations satisfy the equations for popping, pushing, `select`, calls, branches and closing a frame, including failed and unreachable states. |
 | [Declarations](proofs/Declarations.antt) and [validation](proofs/Validation.antt) | Import counts, function indices, global types and mutability, and expanded local groups agree with WasmCert's context after resolving imports and function signatures. |
 | [Variables and calls](proofs/ScopedTyping.antt) | For any decoded index and checker stack, the five local and global instructions, `call` and `call_indirect` produce the same frame as WasmCert's `check_single`. |
@@ -1827,7 +1848,7 @@ patterns for recursive cases. Python translates the terms, including matches and
 Missing, duplicate or unexpected cases fail the build.
 The script also checks archive digests, builds the required theories,
 copies the signature tables and examples into equalities checked by Coq,
-and rechecks all 27 proof files with `coqchk`.
+and rechecks all 31 proof files with `coqchk`.
 To reproduce it on Debian 12 with `ca-certificates`, `make`, `python3`,
 `coq`, `libcoq-mathcomp-ssreflect`, `libcoq-ext-lib` and `libcoq-flocq`
 installed, run

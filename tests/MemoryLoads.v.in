@@ -40,7 +40,7 @@ Lemma read_range m start pages size width :
     map octet bs = map (fun j => read_byte pages (N.to_nat start + j)) (seq.iota 0 width) /\
     little (map octet bs) = word width (flat (mem_data m)) (N.to_nat start).
 Proof.
-  intros [len [_ same]] bound. cbn [fst snd] in len, same.
+  intros [len [_ [same _]]] bound. cbn [fst snd] in len, same.
   set (fetch := fun j => read_byte pages (N.to_nat start + j)).
   unfold read_bytes. rewrite <- list_extra.those_those0.
   replace (N.to_nat start) with (N.to_nat start + 0) in bound |- * by lia.

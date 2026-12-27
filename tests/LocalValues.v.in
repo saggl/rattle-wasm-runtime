@@ -1,0 +1,135 @@
+(* SPDX-License-Identifier: Apache-2.0 *)
+From Coq Require Import List Arith Lia.
+From Wasm Require Import datatypes operations opsem interpreter_func.
+From Proof Require Import IndexDecoding BodyStream GlobalValues StoreViews
+  MemoryExecution ControlExecution.
+Import ListNotations interpreter_func.EmptyHost.
+
+Definition local_state := list (nat * nat).
+Fixpoint local_position (locals : local_state) index slot :=
+  match locals with
+  | [] => @local_position [] _ slot@
+  | item :: rest => @local_position (item ∷ rest) index slot@
+  end.
+Definition local_read (locals : local_state) (args : list nat) index :=
+  @local_read locals args index@.
+Definition local_write (locals : local_state) index value :=
+  @local_write locals index value@.
+Definition local_access (values : list nat) locals args (op : nat) bytes :=
+  @local_access values locals args op bytes@.
+
+Lemma offset locals i n :
+  local_position locals i n = n + local_position locals i 0.
+Proof.
+  revert n. induction locals as [|[key x] rest ih]; intros n.
+  - cbn [local_position]. lia.
+  - cbn [local_position fst]. unfold cond, eqb. destruct (Nat.eqb key i); [lia|].
+    rewrite (ih (n+1)), (ih (0+1)). lia.
+Qed.
+
+Lemma read_head key x rest args j :
+  local_read ((key,x)::rest) args j =
+    if Nat.eqb key j then x else local_read rest args j.
+Proof.
+  unfold local_read. cbn [local_position fst]. unfold eqb, cond.
+  destruct (Nat.eqb key j); [reflexivity|].
+  rewrite (offset rest _ (0+1)). reflexivity.
+Qed.
+
+Lemma write_head key x rest i v :
+  local_write ((key,x)::rest) i v =
+    if Nat.eqb key i then (i,v)::rest else (key,x)::local_write rest i v.
+Proof.
+  unfold local_write. cbn [local_position fst]. unfold eqb, cond.
+  destruct (Nat.eqb key i); [reflexivity|].
+  rewrite (offset rest _ (0+1)). cbn [Nat.add List.length Nat.ltb Nat.leb ltb set app].
+  match goal with |- (if ?b then _ else _) = _ => destruct b; reflexivity end.
+Qed.
+
+Lemma read_write locals args i v j :
+  local_read (local_write locals i v) args j =
+    if Nat.eqb i j then v else local_read locals args j.
+Proof.
+  induction locals as [|[key x] rest ih].
+  - apply (read_head i v [] args j).
+  - rewrite write_head, read_head. destruct (Nat.eqb key i) eqn:hit.
+    + apply Nat.eqb_eq in hit. subst. rewrite read_head. now destruct (Nat.eqb i j).
+    + rewrite read_head, ih. destruct (Nat.eqb key j) eqn:match_j; [|reflexivity].
+      apply Nat.eqb_eq in match_j. subst. now rewrite Nat.eqb_sym, hit.
+Qed.
+
+Definition represents locals args f :=
+  forall j v, nth_error (f_locs f) j = Some v -> local_read locals args j = word v.
+
+Lemma initial_frame args ts inst :
+  represents [] (map word args) (Build_frame (seq.cat args (n_zeros ts)) inst).
+Proof.
+  intros j v hit. cbn [f_locs] in hit. unfold local_read. cbn [local_position]. unfold cond, ltb.
+  rewrite map_length. change (nth_error (args ++ n_zeros ts) j = Some v) in hit.
+  destruct (lt_dec j (length args)) as [inside|outside].
+  - rewrite nth_error_app1 in hit by assumption. rewrite nth_error_map, hit.
+    rewrite (proj2 (Nat.ltb_lt _ _) inside). reflexivity.
+  - rewrite nth_error_app2 in hit by lia. rewrite (proj2 (Nat.ltb_ge j (length args)) ltac:(lia)).
+    unfold n_zeros in hit. change (nth_error (map bitzero ts) (j-length args) = Some v) in hit.
+    rewrite nth_error_map in hit. destruct (nth_error ts _) as [t|]; [|discriminate].
+    injection hit as <-. destruct t; reflexivity.
+Qed.
+
+Lemma update_local locals args f i old v :
+  represents locals args f -> nth_error (f_locs f) i = Some old -> typeof v = typeof old ->
+  represents (local_write locals i (word v)) args (set_local f i v).
+Proof.
+  intros same hit typed j w written. rewrite read_write.
+  destruct (local_slots _ _ _ _ hit typed) as [_ [types [at_i other]]].
+  destruct (Nat.eqb i j) eqn:comp.
+  - apply Nat.eqb_eq in comp. subst j. rewrite at_i in written. now injection written as ->.
+  - apply Nat.eqb_neq in comp. destruct (nth_error (f_locs f) j) as [x|] eqn:old_j.
+    + rewrite (other j x comp old_j) in written. injection written as <-. now apply same.
+    + apply (f_equal (fun xs => nth_error xs j)) in types. rewrite !nth_error_map, written, old_j in types.
+      discriminate.
+Qed.
+
+Lemma get_step locals args f rest bytes i tail v :
+  represents locals args f ->
+  IndexDecoding.read bytes = Some (i,tail) ->
+  nth_error (f_locs f) i = Some v ->
+  local_access (map word rest) locals args 32 bytes =
+    Some (map word (rest ++ [v]),locals) /\
+  forall decls st, operation decls f st [BI_get_local i] (Some (st,[BI_const v])).
+Proof.
+  intros same index hit. split.
+  - unfold local_access. rewrite index, map_app. cbn [map].
+    rewrite <- (same _ _ hit). reflexivity.
+  - intros. now apply get_local.
+Qed.
+
+Lemma assign_step locals args f stack bytes i tail old v (tee : bool) :
+  represents locals args f ->
+  IndexDecoding.read bytes = Some (i,tail) ->
+  nth_error (f_locs f) i = Some old -> typeof v = typeof old ->
+  let op := if tee then 34 else 33 in
+  let values := if tee then stack ++ [v] else stack in
+  let next := local_write locals i (word v) in
+  local_access (map word (stack ++ [v])) locals args op bytes = Some (map word values,next) /\
+  represents next args (set_local f i v) /\
+  forall s caller n ls rest,
+    reduce_trans (host_instance:=host_instance)
+      (body_at s caller f n ls
+        (surround stack [BI_const v; if tee then BI_tee_local i else BI_set_local i] rest))
+      (body_at s caller (set_local f i v) n ls (surround values [] rest)).
+Proof.
+  intros same index hit typed op values next. split.
+  - unfold local_access. rewrite index, map_app, app_length. cbn [length map].
+    replace (length (map word stack) + 1 - 1) with (length (map word stack)) by lia.
+    rewrite nth_error_app2 by lia. rewrite Nat.sub_diag. unfold take.
+    rewrite firstn_app, firstn_all, Nat.sub_diag, app_nil_r.
+    destruct tee; unfold op, values; [rewrite map_app|]; reflexivity.
+  - split; [eapply update_local; eassumption|]. intros s caller n ls rest.
+    destruct tee.
+    + eapply Relation_Operators.rt_trans; [apply control_step, tee_local|].
+      unfold values, surround. rewrite map_app, <- app_assoc.
+      pose proof (control_step s caller n _ _ _ _ _ _
+        (write_local f ls (stack ++ [v]) rest i old v hit typed)) as store.
+      unfold surround in store. rewrite !map_app, <- !app_assoc in store. exact store.
+    + apply control_step. eapply write_local; eassumption.
+Qed.

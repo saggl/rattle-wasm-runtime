@@ -1446,11 +1446,12 @@ for start_bytes, mode in ((write_trap, ["--expect-start-trap"]), (write_return, 
 # The pending store of the returned byte runs only on normal completion.
 # On a nested trap the provider retains its global and its own byte store.
 inspect_provider = [*read_global, "--invoke-from", "env", "r"]
-start_origin.write_bytes(updating_provider(False))
-run(calling_start, 0, b"42\n%d\n7\n" % 0x2a2a, *start_env, *inspect_provider, "--get", "g")
-start_origin.write_bytes(updating_provider(True))
-run(calling_start, 0, b"42\n42\n", *start_env, "--expect-start-trap", *inspect_provider)
-run(calling_start, 1, b"", *start_env, "--expect-start-trap", *inspect_provider, "--get", "g")
+for caller in (calling_start(), calling_start(indirect=True)):
+    start_origin.write_bytes(updating_provider(False))
+    run(caller, 0, b"42\n%d\n7\n" % 0x2a2a, *start_env, *inspect_provider, "--get", "g")
+    start_origin.write_bytes(updating_provider(True))
+    run(caller, 0, b"42\n42\n", *start_env, "--expect-start-trap", *inspect_provider)
+    run(caller, 1, b"", *start_env, "--expect-start-trap", *inspect_provider, "--get", "g")
 
 # Neither startup failure nor a later fault exposes the failed module's exports.
 observe = [*provider, "--expect-start-trap", "--get-from", "counter", "current"]

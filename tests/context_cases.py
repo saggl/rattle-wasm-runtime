@@ -71,13 +71,22 @@ def updating_provider(trap):
 
 
 # The caller's own global zero contains 7. The imported function must use 1.
-calling_start = (header + small_section(1, bytes.fromhex("02 60017f017f 600000"))
-                 + small_section(2, bytes.fromhex("02 03656e76 0166 0000 03656e76 016d 020001"))
-                 + small_section(3, bytes.fromhex("01 01"))
-                 + small_section(6, bytes.fromhex("01 7f01 41070b"))
-                 + small_section(7, bytes.fromhex("01 0167 0300"))
-                 + small_section(8, b"\x01")
-                 + small_section(10, bytes.fromhex("01 0b 00 4101 4129 1000 3a0000 0b")))
+def calling_start(indirect=False):
+    # The indirect variant takes one back edge, then uses the old page count
+    # returned by memory.grow as the address for the caller's store.
+    body = bytes.fromhex("01 017f 4101 2100 0340 2000 4100 2100 0d00 0b"
+                         " 4100 4000 4129 4100 110000 3a0000 0b" if indirect else
+                         "00 4101 4129 1000 3a0000 0b")
+    return (header + small_section(1, bytes.fromhex("02 60017f017f 600000"))
+            + small_section(2, bytes.fromhex("02 03656e76 0166 0000 03656e76 016d 020001"))
+            + small_section(3, bytes.fromhex("01 01"))
+            + (small_section(4, bytes.fromhex("01 700001")) if indirect else b"")
+            + small_section(6, bytes.fromhex("01 7f01 41070b"))
+            + small_section(7, bytes.fromhex("01 0167 0300"))
+            + small_section(8, b"\x01")
+            + (small_section(9, bytes.fromhex("01 00 41000b 01 00")) if indirect else b"")
+            + small_section(10, bytes([1, len(body)]) + body))
+
 
 # Every payload starts with either a one-entry vector or start index 1.
 # Use the full five bytes for this field and its enclosing size. The
