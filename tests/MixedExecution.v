@@ -1,29 +1,75 @@
 (* SPDX-License-Identifier: Apache-2.0 *)
-From Coq Require Import List Arith Lia.
+From Coq Require Import List Arith Lia ZArith.
 From Wasm Require Import datatypes operations opsem.
 From Proof Require Import IndexDecoding HostExecution MeteredCalls EntryExecution.
-From Proof Require CapabilitySafety BindingSafety StoreEffects LinkedStartup GuestTransitions.
+From Proof Require CapabilitySafety BindingSafety StoreEffects LinkedStartup GuestTransitions IntegerSteps.
 Import ListNotations.
 Module C := CapabilitySafety.
 Module S := LinkedStartup.
 Module E := StoreEffects.
 Local Opaque Nat.pow Nat.div Nat.modulo.
 
-(* The natural number rules cover every frame, even a malformed one.
-   On an i32 argument also require a WasmCert host application and its
-   operational step. A full sink is a resource cut, never a Core trap. *)
-Definition application s h x out :=
-  forall i, index i = x ->
-    match response out with
-    | None => h = None /\ out = Err (Exhausted,s) /\ x < 256 /\
-        exists cap data, output s = Some (cap,data) /\ length data = cap
-    | Some (c,r) =>
-        forall w : wasm_store, apply_host (output s) w (HostExecution.signature h) h
-          [VAL_int32 i] c (Some (w,r)) /\
-        forall f a, nth_error (s_funcs w) a = Some (FC_func_host (HostExecution.signature h) h) ->
-          reduce (host_instance:=byte_host) (output s) w f
-            [AI_basic (BI_const (VAL_int32 i)); AI_invoke a] c w f (result_to_stack r)
-    end.
+(* Project just the installed host functions, in provider order. The
+   projection stays fixed through nested calls. Extending the linked
+   instances cannot change the address of an earlier host function. *)
+Definition handles m : list (option (list nat)) :=
+  match code m with Wasm _ => [] | Input data => [Some data] | Output => [None] end.
+
+Definition closure (h : option (list nat)) :=
+  FC_func_host (HostExecution.signature h) h.
+
+Definition registry all : wasm_store :=
+  Build_store_record (map closure (flat_map handles all)) [] [] [].
+
+Definition host_address all id := length (flat_map handles (firstn id all)).
+
+Lemma installed all id m h :
+  nth_error all id = Some m -> handles m = [h] ->
+  forall more, nth_error (s_funcs (registry (all ++ more))) (host_address all id) = Some (closure h).
+Proof.
+  intros here one more. unfold registry,host_address. cbn [s_funcs].
+  rewrite nth_error_map. f_equal.
+  revert id here. induction all as [|a rest ih]; intros [|id] here; try discriminate.
+  - injection here as ->. cbn [firstn app flat_map]. now rewrite one.
+  - cbn [firstn app flat_map]. rewrite app_length,nth_error_app2 by lia.
+    rewrite Nat.add_comm,Nat.add_sub. now apply ih.
+Qed.
+
+(* On any store containing the same capability, WasmCert permits the
+   corresponding invocation. Exhaustion has no matching Core reduction. *)
+Definition typed s h i out :=
+  match response out with
+  | None => h = None /\ out = Err (Exhausted,s) /\ index i < 256 /\
+      exists cap data, output s = Some (cap,data) /\ length data = cap
+  | Some (c,r) =>
+      forall w : wasm_store, apply_host (output s) w (HostExecution.signature h) h
+        [VAL_int32 i] c (Some (w,r)) /\
+      forall f a, nth_error (s_funcs w) a = Some (closure h) ->
+        reduce (host_instance:=byte_host) (output s) w f
+          [AI_basic (BI_const (VAL_int32 i)); AI_invoke a] c w f (result_to_stack r)
+  end.
+
+Definition application all id s h x out :=
+  let a := host_address all id in
+  nth_error (s_funcs (registry all)) a = Some (closure h) /\
+  ((exists i, index i = x /\ typed s h i out) \/
+   (2 ^ 32 <= x /\ out = Err (Trap,s))).
+
+Lemma i32 x : x < 2 ^ 32 -> exists i, index i = x.
+Proof.
+  intros small. exists (Wasm_int.Int32.repr (Z.of_nat x)).
+  symmetry. exact (IntegerSteps.A32.no_wrap _ small).
+Qed.
+
+(* Keep Coq from expanding the literal in the translated provider check
+   into a unary natural number. *)
+Lemma buffer_limit : 4294967295 < 2 ^ 32.
+Proof.
+  cbv beta iota delta [Nat.of_num_uint Nat.of_uint Nat.of_uint_acc].
+  apply Nat2Z.inj_lt. rewrite Nat2Z.inj_pow.
+  repeat first [rewrite Nat2Z.inj_succ | rewrite Nat.tail_mul_spec | rewrite Nat2Z.inj_mul].
+  reflexivity.
+Qed.
 
 Lemma reference s h i c r :
   supplied h -> response (request s h i) = Some (c,r) ->
@@ -38,21 +84,36 @@ Proof.
   - intros f a installed. now apply (invoke_host s w f a h i c r bytes installed reply).
 Qed.
 
-Lemma read_application s data x :
-  C.octets data -> application s (Some data) x (C.read_result s data x).
+Lemma read_application all id m s data x :
+  nth_error all id = Some m -> code m = Input data ->
+  C.octets data -> length data <= 4294967295 ->
+  application all id s (Some data) x (C.read_result s data x).
 Proof.
-  intros good i <-. unfold C.read_result.
+  intros here impl good size. split.
+  { rewrite <- (app_nil_r all) at 1. apply (installed _ _ _ _ here). unfold handles. now rewrite impl. }
+  destruct (lt_dec x (2^32)) as [small|large].
+  2: { right. split; [lia|]. unfold C.read_result.
+       assert (length data <= x) by (pose proof buffer_limit; lia).
+       now rewrite (proj2 (nth_error_None _ _) H). }
+  left. destruct (i32 _ small) as [i <-]. exists i. split; [reflexivity|]. unfold C.read_result,typed.
   destruct (nth_error data (index i)) as [n|] eqn:hit.
   - cbn [response]. apply (reference s (Some data) i); [exact good|]. cbn [request]. now rewrite (read_hit _ _ _ _ hit).
   - apply nth_error_None in hit. cbn [response]. apply (reference s (Some data) i); [exact good|].
     cbn [request]. now rewrite (read_miss _ _ _ hit).
 Qed.
 
-Lemma write_application s cap data x :
+Lemma write_application all id m s cap data x :
+  nth_error all id = Some m -> code m = Output ->
   output s = Some (cap,data) -> length data <= cap ->
-  application s None x (C.write_result s cap data x).
+  application all id s None x (C.write_result s cap data x).
 Proof.
-  intros current bound i <-. unfold C.write_result.
+  intros here impl current bound. split.
+  { rewrite <- (app_nil_r all) at 1. apply (installed _ _ _ _ here). unfold handles. now rewrite impl. }
+  destruct (lt_dec x (2^32)) as [small|large].
+  2: { right. split; [lia|]. unfold C.write_result.
+       assert (256 <= x) by (change (2 ^ 8 <= x); transitivity (2 ^ 32); [apply Nat.pow_le_mono_r|]; lia).
+       now rewrite (proj2 (Nat.ltb_ge _ _) H). }
+  left. destruct (i32 _ small) as [i <-]. exists i. split; [reflexivity|]. unfold C.write_result,typed.
   destruct (Nat.ltb (index i) 256) eqn:byte.
   - apply Nat.ltb_lt in byte.
     destruct (Nat.ltb (length data) cap) eqn:room.
@@ -98,13 +159,13 @@ Inductive step (f : activation) (prev : list activation) (s : store) : transitio
 | read_byte m data :
     nth_error all (fst (address f)) = Some m -> code m = Input data ->
     nth_error plan (fst (address f)) = Some (name m,S.Bytes data) ->
-    application s (Some data) (C.argument f) (C.read_result s data (C.argument f)) ->
+    application all (fst (address f)) s (Some data) (C.argument f) (C.read_result s data (C.argument f)) ->
     step f prev s (host prev (C.read_result s data (C.argument f)))
 | write_byte m cap data :
     nth_error all (fst (address f)) = Some m -> code m = Output ->
     nth_error plan (fst (address f)) = Some (name m,S.Sink cap) ->
     output s = Some (cap,data) ->
-    application s None (C.argument f) (C.write_result s cap data (C.argument f)) ->
+    application all (fst (address f)) s None (C.argument f) (C.write_result s cap data (C.argument f)) ->
     step f prev s (host prev (C.write_result s cap data (C.argument f))).
 
 Lemma next_step quota f prev s :
@@ -118,10 +179,11 @@ Proof.
   - eapply execute; [exact here|exact impl|exact grant| |exact effect].
     now apply (guest_exact _ _ _ _ _ _ _ here impl).
   - destruct effect as (source & valid & ->).
-    eapply read_byte; [exact here|assumption|assumption|now apply read_application].
+    eapply read_byte; [exact here|assumption|assumption|].
+    exact (read_application _ _ _ _ _ _ here impl valid (proj2 (proj2 grant))).
   - destruct effect as (cap & data & source & current & ->).
     eapply write_byte; [exact here|assumption|assumption|assumption|].
-    exact (write_application _ _ _ _ current (C.capacity _ _ _ _ safe _ _ current)).
+    exact (write_application _ _ _ _ _ _ _ here impl current (C.capacity _ _ _ _ safe _ _ current)).
 Qed.
 
 Lemma replay_step quota f prev s next :

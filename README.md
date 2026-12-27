@@ -1866,8 +1866,13 @@ fuel counter.
 sequence of steps with saved callers gives exactly the evaluator's
 outcome and unused fuel. A zero budget stops before dispatch. A host
 step requires the matching capability at its original provider index.
-For an i32 argument, it also requires a WasmCert host application and
-invocation step for the installed function, or evidence of a full sink.
+[HostHistory.execution](tests/HostHistory.v) extracts the ordered host
+calls from the evaluator and replays them in a single WasmCert store
+of installed host functions. Each invocation sees the channel left by
+the previous one. Adding a provider preserves earlier host addresses.
+A trap ends the sequence. A full sink stops a valid write without a
+Core reduction. Even for a malformed frame, an argument too large for
+an i32 must trap without changing the channel.
 
 [MixedBatch.batch_exact](tests/MixedBatch.v) extends this equivalence
 to every start and request. The final page count comes from the sizes
@@ -1882,8 +1887,9 @@ including indirect calls through the final table after all segment
 writes. It uses the [shared integer rules](#lean-4-arithmetic) for
 bounded binary integer operands. The mixed proof still shares control,
 state, other numeric, import, allocation and export primitives with
-the translated model. Host steps use WasmCert's byte host. The separate guest simulation uses its empty host. A simulation
-of both kinds of steps in a single WasmCert store remains open.
+the translated model. Host steps use WasmCert's byte host. The separate
+guest simulation uses its empty host. A simulation of both kinds of
+steps in a single WasmCert store remains open.
 
 [MeteredCalls](tests/MeteredCalls.v.in) checks the call and evaluation
 equations in [Machine.antt](proofs/Machine.antt). For any fuel budget,
