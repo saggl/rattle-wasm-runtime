@@ -316,6 +316,31 @@ def host_execution():
     return fill("HostExecution", [], [], rules)
 
 
+def initialization():
+    init = Path(__file__).resolve().parents[1] / "proofs/Initialization.antt"
+    rules = equations(init, "abbrev entries :", "pub table_ranges :")
+    rules += equations(init, "abbrev pages :", "pub charged :")
+    rules += equations(init, "abbrev image :", "abbrev memory :")
+    rules += equations(init, "abbrev pub initialize :", "pub exact :")
+    clauses = []
+    for rule in rules:
+        for field, term in (
+            ("m.0", "(fst (fst m))"), ("m.1", "(snd (fst m))"), ("m.2", "(snd m)"),
+            ("refs.table", "(table refs)"), ("refs.globals", "(global_refs refs)"),
+            ("refs.functions", "(functions refs)"), ("refs.memory", "(memory refs)"),
+            ("m.table", "(ModuleContext.table source)"), ("m.memory", "(ModuleContext.memory source)"),
+            ("m.globals", "(ModuleContext.variables source)"), ("m.elements", "(ModuleValidation.elements extra)"),
+            ("m.data_segments", "(ModuleValidation.data extra)"), ("s.globals", "(globals s)"),
+            ("s.entries", "(HostExecution.entries s)"), ("bindings ", "bind "),
+            ("elim (globals ", "elim (R.globals value "),
+            ("elim (memory ", "elim (R.memory image set "), ("let tab = table ", "let tab = R.table "),
+            ("(place refs ", "(place value refs "),
+        ):
+            rule = rule.replace(field, term)
+        clauses.append(rule)
+    return fill("Initialization", [], [], clauses)
+
+
 def store_effects():
     proofs = Path(__file__).resolve().parents[1] / "proofs"
     memory = proofs / "ArrayMemory.antt"
@@ -800,6 +825,7 @@ def prove(work):
         "StructuredExecution": Path(__file__).with_name("StructuredExecution.v").read_text(),
         "CallExecution": Path(__file__).with_name("CallExecution.v").read_text(),
         "ModuleExecution": Path(__file__).with_name("ModuleExecution.v").read_text(),
+        "Initialization": initialization(),
         "LinkedExports": linked_exports(),
         "CallExample": call_example(),
     }

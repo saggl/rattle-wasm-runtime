@@ -1,0 +1,556 @@
+(* SPDX-License-Identifier: Apache-2.0 *)
+From Coq Require Import List Arith NArith Lia.
+From Wasm Require Import datatypes operations typing_inversion instantiation_spec instantiation_func interpreter_func.
+From Proof Require Import IndexDecoding ContextDecoding SegmentPlacement StoreViews
+  HostExecution MeteredCalls EntryExecution CallExecution ModuleExecution.
+From Proof Require Import OffsetEvaluation.
+From Wasm Require interp_instantiate_sound.
+From Proof Require LinkedStores StateAccess StoreEffects MemoryExecution MemoryWrites SharedStore.
+Import ListNotations interpreter_func.EmptyHost.
+Module R := ImportResolution.ResourceAddresses.
+Module L := LinkedStores.
+Local Opaque Nat.pow Nat.div Nat.modulo.
+
+(* Initialization.exact and Initialization.charged in AnTT identify
+   these equations with allocate and reserve in the runtime contract. *)
+Definition entries id fs refs globals (tabref : option R.table_ref) (parts : list ModuleValidation.chunk)
+    : option (list entry_type) :=
+  match tabref,parts with
+  | None, [] => @entries _ _ _ _ None []@
+  | None, _ :: _ => @entries _ _ _ _ None (_ ∷ _)@
+  | Some (tab,size,_), _ => @entries id fs refs globals (Some (tab, size, _)) parts@
+  end.
+Definition pages (decl : option desc) :=
+  match decl with
+  | Some (Memory min _) => @pages (Some (Memory min _))@
+  | _ => @pages _@
+  end.
+Definition budget desc left := @budget desc left@.
+Definition image (m : linear) refs values ds := @image m refs values ds@.
+Definition initialize id refs s source extra := @initialize id refs s m@.
+
+Definition fresh := bind [] [] None None.
+Definition empty pages := shared [] pages [] [] None.
+Definition load pages source extra :=
+  match budget (ModuleContext.memory source) pages with
+  | None => None
+  | Some remaining =>
+      option_map (fun '(b,s) => (b,shared (memories s) remaining (globals s)
+        (HostExecution.entries s) (output s))) (initialize 0 fresh (empty pages) source extra)
+  end.
+
+(* With no imports a typed global initializer is a single constant.
+   Recover the actual value type from its reduction. *)
+Definition created (p : module_glob * datatypes.value) :=
+  let '(Build_module_glob t _,v) := p in Build_global (tg_mut t) v.
+
+Lemma declarations C gs ts vs owner hs (s : store_record) :
+  tc_global C = [] -> Forall2 (module_glob_typing C) gs ts ->
+  Forall2 (fun g v =>
+    opsem.reduce_trans (host_instance:=host_instance)
+      (hs,s,Build_frame [] owner,to_e_list (modglob_init g))
+      (hs,s,Build_frame [] owner,[AI_basic (BI_const v)])) gs vs ->
+  map MemoryExecution.declaration (map created (combine gs vs)) = map modglob_type gs.
+Proof.
+  intros empty typed. revert vs.
+  induction typed as [|[[mut ty] body] t gs ts [const [-> legal]] more ih];
+    intros vs runs; inversion runs as [|? v ? tail step rest]; subst; [reflexivity|].
+  destruct (IP.const_exprs_impl _ _ _ const legal) as [e [-> single]].
+  destruct e; try discriminate.
+  - unfold const_expr in single. rewrite empty in single. now destruct i.
+  - apply IP.reduce_trans_const in step. subst.
+    apply BI_const_typing in legal. cbn [tg_t seq.cat] in legal. injection legal as ->.
+    cbn [combine map created MemoryExecution.declaration modglob_type tg_mut].
+    now rewrite (ih _ rest).
+Qed.
+
+(* Initialization writes cannot alter the memory limit or the fill byte
+   used for subsequent growth. Even a write to another slot preserves it. *)
+Lemma limit_kept owner ds offsets (s : store_record) limit :
+  nth_error (MemoryWrites.limits (s_mems s)) 0 = Some limit ->
+  nth_error (MemoryWrites.limits (s_mems
+    (init_mems host_function_eqType s owner offsets ds))) 0 = Some limit.
+Proof.
+  unfold init_mems. generalize (combine offsets ds). clear offsets ds.
+  intros xs. revert s. induction xs as [|[off part] xs ih]; intros s hit; [exact hit|].
+  cbn [fold_left]. apply ih. unfold init_mem. cbn [s_mems].
+  destruct (s_mems s) as [|m ms]; [discriminate|].
+  destruct (nth _ (inst_memory owner) 0); exact hit.
+Qed.
+
+Definition local_limits (w : store_record) wasm :=
+  forall m, nth_error (mod_mems wasm) 0 = Some m ->
+    nth_error (MemoryWrites.limits (s_mems w)) 0 = Some (Integers.Byte.zero,lim_max m).
+
+Lemma metadata wasm w owner exports start :
+  instantiate host_function_eqType host_instance empty_store_record wasm [] (w,owner,exports,start) ->
+  map MemoryExecution.declaration (s_globals w) = map modglob_type (mod_globals wasm) /\
+  local_limits w wasm.
+Proof.
+  intros (ins & outs & hs & next & values & eo & ds & typed & inputs & alloc & global_run &
+    _ & _ & _ & _ & _ & finish).
+  inversion inputs; subst ins.
+  assert (length values = length (mod_globals wasm)) as size
+    by (symmetry; exact (ModuleValidation.paired_length _ _ _ global_run)).
+  destruct wasm. destruct typed as (fts & gts & _ & _ & _ & global_types & _).
+  match type of global_types with Forall2 (module_glob_typing ?C) _ _ =>
+    pose proof (declarations C _ _ _ _ _ _ eq_refl global_types global_run) as declared end.
+  apply (ssrbool.elimT eqtype.eqP) in finish. rewrite finish.
+  unfold is_true,alloc_module in alloc.
+  repeat match type of alloc with
+    context [let '(_,_) := ?p in _] => destruct p eqn:?
+  end.
+  repeat rewrite Bool.andb_true_iff in alloc.
+  destruct alloc as [[[[[[same _] _] _] _] _] _];
+  apply (ssrbool.elimT eqtype.eqP) in same;
+  match goal with
+  | f : alloc_funcs _ _ _ _ = _, t : alloc_tabs _ _ _ = _,
+    mem : alloc_mems _ _ _ = _, g : alloc_globs _ _ _ _ = _ |- _ =>
+    apply IP.alloc_func_gen_index in f as [_ [_ [_ [mf gf]]]];
+    apply IP.alloc_tab_gen_index in t as [_ [_ [_ [mt gt]]]];
+    apply IP.alloc_mem_gen_index in mem as [_ [mm [_ [_ gm]]]];
+    apply IP.alloc_glob_gen_index in g as [_ [gg [_ [_ mg]]]]; [|exact size]
+  end.
+  unfold local_limits. split.
+  - erewrite <- (proj2 (proj2 (IP.init_mems_preserve host_function_eqType _ _ _ _ _ eq_refl))).
+    erewrite <- (proj2 (proj2 (IP.init_tabs_preserve host_function_eqType _ _ _ _ _ eq_refl))).
+    now rewrite same, gg, <- gm, <- gt, <- gf.
+  - intros m hit. apply limit_kept.
+    erewrite <- (proj1 (proj2 (IP.init_tabs_preserve host_function_eqType _ _ _ _ _ eq_refl))).
+    rewrite same, <- mg, mm, <- mt, <- mf.
+    unfold MemoryWrites.limits. cbn [empty_store_record s_mems app].
+    destruct mod_mems as [|[lo hi] rest]; [discriminate|]. injection hit as <-. reflexivity.
+Qed.
+
+Definition request source extra := L.Request (L.Declaration [] source extra) [] [] [] [].
+Definition blank := L.State [] [] [].
+
+Definition ceiling hi := match hi with Some n => n | None => 65536 end.
+Definition bounds_ok d :=
+  forall lo hi, d = Some (Memory lo hi) -> lo <= ceiling hi /\ ceiling hi <= 65536.
+
+Lemma decoded_bounds input source extra :
+  ModuleValidation.decode UnicodeNames.utf8 (bytes input) = Some (source,extra) ->
+  bounds_ok (ModuleContext.memory source).
+Proof.
+  intros decoded lo hi decl.
+  destruct (ModuleValidation.project_sections _ _ _ _ decoded) as [context _].
+  apply ModuleContext.context_from_bytes in context.
+  destruct context as (xs & tfs & fts & fs & defs & ins & gs & _ & (_ & _ & read & _) & _).
+  destruct (unique_resource _ _ _ _ read) as [_ valid].
+  rewrite decl in valid. inversion valid as [|? ? [_ [_ checked]]].
+  apply Bool.andb_true_iff in checked as [low high].
+  split; now apply Nat.leb_le.
+Qed.
+
+(* Project the sparse pages back to the same images used in replay_step.
+   The page count and maximum are retained for the growth rule. *)
+Definition memory_shape d ref (ms : list linear) :=
+  StoreEffects.allocated ms = pages d /\
+  Forall (fun m => StoreEffects.count m <= StoreEffects.maximum m /\
+                    StoreEffects.maximum m <= 65536) ms /\
+  (local_memories d <> [] -> exists hi, ref = Some (0,hi) /\
+    nth_error (map StoreEffects.maximum ms) 0 = Some (StateAccess.cap (option_map N.of_nat hi)) /\
+    exists lo, d = Some (Memory lo hi)).
+
+Lemma memory_projection source extra images :
+  bounds_ok (ModuleContext.memory source) ->
+  L.load_memories (request source extra) blank = Some images ->
+  exists ref ms,
+    R.memory image set None (ModuleContext.memory source) [] [] [] (ModuleValidation.data extra) =
+      Some (ref,ms) /\
+    map StateAccess.image ms = images /\ memory_shape (ModuleContext.memory source) ref ms.
+Proof.
+  unfold L.load_memories, L.select, L.data_write, request, blank, ModuleValidation.mems.
+  cbn [L.input L.source L.sections L.memory_addrs L.global_refs L.globals L.memories app length].
+  generalize (ModuleValidation.data extra). generalize (ModuleContext.memory source).
+  intros d parts good. destruct d as [[i|lo hi|lo hi|t w]|].
+  1,2,4,5:
+    (destruct parts; [intros [= <-]; exists None,[]; split; [reflexivity|];
+      split; [reflexivity|]; split; [reflexivity|]; split; [constructor|now intros ne]|discriminate]).
+  specialize (good lo hi eq_refl).
+  intros result. change (option_map (fun next => [next])
+    (option_map (fun items => (65536 * N.to_nat (N.of_nat lo),commit [] items))
+      (place value [] [] (65536 * N.to_nat (N.of_nat lo)) true parts)) = Some images) in result.
+  rewrite Nat2N.id,Nat.mul_comm in result.
+  destruct (place _ _ _ _ _ _) as [writes|] eqn:placed; [|discriminate].
+  injection result as <-. exists (Some (0,hi)),[(lo,ceiling hi,commit [] writes)].
+  split.
+  - unfold R.memory,image. cbn [fst snd]. match goal with |- context [place ?f ?g ?h ?n ?d ?p] =>
+      change (place f g h n d p = Some writes) in placed end. now rewrite placed.
+  - split; [reflexivity|]. split; [apply Nat.add_0_r|]. split; [now constructor|].
+    intros _. exists hi. split; [reflexivity|]. split; [|now exists lo].
+    destruct hi; [cbn [map StoreEffects.maximum snd fst nth_error StateAccess.cap option_map ceiling];
+      now rewrite Nat2N.id|reflexivity].
+Qed.
+
+Definition valid_indices n (parts : list ModuleValidation.chunk) :=
+  Forall (fun p => Forall (fun i => i < n) (snd p)) parts.
+Definition valid_slot size n k (addr : option (nat * nat)) :=
+  match addr with None => True | Some a => k < size /\ fst a = 0 /\ snd a < n end.
+
+Lemma inside k start len size : start + len <= size -> k - start < len -> k < size.
+Proof. lia. Qed.
+
+Lemma payloads size n parts writes :
+  place value [] [] size false parts = Some writes -> valid_indices n parts ->
+  Forall (fun p : nat * list nat => Forall (fun i => i < n) (snd p)) writes.
+Proof.
+  intros placed valid. revert writes placed.
+  induction valid as [|[[[idx op] raw] ids] parts within more ih]; intros writes placed.
+  - injection placed as <-. constructor.
+  - cbn [place fst snd] in placed. unfold cond in placed.
+    destruct (value [] [] op raw) as [v|]; [|discriminate].
+    destruct (_ || _)%bool; [discriminate|].
+    destruct (place _ _ _ _ _ _) as [tail|]; [|discriminate].
+    injection placed as <-. constructor; [exact within|exact (ih _ eq_refl)].
+Qed.
+
+(* Later segments override earlier ones. Every hit must be in bounds,
+   including when the same slot has been initialized more than once. *)
+Lemma valid_lookup size n parts writes k :
+  place value [] [] size false parts = Some writes -> valid_indices n parts ->
+  forall previous, valid_slot size n k previous ->
+    valid_slot size n k (table_lookup (map (segment 0 [] 0) writes) 0 k previous).
+Proof.
+  intros placed valid.
+  pose proof (prepared _ _ _ _ _ _ _ placed) as fits_all.
+  pose proof (payloads _ _ _ _ placed valid) as ids_ok.
+  clear placed valid parts. revert ids_ok.
+  induction fits_all as [|[start ids] rest room more ih]; intros ids_ok previous ok; [exact ok|].
+  inversion ids_ok as [|? ? within tail]; subst. unfold fits in room. cbn [fst snd] in room.
+  cbn [map table_lookup segment fst snd]. apply (ih tail).
+  unfold cond. rewrite map_length.
+  destruct (_ && _)%bool eqn:hit; [|exact ok].
+  apply Bool.andb_true_iff in hit as [_ covered]. apply Nat.ltb_lt in covered.
+  rewrite nth_error_map. destruct (nth_error ids _) as [i|] eqn:found; [|exact I].
+  cbn [option_map]. rewrite local_address. split; [exact (inside _ _ _ _ room covered)|]. split; [reflexivity|].
+  exact (proj1 (Forall_forall _ _) within _ (nth_error_In _ _ found)).
+Qed.
+
+Definition table_shape d rows histories n :=
+  match d with
+  | Some (Table size _) =>
+      histories = [(0,size,rows)] /\
+      forall k, valid_slot size n k (table_lookup rows 0 k None)
+  | _ => histories = [] /\ rows = []
+  end.
+
+Lemma table_projection source extra histories n :
+  valid_indices n (ModuleValidation.elements extra) ->
+  L.load_tables 0 (request source extra) blank = Some histories ->
+  exists rows, entries 0 [] [] [] (R.table 0 None (ModuleContext.table source))
+    (ModuleValidation.elements extra) = Some rows /\
+    table_shape (ModuleContext.table source) rows histories n.
+Proof.
+  unfold L.load_tables, L.select, L.element_write, request, blank, ModuleValidation.tabs.
+  cbn [L.input L.source L.sections L.table_addrs L.global_refs L.functions L.globals L.histories app length].
+  generalize (ModuleValidation.elements extra). generalize (ModuleContext.table source).
+  intros d parts valid. destruct d as [[i|lo hi|lo hi|t w]|].
+  1,3,4,5: destruct parts; [intros [= <-]; exists []; repeat split|discriminate].
+  intros result. change (option_map (fun next => [next])
+    (option_map (fun items => (0,N.to_nat (N.of_nat lo),map (segment 0 [] 0) items))
+      (place value [] [] (N.to_nat (N.of_nat lo)) false parts)) = Some histories) in result.
+  rewrite Nat2N.id in result. destruct (place _ _ _ _ _ _) as [writes|] eqn:placed; [|discriminate].
+  injection result as <-. exists (map (segment 0 [] 0) writes).
+  split; [cbn [R.table entries]; now rewrite placed|].
+  split; [reflexivity|]. intros k. exact (valid_lookup _ _ _ _ k placed valid None I).
+Qed.
+
+Lemma table_agreement s m w owner fts histories d :
+  L.agrees [0] (StateAccess.view s histories) w ->
+  table (refs m) = R.table 0 None d ->
+  inst_tab owner = seq.iota 0 (length (local_tables d)) ->
+  table_shape d (HostExecution.entries s) histories (length fts) ->
+  slots s m w owner 0 0 fts.
+Proof.
+  intros paired tab addr shape. destruct d as [[i|size hi|lo hi|t mut]|].
+  1,3,4,5: apply no_table; assumption.
+  destruct shape as [-> covered]. intros c.
+  pose (index := Wasm_int.nat_of_uint i32m c).
+  pose proof (CallDispatch.history_lookup [0] _ w (Build_frame [] owner) c 0 0 size
+    (HostExecution.entries s) paired ltac:(cbn [f_inst]; now rewrite addr) eq_refl) as got.
+  cbn zeta in got |- *. unfold table_entry. rewrite tab. cbn [R.table fst]. fold index in got |- *.
+  specialize (covered index).
+  destruct (table_lookup _ _ _ _) as [[mid i]|].
+  - destruct covered as [inside [at_zero bound]]. cbn [fst snd] in at_zero,bound. subst mid.
+    rewrite (proj2 (Nat.ltb_lt _ _) inside) in got.
+    destruct (nth_error fts i) as [tf|] eqn:hit; [|apply nth_error_None in hit; lia].
+    exists i,tf. split; [|now unfold local_program; cbn [fst snd Nat.add]].
+    unfold target in got. destruct (CallDispatch.element _ _ _) as [a|]; [|contradiction].
+    change (Some i = Some a) in got. now symmetry.
+  - destruct (Nat.ltb index size); [|assumption].
+    unfold target in got. destruct (CallDispatch.element _ _ _); [contradiction|reflexivity].
+Qed.
+
+Lemma sparse_valid ms flat :
+  Forall (fun m => StoreEffects.count m <= StoreEffects.maximum m /\
+                    StoreEffects.maximum m <= 65536) ms ->
+  Forall2 L.memory_agrees (map StateAccess.image ms) flat ->
+  Forall StoreEffects.valid ms.
+Proof.
+  intros bounds. revert flat. induction bounds as [|m ms [ok cap] rest ih]; intros flat paired; constructor.
+  - inversion paired as [|? ? ? ? [_ [_ [_ zeros]]] tail]; subst.
+    exact (conj (Nat.le_trans _ _ _ ok cap) (conj ok zeros)).
+  - inversion paired as [|? ? ? ? _ tail]; subst. exact (ih _ tail).
+Qed.
+
+Lemma memory_agreement s m (w : store_record) owner d :
+  memory_shape d (memory (refs m)) (memories s) ->
+  inst_memory owner = seq.iota 0 (length (local_memories d)) ->
+  (forall mem, nth_error (local_memories d) 0 = Some mem ->
+    nth_error (MemoryWrites.limits (s_mems w)) 0 = Some (Integers.Byte.zero,lim_max mem)) ->
+  local_memories d <> [] -> exists i limit max,
+    memory (refs m) = Some (i,max) /\ nth_error (inst_memory owner) 0 = Some i /\
+    nth_error (map StoreEffects.maximum (memories s)) i = Some (StateAccess.cap limit) /\
+    nth_error (MemoryWrites.limits (s_mems w)) i = Some (Integers.Byte.zero,limit).
+Proof.
+  intros [_ [_ shape]] addr limits present.
+  destruct (shape present) as (hi & bound & found & lo & ->).
+  exists 0,(option_map N.of_nat hi),hi. split; [assumption|].
+  split; [now rewrite addr|]. split; [exact found|].
+  exact (limits (limits_of lo hi) eq_refl).
+Qed.
+
+Lemma global_agreement refs owner (w : store_record) gs :
+  map R.slot refs = inst_globs owner ->
+  inst_globs owner = seq.iota 0 (length gs) ->
+  map MemoryExecution.declaration (s_globals w) = map modglob_type gs ->
+  forall j g, nth_error (map modglob_type gs) j = Some g ->
+    exists k tag mut, nth_error refs j = Some (k,tag,mut) /\
+      nth_error (inst_globs owner) j = Some k /\
+      nth_error (map MemoryExecution.declaration (s_globals w)) k = Some g.
+Proof.
+  intros same layout types j g hit.
+  assert (bound : j < length gs).
+  { rewrite <- (map_length modglob_type gs). apply nth_error_Some. congruence. }
+  assert (lookup : nth_error (inst_globs owner) j = Some j).
+  { rewrite layout. exact (ImportResolution.FunctionAddresses.local_index 0 _ _ bound). }
+  rewrite <- same,nth_error_map in lookup.
+  destruct (nth_error refs j) as [[[k tag] mut]|] eqn:ref; [|discriminate].
+  change (Some k = Some j) in lookup. injection lookup as ->. exists j,tag,mut. split; [reflexivity|].
+  split; [now rewrite <- same,nth_error_map,ref|now rewrite types].
+Qed.
+
+Lemma function_count input source extra tfs fs gs es ds fts defs ins :
+  representation input source extra tfs fs gs es ds fts defs ins ->
+  length fs = length fts.
+Proof.
+  intros [[xs encoded] paired _ _ _].
+  pose proof (SectionPayloads.function_types _ _ _ _ _ _ _ _ _ encoded) as types.
+  rewrite <- (ModuleValidation.paired_length _ _ _ paired),
+    <- (ModuleValidation.paired_length _ _ _ types).
+  assert (forall decl bs bodies, CodeSection.entries decl bs bodies ->
+      length bodies = length decl) as count.
+  { intros decl bs bodies ok. induction ok; cbn [length]; auto. }
+  destruct (SectionPayloads.code_bytes _ _ _ _ _ _ _ _ _ encoded); eauto.
+Qed.
+
+Lemma reservation source extra quota :
+  quota < pages (ModuleContext.memory source) -> load quota source extra = None.
+Proof.
+  intros short. unfold load,budget,cond,ltb. now rewrite (proj2 (Nat.ltb_lt _ _) short).
+Qed.
+
+Definition ready source extra name b s w owner fts gs quota :=
+  let m := guest name source extra b in
+  load quota source extra = Some (b,s) /\
+  functions b = [] /\ StoreEffects.budget s = quota /\
+  slots s m w owner 0 0 fts /\
+  initial_stores s w true /\
+  resources s w m owner (map modglob_type gs) (ModuleValidation.mems source).
+
+Lemma project source extra name w owner fts gs quota st :
+  pages (ModuleContext.memory source) <= quota ->
+  bounds_ok (ModuleContext.memory source) ->
+  valid_indices (length fts) (ModuleValidation.elements extra) ->
+  L.load 0 (request source extra) blank = Some st -> L.agrees [0] st w ->
+  (forall refs xs, R.globals value [] [] 0 (ModuleContext.variables source) = Some (refs,xs) ->
+    map R.slot refs = inst_globs owner /\ inst_globs owner = seq.iota 0 (length gs)) ->
+  inst_memory owner = seq.iota 0 (length (ModuleValidation.mems source)) ->
+  inst_tab owner = seq.iota 0 (length (ModuleValidation.tabs source)) ->
+  map MemoryExecution.declaration (s_globals w) = map modglob_type gs ->
+  (forall mem, nth_error (ModuleValidation.mems source) 0 = Some mem ->
+    nth_error (MemoryWrites.limits (s_mems w)) 0 = Some (Integers.Byte.zero,lim_max mem)) ->
+  exists b s, ready source extra name b s w owner fts gs quota.
+Proof.
+  intros enough bounds valid loaded paired globs mem tab types limits.
+  unfold L.load in loaded.
+  change (R.globals value (L.global_refs (request source extra)) (L.globals blank)
+    (length (L.globals blank)) (ModuleContext.variables (L.source (L.input (request source extra)))))
+    with (R.globals value [] [] 0 (ModuleContext.variables source)) in loaded.
+  destruct (R.globals _ _ _ _ _) as [[gs' xs]|] eqn:made; [|discriminate].
+  destruct (L.load_memories _ _) as [images|] eqn:written; [|discriminate].
+  destruct (L.load_tables _ _ _) as [histories|] eqn:installed; [|discriminate].
+  injection loaded as <-.
+  destruct (memory_projection _ _ _ bounds written) as (ref & ms & result & <- & shape).
+  destruct (table_projection _ _ _ _ valid installed) as (rows & initialized & table_ok).
+  destruct (globs _ _ eq_refl) as [refs_ok addresses].
+  pose (b := bind [] gs' (R.table 0 None (ModuleContext.table source)) ref).
+  pose (s := shared ms (quota - pages (ModuleContext.memory source)) xs rows None).
+  change (L.agrees [0] (StateAccess.view s histories) w) in paired.
+  exists b,s. split.
+  - unfold load,budget,cond,ltb. rewrite (proj2 (Nat.ltb_ge _ _) enough).
+    unfold initialize. cbn [fresh empty global_refs functions globals table memory memories length].
+    unfold StoreEffects.global_ref,R.global_ref,linear,R.linear,pages_type in made,initialized,result |- *.
+    now rewrite made,initialized,result.
+  - split; [reflexivity|]. split.
+    + unfold StoreEffects.budget. cbn [s pages_left memories]. rewrite (proj1 shape).
+      now rewrite Nat.add_comm,Nat.sub_add.
+    + split; [eapply table_agreement; [exact paired|reflexivity|exact tab|exact table_ok]|].
+      split.
+      * intros _. split; [now exists [0],histories|]. split; [|discriminate].
+        exact (sparse_valid _ _ (proj1 (proj2 shape)) (proj1 (proj2 paired))).
+      * split.
+        -- exact (global_agreement _ _ _ _ refs_ok addresses types).
+        -- exact (memory_agreement s (guest name source extra b) w owner _
+             shape mem limits).
+Qed.
+
+Theorem initialized input source extra tfs fs gs es ds fts defs outs name w owner exports start quota :
+  representation input source extra tfs fs gs es ds fts defs [] ->
+  let wasm := ModuleValidation.build source tfs fs gs es ds extra in
+  module_typing wasm [] outs ->
+  interp_instantiate empty_store_record wasm [] = Some (w,owner,exports,start) ->
+  pages (ModuleContext.memory source) <= quota ->
+  exists b s, ready source extra name b s w owner fts gs quota.
+Proof.
+  intros encoded wasm typed ran enough.
+  pose proof (function_count _ _ _ _ _ _ _ _ _ _ _ encoded) as count.
+  pose proof (proj1 (accepted_execution _ _ _ _ _ _ _ _ _ _ _ _ name fresh encoded typed)) as decoded.
+  pose proof (interp_instantiate_sound.interp_instantiate_imp_instantiate _ _ _ _ _ _ _ ran) as instantiated.
+  destruct (metadata _ _ _ _ _ instantiated) as [types limits].
+  destruct encoded as [_ _ glob elem dat].
+  pose proof (SharedStore.successful empty_store_record wasm [] [] outs _ _ _ _ _ _ _
+    (ModuleCompleteness.checker_complete _ _ _ typed) glob elem dat ran) as effects.
+  assert (L.agrees [] blank empty_store_record) as initial by (repeat split; constructor).
+  assert (L.imports_at [] (request source extra) []) as imports by (repeat split; constructor).
+  destruct (L.replay_step [] blank empty_store_record (request source extra) wasm [] w owner exports
+    initial imports eq_refl eq_refl (L.decoded_limits _ _ _ _ decoded) effects)
+    as (st & loaded & paired).
+  destruct effects as (values & next & alloc & _ & _ & _ & _ & _ & init).
+  destruct (R.layout _ _ _ _ _ _ _ alloc) as [_ [mem tab]].
+  destruct (init [] eq_refl) as (refs & xs & made & globals_ok & _).
+  assert (indices : valid_indices (length fts) (ModuleValidation.elements extra)).
+  { pose proof (SharedStore.element_indices empty_store_record wasm [] [] _ _ _ _ _ _ typed eq_refl alloc elem) as valid.
+    rewrite (SharedStore.function_count empty_store_record wasm [] [] _ _ _ _ eq_refl alloc) in valid.
+    rewrite <- count. exact valid. }
+  apply (project _ _ _ _ _ _ _ _ st enough (decoded_bounds _ _ _ decoded) indices loaded paired);
+    try assumption.
+  intros all words ok.
+  change (R.globals value [] [] 0 (ModuleContext.variables source) = Some (refs,xs)) in made.
+  rewrite made in ok. injection ok as <- <-. split; [exact globals_ok|].
+  change (map R.slot refs = inst_globs owner) in globals_ok.
+  rewrite <- globals_ok,(R.fresh_globals _ _ _ _ _ _ _ made).
+  now rewrite <- (ModuleValidation.paired_length _ _ _ glob).
+Qed.
+
+Lemma start_address input source extra tfs fs gs es ds fts defs w owner exports start :
+  representation input source extra tfs fs gs es ds fts defs [] ->
+  instantiate host_function_eqType host_instance empty_store_record
+    (ModuleValidation.build source tfs fs gs es ds extra) [] (w,owner,exports,start) ->
+  start = ModuleValidation.startup extra /\
+  forall i, start = Some i -> nth_error fts i = Some (Tf [] []).
+Proof.
+  intros encoded spec.
+  pose proof (function_count _ _ _ _ _ _ _ _ _ _ _ encoded) as len.
+  destruct (fields _ _ _ _ _ _ _ _ _ _ _ encoded) as [xs layout].
+  pose proof (SectionPayloads.startup_bytes _ _ _ _ _ _ _ _ _ layout) as selected.
+  destruct (instantiated _ _ _ _ _ _ _ spec) as [_ [addrs _]].
+  destruct spec as (ins & outs & hs & next & vs & eo & ds' & _ & _ & _ & _ & _ & _ & _ & _ & checked & _).
+  unfold check_start in checked. apply (ssrbool.elimT eqtype.eqP) in checked.
+  change (inst_funcs owner = IP.gen_index 0 (length fs)) in addrs.
+  cbn [ModuleValidation.build mod_start] in checked.
+  destruct selected as [|bs i field lookup].
+  - rewrite <- checked. split; [reflexivity|discriminate].
+  - change (nth_error (inst_funcs owner) i = start) in checked.
+    change (nth_error fts i = Some (Tf [] [])) in lookup.
+    rewrite addrs,len,IP.gen_index_lookup in checked by (apply nth_error_Some; congruence).
+    rewrite <- checked. split; [reflexivity|]. intros j [= <-]. exact lookup.
+Qed.
+
+(* An empty instance list and store determine every binding. The one
+   remaining instance in this theorem is the result of the load, before
+   the optional start is invoked. *)
+Definition loaded_instance name source extra fts w quota :=
+  exists b s, let m := guest name source extra b in
+    load quota source extra = Some (b,s) /\
+    functions b = [] /\ StoreEffects.budget s = quota /\
+    initial_stores s w true /\ closed [m] s w (local_program 0 0 fts) true true.
+
+Theorem standalone input source extra tfs fs gs es ds fts defs name w owner exports start :
+  representation input source extra tfs fs gs es ds fts defs [] ->
+  let wasm := ModuleValidation.build source tfs fs gs es ds extra in
+  interp_instantiate empty_store_record wasm [] = Some (w,owner,exports,start) ->
+  ModuleValidation.decode UnicodeNames.utf8 (bytes input) = Some (source,extra) /\
+  validates source tfs fs gs fts defs /\
+  start = ModuleValidation.startup extra /\
+  (forall i, start = Some i -> nth_error fts i = Some (Tf [] [])) /\
+  forall quota, if Nat.ltb quota (pages (ModuleContext.memory source))
+    then load quota source extra = None
+    else loaded_instance name source extra fts w quota.
+Proof.
+  intros encoded wasm loaded.
+  pose proof (interp_instantiate_sound.interp_instantiate_imp_instantiate _ _ _ _ _ _ _ loaded) as spec.
+  assert (exists outs, module_typing wasm [] outs) as [outs typed].
+  { destruct spec as (ins & outs & hs & next & values & eo & ds' & typed & inputs & _).
+    inversion inputs; subst. now exists outs. }
+  destruct (accepted_execution _ _ _ _ _ _ _ _ _ _ _ _ name fresh encoded typed) as [hit [valid _]].
+  destruct (start_address _ _ _ _ _ _ _ _ _ _ _ _ _ _ encoded spec) as [same selects].
+  do 4 (split; [assumption|]). intros quota.
+  destruct (Nat.ltb _ _) eqn:short; [apply reservation; now apply Nat.ltb_lt|].
+  apply Nat.ltb_ge in short.
+  destruct (initialized _ _ _ _ _ _ _ _ _ _ _ name _ _ _ _ _ encoded typed loaded short)
+    as (b & s & made & empty & charged & table & initial & links).
+  exists b,s. do 4 (split; [assumption|]).
+  exact (ModuleExecution.install true true _ _ _ _ _ _ _ _ _ _ _ _ name b
+    [guest name source extra b] 0 s empty_store_record w [] owner exports start
+    encoded typed I eq_refl empty eq_refl eq_refl spec table (fun _ => links)).
+Qed.
+
+Print Assumptions standalone.
+
+(* Derive the entire first invocation from bytes. For a module with a
+   start, the only entry permitted before startup is that function. *)
+Definition first_call source extra name fts w quota :=
+  exists b s, let m := guest name source extra b in
+    load quota source extra = Some (b,s) /\ functions b = [] /\
+    StoreEffects.budget s = quota /\
+    forall i args results caller fuel,
+      (forall j, ModuleValidation.startup extra = Some j -> i = j) ->
+      nth_error fts i = Some (Tf (map typeof args) results) ->
+      agreement [m] s w (local_program 0 0 fts) true true caller results m (0,i) i args fuel.
+
+Theorem from_bytes input source extra name :
+  ModuleValidation.decode UnicodeNames.utf8 (bytes input) = Some (source,extra) ->
+  ModuleContext.linked source = [] ->
+  exists tfs fs gs es ds fts defs outs,
+    let wasm := ModuleValidation.build source tfs fs gs es ds extra in
+    representation input source extra tfs fs gs es ds fts defs [] /\
+    (validates source tfs fs gs fts defs <-> module_typing wasm [] outs) /\
+    forall w owner exports start,
+      interp_instantiate empty_store_record wasm [] = Some (w,owner,exports,start) ->
+      validates source tfs fs gs fts defs /\ start = ModuleValidation.startup extra /\
+      (forall i, start = Some i -> nth_error fts i = Some (Tf [] [])) /\
+      forall quota, if Nat.ltb quota (pages (ModuleContext.memory source))
+        then load quota source extra = None
+        else first_call source extra name fts w quota.
+Proof.
+  intros hit empty. destruct (ModuleExecution.decoded _ _ _ hit)
+    as (tfs & fs & gs & es & ds & fts & defs & ins & outs & encoded & checked).
+  destruct (fields _ _ _ _ _ _ _ _ _ _ _ encoded) as [xs layout].
+  pose proof (SectionPayloads.imported_types _ _ _ _ _ _ _ _ _ layout) as imports.
+  unfold ModuleValidation.imported in imports. rewrite empty in imports. inversion imports; subst ins.
+  exists tfs,fs,gs,es,ds,fts,defs,outs.
+  split; [exact encoded|]. split; [exact checked|]. intros w owner exports start ran.
+  destruct (standalone _ _ _ _ _ _ _ _ _ _ name _ _ _ _ encoded ran)
+    as (_ & valid & same & typed & loaded).
+  do 3 (split; [assumption|]). intros quota. specialize (loaded quota).
+  destruct (Nat.ltb _ _); [exact loaded|].
+  destruct loaded as (b & s & made & no_imports & charged & initial & ready).
+  exists b,s. do 3 (split; [assumption|]).
+  intros i args results caller fuel _ found.
+  apply invoke; [exact ready|exact initial|reflexivity|]. unfold local_program. now cbn [fst snd Nat.add].
+Qed.
+
+Print Assumptions from_bytes.

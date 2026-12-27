@@ -46,7 +46,9 @@ For [modules without function imports](#host-calls-and-resource-limits),
 Coq derives a corresponding execution for every fuel allowance,
 including cuts through loops and recursion. It covers every decoded
 Core 1.0 instruction, given successful WasmCert instantiation, matching
-bindings and stores, and typed arguments. The [reference rules](tests/Reference.v)
+bindings and stores, and typed arguments. For a [standalone module](tests/Initialization.v.in)
+with no imports, Coq derives those bindings and stores from successful
+WasmCert instantiation in an empty store. The [reference rules](tests/Reference.v)
 use WasmCert reductions and explicit rules for 36 numeric instructions
 and five signed loads. Those rules address differences in the pinned
 model, including shift counts and [sign extension](#memory-loads).
@@ -1903,6 +1905,16 @@ that decoding and function validation succeed and applies the execution
 theorem to that same module. The encoding relates the function bodies,
 global initializers, elements and data to the bytes in both directions.
 
+[Initialization.from_bytes](tests/Initialization.v.in) derives the initial
+state for a module with no imports, given successful WasmCert instantiation
+in an empty store. It checks every page quota. A quota below the declared
+minimum fails reservation. Otherwise the proof accounts for all pages,
+derives the global and memory bindings, and checks indirect calls against
+the initialized table, including overlapping segments and out-of-range
+indices. The first call is the start function if present. Without a start
+the theorem allows any defined function with matching arguments. Export
+selection is a separate step.
+
 [CallExecution.invoke](tests/CallExecution.v) handles a set of linked
 functions given corresponding bindings, signatures, tables and typed
 closures. The proof follows suspended callers, restores their stacks
@@ -1943,9 +1955,9 @@ The two reference modes have different guarantees.
 
 The second mode proves a forward simulation to the project's reference
 rules. Some floating-point primitives are shared. Proving independent
-agreement with the full W3C semantics, deriving all initial bindings
-and stores, and composing host calls with recursive execution remain
-open.
+agreement with the full W3C semantics, deriving execution bindings for
+arbitrary linked modules, and composing host calls with recursive
+execution remain open.
 
 #### Float-to-integer truncation
 
@@ -2071,7 +2083,7 @@ discrepancies described above.
 
 #### Shared equations
 
-The Coq proofs use 333 distinct equations from the AnTT sources.
+The Coq proofs use 341 distinct equations from the AnTT sources.
 For example, the loop rule puts an empty label on the label stack even
 when the loop returns a value. Coq checks that equation for arbitrary
 loop bodies, enclosing labels and parent stacks.
@@ -2082,6 +2094,7 @@ loop bodies, enclosing labels and parent stacks.
 | [Module assembly](proofs/Sections.antt) | Exports, start and both segment kinds type-check in the decoded context. Accepted modules satisfy WasmCert's module typing judgment. |
 | [Import lookup](proofs/Imports.antt) | Given WasmCert provider exports, the translated resolver agrees with first-match lookup and WasmCert's external type checks. |
 | [Placement](proofs/Initialization.antt) and [initialization](proofs/CoreMemory.antt) | For matching global values and resources, the evaluated offsets, bounds checks and ordered writes agree with WasmCert. |
+| [Allocation](proofs/Initialization.antt) | The initial page charge, global slots, sparse memories and element histories of an import-free module supply the execution proof's initial state. |
 | [Loads](proofs/CoreMemory.antt) | The opcode selects the right source width, destination width and signedness. The little-endian value and its extension agree with the arithmetic rule. |
 | [Truncation](proofs/CoreFloat.antt) | The input fields, truncation toward zero, range checks and output bits agree with the arithmetic rule for all eight float-to-integer conversions. |
 | [Machine](proofs/Machine.antt) | The interpreter charges for calls, host access, traps and returns. Its input and output rules agree with a WasmCert host for supplied byte buffers. |
@@ -2145,7 +2158,7 @@ patterns for recursive cases. Python translates the terms, including matches and
 Missing, duplicate or unexpected cases fail the build.
 The script also checks archive digests, builds the required theories,
 copies the signature tables and examples into equalities checked by Coq,
-and rechecks all 57 proof files with `coqchk`.
+and rechecks all 58 proof files with `coqchk`.
 To reproduce it on Debian 12 with `ca-certificates`, `make`, `python3`,
 `coq`, `libcoq-mathcomp-ssreflect`, `libcoq-ext-lib` and `libcoq-flocq`
 installed, run
@@ -2160,8 +2173,10 @@ require review. The general framing proof accepts a name predicate.
 Agreement between the Coq and compiled AnTT scanners and acceptance
 of every valid Core binary remain open. The comparison uses
 WasmCert's instruction constructors directly where its experimental
-v1.0 parser differs from Core. The Coq proofs inherit classical and
-functional extensionality assumptions printed in the build log.
+v1.0 parser differs from Core. The Coq proofs inherit classical logic,
+functional extensionality and equality of dependent transports
+(`Eqdep.Eq_rect_eq.eq_rect_eq`). The build log prints the assumptions
+for individual theorems.
 Full agreement on instantiation failures and general execution,
 including traps, remains open.
 

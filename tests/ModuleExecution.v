@@ -308,6 +308,31 @@ Definition executions mutable core m ins fts wasm :=
     forall i args rs caller budget, nth_error fts i = Some (Tf (map typeof args) rs) ->
       agreement all s w (local_program index base fts) mutable core caller rs m (index,i) (base+i) args budget.
 
+Lemma install mutable core input source extra tfs fs gs es ds fts defs ins outs name bindings
+    all index s (old w : store_record) vs owner exports start :
+  representation input source extra tfs fs gs es ds fts defs ins ->
+  let wasm := ModuleValidation.build source tfs fs gs es ds extra in
+  let m := guest name source extra bindings in
+  module_typing wasm ins outs -> fragment mutable core fs ->
+  ext_t_funcs ins = [] -> functions bindings = [] ->
+  nth_error all index = Some m -> ext_funcs vs = [] ->
+  instantiate host_function_eqType host_instance old wasm vs (w,owner,exports,start) ->
+  slots s m w owner index (length (s_funcs old)) fts ->
+  (mutable = true -> resources s w m owner
+    (ext_t_globs ins ++ map modglob_type (mod_globals wasm))
+    (ext_t_mems ins ++ mod_mems wasm)) ->
+  closed all s w (local_program index (length (s_funcs old)) fts) mutable core.
+Proof.
+  intros encoded wasm m typed enabled no_functions empty loaded externals allocation table links.
+  destruct (functions_typed _ _ _ _ _ _ _ _ _ _ _ _ name bindings encoded typed)
+    as [sigs (C & types & context & globals & memories & entries)].
+  rewrite no_functions in context.
+  destruct (instantiated _ _ _ _ _ _ _ allocation) as (owner_types & addresses_ok & store).
+  unfold addresses in addresses_ok. rewrite externals in addresses_ok.
+  apply (closures all m s w index fs fts C owner (s_funcs old) mutable core);
+    first [assumption|rewrite types; assumption|rewrite globals,memories; assumption].
+Qed.
+
 Lemma execute_typed mutable core input source extra tfs fs gs es ds fts defs ins outs name bindings :
   representation input source extra tfs fs gs es ds fts defs ins ->
   let wasm := ModuleValidation.build source tfs fs gs es ds extra in
@@ -316,15 +341,9 @@ Lemma execute_typed mutable core input source extra tfs fs gs es ds fts defs ins
 Proof.
   intros encoded wasm typed enabled no_functions empty all index s old w vs owner exports start base
     loaded externals allocation table initial links i args rs caller budget found.
-  pose (m := guest name source extra bindings).
-  destruct (functions_typed _ _ _ _ _ _ _ _ _ _ _ _ name bindings encoded typed)
-    as [sigs (C & types & context & globals & memories & entries)].
-  rewrite no_functions in context.
-  destruct (instantiated _ _ _ _ _ _ _ allocation) as (owner_types & addresses_ok & store).
-  unfold addresses in addresses_ok. rewrite externals in addresses_ok.
-  assert (ready : closed all s w (local_program index base fts) mutable core).
-  { apply (closures all m s w index fs fts C owner (s_funcs old) mutable core);
-      first [assumption|rewrite types; assumption|rewrite globals,memories; assumption]. }
+  pose proof (install mutable core _ _ _ _ _ _ _ _ _ _ _ _ name bindings
+    all index s old w vs owner exports start encoded typed enabled no_functions empty
+    loaded externals allocation table links) as ready.
   apply invoke; [assumption|exact initial|exact loaded|]. unfold local_program. now cbn [fst snd].
 Qed.
 
