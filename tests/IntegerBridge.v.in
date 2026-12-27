@@ -6,21 +6,22 @@ Import ListNotations.
 Local Open Scope bool_scope.
 Local Opaque Nat.pow Nat.div Nat.modulo.
 
-(* Exactly the implementation equations read by lean_proof.py. The
-   ten arithmetic and bitwise operations cannot reach the comparison or shift
-   branches, so their implementations may be arbitrary in both proofs. *)
-Section Implementation.
-Variable compare : nat -> nat -> nat -> nat -> bool.
-Variable shift : nat -> nat -> nat -> nat -> nat -> nat.
+(* Rotation primitives from Rattle core/specs/Numbers/Bits.antt. *)
+Definition rotate_right width n amount :=
+  (n * 2 ^ (width - amount mod width) + n / 2 ^ (amount mod width)) mod 2 ^ width.
+Definition rotate_left width n amount := rotate_right width n (width - amount mod width).
+
+(* Exactly the implementation equations read by lean_proof.py. *)
 Local Notation bit_and := (bitwise Z.land).
 Local Notation bit_or := (bitwise Z.lor).
 Local Notation bit_xor := (bitwise Z.lxor).
 
+Definition compare op x y sign := @compare op x y sign@.
 Definition negate bits x := @negate bits x@.
 Definition divide bits sign op x y := @divide bits sign op x y@.
+Definition shift bits sign op x y := @shift bits sign op x y@.
 Definition arithmetic bits sign op x y := @arithmetic bits sign op x y@.
 Definition binary_integer op x y := @binary_integer op x y@.
-End Implementation.
 
 (* Express two's-complement inputs as magnitudes with separate signs.
    The most negative word has the one magnitude that does not fit in
@@ -142,25 +143,73 @@ Proof.
     rewrite Nat.div_1_r in bound. lia.
 Qed.
 
-Section Agreement.
-Variable compare : nat -> nat -> nat -> nat -> bool.
-Variable shift : nat -> nat -> nat -> nat -> nat -> nat.
+(* For negative words shift the complemented magnitude, then complement
+   again. The quotient rounds toward negative infinity, unlike div_s. *)
+Lemma right_signed n x d : 0 < n -> x < 2 ^ n -> 0 < d ->
+  cond (leb (2 ^ (n-1)) x) (2 ^ n - 1 - (2 ^ n - 1 - x) / d) (x / d) =
+    unsigned n (floor_div (signed n x) d).
+Proof.
+  intros pos bound divisor. destruct (halves _ pos) as [nonzero half].
+  unfold signed,floor_div,cond,leb.
+  destruct (Nat.ltb x (2^(n-1))) eqn:lt, (Nat.leb (2^(n-1)) x) eqn:ge;
+    apply Nat.ltb_lt in lt || apply Nat.ltb_ge in lt;
+    apply Nat.leb_le in ge || apply Nat.leb_gt in ge; try lia.
+  - rewrite <- Nat2Z.inj_div. symmetry. apply (encode n false).
+    pose proof (Nat.div_le_compat_l x 1 d ltac:(lia)). rewrite Nat.div_1_r in H. lia.
+  - change (2 ^ Z.of_nat n)%Z with (Z.of_nat 2 ^ Z.of_nat n)%Z.
+    rewrite <- Nat2Z.inj_pow. set (a := 2 ^ n - 1 - x).
+    pose proof (Nat.div_mod a d ltac:(lia)) as equation.
+    pose proof (Nat.mod_upper_bound a d ltac:(lia)) as remainder.
+    pose proof (Nat.div_le_compat_l a 1 d ltac:(lia)) as small. rewrite Nat.div_1_r in small.
+    assert (((Z.of_nat x - Z.of_nat (2 ^ n)) / Z.of_nat d)%Z =
+      apply_sign true (S (a / d))) as quotient.
+    { symmetry. apply Z.div_unique with (r := (Z.of_nat d - 1 - Z.of_nat (a mod d))%Z).
+      - left. lia.
+      - unfold apply_sign. rewrite Nat2Z.inj_succ.
+        assert (Z.of_nat x - Z.of_nat (2 ^ n) = - Z.of_nat a - 1)%Z as negative by (unfold a; lia).
+        rewrite negative, (f_equal Z.of_nat equation) at 1.
+        rewrite Nat2Z.inj_add,Nat2Z.inj_mul. ring. }
+    rewrite quotient,encode by (unfold a in *; lia).
+    cbn [cond]. unfold negate. rewrite Nat.mod_small by lia. lia.
+Qed.
+
+Lemma left_rotation n x y : 0 < n -> x < 2 ^ n ->
+  rotate_left n x (y mod n) = (x * 2 ^ (y mod n) + x / 2 ^ (n - y mod n)) mod 2 ^ n.
+Proof.
+  intros pos bound. unfold rotate_left,rotate_right.
+  rewrite Nat.mod_mod by lia. pose proof (Nat.mod_upper_bound y n ltac:(lia)).
+  destruct (Nat.eq_dec (y mod n) 0) as [->|nonzero].
+  - rewrite Nat.sub_0_r,Nat.mod_same,Nat.sub_0_r,Nat.pow_0_r,Nat.div_1_r,
+      (Nat.div_small _ _ bound),Nat.mul_1_r,Nat.add_0_r by lia.
+    rewrite Nat.add_mod, Nat.mod_mul by lia. now rewrite Nat.add_0_l,Nat.mod_mod by lia.
+  - rewrite Nat.mod_small with (a:=n-y mod n) by lia.
+    now replace (n - (n - y mod n)) with (y mod n) by lia.
+Qed.
+
 Local Notation word := GlobalValues.word.
 
 Lemma result n x y k :
-  0 < n -> x < 2 ^ n -> y < 2 ^ n -> k < 10 ->
-  arithmetic shift n (2 ^ (n-1)) (106+k) x y = calculate_int n k x y.
+  0 < n -> x < 2 ^ n -> y < 2 ^ n -> k < 15 ->
+  arithmetic n (2 ^ (n-1)) (106+k) x y = calculate_int n k x y.
 Proof.
   intros pos X Y row. destruct (division _ _ _ pos X Y) as [div rem].
-  do 10 (try destruct k as [|k]); try lia; try reflexivity.
+  do 15 (try destruct k as [|k]); try lia; try reflexivity.
   - cbn [arithmetic calculate_int cond eqb Nat.eqb Nat.add]. now rewrite subtract by assumption.
   - exact div.
   - exact rem.
+  - cbn [shift arithmetic calculate_int cond leb Nat.leb eqb Nat.eqb Nat.add]. now rewrite Nat.mod_mod by lia.
+  - cbn [shift arithmetic calculate_int cond leb Nat.leb eqb Nat.eqb Nat.add andb].
+    rewrite Nat.mod_mod by lia. f_equal. apply right_signed; try assumption.
+    apply Nat.neq_0_lt_0,Nat.pow_nonzero. discriminate.
+  - cbn [shift arithmetic calculate_int cond leb Nat.leb eqb Nat.eqb Nat.add andb]. now rewrite Nat.mod_mod by lia.
+  - cbn [shift arithmetic calculate_int cond leb Nat.leb eqb Nat.eqb Nat.add]. f_equal. now apply left_rotation.
+  - cbn [shift arithmetic calculate_int cond leb Nat.leb eqb Nat.eqb Nat.add]. unfold rotate_right.
+    now rewrite Nat.mod_mod by lia.
 Qed.
 
 Lemma dispatch n x y k :
-  pair n x y -> k < 10 ->
-  binary_integer compare shift (base n+k) (word x) (word y) =
+  pair n x y -> k < 15 ->
+  binary_integer (base n+k) (word x) (word y) =
     calculate_int n k (word x) (word y).
 Proof.
   intros typed row.
@@ -188,10 +237,10 @@ Qed.
    stack passed to the next instruction and the fuel charged in either case. *)
 Theorem metered all m f callers s n x y k r stack fuel :
   fetched all m f (base n+k,[]) -> pair n x y ->
-  k < 10 -> nth_error arithmetic_ops k = Some r ->
+  k < 15 -> nth_error arithmetic_ops k = Some r ->
   operands f = word y :: word x :: stack ->
-  let answer := binary_integer compare shift (base n+k) (word x) (word y) in
-  answer = option_map word (app_binop (Binop_i r) x y) /\
+  let answer := binary_integer (base n+k) (word x) (word y) in
+  answer = option_map word (app_binop (Binop_i r) x (argument r y)) /\
   evaluate (S fuel) all f callers s =
     match answer with
     | None => (Err (Trap,s),fuel)
@@ -199,14 +248,87 @@ Theorem metered all m f callers s n x y k r stack fuel :
     end.
 Proof.
   intros hit typed range row input answer.
-  assert (compatible n r y) as ok.
-  { do 10 (destruct k as [|k]; [injection row as <-; exact I|]). lia. }
   destruct (arithmetic_step _ _ _ _ _ stack (locals f) typed row)
-    as [_ [step [_ agreement]]].
+    as [_ [step [agreement _]]].
   unfold answer. rewrite (dispatch _ _ _ _ typed range).
-  split; [exact (proj1 (agreement ok))|].
+  split; [exact agreement|].
   rewrite (charge _ _ _ _ _ _ _ _ _ _ _ hit (arithmetic_row _ _ _ _ _ typed row) input step).
   now destruct (calculate_int _ _ _ _).
 Qed.
-End Agreement.
+
+Lemma ordering n x y : x < 2 ^ n -> y < 2 ^ n ->
+  let lt := cond (leb (2 ^ (n-1)) x) (ltb y (2 ^ (n-1)) || ltb x y)
+      (ltb y (2 ^ (n-1)) && ltb x y) in
+  lt = Z.ltb (signed n x) (signed n y) /\
+  (eqb x y = true <-> signed n x = signed n y).
+Proof.
+  intros X Y. unfold signed,cond,leb,ltb,eqb.
+  change (2 ^ Z.of_nat n)%Z with (Z.of_nat 2 ^ Z.of_nat n)%Z.
+  rewrite <- Nat2Z.inj_pow.
+  destruct (Nat.ltb x (2^(n-1))) eqn:lt, (Nat.leb (2^(n-1)) x) eqn:ge,
+    (Nat.ltb y (2^(n-1))) eqn:small;
+    apply Nat.ltb_lt in lt || apply Nat.ltb_ge in lt;
+    apply Nat.leb_le in ge || apply Nat.leb_gt in ge;
+    apply Nat.ltb_lt in small || apply Nat.ltb_ge in small; try lia.
+  all:
+    cbn [orb andb]; split; [apply Bool.eq_true_iff_eq; rewrite Z.ltb_lt,?Nat.ltb_lt|rewrite Nat.eqb_eq];
+    try lia; split; try discriminate; auto; lia.
+Qed.
+
+Lemma relation n x y k :
+  x < 2 ^ n -> y < 2 ^ n -> k < 10 ->
+  compare (70+k) x y (2^(n-1)) = compare_int n k x y.
+Proof.
+  intros X Y row. destruct (ordering _ _ _ X Y) as [lt equal].
+  unfold compare,compare_int. rewrite lt.
+  do 10 (try destruct k as [|k]); try lia; try reflexivity.
+  all: cbn [cond eqb Nat.eqb Nat.add]; unfold eqb,cond in *;
+    destruct (Z.ltb (signed n x) (signed n y)) eqn:L, (Nat.eqb x y) eqn:E;
+    (apply Z.ltb_lt in L || apply Z.ltb_ge in L);
+    apply Bool.eq_true_iff_eq; cbn [orb andb]; rewrite ?Z.ltb_lt,?Z.leb_le; try lia; try congruence.
+  all: try (split; intros; try lia; try reflexivity; try discriminate).
+Qed.
+
+Lemma compare_dispatch b n x y k :
+  integer_pair b n x y -> k < 10 ->
+  binary_integer (b+k) (word x) (word y) =
+    binary_value (b+k) (word x) (word y).
+Proof.
+  intros typed row. unfold binary_integer,binary_value,leb,ltb.
+  rewrite (proj2 (Nat.ltb_lt (b+k) 91) ltac:(destruct typed; lia)).
+  destruct typed as [x y|x y].
+  - rewrite (proj2 (Nat.leb_le 70 (70+k)) ltac:(lia)),
+      (proj2 (Nat.leb_le (70+k) 79) ltac:(lia)),
+      (proj2 (Nat.ltb_lt (70+k) 81) ltac:(lia)).
+    cbn [andb cond]. change (by_width 32 70 81) with 70.
+    replace (70+k-70) with k by lia.
+    exact (f_equal truth (relation 32 _ _ k (A32.bits_small x) (A32.bits_small y) row)).
+  - rewrite (proj2 (Nat.leb_gt (81+k) 79) ltac:(lia)),Bool.andb_false_r,
+      (proj2 (Nat.leb_le 81 (81+k)) ltac:(lia)),
+      (proj2 (Nat.leb_le (81+k) 90) ltac:(lia)),
+      (proj2 (Nat.ltb_ge (81+k) 81) ltac:(lia)).
+    cbn [andb cond]. change (by_width 64 70 81) with 81.
+    replace (81+k-81) with k by lia. replace (81+k-11) with (70+k) by lia.
+    exact (f_equal truth (relation 64 _ _ k (A64.bits_small x) (A64.bits_small y) row)).
+Qed.
+
+Theorem metered_comparison all m f callers s b n x y k r stack fuel :
+  fetched all m f (b+k,[]) -> integer_pair b n x y ->
+  nth_error int_relations k = Some r ->
+  operands f = word y :: word x :: stack ->
+  let answer := word (VAL_int32 (wasm_bool (app_relop (Relop_i r) x y))) in
+  binary_integer (b+k) (word x) (word y) = Some answer /\
+  evaluate (S fuel) all f callers s =
+    evaluate fuel all (continued f (answer::stack) (locals f)) callers s.
+Proof.
+  intros hit typed row input answer.
+  assert (bound : k < 10) by (change (k < length int_relations); apply nth_error_Some; congruence).
+  rewrite (compare_dispatch _ _ _ _ _ typed bound).
+  split; [exact (NumericSteps.comparison _ _ _ _ _ _ typed row)|].
+  destruct (compare_step _ _ _ _ _ _ stack (locals f) typed row) as [_ [step _]].
+  exact (charge _ _ _ _ _ _ _ _ _ (Some answer) _ hit
+    (relation_tag _ _ _ _ _ _ typed row) input step).
+Qed.
+
 Print Assumptions metered.
+Print Assumptions metered_comparison.

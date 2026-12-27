@@ -534,7 +534,7 @@ def integer_equations():
     """The implementation equations checked in both Lean and Coq."""
     root = Path(__file__).resolve().parents[1]
     integer = root / "specs/Integer.antt"
-    rules = equations(integer, "abbrev negate :", "abbrev pub shift :")
+    rules = equations(integer, "abbrev pub compare :", "abbrev pub count_bits :")
     rules += equations(integer, "abbrev pub arithmetic :", "abbrev pub unary_integer :")
     rules += equations(integer, "abbrev pub binary_integer :")
     return rules
@@ -989,6 +989,7 @@ def prove(work):
         "CoreModule": Path(__file__).with_name("CoreModule.v").read_text(),
         "BindingSafety": Path(__file__).with_name("BindingSafety.v").read_text(),
         "CapabilitySafety": Path(__file__).with_name("CapabilitySafety.v").read_text(),
+        "GuestTransitions": Path(__file__).with_name("GuestTransitions.v").read_text(),
         "MixedExecution": Path(__file__).with_name("MixedExecution.v").read_text(),
         "MixedBatch": Path(__file__).with_name("MixedBatch.v").read_text(),
         "ReadIsolation": Path(__file__).with_name("ReadIsolation.v").read_text(),

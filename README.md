@@ -52,9 +52,8 @@ cuts through loops and recursion.
 
 For [WebAssembly-only providers](tests/LinkedRequests.v.in), Coq also
 follows the same execution through WasmCert stores and frames, including
-failed imports and out-of-bounds segments. Mixed batches use the
-interpreter model's guest instruction rules and check host operations
-against a separate WasmCert host.
+failed imports and out-of-bounds segments. Mixed batches use [flat instruction rules](tests/GuestTransitions.v)
+and check host operations against a separate WasmCert host.
 
 The [reference rules](tests/Reference.v) use WasmCert reductions and
 explicit rules for 36 numeric instructions and five signed loads.
@@ -1301,13 +1300,13 @@ exhaustion.
 
 ### Lean 4 arithmetic
 
-[Ten width-independent theorems](lean/Integer.lean) compare the
-[AnTT integer rules](specs/Integer.antt) with Lean's built-in bit vectors.
-Two more theorems connect the `i32` and `i64` opcode ranges to those rules.
-For every pair of operands of the appropriate width, the proofs cover
-wrapping addition, subtraction and multiplication, signed and unsigned
-division and remainder, and bitwise AND, OR and XOR. A zero divisor traps. Dividing the smallest signed
-integer by −1 traps too, while the corresponding remainder is zero.
+[Lean](lean/Integer.lean) checks all 50 binary integer opcodes against
+its built-in bit vectors. The proofs cover every pair of `i32` or `i64`
+operands, including signed and unsigned comparisons, wrapping arithmetic,
+division, remainder, bitwise operations, shifts and rotations. A zero
+divisor traps. Dividing the smallest signed integer by −1 traps too,
+while the corresponding remainder is zero. Shifts and rotations reduce
+the count modulo the word width.
 
 With Python 3 and [Elan](https://github.com/leanprover/elan) or the
 [pinned Lean version](lean/lean-toolchain) on your path, run
@@ -1316,11 +1315,12 @@ With Python 3 and [Elan](https://github.com/leanprover/elan) or the
 python3 -B tests/lean_proof.py
 ```
 
-[IntegerBridge.metered](tests/IntegerBridge.v.in) checks the same four
-AnTT equations in Coq. For all 20 opcodes it proves agreement with the
-WasmCert integer result and connects that result to the next stack or
-trap. Either outcome consumes one step. The proof derives the signed
-overflow check from the mathematical quotient.
+[IntegerBridge](tests/IntegerBridge.v.in) checks the same six
+[AnTT equations](specs/Integer.antt) in Coq. For each of these 50
+opcodes it connects the result or trap to the operand stack and one
+charged step. Coq uses the WasmCert operators with the Core shift count.
+Both proofs use the rotation formulas from the pinned
+[Rattle library](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/library/core/specs/Numbers/Bits.antt).
 
 Both [Lean](tests/lean_proof.py) and [Coq](tests/wasmcert_proof.py) read
 the same equations from the source. Each kernel checks its own theorem.
@@ -1877,9 +1877,12 @@ proves existence and uniqueness of the report from the raw modules,
 buffers and limits. It needs no assumption that decoding, linking or
 execution succeeds.
 
-The mixed proof shares guest instruction, import, allocation and export
-primitives with the translated model. Host steps use WasmCert's byte
-host. The separate guest simulation uses its empty host. A simulation
+[GuestTransitions](tests/GuestTransitions.v) checks call dispatch,
+including indirect calls through the final table after all segment
+writes. It uses the [shared integer rules](#lean-4-arithmetic) for
+bounded binary integer operands. The mixed proof still shares control,
+state, other numeric, import, allocation and export primitives with
+the translated model. Host steps use WasmCert's byte host. The separate guest simulation uses its empty host. A simulation
 of both kinds of steps in a single WasmCert store remains open.
 
 [MeteredCalls](tests/MeteredCalls.v.in) checks the call and evaluation
@@ -2279,7 +2282,7 @@ discrepancies described above.
 
 #### Shared equations
 
-The Coq proofs use 368 distinct equations from the AnTT sources.
+The Coq proofs use 370 distinct equations from the AnTT sources.
 For example, the loop rule puts an empty label on the label stack even
 when the loop returns a value. Coq checks that equation for arbitrary
 loop bodies, enclosing labels and parent stacks.

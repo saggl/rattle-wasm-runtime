@@ -17,8 +17,7 @@ def definitions():
         name, args = lhs.split(" ", 1)
         rhs = re.sub(r"let (\w+) =", r"let \1 :=", rhs).replace(" in\n", "\n")
         rhs = rhs.replace("Some", "some").replace("None", "none")
-        rhs = rhs.replace("(arithmetic ", "(arithmetic shift ")
-        ty = "Nat" if name == "negate" else "Option Nat"
+        ty = {"negate": "Nat", "shift": "Nat", "compare": "Bool"}.get(name, "Option Nat")
         result.append(f"def {name} ({args} : Nat) : {ty} :={rhs}")
     return "\n\n".join(result)
 
@@ -26,7 +25,9 @@ def definitions():
 def main():
     directory = root / "lean"
     source = (directory / "Integer.lean").read_text()
-    if definitions() not in source:
+    _, body = source.split("-- Begin AnTT equations\n")
+    body, _ = body.split("\n-- End AnTT equations")
+    if body != definitions():
         raise ValueError("Update Integer.lean from specs/Integer.antt")
     subprocess.run(["lean", "-DwarningAsError=true", "Integer.lean"], cwd=directory, check=True)
 

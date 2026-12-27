@@ -2,7 +2,7 @@
 From Coq Require Import List Arith Lia.
 From Wasm Require Import datatypes operations opsem.
 From Proof Require Import IndexDecoding HostExecution MeteredCalls EntryExecution.
-From Proof Require CapabilitySafety BindingSafety StoreEffects LinkedStartup.
+From Proof Require CapabilitySafety BindingSafety StoreEffects LinkedStartup GuestTransitions.
 Import ListNotations.
 Module C := CapabilitySafety.
 Module S := LinkedStartup.
@@ -64,28 +64,37 @@ Proof.
     unfold request,write,cond,ltb. rewrite current,(proj2 (Nat.ltb_lt 255 (index i)) ltac:(lia)). cbn [response]. now rewrite current.
 Qed.
 
-(* Share the flat guest instruction rules, but derive dispatch, host
-   effects, saved callers and charging independently of evaluate. *)
-Definition guest all m (bodies : list body) f prev s :=
+(* Relate the fetched instruction to its effect before composing
+   nested calls. End-of-body returns and fuel cuts remain distinct. *)
+Definition guest all m (bodies : list body) f prev s move :=
   match nth_error bodies (snd (address f)) with
-  | None => Done (Err (Unsupported,s))
+  | None => Done (Err (Unsupported,s)) = move
   | Some fn =>
     match nth_error (snd fn) (pc f) with
-    | None => leave (operands f) prev s
-    | Some ins => instruction all m (snd fn) f prev s ins
+    | None => leave (operands f) prev s = move
+    | Some ins => GuestTransitions.action all m (snd fn) f prev s ins move
     end
   end.
+
+Lemma guest_exact all m bodies f prev s move :
+  nth_error all (fst (address f)) = Some m -> code m = Wasm bodies ->
+  (guest all m bodies f prev s move <-> step_once all f prev s = move).
+Proof.
+  intros here impl. unfold guest,step_once. rewrite here,impl.
+  destruct (nth_error bodies _) as [fn|]; [|reflexivity].
+  destruct (nth_error (snd fn) _) as [ins|]; [apply GuestTransitions.action_exact|reflexivity].
+Qed.
 
 Section Transitions.
 Variables (plan : C.sources) (all : list instance).
 Inductive step (f : activation) (prev : list activation) (s : store) : transition -> Prop :=
 | missing :
     nth_error all (fst (address f)) = None -> step f prev s (Done (Err (Unsupported,s)))
-| execute m bodies :
+| execute m bodies move :
     nth_error all (fst (address f)) = Some m -> code m = Wasm bodies ->
     BindingSafety.safe (refs m) bodies ->
-    BindingSafety.framed m s (after (guest all m bodies f prev s)) ->
-    step f prev s (guest all m bodies f prev s)
+    guest all m bodies f prev s move -> BindingSafety.framed m s (after move) ->
+    step f prev s move
 | read_byte m data :
     nth_error all (fst (address f)) = Some m -> code m = Input data ->
     nth_error plan (fst (address f)) = Some (name m,S.Bytes data) ->
@@ -106,8 +115,8 @@ Proof.
   pose proof (C.authorize _ _ _ f prev _ safe m here) as effect.
   pose proof (C.granted _ _ _ _ safe _ _ here) as grant.
   unfold C.permitted in grant. destruct (code m) as [bodies|data|] eqn:impl.
-  - unfold step_once in effect |- *. rewrite here,impl in effect |- *.
-    exact (execute _ _ _ m bodies here impl grant effect).
+  - eapply execute; [exact here|exact impl|exact grant| |exact effect].
+    now apply (guest_exact _ _ _ _ _ _ _ here impl).
   - destruct effect as (source & valid & ->).
     eapply read_byte; [exact here|assumption|assumption|now apply read_application].
   - destruct effect as (cap & data & source & current & ->).
@@ -118,10 +127,10 @@ Qed.
 Lemma replay_step quota f prev s next :
   C.confined plan quota all s -> step f prev s next -> step_once all f prev s = next.
 Proof.
-  intros safe move. destruct move as [here|m bodies here impl valid effect|
+  intros safe move. destruct move as [here|m bodies move here impl valid ran effect|
     m data here impl source app|m cap data here impl source current app].
   - unfold step_once. now rewrite here.
-  - unfold step_once. now rewrite here,impl.
+  - now apply (guest_exact _ _ _ _ _ _ _ here impl).
   - pose proof (C.authorize _ _ _ f prev _ safe m here) as effect.
     rewrite impl in effect. tauto.
   - pose proof (C.authorize _ _ _ f prev _ safe m here) as effect.
