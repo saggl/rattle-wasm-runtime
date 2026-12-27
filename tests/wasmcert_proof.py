@@ -458,6 +458,17 @@ Qed.
 """
 
 
+def call_example():
+    cases = context_cases
+    return Path(__file__).with_name("CallExample.v").read_text() + f"""
+Example shared_call :
+  let caller := {byte_list(cases.calling_start)} in
+  call_effect false {byte_list(cases.updating_provider(False))} caller /\\
+  call_effect true {byte_list(cases.updating_provider(True))} caller.
+Proof. split; apply run_linked_call; reflexivity. Qed.
+"""
+
+
 def shared_sections():
     cases = context_cases
     rejected = ";\n    ".join(map(byte_list, cases.bad_sections))
@@ -537,7 +548,9 @@ def prove(work):
         "MemoryWrites": Path(__file__).with_name("MemoryWrites.v").read_text(),
         "MemoryLoads": memory_loads(),
         "MemoryExecution": Path(__file__).with_name("MemoryExecution.v").read_text(),
+        "FunctionExecution": Path(__file__).with_name("FunctionExecution.v").read_text(),
         "LinkedExports": linked_exports(),
+        "CallExample": call_example(),
     }
     for name, text in proofs.items():
         path = f"proof/{name}.v"
@@ -553,7 +566,7 @@ def prove(work):
     print("Checked exports, start, element and data sections against WasmCert module validation")
     print("Checked projected import resolution, segment placement, ordered writes and a startup trap")
     print("Checked global values, sparse memory reads and shared table entries before startup")
-    print("Checked load results, Core sign extension and straight-line memory operations during startup")
+    print("Checked load results, Core sign extension and mixed memory and global operations across direct calls")
 
 
 if __name__ == "__main__":

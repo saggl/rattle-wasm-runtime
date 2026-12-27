@@ -10,9 +10,10 @@ import sys
 from time import perf_counter_ns
 
 from context_cases import (
-    bad_globals, bad_sections, constants, custom, global_get, header, imported_context, padded_whole, parts,
-    imported_start, indirect_writer, missing_imports, origin, relay, resource_section, resources, small_section,
-    start_cases, start_relay, trapping_start, whole, write_return, write_trap,
+    bad_globals, bad_sections, calling_start, constants, custom, global_get, header, imported_context,
+    imported_start, indirect_writer, missing_imports, origin, padded_whole, parts, relay, resource_section,
+    resources, small_section, start_cases, start_relay, trapping_start, updating_provider, whole,
+    write_return, write_trap,
 )
 
 
@@ -1428,7 +1429,8 @@ for module in (mem, trapping_start):
 run(header, 3, b"", "--link", "bad", str(output / "trapping_start.0.wasm"), "--instantiate")
 start_origin, start_forwarder = output / "start_provider.wasm", output / "start_relay.wasm"
 start_forwarder.write_bytes(start_relay)
-start_chain = ["--link", "env", str(start_origin), "--link", "b", str(start_forwarder)]
+start_env = ["--link", "env", str(start_origin)]
+start_chain = [*start_env, "--link", "b", str(start_forwarder)]
 trap, returned, ended = start_cases
 for start_bytes, expected in ((trap, 3), (returned, 0), (ended, 0)):
     start_origin.write_bytes(start_bytes)
@@ -1440,6 +1442,15 @@ for start_bytes, mode in ((write_trap, ["--expect-start-trap"]), (write_return, 
     start_origin.write_bytes(start_bytes)
     run(header, 0, b"0\n", *start_chain, *read_global)
     run(imported_start, 0, b"42\n", *start_chain, *mode, *read_global)
+
+# The pending store of the returned byte runs only on normal completion.
+# On a nested trap the provider retains its global and its own byte store.
+inspect_provider = [*read_global, "--invoke-from", "env", "r"]
+start_origin.write_bytes(updating_provider(False))
+run(calling_start, 0, b"42\n%d\n7\n" % 0x2a2a, *start_env, *inspect_provider, "--get", "g")
+start_origin.write_bytes(updating_provider(True))
+run(calling_start, 0, b"42\n42\n", *start_env, "--expect-start-trap", *inspect_provider)
+run(calling_start, 1, b"", *start_env, "--expect-start-trap", *inspect_provider, "--get", "g")
 
 # Neither startup failure nor a later fault exposes the failed module's exports.
 observe = [*provider, "--expect-start-trap", "--get-from", "counter", "current"]

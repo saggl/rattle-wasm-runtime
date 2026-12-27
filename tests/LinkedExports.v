@@ -5,7 +5,7 @@ From Wasm Require Import datatypes operations opsem binary_format_parser interpr
 From Proof Require Instantiation.
 From Proof Require Import IndexDecoding FunctionBridge BodyStream CodeSection ModuleFraming ContextDecoding
   ModuleContext ModuleValidation ImportResolution SegmentPlacement OffsetEvaluation
-  GlobalValues StoreViews SharedStore LinkedStores GlobalWrites MemoryExecution.
+  GlobalValues StoreViews SharedStore LinkedStores GlobalWrites FunctionExecution.
 Import ListNotations interpreter_func.EmptyHost.
 
 (* A provider's labels contain module-local indices. Keep the defining
@@ -411,9 +411,9 @@ Proof.
   intros _. eapply extend_registry; eassumption.
 Qed.
 
-(* The start can write through an imported memory. Resolve the memory
-   in the closure's instance, including when the start was re-exported. *)
-Theorem run_memory_start all bases env st s d wasm vs initial inst exps addr owner ts code :
+(* A start and its callees may use different instances. On a trap their
+   earlier writes survive, and only a normal return extends the registry. *)
+Theorem run_mixed_start all bases env st s d wasm vs initial inst exps addr owner ts code :
   registry bases env all -> agrees bases st s -> corresponding d wasm ->
   addresses all (linked (source d)) = Some vs ->
   interp_instantiate s wasm vs = Some (initial,inst,exps,Some addr) ->
@@ -422,11 +422,13 @@ Theorem run_memory_start all bases env st s d wasm vs initial inst exps addr own
     bind env d (linked (source d)) = Some r /\
     load (length env) r st = Some next /\
     target (bases ++ [length (s_funcs s)]) (start_target (length env) r) (Some addr) /\
-    forall final how caller, memory_body owner next code final how ->
+    forall final result caller,
+      executes (MemoryExecution.layout initial) (callee_frame owner [] ts) [] next code final result ->
+      (result = Some [] \/ result = None) /\
       exists after, agrees (bases ++ [length (s_funcs s)]) final after /\
         reduce_trans (host_instance:=host_instance)
-          (tt,initial,caller,[AI_invoke addr]) (tt,after,caller,Instantiation.terminal_code how) /\
-        (how = Instantiation.Finished ->
+          (tt,initial,caller,[AI_invoke addr]) (tt,after,caller,result_code result) /\
+        (result = Some [] ->
           registry (bases ++ [length (s_funcs s)]) (env ++ [register (length env) r st])
             (all ++ [Provider (name d) exps])).
 Proof.
@@ -434,12 +436,13 @@ Proof.
   destruct (prepare_next _ _ _ _ _ _ _ _ _ _ _ _ reg same pair resolve ok)
     as [r [next [bound [<- [imported [loaded [initialized selected]]]]]]].
   exists r,next. split; [exact bound|]. split; [exact loaded|]. split; [exact selected|].
-  intros final how caller body.
-  destruct (memory_steps _ _ _ _ _ _ (n_zeros ts) caller body _ initialized)
-    as [after [post steps]].
-  exists after. split; [exact post|]. split.
-  - eapply rt_trans; [eapply Instantiation.enter_native; exact closure|exact steps].
-  - intros _. eapply extend_registry; eassumption.
+  intros final result caller body. split.
+  { pose proof (result_types _ _ _ _ _ _ _ body) as typed.
+    destruct result as [[|v rest]|]; [now left|discriminate|now right]. }
+  destruct (execute_invocation _ _ _ addr [] _ _ _ _ _ _ caller initialized closure body)
+    as [after [post [_ steps]]].
+  exists after. split; [exact post|]. split; [exact steps|].
+  intros _. eapply extend_registry; eassumption.
 Qed.
 
 Lemma replay_agrees all bases s ds modules providers final_bases final :
@@ -556,6 +559,6 @@ Definition start_modules a b c first second changes last how :=
     (tt,store last,Build_frame [] alias,Instantiation.terminal_code how).
 
 Print Assumptions run_start.
-Print Assumptions run_memory_start.
+Print Assumptions run_mixed_start.
 Print Assumptions linked_stores.
 Print Assumptions missing_after_links.

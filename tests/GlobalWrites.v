@@ -65,10 +65,10 @@ Proof.
   intros steps. induction steps as [s code how end_ok|s code changes final how _ ih|
     s code changes final how i k old v slot hit typed _ ih].
   - now apply simple_steps.
-  - eapply rt_trans; [|exact ih]. apply rt_step. unfold reduce_tuple, running. apply r_local.
+  - eapply rt_trans; [|exact ih]. apply rt_step. unfold reduce_tuple, running, active_body. apply r_local.
     eapply r_label with (lh:=LH_rec [] 0 [] (LH_base [] (to_e_list code)) [])
       (es:=[AI_basic BI_nop]) (es':=[]); [apply r_simple; apply rs_nop|reflexivity|reflexivity].
-  - eapply rt_trans; [|exact ih]. apply rt_step. unfold reduce_tuple, running. apply r_local.
+  - eapply rt_trans; [|exact ih]. apply rt_step. unfold reduce_tuple, running, active_body. apply r_local.
     eapply r_label with (lh:=LH_rec [] 0 [] (LH_base [] (to_e_list code)) [])
       (es:=[AI_basic (BI_const v); AI_basic (BI_set_global i)]) (es':=[]).
     + apply r_set_global. eapply assign_update; eassumption.

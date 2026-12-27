@@ -160,7 +160,7 @@ Theorem execute_store bases st s f i size pages k v t packed align off :
                AI_basic (BI_store t packed align off)] in
   if Nat.leb (start + width) size then
     let updated := StoreViews.write_bytes pages start (map octet (payload width v)) in
-    exists final,
+    exists ms, let final := upd_s_mem s ms in
       reduce (host_instance:=host_instance) tt s f code tt final f [] /\
       agrees bases (State (globals st) (StoreViews.set (memories st) i (size,updated))
         (histories st)) final
@@ -175,7 +175,7 @@ Proof.
   cbn zeta in effect. unfold effective in start. fold start in effect.
   destruct (Nat.leb _ _) eqn:ok.
   - destruct effect as [next [changed updated]].
-    exists (upd_s_mem s (seq.set_nth next (s_mems s) i next)). split.
+    exists (seq.set_nth next (s_mems s) i next). split.
     + unfold code, access_width in *. destruct packed.
       * eapply r_store_packed_success; eassumption.
       * eapply r_store_success; eassumption.

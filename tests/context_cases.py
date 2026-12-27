@@ -55,6 +55,30 @@ start_relay = header + parts[0] + parts[1] + small_section(7, bytes.fromhex("01 
 imported_start = (header + parts[0] + small_section(2, bytes.fromhex("01 0162 0166 00 00"))
                   + small_section(8, b"\0"))
 
+# env.f adds its argument to the provider's global, stores its low byte
+# at zero and either traps or returns the byte. The caller writes byte one.
+def updating_provider(trap):
+    types = small_section(1, bytes.fromhex("02 60017f017f 6000017f"))
+    functions = small_section(3, bytes.fromhex("03 00 01 01"))
+    memory = small_section(5, bytes.fromhex("01 0001"))
+    globals_ = small_section(6, bytes.fromhex("01 7f01 41010b"))
+    exports = small_section(7, bytes.fromhex("04 0166 0000 0167 0001 0172 0002 016d 0200"))
+    update = (bytes.fromhex("00 2000 2300 6a 2400 4100 2300 3a0000")
+              + (b"\x00" if trap else b"") + bytes.fromhex("4100 2d0000 0f 0b"))
+    getters = bytes.fromhex("04 00 2300 0b 07 00 4100 280200 0b")
+    code = small_section(10, bytes([3, len(update)]) + update + getters)
+    return header + types + functions + memory + globals_ + exports + code
+
+
+# The caller's own global zero contains 7. The imported function must use 1.
+calling_start = (header + small_section(1, bytes.fromhex("02 60017f017f 600000"))
+                 + small_section(2, bytes.fromhex("02 03656e76 0166 0000 03656e76 016d 020001"))
+                 + small_section(3, bytes.fromhex("01 01"))
+                 + small_section(6, bytes.fromhex("01 7f01 41070b"))
+                 + small_section(7, bytes.fromhex("01 0167 0300"))
+                 + small_section(8, b"\x01")
+                 + small_section(10, bytes.fromhex("01 0b 00 4101 4129 1000 3a0000 0b")))
+
 # Every payload starts with either a one-entry vector or start index 1.
 # Use the full five bytes for this field and its enclosing size. The
 # type section additionally ends in two padded zero-length vectors.

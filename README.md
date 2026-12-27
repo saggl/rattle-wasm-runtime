@@ -39,8 +39,8 @@ as a parameter. The [instantiation comparison](#from-validation-to-instantiation
 checks named imports, global values, memory bytes and table entries
 across successful links from an empty store without start functions.
 For a final module it checks which start function is selected and proves
-WasmCert execution for some starts that update mutable globals or
-compute with values loaded from linear memory and store the results.
+WasmCert execution for [starts with direct calls](#direct-calls-during-startup)
+that update globals and memory, return results or trap.
 For [all 14 load instructions](#memory-loads), Coq checks byte order and
 bounds against WasmCert and sign extension against the Core arithmetic rule.
 Agreement with the W3C specification on every rejected byte string
@@ -1614,24 +1614,49 @@ reference memory. Out of bounds, the instruction traps with the store
 unchanged. The comparison uses WasmCert for numeric serialization
 and packed truncation.
 
-[MemoryExecution](tests/MemoryExecution.v) extends `run_memory_start`
-to straight-line sequences of loads, integer binary operations and stores.
-A load can supply a value or address for a later operation. A trap discards
-pending operands and skips the remaining instructions. Earlier writes
-stay visible through the original provider.
+#### Direct calls during startup
 
-For example, `load_add_store` proves the effect of three operations.
+For a start function and its callees, `run_mixed_start` connects the
+linked store to WasmCert's execution rules. The
+[instruction proof](tests/MemoryExecution.v) covers `local.get`,
+`global.get`, `global.set`, loads, stores, integer binary operations,
+`drop`, `nop` and `unreachable`. A global write must preserve its type
+and target a mutable global.
+
+The [call proof](tests/FunctionExecution.v) resolves each direct call in
+the caller's instance. The callee receives its arguments and zeroed
+locals and uses the globals and memory of its defining instance.
+On normal completion or an explicit `return`, the result types match
+the signature and the caller resumes with its pending operands.
+A trap skips the remaining instructions in both functions. Earlier
+writes remain visible to the provider.
+
+[One example](tests/CallExample.v) runs the same binaries through Coq
+and the native tests. A start function passes 41 to an imported function.
+The provider adds its own global value of 1, writes 42 to that global
+and stores a byte in shared memory. The caller has a separate global
+whose value stays 7.
+
+| Provider outcome | First two memory bytes in hex | Caller behavior |
+|---|---|---|
+| Returns 42 | `2a 2a` | Stores the return value in byte one |
+| Traps after the write | `2a 00` | Skips the store and propagates the trap |
+
+The proof requires a finite derivation for the supported instructions.
+It leaves local writes, structured control flow, indirect and host calls,
+fuel exhaustion and the runtime's call depth limit open.
+
+`load_add_store` proves the effect of three operations.
 A full-width or unsigned integer load reads the original bytes. Addition
 wraps at 32 or 64 bits. The store writes the requested bytes, even when
 the source and destination overlap.
 Other integer binary operations use WasmCert's arithmetic directly.
 The sequence proof covers successful signed loads only when sign
 extension leaves the value unchanged, due to the
-[reference limitation](#memory-loads). Calls and mixed sequences of
-memory and global writes remain open.
+[reference limitation](#memory-loads).
 
 The [shared startup examples](tests/context_cases.py) cover a locally
-defined start and a start imported through a relay. In the linked cases
+defined start and a start imported through a relay. In the relay cases
 the consumer starts at index zero. That import points to function one
 in the original provider. Function zero would give the opposite result.
 WasmCert parses and instantiates all three modules and its reduction
@@ -1802,7 +1827,7 @@ patterns for recursive cases. Python translates the terms, including matches and
 Missing, duplicate or unexpected cases fail the build.
 The script also checks archive digests, builds the required theories,
 copies the signature tables and examples into equalities checked by Coq,
-and rechecks all 25 proof files with `coqchk`.
+and rechecks all 27 proof files with `coqchk`.
 To reproduce it on Debian 12 with `ca-certificates`, `make`, `python3`,
 `coq`, `libcoq-mathcomp-ssreflect`, `libcoq-ext-lib` and `libcoq-flocq`
 installed, run
