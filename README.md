@@ -42,6 +42,9 @@ across successful links from an empty store without start functions.
 For a final module it checks which start function is selected and proves
 WasmCert execution for [starts with direct and indirect calls](#calls-and-control-flow-during-startup)
 that update globals and memory, return results or trap.
+For [straight-line functions using locals and stack operations](#host-calls-and-resource-limits),
+Coq derives the return values and fuel cost from typing and the decoded
+body without requiring a trace.
 For [all 14 load instructions](#memory-loads), Coq checks byte order and
 bounds against WasmCert and sign extension against the Core arithmetic rule.
 It also checks [float truncation](#float-to-integer-truncation) from raw
@@ -1846,6 +1849,16 @@ value and the limit. A live fuel cut can resume with additional fuel,
 including all suspended callers. Extra fuel cannot change an outcome
 that already reached a terminal step.
 
+[FrameExecution.from_bytes](tests/FrameExecution.v) derives execution
+for functions made up of constants, `local.get`, `local.set`, `local.tee`,
+`nop`, `drop` and `select`. Starting with the decoded module, the proof
+uses the function's WasmCert typing derivation to construct its steps.
+For any matching arguments, the translated evaluator and the installed
+WasmCert function return the same values. The store is unchanged.
+The evaluator charges one step per instruction and one to return.
+Any smaller allowance produces exhaustion, even if the body has
+finished and only the return is pending.
+
 The two proof assistants still check their own interpretations of the
 machine. Relating the whole evaluator and all linked host addresses to
 one WasmCert execution remains open.
@@ -2048,7 +2061,7 @@ patterns for recursive cases. Python translates the terms, including matches and
 Missing, duplicate or unexpected cases fail the build.
 The script also checks archive digests, builds the required theories,
 copies the signature tables and examples into equalities checked by Coq,
-and rechecks all 48 proof files with `coqchk`.
+and rechecks all 49 proof files with `coqchk`.
 To reproduce it on Debian 12 with `ca-certificates`, `make`, `python3`,
 `coq`, `libcoq-mathcomp-ssreflect`, `libcoq-ext-lib` and `libcoq-flocq`
 installed, run
