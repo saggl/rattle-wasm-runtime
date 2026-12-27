@@ -14,6 +14,23 @@ Module T := TruncationBits.
 Definition signed (n x : nat) :=
   if Nat.ltb x (2 ^ (n-1)) then Z.of_nat x else (Z.of_nat x - 2 ^ Z.of_nat n)%Z.
 Definition unsigned (n : nat) (x : Z) := Z.to_nat (x mod 2 ^ Z.of_nat n).
+Definition difference x y := (Z.of_nat x - Z.of_nat y)%Z.
+Definition floor_div x n := (x / Z.of_nat n)%Z.
+Definition bitwise op x y := Z.to_nat (op (Z.of_nat x) (Z.of_nat y)).
+Definition quotient n x y := @quotient n x y@.
+Definition calculate_int n k x y := @calculate n k x y@.
+
+Definition bit_at x i := Z.testbit (Z.of_nat x) (Z.of_nat i).
+Definition bits_low n x := seq.map (bit_at x) (seq.iota 0 n).
+Definition leading_zeros n x := seq.find (fun b => b) (seq.rev (bits_low n x)).
+Definition count_places n (test : nat -> bool) := seq.count test (seq.iota 0 n).
+Fixpoint trailing n x :=
+  match n with
+  | O => @trailing zero _@
+  | S n => @trailing (suc n) x@
+  end.
+Definition count_int n k x := @count n k x@.
+
 Definition compare_int n k x y := @relation n k x y@.
 Definition by_width (n first second : nat) := @by_width n first second@.
 Definition truth b := @truth b@.
@@ -31,8 +48,6 @@ Definition truncate_bits n sign (v : raw) :=
   T.trunc_word n sign (2 ^ T.select f 23 52) (T.select f 255 2047) (T.select f 149 1074) (snd v).
 
 Record operators := {
-  count : nat -> nat -> nat -> nat;
-  calculate_int : nat -> nat -> nat -> nat -> option nat;
   whole : format -> nat -> raw -> nat;
   convert_float : format -> nat -> nat -> nat;
   compare_float : nat -> raw -> raw -> bool;
@@ -289,17 +304,25 @@ Proof.
   rewrite <- (firstn_skipn n _). apply in_or_app. now left.
 Qed.
 
+Lemma numbered {A} start (xs : list A) i r :
+  nth_error xs i = Some r ->
+  nth_error (combine (seq start (length xs)) xs) i = Some (start+i,r).
+Proof.
+  revert i start. induction xs as [|x xs ih]; intros [|i] start hit; try discriminate.
+  - injection hit as ->. now rewrite Nat.add_0_r.
+  - cbn [length seq combine nth_error]. rewrite (ih _ _ hit). now rewrite Nat.add_succ_r.
+Qed.
+
 Lemma relation_tag base width x y k r :
   integer_pair base width x y -> nth_error int_relations k = Some r ->
   FunctionBridge.numeric (base+k) (Some (BI_relop (typeof x) (Relop_i r))).
 Proof.
   intros operands row. unfold FunctionBridge.numeric, FunctionBridge.row.
   eapply opcode_row with (start:=base-69) (n:=10) (i:=k)
-    (xs:=map (fun p => (base+fst p,Some (BI_relop (typeof x) (Relop_i (snd p)))))
-      (combine (seq 0 10) int_relations)).
+    (xs:=map (fun p => (fst p,Some (BI_relop (typeof x) (Relop_i (snd p)))))
+      (combine (seq base (length int_relations)) int_relations)).
   - destruct operands; vm_compute; reflexivity.
-  - rewrite nth_error_map. destruct k as [|[|[|[|[|[|[|[|[|[|[|k]]]]]]]]]]];
-      inversion row; reflexivity.
+  - rewrite nth_error_map, (numbered _ _ _ _ row). reflexivity.
 Qed.
 
 Lemma comparison ops base width x y k r :

@@ -380,15 +380,24 @@ def frame_steps():
 def numeric_steps():
     proofs = Path(__file__).resolve().parents[1] / "proofs"
     integer = proofs / "CoreInteger.antt"
-    rules = equations(integer, "abbrev pub relation :", "pub compare_value :")
+    rules = equations(integer, "abbrev quotient :", "pub negative_bits :")
+    rules += equations(integer, "abbrev pub calculate :", "pub unsigned_bound :")
+    rules += equations(integer, "abbrev trailing :", "pub trailing_bound :")
+    rules += equations(integer, "abbrev pub count :", "pub places_bound :")
+    rules += equations(integer, "abbrev pub relation :", "pub compare_value :")
     rules += equations(integer, "abbrev pub by_width :", "abbrev pub type_code :")
     rules += equations(proofs / "Reduction.antt", "abbrev truth :", "abbrev pub index :")
     clauses = []
     for rule in rules:
         for field, term in (
-            ("I.by_width", "by_width"), ("I.count", "count ops"),
+            ("I.by_width", "by_width"), ("I.count", "count_int"),
+            ("eqb_ℤ", "Z.eqb"), ("(pos ", "(Z.of_nat "),
+            ("signed n x /ℤ signed n y", "Z.quot (signed n x) (signed n y)"),
+            ("signed n x %ℤ signed n y", "Z.rem (signed n x) (signed n y)"),
+            ("bit_and ", "bitwise Z.land "), ("bit_or ", "bitwise Z.lor "),
+            ("bit_xor ", "bitwise Z.lxor "),
             ("ltb_ℤ", "Z.ltb"), ("leb_ℤ", "Z.leb"),
-            ("I.relation", "compare_int"), ("I.calculate", "calculate_int ops"),
+            ("I.relation", "compare_int"), ("I.calculate", "calculate_int"),
             ("F.select", "TruncationBits.select"), ("F.source", "TruncationBits.source"),
             ("F.target", "Truncation.target"), ("F.integer", "truncate_bits"),
             ("F.whole", "whole ops"), ("F.converted", "convert_float ops"),
@@ -731,6 +740,7 @@ def prove(work):
         "ControlTargets": control_targets(),
         "FrameSteps": frame_steps(),
         "NumericSteps": numeric_steps(),
+        "IntegerSteps": Path(__file__).with_name("IntegerSteps.v").read_text(),
         "MeteredCalls": metered_calls(),
         "CallDispatch": Path(__file__).with_name("CallDispatch.v").read_text(),
         "FunctionExecution": Path(__file__).with_name("FunctionExecution.v").read_text(),

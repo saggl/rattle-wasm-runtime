@@ -1720,9 +1720,21 @@ the operand counts of all 123 numeric instructions.
 all 20 integer comparisons, the three integer casts and all four
 reinterpretations against WasmCert. Reinterpretation preserves the
 exact bits of NaNs. It also connects the [truncation proofs](#float-to-integer-truncation)
-to the interpreter stack. The other [numeric steps](tests/MemoryExecution.v)
-use WasmCert's arithmetic directly. Agreement with Rattle for every
-operator remains open.
+to the interpreter stack.
+
+[IntegerSteps](tests/IntegerSteps.v) checks the six bit counts and 30
+binary arithmetic and bitwise instructions. It compares the equations in
+[CoreInteger.antt](proofs/CoreInteger.antt) with WasmCert's 32-bit and
+64-bit words. This includes division by zero, signed overflow and the
+sign of the remainder. For rotations, the proof shows that the two
+shifted parts have no overlapping set bits.
+
+Core reduces shift counts modulo the word width. WasmCert v1.0 passes
+the entire count to CompCert for `shl`, `shr_s` and `shr_u`.
+For example, shifting i32 one left by 32 yields one in Core and zero in
+the pinned reference. Coq checks the translated result for all counts
+against WasmCert with the reduced count. It proves the original
+WasmCert step when the count is already in range.
 
 `load_add_store` proves the effect of three operations.
 A full-width or unsigned integer load reads the original bytes. Addition
@@ -1784,12 +1796,13 @@ The evaluator uses the translated operand and local rules. For each
 float-to-integer conversion, `MeteredCalls.truncation` proves that a
 failed conversion charges one step and traps, and a successful one
 continues with the converted word and the remaining fuel.
+The same fuel rule handles integer arithmetic, bit counts and traps.
 `compare_branch` checks two consecutive instructions. Given their
 bytes and typed operands, the interpreter spends two units of fuel
 and takes the branch selected by WasmCert's integer comparison.
-Some arithmetic operations and instance projections are parameters.
-Relating the whole evaluator
-and all linked host addresses to one WasmCert execution remains open.
+Floating-point operations and instance projections remain parameters.
+Relating the whole evaluator and all linked host addresses to one
+WasmCert execution remains open.
 
 #### Float-to-integer truncation
 
@@ -1915,7 +1928,7 @@ discrepancies described above.
 
 #### Shared equations
 
-The Coq proofs use 309 distinct equations from the AnTT sources.
+The Coq proofs use 314 distinct equations from the AnTT sources.
 For example, the loop rule puts an empty label on the label stack even
 when the loop returns a value. Coq checks that equation for arbitrary
 loop bodies, enclosing labels and parent stacks.
@@ -1932,6 +1945,7 @@ loop bodies, enclosing labels and parent stacks.
 | [Store updates](proofs/ArrayMemory.antt) | Every execution prefix preserves page accounting, memory limits, unselected memory slots and output permissions. |
 | [Control flow](proofs/Continuations.antt) | The flat instruction scan and label stack locate branch destinations and retain the carried operands for corresponding nested code. |
 | [Operand stack](proofs/Evaluation.antt) and [numeric dispatch](proofs/Reduction.antt) | Local changes agree with the sparse frame. Integer casts and reinterpretations preserve the specified bits. Truncation consumes fuel on success and on a trap. |
+| [Integer operations](proofs/CoreInteger.antt) | The interpreter computes the specified bit counts, comparisons, results and traps for both word widths, reducing shift counts as Core requires. |
 | [Startup](proofs/Linked.antt) | Given an execution outcome, an expected trap retains the resulting store and fuel. Exhaustion cannot satisfy an expected trap. |
 | [Type tags](specs/Lib.antt) | WasmCert's value and block type parsers agree with the tag rules for all 256 bytes. The accepted lists of value tags are exactly the encodings of lists of WasmCert value types. This assumes the vector length has already been decoded. |
 | [Signatures](proofs/Binary.antt), [type indices](proofs/Declarations.antt) and [code entries](proofs/Instructions.antt) | The three section payloads determine the function signatures, grouped locals and expressions. All vectors consume exactly their declared counts. |
@@ -1986,7 +2000,7 @@ patterns for recursive cases. Python translates the terms, including matches and
 Missing, duplicate or unexpected cases fail the build.
 The script also checks archive digests, builds the required theories,
 copies the signature tables and examples into equalities checked by Coq,
-and rechecks all 44 proof files with `coqchk`.
+and rechecks all 45 proof files with `coqchk`.
 To reproduce it on Debian 12 with `ca-certificates`, `make`, `python3`,
 `coq`, `libcoq-mathcomp-ssreflect`, `libcoq-ext-lib` and `libcoq-flocq`
 installed, run

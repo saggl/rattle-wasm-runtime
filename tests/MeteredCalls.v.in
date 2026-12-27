@@ -2,7 +2,7 @@
 From Coq Require Import List Arith Lia.
 From Wasm Require Import datatypes operations host opsem.
 From Proof Require Import IndexDecoding BodyStream StoreViews HostExecution StoreEffects.
-From Proof Require ControlTargets FrameSteps NumericSteps.
+From Proof Require ControlTargets FrameSteps NumericSteps IntegerSteps.
 Import ListNotations.
 Local Notation "'not'" := negb (at level 10).
 Local Open Scope bool_scope.
@@ -170,6 +170,63 @@ Proof.
     destruct choices as [->|[->| ->]]; reflexivity.
 Qed.
 
+Lemma numeric_pure op i : FunctionBridge.numeric op (Some i) ->
+  (FrameSteps.pure op || FrameSteps.variable op) = true.
+Proof.
+  intros row. pose proof (proj1 (FrameSteps.arity _ _ row)).
+  unfold FrameSteps.pure. apply Bool.orb_true_iff. left. apply Bool.orb_true_iff. right.
+  apply Bool.andb_true_iff. split; apply Nat.leb_le; lia.
+Qed.
+
+(* For numeric instructions the tail of the operand stack, local
+   environment and store survive the step. Faults are charged too. *)
+Lemma charge all m f callers s op i input stack out fuel :
+  fetched all m f (op,[]) -> FunctionBridge.numeric op (Some i) ->
+  operands f = input ->
+  NumericSteps.step ops (op,[]) input (locals f) =
+    option_map (fun v => (v :: stack,locals f)) out ->
+  evaluate (S fuel) all f callers s =
+    match out with
+    | None => (Err (Trap,s),fuel)
+    | Some v => evaluate fuel all (continued f (v :: stack) (locals f)) callers s
+    end.
+Proof.
+  intros hit row operands_eq result. cbn [evaluate].
+  rewrite (operand_step _ _ _ _ _ _ _ hit (numeric_pure _ _ row)), operands_eq, result.
+  now destruct out.
+Qed.
+
+Theorem arithmetic all m f callers s width x y k r stack fuel :
+  fetched all m f (IntegerSteps.base width+k,[]) ->
+  IntegerSteps.pair width x y -> nth_error IntegerSteps.arithmetic_ops k = Some r ->
+  operands f = GlobalValues.word y :: GlobalValues.word x :: stack ->
+  let outcome := app_binop (Binop_i r) x (IntegerSteps.argument r y) in
+  evaluate (S fuel) all f callers s =
+    match outcome with
+    | None => (Err (Trap,s),fuel)
+    | Some v => evaluate fuel all (continued f (GlobalValues.word v :: stack) (locals f)) callers s
+    end.
+Proof.
+  intros hit pair row input out.
+  destruct (IntegerSteps.arithmetic_step ops _ _ _ _ _ stack (locals f) pair row)
+    as [_ [step [value _]]].
+  rewrite (charge _ _ _ _ _ _ _ _ _ _ _ hit (IntegerSteps.arithmetic_row _ _ _ _ _ pair row)
+    input step), value. fold out. now destruct out.
+Qed.
+
+Theorem count_bits all m f callers s width x k r stack fuel :
+  fetched all m f (IntegerSteps.count_base width+k,[]) ->
+  IntegerSteps.pair width x x -> nth_error IntegerSteps.count_ops k = Some r ->
+  operands f = GlobalValues.word x :: stack ->
+  evaluate (S fuel) all f callers s =
+    evaluate fuel all (continued f (GlobalValues.word (app_unop (Unop_i r) x) :: stack) (locals f)) callers s.
+Proof.
+  intros hit pair row input.
+  destruct (IntegerSteps.count_step ops _ _ _ _ stack (locals f) pair row) as [_ [step _]].
+  exact (charge _ _ _ _ _ _ _ _ stack (Some (GlobalValues.word (app_unop (Unop_i r) x))) fuel
+    hit (IntegerSteps.count_row _ _ _ _ pair row) input step).
+Qed.
+
 Theorem truncation all m f callers s op v stack fuel :
   fetched all m f (op,[]) ->
   TruncationBits.is_trunc op -> typeof v = TruncationBits.input_type op ->
@@ -186,12 +243,8 @@ Theorem truncation all m f callers s op v stack fuel :
 Proof.
   intros hit valid kind operands_eq r.
   destruct (NumericSteps.truncation ops op v stack (locals f) valid kind) as [step [range _]].
-  split; [|exact range]. cbn [evaluate].
-  assert ((FrameSteps.pure op || FrameSteps.variable op) = true) as pure.
-  { unfold FrameSteps.pure. apply Bool.orb_true_iff. left. apply Bool.orb_true_iff. right.
-    apply Bool.andb_true_iff. split; apply Nat.leb_le; unfold TruncationBits.is_trunc in valid; lia. }
-  rewrite (operand_step _ _ _ _ _ _ _ hit pure), operands_eq, step.
-  unfold r. destruct (TruncationBits.trunc_raw _ _); reflexivity.
+  split; [|exact range].
+  exact (charge _ _ _ _ _ _ _ _ stack r fuel hit (TruncationBits.numeric_row _ valid) operands_eq step).
 Qed.
 
 (* A body cursor lets the fetch proof follow a visible prefix of the
@@ -254,10 +307,7 @@ Theorem compare_branch all m f body callers s bs d base width x y k r stack rest
 Proof.
   intros loaded at_pc pair row depth input target after. split; [exact loaded|].
   pose proof (at_cursor _ _ _ _ _ _ loaded at_pc) as fetch.
-  assert (pure : (FrameSteps.pure (base+k) || FrameSteps.variable (base+k)) = true).
-  { unfold FrameSteps.pure. apply Bool.orb_true_iff. left. apply Bool.orb_true_iff. right.
-    pose proof (proj1 (FrameSteps.arity _ _ (NumericSteps.relation_tag _ _ _ _ _ _ pair row))).
-    apply Bool.andb_true_iff. split; apply Nat.leb_le; lia. }
+  pose proof (numeric_pure _ _ (NumericSteps.relation_tag _ _ _ _ _ _ pair row)) as pure.
   destruct (NumericSteps.compare_step ops _ _ _ _ _ _ stack (locals f) pair row) as [_ [cmp _]].
   set (next_f := continued f (GlobalValues.word (VAL_int32 (tested x y r)) :: stack) (locals f)).
   pose proof (branch_if all m next_f body callers s bs d (tested x y r) stack rest
