@@ -47,8 +47,10 @@ including cuts through loops and recursion. It also covers rejected
 inputs, failed imports and out-of-bounds segments. The byte grammar
 includes static checks, so rejection here means rejection under that
 grammar and the WasmCert typing rules.
-[Host calls](#host-calls-and-resource-limits) have separate proofs for
-supplied bytes and bounded output.
+For mixed lists of WebAssembly modules and [host capabilities](#host-calls-and-resource-limits),
+Coq checks where each byte buffer comes from and enforces the supplied
+output, page and fuel limits. The full execution comparison still
+excludes host calls.
 
 The [reference rules](tests/Reference.v) use WasmCert reductions and
 explicit rules for 36 numeric instructions and five signed loads.
@@ -1807,6 +1809,22 @@ the Wasm store. A failed operation preserves the output prefix.
 An invalid byte traps even if the channel is full. A valid byte at the
 limit causes resource exhaustion, which has no Core trap step.
 
+[CapabilitySafety.from_bytes](tests/CapabilitySafety.v) starts with
+an arbitrary ordered list of named WebAssembly binaries, input buffers
+and output limits. It checks the provider list, main module and request
+batch using the translated loader and evaluator. An input read uses the
+exact buffer supplied at that provider index. An output write requires
+an installed sink at its supplied index. A successful output report
+contains only bytes and fits that sink's limit.
+
+The proof covers stores between links, after allocation and before
+startup, and after calls. At every execution prefix it checks which
+host operation the next frame can perform, including prefixes before
+traps and resource cuts. It also checks the page balance and the shared
+fuel counter. This establishes access and resource bounds for mixed
+providers. Comparing the complete sequence of guest and host steps
+with WasmCert remains open.
+
 [MeteredCalls](tests/MeteredCalls.v.in) checks the call and evaluation
 equations in [Machine.antt](proofs/Machine.antt). For any fuel budget,
 execution either stops at a terminal transition with an exact step count
@@ -2259,7 +2277,7 @@ patterns for recursive cases. Python translates the terms, including matches and
 Missing, duplicate or unexpected cases fail the build.
 The script also checks archive digests, builds the required theories,
 copies the signature tables and examples into equalities checked by Coq,
-and rechecks all 70 proof files with `coqchk`.
+and rechecks all 71 proof files with `coqchk`.
 To reproduce it on Debian 12 with `ca-certificates`, `make`, `python3`,
 `coq`, `libcoq-mathcomp-ssreflect`, `libcoq-ext-lib` and `libcoq-flocq`
 installed, run

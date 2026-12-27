@@ -967,6 +967,7 @@ def prove(work):
         "LinkedPlacement": Path(__file__).with_name("LinkedPlacement.v").read_text(),
         "LinkedStartup": linked_startup(),
         "LinkedRequests": linked_requests(),
+        "CapabilitySafety": Path(__file__).with_name("CapabilitySafety.v").read_text(),
         "CallExample": call_example(),
     }
     for name, text in proofs.items():
