@@ -692,6 +692,7 @@ def prove(work):
         "ContextDecoding": context_proof(),
         "ModuleContext": module_context(),
         "ModuleValidation": module_validation(),
+        "ModuleCompleteness": Path(__file__).with_name("ModuleCompleteness.v").read_text(),
         "ImportResolution": import_resolution(),
         "SegmentPlacement": segment_placement(),
         "OffsetEvaluation": offset_evaluation(),

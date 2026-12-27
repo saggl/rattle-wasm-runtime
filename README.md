@@ -1485,6 +1485,18 @@ checks pass. On success, WasmCert's
 [soundness theorem](https://github.com/WasmCert/WasmCert-Rocq/blob/1fda06ea0d52caae1ece83af109b48a9838b3869/theories/interp_instantiate_sound.v#L14)
 gives a proof of `module_typing` with the resolved import and export types.
 
+[ModuleCompleteness](tests/ModuleCompleteness.v) proves the converse.
+For any module with a WasmCert typing derivation, the reference checker
+returns exactly those import and export types. For a decoded module,
+the translated function checks therefore pass if and only if the
+corresponding module has a typing derivation. A rejection rules out
+every choice of import and export types for that module.
+
+The `assembly_exact` theorem works in both directions from the binary
+layout of the container, types, declarations and code. It still assumes
+successful reads of the other section payloads. Proving that every valid
+Core binary reaches this point remains open.
+
 The proof checks that each export refers to an existing function, table,
 memory or global. It also proves that export names are unique, a condition
 the pinned WasmCert checker omits. A start function must take no arguments
@@ -1947,7 +1959,7 @@ patterns for recursive cases. Python translates the terms, including matches and
 Missing, duplicate or unexpected cases fail the build.
 The script also checks archive digests, builds the required theories,
 copies the signature tables and examples into equalities checked by Coq,
-and rechecks all 39 proof files with `coqchk`.
+and rechecks all 40 proof files with `coqchk`.
 To reproduce it on Debian 12 with `ca-certificates`, `make`, `python3`,
 `coq`, `libcoq-mathcomp-ssreflect`, `libcoq-ext-lib` and `libcoq-flocq`
 installed, run
