@@ -388,6 +388,8 @@ def numeric_steps():
     rules += equations(integer, "abbrev pub by_width :", "abbrev pub type_code :")
     floating = proofs / "CoreFloat.antt"
     rules += equations(floating, "abbrev pub relation :", "pub comparison :")
+    rules += equations(floating, "abbrev pub whole :", "pub round_zero :")
+    rules += equations(floating, "abbrev extreme :", "pub signed_zeros :")
     rules += equations(floating, "abbrev pub converted :", "pub demotion :")
     rules += equations(proofs / "Reduction.antt", "abbrev truth :", "abbrev pub index :")
     clauses = []
@@ -402,10 +404,15 @@ def numeric_steps():
             ("ltb_ℤ", "Z.ltb"), ("leb_ℤ", "Z.leb"),
             ("I.relation", "compare_int"), ("I.calculate", "calculate_int"),
             ("(eq ", "(fp_eq "), ("|| eq ", "|| fp_eq "), ("(lt ", "(fp_lt "), ("(not ", "(negb "),
+            ("canonical_nan", "(positive_nan (typeof a))"),
+            ("toward_positive", "BinarySingleNaN.mode_UP"), ("toward_negative", "BinarySingleNaN.mode_DN"),
+            ("toward_zero", "BinarySingleNaN.mode_ZR"), ("ties_even", "BinarySingleNaN.mode_NE"),
+            ("(sqrt f ", "(square_root f "), ("(add f ", "(fp_add f "), ("(sub f ", "(fp_sub f "),
+            ("(mul f ", "(fp_mul f "), ("(div f ", "(fp_div f "),
             ("F.select", "TruncationBits.select"), ("F.source", "TruncationBits.source"),
             ("F.target", "Truncation.target"), ("F.integer", "truncate_bits"),
-            ("F.whole", "whole ops"), ("F.converted", "convert_float"),
-            ("F.relation", "compare_float"), ("F.calculate", "calculate_float ops"),
+            ("F.whole", "whole"), ("F.converted", "convert_float"),
+            ("F.relation", "compare_float"), ("F.calculate", "calculate_float"),
         ):
             rule = rule.replace(field, term)
         clauses.append(rule)
@@ -436,7 +443,7 @@ def metered_calls():
             ("m.refs", "(refs m)"), ("tab.0", "(fst (fst tab))"), ("m.types", "(types m)"),
             ("I.matches", "matches"), ("I.address", "F.address"), ("K.advance", "ControlTargets.advance"),
             ("G.global", "global"), ("M.memory_op", "memory_op"),
-            ("E.global_step", "global_step"), ("A.reduce", "access"), ("E.move", "(NumericSteps.step ops)"),
+            ("E.global_step", "global_step"), ("A.reduce", "access"), ("E.move", "NumericSteps.step"),
             ("refs.memory", "(memory refs)"), ("pair.1", "(snd pair)"), ("pair.0", "(fst pair)"),
             ("S.structure", "structure"), ("let next : Frame =", "let next ="),
             ("actual.0", "(fst actual)"), ("actual.1", "(snd actual)"),
@@ -746,6 +753,7 @@ def prove(work):
         "NumericSteps": numeric_steps(),
         "IntegerSteps": Path(__file__).with_name("IntegerSteps.v").read_text(),
         "FloatSteps": Path(__file__).with_name("FloatSteps.v").read_text(),
+        "FloatArithmetic": Path(__file__).with_name("FloatArithmetic.v").read_text(),
         "MeteredCalls": metered_calls(),
         "CallDispatch": Path(__file__).with_name("CallDispatch.v").read_text(),
         "FunctionExecution": Path(__file__).with_name("FunctionExecution.v").read_text(),

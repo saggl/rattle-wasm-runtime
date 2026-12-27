@@ -468,9 +468,9 @@ Proof.
   - rewrite nth_error_map, (numbered _ _ _ _ row). reflexivity.
 Qed.
 
-Lemma arithmetic_dispatch ops width x y k r :
+Lemma arithmetic_dispatch width x y k r :
   pair width x y -> nth_error arithmetic_ops k = Some r ->
-  binary_value ops (base width+k) (word x) (word y) =
+  binary_value (base width+k) (word x) (word y) =
     calculate_int width k (word x) (word y).
 Proof.
   intros operands row.
@@ -489,13 +489,13 @@ Proof.
     cbn [cond]. change (by_width 64 106 124) with 124. now replace (124+k-124) with k by lia.
 Qed.
 
-Theorem arithmetic_step ops width x y k r stack env :
+Theorem arithmetic_step width x y k r stack env :
   pair width x y -> nth_error arithmetic_ops k = Some r ->
   let op := base width+k in
   let i := BI_binop (typeof x) (Binop_i r) in
   let outcome := calculate_int width k (word x) (word y) in
   instruction op [] i /\
-  step ops (op,[]) (word y :: word x :: stack) env =
+  step (op,[]) (word y :: word x :: stack) env =
     option_map (fun v => (v :: stack,env)) outcome /\
   outcome = option_map word (app_binop (Binop_i r) x (argument r y)) /\
   (compatible width r y ->
@@ -505,20 +505,20 @@ Proof.
   intros operands row op i outcome. pose proof (arithmetic_row _ _ _ _ _ operands row) as tag.
   split; [now apply Numeric|]. split.
   - unfold step, op, outcome. rewrite (numeric_move _ _ _ _ _ _ _ tag),
-      (arithmetic_dispatch _ _ _ _ _ _ operands row).
+      (arithmetic_dispatch _ _ _ _ _ operands row).
     destruct (calculate_int _ _ _ _); reflexivity.
   - pose proof (arithmetic_value _ _ _ _ _ operands row) as val.
     split; [assumption|]. intros ok. rewrite (original _ _ _ _ operands ok) in val.
     split; [assumption|]. apply MemoryExecution.binary; inversion operands; subst; reflexivity.
 Qed.
 
-Theorem count_step ops width x k r stack env :
+Theorem count_step width x k r stack env :
   pair width x x -> nth_error count_ops k = Some r ->
   let op := count_base width+k in
   let i := BI_unop (typeof x) (Unop_i r) in
   let v := app_unop (Unop_i r) x in
   instruction op [] i /\
-  step ops (op,[]) (word x :: stack) env = Some (word v :: stack,env) /\
+  step (op,[]) (word x :: stack) env = Some (word v :: stack,env) /\
   MemoryExecution.numeric [BI_const x;i] (MemoryExecution.one v).
 Proof.
   intros operands row op i v. pose proof (count_row _ _ _ _ operands row) as tag.

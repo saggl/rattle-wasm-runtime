@@ -45,14 +45,15 @@ Definition top f := 2 ^ T.select f 31 63.
 Definition float_type f := match f with binary32 => T_f32 | binary64 => T_f64 end.
 Definition float_value (a : raw) := of_word (float_type (fst a)) (snd a).
 Definition compare_bits c a b :=
-  match float_value a, float_value b with
+  match a, b with
   | VAL_float32 x,VAL_float32 y => Floats.Float32.cmp c x y
   | VAL_float64 x,VAL_float64 y => Floats.Float.cmp c x y
   | _,_ => false
   end.
 Definition fp_eq := compare_bits Integers.Ceq.
 Definition fp_lt := compare_bits Integers.Clt.
-Definition compare_float k a b := @relation k a b@.
+Definition test_float k a b := @relation k a b@.
+Definition compare_float k a b := test_float k (float_value a) (float_value b).
 
 Definition of_int f z :=
   match f with
@@ -81,19 +82,65 @@ Definition truncate_bits n sign (v : raw) :=
   let f := fst v in
   T.trunc_word n sign (2 ^ T.select f 23 52) (T.select f 255 2047) (T.select f 149 1074) (snd v).
 
-Record operators := {
-  whole : format -> nat -> raw -> nat;
-  calculate_float : format -> nat -> raw -> raw -> nat
-}.
+(* All computational operations use the destination IEEE format.
+   Canonicalize arithmetic NaNs, leaving bitwise sign changes separate. *)
+Definition is_nan v :=
+  match v with
+  | VAL_float32 x => Binary.is_nan _ _ x
+  | VAL_float64 x => Binary.is_nan _ _ x
+  | _ => false
+  end.
+Definition is_sign_negative v :=
+  match v with
+  | VAL_float32 x => Binary.Bsign _ _ x
+  | VAL_float64 x => Binary.Bsign _ _ x
+  | _ => false
+  end.
+Definition positive_nan t :=
+  match t with
+  | T_f32 => VAL_float32 (Wasm_float.Float32.canonical_nan false)
+  | _ => VAL_float64 (Wasm_float.Float64.canonical_nan false)
+  end.
+Definition canonical v := if is_nan v then positive_nan (typeof v) else v.
+Definition integral32 mode x := Binary.Bnearbyint 24 128 Wasm_float.FloatSize32.Hmax
+  (fun _ => Wasm_float.Float32.unspec_nan_nan) mode x.
+Definition integral64 mode x := Binary.Bnearbyint 53 1024 Wasm_float.FloatSize64.Hmax
+  (fun _ => Wasm_float.Float64.unspec_nan_nan) mode x.
+Definition fp_unary (op32 : Floats.float32 -> Floats.float32)
+    (op64 : Floats.float -> Floats.float) f a :=
+  match f, a with
+  | binary32, VAL_float32 x => canonical (VAL_float32 (op32 x))
+  | binary64, VAL_float64 x => canonical (VAL_float64 (op64 x))
+  | _,_ => positive_nan (float_type f)
+  end.
+Definition to_whole mode := fp_unary (integral32 mode) (integral64 mode).
+Definition square_root := fp_unary Floats.Float32.sqrt Floats.Float.sqrt.
+Definition whole_value f k a := @whole f k a@.
+Definition whole f k a := word (whole_value f k (float_value a)).
 
-Definition unary ops op x := @one op x@.
-Definition binary_value ops op x y := @two op x y@.
-Definition step ops := move (unary ops) (binary_value ops).
+Definition fp_binary (op32 : Floats.float32 -> Floats.float32 -> Floats.float32)
+    (op64 : Floats.float -> Floats.float -> Floats.float) f a b :=
+  match f, a, b with
+  | binary32, VAL_float32 x, VAL_float32 y => canonical (VAL_float32 (op32 x y))
+  | binary64, VAL_float64 x, VAL_float64 y => canonical (VAL_float64 (op64 x y))
+  | _,_,_ => positive_nan (float_type f)
+  end.
+Definition fp_add := fp_binary Floats.Float32.add Floats.Float.add.
+Definition fp_sub := fp_binary Floats.Float32.sub Floats.Float.sub.
+Definition fp_mul := fp_binary Floats.Float32.mul Floats.Float.mul.
+Definition fp_div := fp_binary Floats.Float32.div Floats.Float.div.
+Definition extreme minimum a b := @extreme minimum a b@.
+Definition arithmetic_value f k a b := @calculate f k a b@.
+Definition calculate_float f k a b := word (arithmetic_value f k (float_value a) (float_value b)).
+
+Definition unary op x := @one op x@.
+Definition binary_value op x y := @two op x y@.
+Definition step := move unary binary_value.
 
 Local Opaque T.trunc_word Nat.pow.
 
-Lemma trunc_dispatch ops op x :
-  T.is_trunc op -> unary ops op x = T.trunc_raw op x.
+Lemma trunc_dispatch op x :
+  T.is_trunc op -> unary op x = T.trunc_raw op x.
 Proof.
   intros range. unfold T.is_trunc in range.
   assert (op = 168 \/ op = 169 \/ op = 170 \/ op = 171 \/
@@ -101,10 +148,10 @@ Proof.
   destruct cases as [->|[->|[->|[->|[->|[->|[->| ->]]]]]]]; unfold unary, truncate_bits, T.trunc_raw; reflexivity.
 Qed.
 
-Theorem truncation ops op v stack env :
+Theorem truncation op v stack env :
   T.is_trunc op -> typeof v = T.input_type op ->
   let r := T.trunc_raw op (word v) in
-  step ops (op,[]) (word v :: stack) env = option_map (fun x => (x :: stack,env)) r /\
+  step (op,[]) (word v :: stack) env = option_map (fun x => (x :: stack,env)) r /\
   option_map Z.of_nat r =
     option_bind (Truncation.range (Truncation.target op) (T.signed op)) (Truncation.signed_source v) /\
   (Truncation.compatible (T.output_type op) (T.extension op) v ->
@@ -112,7 +159,7 @@ Theorem truncation ops op v stack env :
 Proof.
   intros valid kind r. split.
   - unfold step, r. rewrite (numeric_move _ _ _ _ _ _ _ (T.numeric_row op valid)).
-    rewrite (trunc_dispatch _ _ _ valid). destruct (T.trunc_raw op (word v)); reflexivity.
+    rewrite (trunc_dispatch _ _ valid). destruct (T.trunc_raw op (word v)); reflexivity.
   - split; [now apply T.raw_range|]. intros ok. exact (proj2 (T.truncation_step op v valid kind ok)).
 Qed.
 
@@ -170,11 +217,11 @@ Inductive int_conversion : nat -> datatypes.value -> datatypes.value -> option s
 | extend_signed x : int_conversion 172 (VAL_int32 x) (VAL_int64 (wasm_extend_s x)) (Some SX_S)
 | extend_unsigned x : int_conversion 173 (VAL_int32 x) (VAL_int64 (wasm_extend_u x)) (Some SX_U).
 
-Theorem cast ops op v w ext stack env :
+Theorem cast op v w ext stack env :
   int_conversion op v w ext ->
   let i := BI_cvtop (typeof w) CVO_convert (typeof v) ext in
   instruction op [] i /\
-  step ops (op,[]) (word v :: stack) env = Some (word w :: stack,env) /\
+  step (op,[]) (word v :: stack) env = Some (word w :: stack,env) /\
   MemoryExecution.numeric [BI_const v;i] (MemoryExecution.one w).
 Proof.
   intros conv i.
@@ -230,12 +277,12 @@ Inductive same_bits : nat -> value_type -> value_type -> Prop :=
 | raw_f32 : same_bits 190 T_i32 T_f32
 | raw_f64 : same_bits 191 T_i64 T_f64.
 
-Theorem reinterpret_bits ops op v out stack env :
+Theorem reinterpret_bits op v out stack env :
   same_bits op (typeof v) out ->
   let i := BI_cvtop out CVO_reinterpret (typeof v) None in
   let w := wasm_deserialise (bits v) out in
   instruction op [] i /\
-  step ops (op,[]) (word v :: stack) env = Some (word w :: stack,env) /\
+  step (op,[]) (word v :: stack) env = Some (word w :: stack,env) /\
   word w = word v /\ MemoryExecution.numeric [BI_const v;i] (MemoryExecution.one w).
 Proof.
   intros same i w.
@@ -357,9 +404,9 @@ Proof.
   - rewrite nth_error_map, (numbered _ _ _ _ row). reflexivity.
 Qed.
 
-Lemma comparison ops base width x y k r :
+Lemma comparison base width x y k r :
   integer_pair base width x y -> nth_error int_relations k = Some r ->
-  binary_value ops (base+k) (word x) (word y) =
+  binary_value (base+k) (word x) (word y) =
     Some (word (VAL_int32 (wasm_bool (app_relop (Relop_i r) x y)))).
 Proof.
   intros operands row.
@@ -377,17 +424,17 @@ Proof.
     rewrite (relation64 _ _ _ _ row). apply truth_word.
 Qed.
 
-Theorem compare_step ops base width x y k r stack env :
+Theorem compare_step base width x y k r stack env :
   integer_pair base width x y -> nth_error int_relations k = Some r ->
   let i := BI_relop (typeof x) (Relop_i r) in
   let v := VAL_int32 (wasm_bool (app_relop (Relop_i r) x y)) in
   instruction (base+k) [] i /\
-  step ops (base+k,[]) (word y :: word x :: stack) env = Some (word v :: stack,env) /\
+  step (base+k,[]) (word y :: word x :: stack) env = Some (word v :: stack,env) /\
   MemoryExecution.numeric [BI_const x;BI_const y;i] (MemoryExecution.one v).
 Proof.
   intros operands row i v. pose proof (relation_tag _ _ _ _ _ _ operands row) as tag.
   split; [now apply Numeric|]. split.
-  - unfold step. rewrite (numeric_move _ _ _ _ _ _ _ tag), (comparison _ _ _ _ _ _ _ operands row).
+  - unfold step. rewrite (numeric_move _ _ _ _ _ _ _ tag), (comparison _ _ _ _ _ _ operands row).
     reflexivity.
   - apply compare_values; destruct operands; reflexivity.
 Qed.
@@ -408,13 +455,13 @@ Proof.
   pose proof (Wasm_int.Int64.unsigned_range x). decide_integer.
 Qed.
 
-Theorem zero_test ops base width v stack env :
+Theorem zero_test base width v stack env :
   integer_pair base width v v ->
   let op := base-1 in
   let i := BI_testop (typeof v) TO_eqz in
   let w := VAL_int32 (wasm_bool (eqb (word v) 0)) in
   instruction op [] i /\
-  step ops (op,[]) (word v :: stack) env = Some (word w :: stack,env) /\
+  step (op,[]) (word v :: stack) env = Some (word w :: stack,env) /\
   MemoryExecution.numeric [BI_const v;i] (MemoryExecution.one w).
 Proof.
   intros operands op i w.
@@ -423,7 +470,7 @@ Proof.
     apply nth_error_In with (n:=base-1-69). inversion operands; vm_compute; reflexivity. }
   split; [now apply Numeric|]. split.
   - unfold step, w. rewrite (numeric_move _ _ _ _ _ _ _ tag).
-    assert (unary ops op (word v) = truth (eqb (word v) 0)) by (unfold op; inversion operands; reflexivity).
+    assert (unary op (word v) = truth (eqb (word v) 0)) by (unfold op; inversion operands; reflexivity).
     rewrite H, truth_word. reflexivity.
   - unfold w, i. inversion operands; subst.
     + rewrite zero32. apply test32.

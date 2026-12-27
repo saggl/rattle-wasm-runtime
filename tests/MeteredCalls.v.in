@@ -2,7 +2,7 @@
 From Coq Require Import List Arith Lia.
 From Wasm Require Import datatypes operations host opsem.
 From Proof Require Import IndexDecoding BodyStream StoreViews HostExecution StoreEffects.
-From Proof Require ControlTargets FrameSteps NumericSteps IntegerSteps FloatSteps.
+From Proof Require ControlTargets FrameSteps NumericSteps IntegerSteps FloatSteps FloatArithmetic.
 Import ListNotations.
 Local Notation "'not'" := negb (at level 10).
 Local Open Scope bool_scope.
@@ -78,7 +78,6 @@ Variable code : instance -> implementation.
 Variable memory : bindings -> option (nat * option nat).
 Variable global_refs : bindings -> list global_ref.
 Definition global_step (r : bindings) := StoreEffects.global_step (global_refs r).
-Variable ops : NumericSteps.operators.
 
 Definition signature (all : list instance) (addr : nat * nat) := @signature all addr@.
 Definition matches all addr (sig : list nat * list nat) := @matches all addr sig@.
@@ -147,7 +146,7 @@ Definition continued f xs env : activation :=
 Lemma operand_step all m f callers s op bs :
   fetched all m f (op,bs) -> (FrameSteps.pure op || FrameSteps.variable op) = true ->
   step_once all f callers s =
-  match NumericSteps.step ops (op,bs) (operands f) (locals f) with
+  match NumericSteps.step (op,bs) (operands f) (locals f) with
   | None => Done (Err (Trap,s))
   | Some (xs,env) => More (continued f xs env) callers s
   end.
@@ -183,7 +182,7 @@ Qed.
 Lemma charge all m f callers s op i input stack out fuel :
   fetched all m f (op,[]) -> FunctionBridge.numeric op (Some i) ->
   operands f = input ->
-  NumericSteps.step ops (op,[]) input (locals f) =
+  NumericSteps.step (op,[]) input (locals f) =
     option_map (fun v => (v :: stack,locals f)) out ->
   evaluate (S fuel) all f callers s =
     match out with
@@ -208,7 +207,7 @@ Theorem arithmetic all m f callers s width x y k r stack fuel :
     end.
 Proof.
   intros hit pair row input out.
-  destruct (IntegerSteps.arithmetic_step ops _ _ _ _ _ stack (locals f) pair row)
+  destruct (IntegerSteps.arithmetic_step _ _ _ _ _ stack (locals f) pair row)
     as [_ [step [value _]]].
   rewrite (charge _ _ _ _ _ _ _ _ _ _ _ hit (IntegerSteps.arithmetic_row _ _ _ _ _ pair row)
     input step), value. fold out. now destruct out.
@@ -222,9 +221,37 @@ Theorem count_bits all m f callers s width x k r stack fuel :
     evaluate fuel all (continued f (GlobalValues.word (app_unop (Unop_i r) x) :: stack) (locals f)) callers s.
 Proof.
   intros hit pair row input.
-  destruct (IntegerSteps.count_step ops _ _ _ _ stack (locals f) pair row) as [_ [step _]].
+  destruct (IntegerSteps.count_step _ _ _ _ stack (locals f) pair row) as [_ [step _]].
   exact (charge _ _ _ _ _ _ _ _ stack (Some (GlobalValues.word (app_unop (Unop_i r) x))) fuel
     hit (IntegerSteps.count_row _ _ _ _ pair row) input step).
+Qed.
+
+Theorem float_unary all m f callers s fmt x k r stack fuel :
+  fetched all m f (FloatArithmetic.unary_base fmt+k,[]) ->
+  FloatSteps.pair fmt x x -> nth_error FloatArithmetic.unary_ops k = Some r ->
+  operands f = GlobalValues.word x :: stack ->
+  let v := NumericSteps.whole_value fmt k x in
+  evaluate (S fuel) all f callers s =
+    evaluate fuel all (continued f (GlobalValues.word v :: stack) (locals f)) callers s.
+Proof.
+  intros hit pair row input v.
+  exact (charge _ _ _ _ _ _ _ _ stack (Some (GlobalValues.word v)) fuel
+    hit (FloatArithmetic.unary_row _ _ _ _ pair row) input
+    (FloatArithmetic.unary_step _ _ _ _ stack (locals f) pair row)).
+Qed.
+
+Theorem float_binary all m f callers s fmt x y k r stack fuel :
+  fetched all m f (FloatArithmetic.binary_base fmt+k,[]) ->
+  FloatSteps.pair fmt x y -> nth_error FloatArithmetic.binary_ops k = Some r ->
+  operands f = GlobalValues.word y :: GlobalValues.word x :: stack ->
+  let v := NumericSteps.arithmetic_value fmt k x y in
+  evaluate (S fuel) all f callers s =
+    evaluate fuel all (continued f (GlobalValues.word v :: stack) (locals f)) callers s.
+Proof.
+  intros hit pair row input v.
+  exact (charge _ _ _ _ _ _ _ _ stack (Some (GlobalValues.word v)) fuel
+    hit (FloatArithmetic.binary_row _ _ _ _ _ pair row) input
+    (FloatArithmetic.binary_step _ _ _ _ _ stack (locals f) pair row)).
 Qed.
 
 Theorem truncation all m f callers s op v stack fuel :
@@ -242,7 +269,7 @@ Theorem truncation all m f callers s op v stack fuel :
       (Truncation.signed_source v).
 Proof.
   intros hit valid kind operands_eq r.
-  destruct (NumericSteps.truncation ops op v stack (locals f) valid kind) as [step [range _]].
+  destruct (NumericSteps.truncation op v stack (locals f) valid kind) as [step [range _]].
   split; [|exact range].
   exact (charge _ _ _ _ _ _ _ _ stack r fuel hit (TruncationBits.numeric_row _ valid) operands_eq step).
 Qed.
@@ -304,14 +331,14 @@ Definition tested x y r := wasm_bool (app_relop r x y).
 Lemma comparison_step op x y r stack env :
   comparison op x y r ->
   (FrameSteps.pure op || FrameSteps.variable op) = true /\
-  NumericSteps.step ops (op,[]) (GlobalValues.word y :: GlobalValues.word x :: stack) env =
+  NumericSteps.step (op,[]) (GlobalValues.word y :: GlobalValues.word x :: stack) env =
     Some (GlobalValues.word (VAL_int32 (tested x y r)) :: stack,env).
 Proof.
   intros test. destruct test.
   - split; [exact (numeric_pure _ _ (NumericSteps.relation_tag _ _ _ _ _ _ H H0))|].
-    exact (proj1 (proj2 (NumericSteps.compare_step ops _ _ _ _ _ _ stack env H H0))).
+    exact (proj1 (proj2 (NumericSteps.compare_step _ _ _ _ _ _ stack env H H0))).
   - split; [exact (numeric_pure _ _ (FloatSteps.comparison_row _ _ _ _ _ H H0))|].
-    exact (proj1 (proj2 (FloatSteps.compare_step ops _ _ _ _ _ stack env H H0))).
+    exact (proj1 (proj2 (FloatSteps.compare_step _ _ _ _ _ stack env H H0))).
 Qed.
 
 Theorem compare_branch all m f body callers s bs d op x y r stack rest fuel :
@@ -546,7 +573,7 @@ Proof.
         destruct (memory_effect _ _ _ _ _ _ _ _ ok hit) as [kept [_ [_ other]]].
         split; [exact kept|]. intros j apart. cbn [after].
         rewrite other by exact (apart m loaded). now apply untouched.
-      * destruct (NumericSteps.step ops _ _ _) as [[xs env]|]; split; try solve [intros; assumption].
+      * destruct (NumericSteps.step _ _ _) as [[xs env]|]; split; try solve [intros; assumption].
         -- cbn [bounded]. lia.
         -- exact I.
 Qed.
@@ -657,6 +684,8 @@ Qed.
 End Dispatch.
 
 Print Assumptions execution_safety.
+Print Assumptions float_unary.
+Print Assumptions float_binary.
 Print Assumptions exhaustion.
 Print Assumptions nested_host.
 Print Assumptions metered_invocation.

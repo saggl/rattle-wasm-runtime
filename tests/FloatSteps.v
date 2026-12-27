@@ -39,7 +39,7 @@ Lemma comparison_value f x y k r :
   compare_float k (of_bits f (word x)) (of_bits f (word y)) =
     app_relop (Relop_f r) x y.
 Proof.
-  intros operands row. unfold compare_float, fp_eq, fp_lt, compare_bits.
+  intros operands row. unfold compare_float, test_float, fp_eq, fp_lt, compare_bits.
   rewrite (decode f x), (decode f y) by (destruct operands; reflexivity).
   destruct k as [|[|[|[|[|[|k]]]]]]; inversion row; subst; clear row;
     try (destruct k; discriminate); destruct operands as [a b|a b]; try reflexivity.
@@ -51,19 +51,19 @@ Proof.
   - rewrite <- (Floats.Float.cmp_le_lt_eq b a). exact (eq_sym (Floats.Float.cmp_swap Integers.Cle a b)).
 Qed.
 
-Theorem compare_step ops f x y k r stack env :
+Theorem compare_step f x y k r stack env :
   pair f x y -> nth_error comparisons k = Some r ->
   let op := comparison_base f+k in
   let i := BI_relop (typeof x) (Relop_f r) in
   let v := VAL_int32 (wasm_bool (app_relop (Relop_f r) x y)) in
   instruction op [] i /\
-  step ops (op,[]) (word y :: word x :: stack) env = Some (word v :: stack,env) /\
+  step (op,[]) (word y :: word x :: stack) env = Some (word v :: stack,env) /\
   MemoryExecution.numeric [BI_const x;BI_const y;i] (MemoryExecution.one v).
 Proof.
   intros operands row op i v. pose proof (comparison_row _ _ _ _ _ operands row) as tag.
   split; [now apply Numeric|]. split.
   - unfold step, op. rewrite (numeric_move _ _ _ _ _ _ _ tag).
-    assert (value : binary_value ops (comparison_base f+k) (word x) (word y) = Some (word v)).
+    assert (value : binary_value (comparison_base f+k) (word x) (word y) = Some (word v)).
     { unfold v. rewrite <- truth_word, <- (comparison_value _ _ _ _ _ operands row).
       destruct operands; destruct k as [|[|[|[|[|[|k]]]]]]; try reflexivity; destruct k; discriminate. }
     now rewrite value.
@@ -86,9 +86,9 @@ Definition float_of_int f z :=
 
 Definition conversion_base f := select f 178 183.
 
-Lemma integer_float_value ops f k x sign z :
+Lemma integer_float_value f k x sign z :
   integer_input k x sign z ->
-  NumericSteps.unary ops (conversion_base f+k) (word x) = Some (word (float_of_int f z)).
+  NumericSteps.unary (conversion_base f+k) (word x) = Some (word (float_of_int f z)).
 Proof.
   intros input.
   transitivity (Some (convert_float f k (word x))).
@@ -104,13 +104,13 @@ Proof.
       rewrite Z2Nat.id by apply Wasm_int.Int64.unsigned_range. destruct f; reflexivity.
 Qed.
 
-Theorem integer_float_step ops f k x sign z stack env :
+Theorem integer_float_step f k x sign z stack env :
   integer_input k x sign z ->
   let op := conversion_base f+k in
   let i := BI_cvtop (float_type f) CVO_convert (typeof x) (Some sign) in
   let v := float_of_int f z in
   FunctionBridge.numeric op (Some i) /\
-  step ops (op,[]) (word x :: stack) env = Some (word v :: stack,env) /\
+  step (op,[]) (word x :: stack) env = Some (word v :: stack,env) /\
   MemoryExecution.numeric [BI_const x;i] (MemoryExecution.one v).
 Proof.
   intros input op i v.
@@ -119,7 +119,7 @@ Proof.
     apply nth_error_In with (n:=op-69). unfold op. destruct input; destruct f; vm_compute; reflexivity. }
   split; [assumption|]. split.
   - unfold step. rewrite (numeric_move _ _ _ _ _ _ _ tag).
-    unfold op. now rewrite (integer_float_value _ _ _ _ _ _ input).
+    unfold op. now rewrite (integer_float_value _ _ _ _ _ input).
   - change (MemoryExecution.numeric [BI_const x;i] (computed (Some v))).
     assert (cvt (float_type f) (Some sign) x = Some v) as same by
       (unfold v; destruct input; destruct f; reflexivity).
@@ -166,8 +166,8 @@ Inductive precision : nat -> datatypes.value -> datatypes.value -> datatypes.val
 | demote x : precision 182 (VAL_float64 x) (VAL_float32 (narrow x)) (VAL_float32 (wasm_demote x))
 | promote x : precision 187 (VAL_float32 x) (VAL_float64 (widen x)) (VAL_float64 (wasm_promote x)).
 
-Lemma precision_value ops op x v w :
-  precision op x v w -> NumericSteps.unary ops op (word x) = Some (word v).
+Lemma precision_value op x v w :
+  precision op x v w -> NumericSteps.unary op (word x) = Some (word v).
 Proof.
   intros conv. destruct conv.
   - change (Some (rounded binary32 (of_bits binary64 (word (VAL_float64 x)))) =
@@ -178,11 +178,11 @@ Proof.
     unfold rounded. now rewrite (decode binary32 (VAL_float32 x) eq_refl).
 Qed.
 
-Theorem precision_step ops op x v w stack env :
+Theorem precision_step op x v w stack env :
   precision op x v w ->
   let i := BI_cvtop (typeof v) CVO_convert (typeof x) None in
   FunctionBridge.numeric op (Some i) /\
-  step ops (op,[]) (word x :: stack) env = Some (word v :: stack,env) /\
+  step (op,[]) (word x :: stack) env = Some (word v :: stack,env) /\
   same_result v w /\ MemoryExecution.numeric [BI_const x;i] (MemoryExecution.one w).
 Proof.
   intros conv i.
@@ -191,7 +191,7 @@ Proof.
     apply nth_error_In with (n:=op-69). destruct conv; vm_compute; reflexivity. }
   split; [assumption|]. split.
   - unfold step. rewrite (numeric_move _ _ _ _ _ _ _ tag).
-    now rewrite (precision_value _ _ _ _ _ conv).
+    now rewrite (precision_value _ _ _ _ conv).
   - split; [destruct conv; [apply demotion|apply promotion]|].
     change (MemoryExecution.numeric [BI_const x;i] (computed (Some w))).
     assert (cvt (typeof v) None x = Some w) as same by (destruct conv; reflexivity).
@@ -250,12 +250,7 @@ Proof.
 Qed.
 Local Close Scope Z_scope.
 
-Definition negative v :=
-  match v with
-  | VAL_float32 x => Binary.Bsign _ _ x
-  | VAL_float64 x => Binary.Bsign _ _ x
-  | _ => false
-  end.
+Local Notation negative := is_sign_negative.
 Definition replace_sign s v :=
   match v with
   | VAL_float32 x => VAL_float32 (set_sign s x)
@@ -310,9 +305,9 @@ Proof.
     end; destruct neg; reflexivity.
 Qed.
 
-Lemma sign_value ops f v neg :
+Lemma sign_value f v neg :
   pair f v v ->
-  NumericSteps.unary ops (sign_base f + (if neg : bool then 1 else 0)) (word v) =
+  NumericSteps.unary (sign_base f + (if neg : bool then 1 else 0)) (word v) =
     Some (word (sign_result neg v)).
 Proof.
   intros operands. unfold sign_result.
@@ -322,13 +317,13 @@ Proof.
   - apply Bool.eq_true_iff_eq. rewrite Bool.negb_true_iff, Nat.leb_gt, Nat.ltb_lt. reflexivity.
 Qed.
 
-Theorem sign_step ops f v neg stack env :
+Theorem sign_step f v neg stack env :
   pair f v v ->
   let op := sign_base f + (if neg : bool then 1 else 0) in
   let i := BI_unop (typeof v) (Unop_f (sign_op neg)) in
   let result := sign_result neg v in
   FunctionBridge.numeric op (Some i) /\
-  step ops (op,[]) (word v :: stack) env = Some (word result :: stack,env) /\
+  step (op,[]) (word v :: stack) env = Some (word result :: stack,env) /\
   MemoryExecution.numeric [BI_const v;i] (MemoryExecution.one result).
 Proof.
   intros operands op i result. assert (tag : FunctionBridge.numeric op (Some i)).
@@ -336,17 +331,12 @@ Proof.
     unfold op. inversion operands; subst; destruct neg; vm_compute; reflexivity. }
   split; [assumption|]. split.
   - unfold step. rewrite (numeric_move _ _ _ _ _ _ _ tag).
-    unfold op. now rewrite (sign_value _ _ _ _ operands).
+    unfold op. now rewrite (sign_value _ _ _ operands).
   - unfold result, i. rewrite <- (change_sign _ _ _ operands).
     apply MemoryExecution.unary. inversion operands; subst; reflexivity.
 Qed.
 
-Definition nan v :=
-  match v with
-  | VAL_float32 x => Binary.is_nan _ _ x
-  | VAL_float64 x => Binary.is_nan _ _ x
-  | _ => false
-  end.
+Local Notation nan := is_nan.
 Definition copy_code f := select f 152 166.
 
 (* WasmCert implements a sign change here with opp, whose NaN payload
@@ -370,13 +360,13 @@ Proof.
       try reflexivity; specialize (ok_nan eq_refl); discriminate.
 Qed.
 
-Theorem copy_step ops f x y stack env :
+Theorem copy_step f x y stack env :
   pair f x y ->
   let op := copy_code f in
   let i := BI_binop (typeof x) (Binop_f BOF_copysign) in
   let v := replace_sign (negative y) x in
   FunctionBridge.numeric op (Some i) /\
-  step ops (op,[]) (word y :: word x :: stack) env = Some (word v :: stack,env) /\
+  step (op,[]) (word y :: word x :: stack) env = Some (word v :: stack,env) /\
   ((nan x = true -> negative x = negative y) ->
     MemoryExecution.numeric [BI_const x;BI_const y;i] (MemoryExecution.one v)).
 Proof.
