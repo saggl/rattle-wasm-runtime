@@ -791,6 +791,7 @@ def prove(work):
         "EntryExecution": entry_execution(),
         "CallDispatch": Path(__file__).with_name("CallDispatch.v").read_text(),
         "FunctionExecution": Path(__file__).with_name("FunctionExecution.v").read_text(),
+        "NumericExecution": Path(__file__).with_name("NumericExecution.v").read_text(),
         "FrameExecution": Path(__file__).with_name("FrameExecution.v").read_text(),
         "LinkedExports": linked_exports(),
         "CallExample": call_example(),

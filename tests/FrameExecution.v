@@ -4,7 +4,7 @@ From Wasm Require Import datatypes operations opsem typing interpreter_func.
 From Wasm Require type_preservation.
 From Proof Require Import IndexDecoding FunctionBridge BodyStream ControlExecution
   HostExecution MeteredCalls EntryExecution.
-From Proof Require FunctionExecution FrameSteps NumericSteps LocalValues.
+From Proof Require FunctionExecution FrameSteps NumericSteps NumericExecution LocalValues.
 Import ListNotations interpreter_func.EmptyHost.
 Local Notation word := GlobalValues.word.
 Local Notation words := ControlTargets.words.
@@ -281,18 +281,45 @@ Proof.
     destruct tee; [exact reduce|now rewrite app_nil_r].
 Qed.
 
-Definition local_only i :=
+Lemma simulate_numeric C i ps t :
+  NumericExecution.numeric_kind i = true -> NumericExecution.total i ps t ->
+  simulates C [i] (Tf ps [t]).
+Proof.
+  intros kind supported. start_single.
+  destruct (NumericExecution.execute _ _ _ _ _ _ ins kind supported typed)
+    as (v & ty & row & step & reduction).
+  unchanged_frame [v].
+  - rewrite !ControlTargets.words_app, <- !app_assoc.
+    econstructor; [exact (numeric_pure _ _ row)|apply step|constructor].
+  - intros w caller n ls rest. unfold MemoryExecution.surround.
+    rewrite !map_app, <- !app_assoc.
+    rewrite (app_assoc (map BI_const vs) [i] rest).
+    apply (single_step _ _ _ _ _ _ _ below rest (map BI_const vs ++ [i]) [BI_const v]).
+    apply r_simple. exact (MemoryExecution.numeric_step _ _ reduction).
+Qed.
+
+Definition straight_line i :=
   match i with
   | BI_const _ | BI_drop | BI_nop | BI_select
   | BI_get_local _ | BI_set_local _ | BI_tee_local _ => true
-  | _ => false
+  | _ => NumericExecution.selected i
   end.
 
 Theorem typed_moves C code tf :
-  be_typing C code tf -> forallb local_only code = true -> simulates C code tf.
+  be_typing C code tf -> forallb straight_line code = true -> simulates C code tf.
 Proof.
   intros types. induction types; intros local; try discriminate.
   - apply simulate_const.
+  - apply simulate_numeric; [reflexivity|]. apply NumericExecution.unary_total; [assumption|].
+    exact (proj1 (proj1 (Bool.andb_true_iff _ _) local)).
+  - apply simulate_numeric; [reflexivity|]. apply NumericExecution.binary_total; [assumption|].
+    exact (proj1 (proj1 (Bool.andb_true_iff _ _) local)).
+  - apply simulate_numeric; [reflexivity|now apply NumericExecution.test_total].
+  - apply simulate_numeric; [reflexivity|now apply NumericExecution.compare_total].
+  - destruct sx; [|discriminate]. apply simulate_numeric; [reflexivity|].
+    apply NumericExecution.conversion_total; [assumption|].
+    exact (proj1 (proj1 (Bool.andb_true_iff _ _) local)).
+  - apply simulate_numeric; [reflexivity|now apply NumericExecution.reinterpret_total].
   - apply simulate_nop.
   - apply simulate_drop.
   - apply simulate_select.
@@ -308,7 +335,7 @@ Proof.
 Qed.
 
 Lemma linear_encoding tree code :
-  corresponds tree code -> forallb local_only code = true -> Forall2 encoded (emit tree []) code.
+  corresponds tree code -> forallb straight_line code = true -> Forall2 encoded (emit tree []) code.
 Proof.
   intros corr. induction corr; intros local.
   - constructor.
@@ -380,7 +407,7 @@ Theorem invoke all m addr id args rs groups tree instrs owner C :
   let ts := TypingBridge.Indexed.flatten_groups groups in
   instantiation_spec.module_func_typing C
     (Build_module_func (Mk_typeidx id) ts instrs) (Tf (map typeof args) rs) ->
-  forallb local_only instrs = true ->
+  forallb straight_line instrs = true ->
   exists values, map typeof values = rs /\
     (forall s budget,
       run all addr (map word args) s budget =
@@ -453,7 +480,7 @@ Theorem from_bytes input source extra name bindings i id sig :
     nth_error fs i = Some (Build_module_func (Mk_typeidx id) ts instrs) /\
     (valid = true <-> exists ins outs,
       instantiation_spec.module_typing (ModuleValidation.build source tfs fs gs es ds extra) ins outs) /\
-    (valid = true -> forallb local_only instrs = true ->
+    (valid = true -> forallb straight_line instrs = true ->
      forall all j args owner,
        nth_error all j = Some m -> map typeof args = ps ->
        exists values, map typeof values = rs /\
