@@ -1,0 +1,52 @@
+(* SPDX-License-Identifier: Apache-2.0 *)
+From Coq Require Import List Arith.
+From Proof Require Requests HostExecution.
+Import Requests (Numbers, Written).
+Import HostExecution (Unsupported, Trap, Exhausted).
+Module Q := Requests.
+
+(* The value returned by the command contract, before CLI formatting.
+   Failures carry only a status, never a partial report. *)
+Inductive result :=
+| Err : nat -> result
+| Ok : Q.response * nat * nat * nat -> result.
+
+Definition command report :=
+  match report with
+  | Q.Failure Unsupported => @command (Err Unsupported)@
+  | Q.Failure Trap => @command (Err Trap)@
+  | Q.Failure Exhausted => @command (Err Exhausted)@
+  | Q.Success (Numbers values,steps,pages) => @command (Ok (Numbers values, steps, pages))@
+  | Q.Success (Written bytes,steps,pages) => @command (Ok (Written bytes, steps, pages))@
+  end.
+
+Definition byte_count answer :=
+  match answer with Numbers _ => 0 | Written bytes => length bytes end.
+
+(* Independent inverse for the five cases. Reject other status codes,
+   including the CLI's I/O status, and inconsistent output lengths. *)
+Definition recover result :=
+  match result with
+  | Err 1 => Some (Q.Failure Unsupported)
+  | Err 3 => Some (Q.Failure Trap)
+  | Err 4 => Some (Q.Failure Exhausted)
+  | Err _ => None
+  | Ok (answer,steps,pages,count) =>
+    if Nat.eqb count (byte_count answer) then Some (Q.Success (answer,steps,pages)) else None
+  end.
+
+Theorem exact report result : command report = result <-> recover result = Some report.
+Proof.
+  split.
+  - intros <-. destruct report as [[[[values|bytes] steps] pages]|[]]; try reflexivity.
+    cbn [command recover byte_count]. now rewrite Nat.eqb_refl.
+  - destruct result as [[|[|[|[|[|k]]]]]|[[[answer steps] pages] count]]; try discriminate;
+      try (intros [= <-]; reflexivity).
+    cbn [recover]. destruct (Nat.eqb count _) eqn:correct; [|discriminate].
+    apply Nat.eqb_eq in correct. intros [= <-]. subst count. now destruct answer.
+Qed.
+
+Corollary unique a b : command a = command b -> a = b.
+Proof.
+  intros same. apply exact in same. pose proof (proj1 (exact b _) eq_refl). congruence.
+Qed.

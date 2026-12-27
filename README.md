@@ -45,6 +45,9 @@ admission, startup and all requests in a batch. For any supplied
 modules, [host capabilities](#host-calls-and-resource-limits) and
 budgets, Coq proves there is exactly one report. It contains the
 ordered results or output bytes and usage counts, or the first failure.
+[Coq](tests/Command.v.in) and [Lean](lean/Command.lean) check how the
+command turns that report into a success value or a status code.
+
 Every guest step preserves memories and globals outside the executing
 module's bindings. Changing data outside the bindings of the modules
 a call enters cannot affect its result or fuel use. The proof covers
@@ -52,8 +55,9 @@ cuts through loops and recursion.
 
 For [WebAssembly-only providers](tests/LinkedRequests.v.in), Coq also
 follows the same execution through WasmCert stores and frames, including
-failed imports and out-of-bounds segments. Mixed batches use [flat instruction rules](tests/GuestTransitions.v)
-and check host operations against a separate WasmCert host.
+failed imports and out-of-bounds segments. Mixed batches use
+[flat instruction rules](tests/GuestTransitions.v) and check host
+operations against a separate WasmCert host.
 
 The [reference rules](tests/Reference.v) use WasmCert reductions and
 explicit rules for 36 numeric instructions and five signed loads.
@@ -860,6 +864,14 @@ contract to the reference result. Success returns values or buffered
 bytes, fuel used, pages allocated and the output byte count. Failure
 returns only a status code, 1 for rejection, 3 for a trap or 4 for
 exhaustion. A failed batch releases no partial report.
+
+[RuntimeCorrectness.public](tests/RuntimeCorrectness.v) proves that each
+batch has exactly one command result. Coq and Lean check the same five
+equations in [Lib.antt](specs/Lib.antt) against an inverse that recovers
+the original report. The inverse rejects unrecognized statuses, a nonzero
+byte count for a numeric response and any count that differs from the
+length of the returned output. This check is part of the proof and adds
+no runtime work.
 
 The proof starts with the parsed requests and the bytes supplied by
 the host. Argument parsing, file contents, formatting, writes and the
@@ -2288,7 +2300,7 @@ discrepancies described above.
 
 #### Shared equations
 
-The Coq proofs use 370 distinct equations from the AnTT sources.
+The Coq proofs use 375 distinct equations from the AnTT sources.
 For example, the loop rule puts an empty label on the label stack even
 when the loop returns a value. Coq checks that equation for arbitrary
 loop bodies, enclosing labels and parent stacks.

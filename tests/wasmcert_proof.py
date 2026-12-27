@@ -530,6 +530,11 @@ def frame_steps():
     return fill("FrameSteps", [], [], clauses)
 
 
+def command_equations():
+    specs = Path(__file__).resolve().parents[1] / "specs/Lib.antt"
+    return equations(specs, "abbrev pub command :", "abbrev pub invoke :")
+
+
 def integer_equations():
     """The implementation equations checked in both Lean and Coq."""
     root = Path(__file__).resolve().parents[1]
@@ -994,6 +999,7 @@ def prove(work):
         "MixedBatch": Path(__file__).with_name("MixedBatch.v").read_text(),
         "HostHistory": Path(__file__).with_name("HostHistory.v").read_text(),
         "ReadIsolation": Path(__file__).with_name("ReadIsolation.v").read_text(),
+        "Command": fill("Command", [], [], command_equations()),
         "RuntimeCorrectness": Path(__file__).with_name("RuntimeCorrectness.v").read_text(),
         "CallExample": call_example(),
     }

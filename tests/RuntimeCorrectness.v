@@ -1,7 +1,7 @@
 (* SPDX-License-Identifier: Apache-2.0 *)
 From Coq Require Import List.
 From Proof Require CoreModule LinkedStartup LinkedRequests Requests CapabilitySafety MixedBatch ReadIsolation
-  HostHistory.
+  HostHistory Command.
 Import ListNotations.
 Module S := LinkedStartup.
 Module R := LinkedRequests.
@@ -93,6 +93,10 @@ Record protections plan pages limit : Prop := {
   host_calls : HostHistory.recorded plan pages limit
 }.
 
+Definition command_result inputs input mode items limit pages result :=
+  exists report, behavior inputs input mode items limit pages report /\
+    Command.recover result = Some report.
+
 (* No decoding, successful linking, termination or sufficiency of fuel
    is assumed. The iff covers all failures as well as successful reports. *)
 Theorem from_bytes inputs input :
@@ -103,6 +107,8 @@ Theorem from_bytes inputs input :
       forall mode items,
         let actual := R.invoke plan (S.checked main) mode items limit pages in
         (forall reply, behavior inputs input mode items limit pages reply <-> actual = reply) /\
+        (forall result, command_result inputs input mode items limit pages result <->
+          Command.command actual = result) /\
         C.report plan pages limit actual /\ C.limits inputs pages limit actual.
 Proof.
   destruct (C.supplied_plan inputs) as (plan & paired & good).
@@ -115,12 +121,16 @@ Proof.
   intros limit pages. split.
   { constructor; [now apply C.guards|now apply ReadIsolation.staged|now apply HostHistory.staged]. }
   intros mode items actual.
-  split.
-  - intros reply. unfold actual. rewrite <- (MixedBatch.batch_exact _ _ _ _ _ _ reply good approved).
+  assert (forall reply, behavior inputs input mode items limit pages reply <-> actual = reply) as reports.
+  { intros reply. unfold actual. rewrite <- (MixedBatch.batch_exact _ _ _ _ _ _ reply good approved).
     split.
     + intros (other & m & sources & [ok _] & execution).
       now rewrite (unique_plan _ _ _ checked sources),(S.unique_submission _ _ _ valid ok).
-    + intros path. now exists plan,main.
+    + intros path. now exists plan,main. }
+  split; [exact reports|]. split.
+  - intros result. rewrite Command.exact. split.
+    + intros (report & path & received). now rewrite (proj1 (reports _) path).
+    + intros received. exists actual. split; [now apply reports|assumption].
   - pose proof (C.invocation _ _ pages limit mode items good approved) as result.
     exact (conj result (C.within_limits _ _ _ _ _ paired result)).
 Qed.
@@ -132,6 +142,15 @@ Proof.
   destruct (proj2 (run limit pages) mode items) as [exact _].
   exists (R.invoke plan (S.checked main) mode items limit pages).
   split; [now apply exact|intros reply; now apply exact].
+Qed.
+
+Corollary public inputs input mode items limit pages :
+  exists! result, command_result inputs input mode items limit pages result.
+Proof.
+  destruct (deterministic inputs input mode items limit pages) as (report & ran & only).
+  exists (Command.command report). split.
+  - exists report. split; [assumption|now apply Command.exact].
+  - intros result (other & path & received). rewrite (only _ path). now apply Command.exact.
 Qed.
 
 Print Assumptions from_bytes.

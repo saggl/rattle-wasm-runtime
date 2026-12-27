@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Check Lean's i32 and i64 theorems against the current AnTT equations."""
+"""Check Lean's integer and command theorems against the current AnTT equations."""
 from pathlib import Path
 import re
 import subprocess
 
-from wasmcert_proof import integer_equations
+from wasmcert_proof import command_equations, integer_equations
 
 
 root = Path(__file__).resolve().parents[1]
@@ -22,14 +22,24 @@ def definitions():
     return "\n\n".join(result)
 
 
-def main():
+def command_cases():
+    return "\n".join("  | " + rule.removeprefix("command ").replace(" =", " =>", 1)
+                     for rule in command_equations())
+
+
+def check(name, expected, spec):
     directory = root / "lean"
-    source = (directory / "Integer.lean").read_text()
+    source = (directory / name).read_text()
     _, body = source.split("-- Begin AnTT equations\n")
     body, _ = body.split("\n-- End AnTT equations")
-    if body != definitions():
-        raise ValueError("Update Integer.lean from specs/Integer.antt")
-    subprocess.run(["lean", "-DwarningAsError=true", "Integer.lean"], cwd=directory, check=True)
+    if body != expected:
+        raise ValueError(f"Update {name} from specs/{spec}")
+    subprocess.run(["lean", "-DwarningAsError=true", name], cwd=directory, check=True)
+
+
+def main():
+    check("Integer.lean", definitions(), "Integer.antt")
+    check("Command.lean", command_cases(), "Lib.antt")
 
 
 if __name__ == "__main__":
