@@ -4,6 +4,7 @@ From Wasm Require Import datatypes operations typing instantiation_spec interpre
 From Proof Require Import IndexDecoding FunctionBridge BodyStream HostExecution
   MeteredCalls EntryExecution StructuredExecution CallExecution.
 From Wasm Require instantiation_properties.
+From Proof Require StoreEffects StateExecution.
 Module IP := instantiation_properties.
 Import ListNotations interpreter_func.EmptyHost.
 Local Notation tags := TypingBridge.Indexed.tags_of.
@@ -29,7 +30,7 @@ Proof.
   - exact (ih _ _ found hit).
 Qed.
 
-Definition executable fn := forallb (supported true) (modfunc_body fn).
+Definition executable mutable fn := forallb (supported (linked_scope mutable)) (modfunc_body fn).
 
 (* Every function in the validated module uses the same context.
    An index into its signatures identifies both the original flat
@@ -69,9 +70,12 @@ Proof.
     exact (conj bound (conj same valid)).
 Qed.
 
-Definition decoded_functions m tfs fs fts ins :=
+Definition decoded_functions m tfs fs fts ins wasm :=
   types m = map tags tfs /\
-  exists C, tc_types_t C = tfs /\ tc_func_t C = ext_t_funcs ins ++ fts /\ functions_at m C fs fts.
+  exists C, tc_types_t C = tfs /\ tc_func_t C = ext_t_funcs ins ++ fts /\
+    tc_global C = ext_t_globs ins ++ map modglob_type (mod_globals wasm) /\
+    tc_memory C = ext_t_mems ins ++ mod_mems wasm /\
+    functions_at m C fs fts.
 
 Theorem decoded input source extra name bindings :
   ModuleValidation.decode UnicodeNames.utf8 (bytes input) = Some (source,extra) ->
@@ -80,7 +84,7 @@ Theorem decoded input source extra name bindings :
       (ModuleValidation.tabs source) (ModuleValidation.mems source) fts) defs in
     let wasm := ModuleValidation.build source tfs fs gs es ds extra in
     (valid = true <-> module_typing wasm ins outs) /\
-    (valid = true -> decoded_functions (guest name source extra bindings) tfs fs fts ins).
+    (valid = true -> decoded_functions (guest name source extra bindings) tfs fs fts ins wasm).
 Proof.
   intros decoded.
   destruct (ModuleValidation.module_validation _ _ _ _ decoded) as
@@ -92,11 +96,13 @@ Proof.
     apply (proj2 (proj1 (ModuleCompleteness.validation_exact _ _ _ _ checked))).
     now exists ins,outs.
   - intros valid. split; [exact sigs|].
-    destruct (proj2 checked valid) as (actual & gts & typed & _).
+    destruct (proj2 checked valid) as (actual & gts & typed & _ & _ & globals & _).
     pose proof (proj1 (ModuleCompleteness.functions_complete _ _ _ typed eq_refl eq_refl)) as gather.
     cbn [tc_types_t] in gather. rewrite types in gather. injection gather as <-.
     match type of typed with Forall2 (module_func_typing ?C) _ _ => exists C end.
     split; [reflexivity|]. split; [reflexivity|].
+    split; [now rewrite <- (proj1 (ModuleCompleteness.globals_complete _ _ _ globals))|].
+    split; [reflexivity|].
     apply (functions_ready _ _ _ _ defs); [exact (eq_sym decl)|exact sigs| |exact paired_defs|exact typed|].
     + unfold guest. cbn [code]. now rewrite bodies.
     + exact (FunctionSections.signatures_core _ _ layout).
@@ -176,18 +182,23 @@ Proof.
   rewrite Nat.sub_0_r. now destruct i.
 Qed.
 
-Lemma closures all m s w index fs fts C owner prior :
+Definition resources s w m owner gs ms :=
+  StateExecution.links (map StoreEffects.maximum (memories s)) (MemoryExecution.layout w)
+    m owner gs ms.
+
+Lemma closures all m s w index fs fts C owner prior mutable :
   nth_error all index = Some m ->
   functions (refs m) = [] -> tc_func_t C = fts ->
   types m = map tags (tc_types_t C) ->
-  functions_at m C fs fts -> forallb executable fs = true ->
+  functions_at m C fs fts -> forallb (executable mutable) fs = true ->
   inst_types owner = tc_types_t C ->
   inst_funcs owner = IP.gen_index (length prior) (length fs) ->
   s_funcs w = prior ++ map (fun fn => IP.gen_func_instance host_function_eqType fn owner) fs ->
   slots s m w owner index (length prior) fts ->
-  closed all s w (local_program index (length prior) fts).
+  (mutable = true -> resources s w m owner (tc_global C) (tc_memory C)) ->
+  closed all s w (local_program index (length prior) fts) mutable.
 Proof.
-  intros loaded no_imports funcs sigs entries enabled types addresses store table.
+  intros loaded no_imports funcs sigs entries enabled types addresses store table links.
   intros [mid i] a [ps rs] [same [at_i found]]. cbn [fst snd] in *. subst mid a.
   destruct (entries _ _ _ found) as (id & groups & tree & body & hit & entry & corr & small & typed).
   exists m,id,groups,tree,body,owner,C. do 5 (split; [assumption|]). split.
@@ -199,7 +210,7 @@ Proof.
       rewrite Nat.sub_diag, Nat.add_0_l, nth_error_map, hit.
       unfold IP.gen_func_instance. cbn [modfunc_type modfunc_locals modfunc_body option_map].
       rewrite types, (ssrbool.elimT eqtype.eqP (proj1 (proj2 typed))). reflexivity.
-    + split; [|exact (conj types (conj sigs table))].
+    + split; [exact links|]. split; [|exact (conj types (conj sigs table))].
       intros j [params results] at_j. rewrite funcs in at_j.
       destruct (entries _ _ _ at_j) as (k & locals & code & instrs & fn & _).
       exists (length prior+j). rewrite addresses,no_imports,local_address.
@@ -210,7 +221,7 @@ Qed.
 (* The instantiation premise supplies actual function addresses, including
    the offset of every closure in a nonempty WasmCert store. The table
    premise is only about data, never the outcome of an indirect call. *)
-Theorem from_bytes input source extra name bindings :
+Theorem from_bytes mutable input source extra name bindings :
   ModuleValidation.decode UnicodeNames.utf8 (bytes input) = Some (source,extra) ->
   let m := guest name source extra bindings in
   exists tfs fs gs es ds fts defs ins outs,
@@ -219,29 +230,56 @@ Theorem from_bytes input source extra name bindings :
     let wasm := ModuleValidation.build source tfs fs gs es ds extra in
     (valid = true <-> module_typing wasm ins outs) /\
     (valid = true -> ext_t_funcs ins = [] -> functions bindings = [] ->
-      forallb executable fs = true ->
+      forallb (executable mutable) fs = true ->
       forall all index s (old w : store_record) vs owner exports start,
         let base := length (s_funcs old) in
         nth_error all index = Some m -> ext_funcs vs = [] ->
         instantiate host_function_eqType host_instance old wasm vs (w,owner,exports,start) ->
         slots s m w owner index base fts ->
+        initial_stores s w mutable ->
+        (mutable = true -> resources s w m owner
+          (ext_t_globs ins ++ map modglob_type (mod_globals wasm))
+          (ext_t_mems ins ++ mod_mems wasm)) ->
         forall i args rs caller budget, nth_error fts i = Some (Tf (map typeof args) rs) ->
-          agreement all s w (local_program index base fts) caller rs m (index,i) (base+i) args budget).
+          agreement all s w (local_program index base fts) mutable caller rs m (index,i) (base+i) args budget).
 Proof.
   intros hit m. destruct (decoded _ _ _ name bindings hit) as
     (tfs & fs & gs & es & ds & fts & defs & ins & outs & checked & functions).
   exists tfs,fs,gs,es,ds,fts,defs,ins,outs. split; [exact checked|].
   intros valid no_functions empty enabled all index s old w vs owner exports start base
-    loaded externals allocation table i args rs caller budget found.
-  destruct (functions valid) as [sigs (C & types & context & entries)].
+    loaded externals allocation table initial links i args rs caller budget found.
+  destruct (functions valid) as [sigs (C & types & context & globals & memories & entries)].
   rewrite no_functions in context.
   destruct (instantiated _ _ _ _ _ _ _ allocation) as (owner_types & addresses_ok & store).
   unfold addresses in addresses_ok. rewrite externals in addresses_ok.
-  assert (ready : closed all s w (local_program index base fts)).
-  { apply (closures all m s w index fs fts C owner (s_funcs old));
-      first [assumption|rewrite types; assumption]. }
-  apply invoke; [assumption|exact loaded|]. unfold local_program. now cbn [fst snd].
+  assert (ready : closed all s w (local_program index base fts) mutable).
+  { apply (closures all m s w index fs fts C owner (s_funcs old) mutable);
+      first [assumption|rewrite types; assumption|rewrite globals,memories; assumption]. }
+  apply invoke; [assumption|exact initial|exact loaded|]. unfold local_program. now cbn [fst snd].
 Qed.
 
 Print Assumptions instantiated.
 Print Assumptions from_bytes.
+
+(* In a module with no imported functions the only participating
+   instance is the selected one, even if other modules are installed.
+   This applies to every return, trap and resource limit. *)
+Theorem private_slots all m index base fts s w mutable caller rs i args budget out billed :
+  nth_error all index = Some m ->
+  agreement all s w (local_program index base fts) mutable caller rs m (index,i) (base+i) args budget ->
+  run all (index,i) (map GlobalValues.word args) s budget = (out,billed) ->
+  let t := StoreEffects.final_store out in
+  StateExecution.outside m s t /\ output t = output s /\ entries t = entries s.
+Proof.
+  intros here agreed actual t.
+  destruct (final_state _ _ _ _ _ _ _ _ _ _ _ _ _ _ agreed actual) as [after paired].
+  assert (only : forall other, participates all (local_program index base fts) other -> other = m).
+  { intros other (addr & a & tf & [where_at _] & lookup).
+    rewrite where_at,here in lookup. now injection lookup. }
+  split; [|exact (conj (fixed_output _ _ _ _ _ _ _ paired) (fixed_entries _ _ _ _ _ _ _ paired))].
+  destruct (isolation _ _ _ _ _ _ _ paired) as [mems globals]. split; intros j apart.
+  - apply mems. intros other linked. now rewrite (only other linked).
+  - apply globals. intros other linked. now rewrite (only other linked).
+Qed.
+
+Print Assumptions private_slots.

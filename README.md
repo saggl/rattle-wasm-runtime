@@ -46,7 +46,9 @@ For [functions with loops and recursive calls](#host-calls-and-resource-limits),
 Coq derives the return, trap or resource cutoff from the decoded module
 and WasmCert instantiation. This covers locals, structured control,
 direct and indirect calls, stack operations and 87 numeric instructions.
-The proof works for every fuel allowance, including in infinite loops.
+With matching stores and bindings it also covers globals, all stores,
+full-width and unsigned loads, memory size and growth. The proof works
+for every fuel allowance, including in infinite loops.
 For [all 14 load instructions](#memory-loads), Coq checks byte order and
 bounds against WasmCert and sign extension against the Core arithmetic rule.
 It also checks [float truncation](#float-to-integer-truncation) from raw
@@ -1904,8 +1906,21 @@ indirect target traps even at the depth limit. A valid call at that
 limit charges one last step and reports exhaustion with 1,023 suspended
 callers. Running out of fuel earlier leaves a resumable execution prefix.
 
-The functions in these proofs leave the store unchanged. Globals,
-memory operations, host calls and the remaining numeric instructions
+[StateExecution](tests/StateExecution.v) extends both call theorems
+with global reads and writes, full-width and unsigned loads, all stores,
+`memory.size` and `memory.grow`. This requires matching initial values,
+memory bytes, limits and bindings, valid sparse memories and an output
+channel within its quota. A caller resumes with the callee's updated
+store. Writes before a trap or a resource cutoff survive.
+
+`ModuleExecution.private_slots` proves that every global and memory slot
+outside the selected module's bindings keeps its original value, even
+when other modules are installed. A missing memory binding grants no
+access to slot zero. Table entries and output stay unchanged. For linked
+calls, the protected slots are those outside the bindings of all modules
+supplying functions to the program.
+
+Signed packed loads, host calls and the remaining numeric instructions
 still have separate proofs. Relating them to a single execution of
 the linked evaluator remains open.
 
@@ -2107,7 +2122,7 @@ patterns for recursive cases. Python translates the terms, including matches and
 Missing, duplicate or unexpected cases fail the build.
 The script also checks archive digests, builds the required theories,
 copies the signature tables and examples into equalities checked by Coq,
-and rechecks all 54 proof files with `coqchk`.
+and rechecks all 55 proof files with `coqchk`.
 To reproduce it on Debian 12 with `ca-certificates`, `make`, `python3`,
 `coq`, `libcoq-mathcomp-ssreflect`, `libcoq-ext-lib` and `libcoq-flocq`
 installed, run

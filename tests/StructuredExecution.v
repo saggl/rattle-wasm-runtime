@@ -4,7 +4,7 @@ From Wasm Require Import datatypes operations opsem typing typing_inversion inte
 From Wasm Require type_preservation.
 From Proof Require Import IndexDecoding FunctionBridge BodyStream ControlExecution
   HostExecution MeteredCalls EntryExecution FrameExecution.
-From Proof Require CallDispatch FunctionExecution FrameSteps LocalValues.
+From Proof Require StateExecution CallDispatch FunctionExecution FrameSteps LocalValues.
 Import ListNotations interpreter_func.EmptyHost.
 Local Open Scope bool_scope.
 Module T := ControlTargets.
@@ -17,14 +17,20 @@ Local Notation config := (unit * store_record * datatypes.frame * list administr
 (* The single-frame theorem excludes calls and works for any store.
    With calls enabled, progress also describes the transfer and the
    typed resumption. CallExecution resolves these in the linked store. *)
+Inductive scope := single | linked_scope (with_state : bool).
+Definition calls mode := match mode with single => false | linked_scope _ => true end.
+Definition stateful mode := match mode with single => false | linked_scope b => b end.
+
 Section Instructions.
-Variable calls : bool.
+Variable mode : scope.
 
 Fixpoint supported i :=
   match i with
   | BI_block _ xs | BI_loop _ xs => forallb supported xs
   | BI_if _ xs ys => forallb supported xs && forallb supported ys
-  | BI_call _ | BI_call_indirect _ => calls
+  | BI_call _ | BI_call_indirect _ => calls mode
+  | BI_get_global _ | BI_set_global _ | BI_current_memory | BI_grow_memory
+  | BI_load _ _ _ _ | BI_store _ _ _ _ => StateExecution.enabled i && stateful mode
   | BI_br _ | BI_br_if _ | BI_br_table _ _ | BI_return => true
   | _ => straight_line i
   end.
@@ -159,7 +165,7 @@ Inductive progress (f : activation) (before : config) : Prop :=
     (match result with Some vs => map typeof vs = rs | None => True end) ->
     progress f before
 | calling ref ls below rest selector j args results tail :
-    calls = true ->
+    calls mode = true ->
     bound (fst (address f)) (f_inst ref) ->
     call_type C selector j = Some (Tf (map typeof args) results) ->
     before = body_at w caller ref (length rs) ls
@@ -171,6 +177,16 @@ Inductive progress (f : activation) (before : config) : Prop :=
       end) ->
     (forall vs, map typeof vs = results ->
       synced (continued f (words vs ++ tail) (locals f)) (start_at ref ls (below ++ vs) rest)) ->
+    progress f before
+| accessing ref ls vs rest op bs i ts :
+    stateful mode = true ->
+    bound (fst (address f)) (f_inst ref) ->
+    before = start_at ref ls vs (i::rest) ->
+    fetched all m f (op,bytes bs) -> StateExecution.item op bs i ->
+    be_typing (context_at C rs ls) [i] (Tf (map typeof vs) ts) ->
+    operands f = words vs ++ T.saved ls ->
+    (forall us, map typeof us = ts ->
+      synced (continued f (words us ++ T.saved ls) (locals f)) (start_at ref ls us rest)) ->
     progress f before.
 
 Lemma moved f ref p : matches f ref -> matches (positioned f p) ref.
@@ -509,6 +525,7 @@ Qed.
 
 Lemma leaf_cases op bs i :
   FunctionBridge.instruction op bs i -> supported i = true ->
+  (stateful mode = true /\ StateExecution.item op bs i) \/
   straight_line i = true \/
   (op = 15 /\ bs = [] /\ i = BI_return) \/
   (exists d, op = 12 /\ i = BI_br d /\ field_at bs d []) \/
@@ -517,30 +534,33 @@ Lemma leaf_cases op bs i :
   (exists j, op = 16 /\ i = BI_call j /\ field_at bs j []) \/
   (exists j, op = 17 /\ i = BI_call_indirect j /\ field_at bs j [Byte.x00]).
 Proof.
-  intros ins allowed. destruct ins; try (left; exact allowed); try discriminate.
-  - now right; left.
-  - right. right. left. eauto.
-  - right. right. right. left. eauto.
-  - do 4 right. left. eauto.
-  - do 5 right. left. eauto.
-  - do 6 right. eauto.
-  - left. match goal with r : row _ _ _ _ |- _ =>
-      cbn [row seq combine In] in r;
-      destruct r as [e|[e|[e|[e|[e|[]]]]]]; inversion e; subst; exact allowed
-    end.
-  - left. match goal with r : access_at _ _ |- _ =>
-      pose proof (in_combine_r _ _ _ _ r) as possible;
-      cbn [StackTyping.accesses In] in possible;
-      repeat destruct possible as [<-|possible]; first [exact allowed|contradiction]
-    end.
-  - left. lazymatch goal with r : FunctionBridge.numeric _ _ |- _ =>
-      pose proof (in_combine_r _ _ _ _ r) as possible;
-      assert (test : forallb (fun item => match item with
-        | Some i => Bool.eqb (supported i) (straight_line i) | None => false end)
-        StackTyping.instructions = true) by reflexivity;
-      apply forallb_forall with (x:=Some i) in test; [|exact possible];
-      cbn beta iota in test; exact (eq_trans (eq_sym (proj1 (Bool.eqb_true_iff _ _) test)) allowed)
-    end.
+  intros ins allowed. destruct (StateExecution.enabled i) eqn:enabled.
+  - left. split; [|exact (StateExecution.classified _ _ _ ins enabled)].
+    destruct i; try discriminate; cbn [supported] in allowed; now rewrite enabled in allowed.
+  - right. destruct ins; try (left; exact allowed); try discriminate.
+    + now right; left.
+    + right. right. left. eauto.
+    + right. right. right. left. eauto.
+    + do 4 right. left. eauto.
+    + do 5 right. left. eauto.
+    + do 6 right. eauto.
+    + left. match goal with r : row _ _ _ _ |- _ =>
+        cbn [row seq combine In] in r;
+        destruct r as [e|[e|[e|[e|[e|[]]]]]]; inversion e; subst; try discriminate; exact allowed
+      end.
+    + left. match goal with r : access_at _ _ |- _ =>
+        pose proof (in_combine_r _ _ _ _ r) as possible;
+        cbn [StackTyping.accesses In] in possible;
+        repeat destruct possible as [<-|possible]; first [discriminate|contradiction]
+      end.
+    + left. lazymatch goal with r : FunctionBridge.numeric _ _ |- _ =>
+        pose proof (in_combine_r _ _ _ _ r) as possible;
+        assert (test : forallb (fun item => match item with
+          | Some i => Bool.eqb (supported i) (straight_line i) | None => false end)
+          StackTyping.instructions = true) by reflexivity;
+        apply forallb_forall with (x:=Some i) in test; [|exact possible];
+        cbn beta iota in test; exact (eq_trans (eq_sym (proj1 (Bool.eqb_true_iff _ _) test)) allowed)
+      end.
 Qed.
 
 Lemma resumed_call f ref ls below rest results vs :
@@ -573,8 +593,13 @@ Proof.
   { split; [assumption|]. exists tree,tail. split; [assumption|].
     split; [exact (T.advance_pc _ _ _ _ here)|assumption]. }
   destruct (leaf_cases _ _ _ ins allowed) as
-    [ok|[(-> & -> & ->)|[(d & -> & -> & index)|[(d & -> & -> & index)|[(ids & d & -> & -> & index)|
-     [(j & -> & -> & index)|(j & -> & -> & index)]]]]]].
+    [[enabled access]|[ok|[(-> & -> & ->)|[(d & -> & -> & index)|[(d & -> & -> & index)|[(ids & d & -> & -> & index)|
+     [(j & -> & -> & index)|(j & -> & -> & index)]]]]]]].
+  - eapply (accessing _ _ ref ls vs rest op bs i ts);
+      [assumption|exact (proj2 (proj2 (proj2 frame)))|reflexivity|
+       exact (at_cursor _ _ _ _ _ _ (proj1 frame) here)|assumption|assumption|assumption|].
+    intros us types. apply running; [exact frame|exact nested|now rewrite types|].
+    split; [reflexivity|exact (proj2 after)].
   - exact (plain _ _ _ _ _ _ _ _ _ _ frame nested typed ok ins linked stack here ctx).
   - eapply return_progress; [assumption|assumption|assumption|eexists; exact here|assumption].
   - exact (br_progress _ _ _ _ _ _ _ _ frame nested typed index here after).
@@ -630,7 +655,7 @@ Qed.
    prefix ending at the first return or trap. The result is independent
    of the store and any suspended callers for these instructions. *)
 Theorem prefixes n f cfg :
-  calls = false -> tc_return C = Some rs -> synced f cfg ->
+  mode = single -> tc_return C = Some rs -> synced f cfg ->
   (exists g after, reduces cfg after /\ synced g after /\
     forall callers s, prefix all f callers s n g callers s) \/
   (exists k g result, k < n /\
@@ -641,7 +666,11 @@ Theorem prefixes n f cfg :
 Proof.
   intros closed declared. revert f cfg. induction n as [|n ih]; intros f cfg state.
   - left. exists f,cfg. split; [apply rt_refl|]. split; [exact state|intros; constructor].
-  - destruct (one_step _ _ declared state) as [g after step reduced next|result stop reduced typed|]; [| |congruence].
+  - destruct (one_step _ _ declared state) as [g after step reduced next|result stop reduced typed| |];
+      try match goal with
+        | H : calls mode = true |- _ => rewrite closed in H; discriminate
+        | H : stateful mode = true |- _ => rewrite closed in H; discriminate
+      end.
     + destruct (ih _ _ next) as [(h & last & more & ok & cut)|
         (k & h & result & within & typed & more & done)].
       * left. exists h,last. split; [eapply rt_trans; eassumption|]. split; [exact ok|].
@@ -655,12 +684,25 @@ Qed.
 End Function.
 End Instructions.
 
+(* Local frames and pending control markers are independent of the
+   current store. A callee may have changed it before control returns. *)
+Lemma change_store mode bound all m body C rs w caller f cfg :
+  synced mode bound all m body C rs w caller f cfg ->
+  forall after, synced mode bound all m body C rs after caller f
+    (let '(hs,_,frame,es) := cfg in (hs,after,frame,es)).
+Proof.
+  intros state. induction state; intros after.
+  - eapply running; eassumption.
+  - eapply pending_end; [eassumption|eassumption|apply IHstate].
+  - eapply pending_return; eassumption.
+Qed.
+
 Definition unbound (_ : nat) (_ : datatypes.instance) := True.
 
 Definition agreement all m body C addr args rs (w : store_record) caller (cfg : config) (budget : fuel) :=
   let n := allowance m addr budget in
   let f := start addr (map word args) (result_tags rs) in
-  (exists g after, reduces cfg after /\ synced false unbound all m body C rs w caller g after /\
+  (exists g after, reduces cfg after /\ synced single unbound all m body C rs w caller g after /\
     forall s, prefix all f [] s n g [] s /\
       run all addr (map word args) s budget = (Err (Exhausted,s),billed (fst budget) (snd budget) n)) \/
   (exists k result, k < n /\
@@ -680,7 +722,7 @@ Qed.
 
 Lemma run_prefixes all m body C addr args rs w caller cfg initial budget :
   tc_return C = Some rs ->
-  synced false unbound all m body C rs w caller (start addr (map word args) (result_tags rs)) initial ->
+  synced single unbound all m body C rs w caller (start addr (map word args) (result_tags rs)) initial ->
   reduces cfg initial ->
   (forall s, run all addr (map word args) s budget =
      expected all m addr (map word args) (result_tags rs) s budget) ->
@@ -688,7 +730,7 @@ Lemma run_prefixes all m body C addr args rs w caller cfg initial budget :
 Proof.
   intros declared state enter entry. destruct budget as [limit spent].
   unfold agreement. cbn [fst snd]. set (n := allowance m addr (limit,spent)).
-  destruct (prefixes false unbound _ _ _ _ _ _ _ n _ _ eq_refl declared state) as
+  destruct (prefixes single unbound _ _ _ _ _ _ _ n _ _ eq_refl declared state) as
     [(g & after & steps & next & run)|(k & g & result & enough & types & steps & done)].
   - left. exists g,after. split; [eapply rt_trans; eassumption|]. split; [assumption|].
     intros s. split; [apply run|]. rewrite entry.
@@ -708,21 +750,21 @@ Lemma return_arity addr args rs : FunctionTyping.small rs = true ->
   length rs = if returns (start addr args (result_tags rs)) then 1 else 0.
 Proof. destruct rs as [|[] [|t ts]]; try discriminate; reflexivity. Qed.
 
-Lemma initial_frame calls (bound : nat -> datatypes.instance -> Prop) all m addr id args rs groups tree instrs owner C w caller :
+Lemma initial_frame mode (bound : nat -> datatypes.instance -> Prop) all m addr id args rs groups tree instrs owner C w caller :
   nth_error all (fst addr) = Some m ->
   entry_body m (snd addr) id (map typeof args) rs groups tree ->
   corresponds tree instrs -> FunctionTyping.small rs = true ->
   let ts := TypingBridge.Indexed.flatten_groups groups in
   instantiation_spec.module_func_typing C
     (Build_module_func (Mk_typeidx id) ts instrs) (Tf (map typeof args) rs) ->
-  forallb (supported calls) instrs = true -> bound (fst addr) owner ->
-  synced calls bound all m (CodeSection.render groups tree)
+  forallb (supported mode) instrs = true -> bound (fst addr) owner ->
+  synced mode bound all m (CodeSection.render groups tree)
     (FunctionTyping.function_context C (map typeof args) ts rs) rs w caller
     (start addr (map word args) (result_tags rs))
     (Instantiation.active_body w caller (FunctionExecution.callee_frame owner args ts) (length rs) instrs).
 Proof.
   intros here body corr small ts [_ [_ typed]] allowed linked.
-  apply (running calls bound _ _ _ _ _ _ _ _ _ [] [] instrs).
+  apply (running mode bound _ _ _ _ _ _ _ _ _ [] [] instrs).
   - split; [split; [exact here|exact (proj2 (proj2 body))]|].
     split; [now apply return_arity|]. split; [|exact linked]. split.
     + change (map typeof (args ++ n_zeros ts) = map typeof args ++ ts).
@@ -740,7 +782,7 @@ Theorem invoke all m addr id args rs groups tree instrs owner C :
   let ts := TypingBridge.Indexed.flatten_groups groups in
   instantiation_spec.module_func_typing C
     (Build_module_func (Mk_typeidx id) ts instrs) (Tf (map typeof args) rs) ->
-  forallb (supported false) instrs = true ->
+  forallb (supported single) instrs = true ->
   forall (w : store_record) a caller budget,
     nth_error (s_funcs w) a = Some (FC_func_native owner (Tf (map typeof args) rs) ts instrs) ->
     agreement all m (CodeSection.render groups tree)
@@ -750,7 +792,7 @@ Proof.
   intros here body corr small ts typed allowed w a caller budget closure.
   destruct (start_call _ _ _ _ _ _ _ _ _ owner here body corr) as [_ [entry enter]].
   eapply run_prefixes; [reflexivity| |exact (enter w a caller closure)|intros s; exact (proj1 (entry s budget))].
-  exact (initial_frame false unbound _ _ _ _ _ _ _ _ _ _ _ _ _ here body corr small typed allowed I).
+  exact (initial_frame single unbound _ _ _ _ _ _ _ _ _ _ _ _ _ here body corr small typed allowed I).
 Qed.
 
 (* Neither termination nor an instruction trace is a premise. The same
@@ -769,7 +811,7 @@ Theorem from_bytes input source extra name bindings i id sig :
     nth_error fs i = Some (Build_module_func (Mk_typeidx id) ts instrs) /\
     (valid = true <-> exists ins outs,
       instantiation_spec.module_typing (ModuleValidation.build source tfs fs gs es ds extra) ins outs) /\
-    (valid = true -> forallb (supported false) instrs = true ->
+    (valid = true -> forallb (supported single) instrs = true ->
       exists C, forall all j args owner (w : store_record) a caller budget,
         nth_error all j = Some m -> map typeof args = ps ->
         nth_error (s_funcs w) a = Some (FC_func_native owner (Tf ps rs) ts instrs) ->
