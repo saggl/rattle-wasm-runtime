@@ -1957,12 +1957,17 @@ execution for any matching arguments and fuel budget.
 For modules that import and define only functions,
 [RuntimeImports.from_bytes](tests/RuntimeImports.v.in) derives the initial
 conditions and follows the translated runtime's instance records through
-allocation and named calls. `accepts_exact` checks both directions of
-function import resolution against WasmCert's external type checks
-and first-match lookup. This covers a missing provider, missing or
-wrong-kind fields and mismatched signatures, including re-exports.
-The execution theorem still assumes successful WasmCert links. Chains
-with shared globals, tables or memories require separate data bindings.
+allocation and named calls. The execution theorem still assumes
+successful WasmCert links.
+
+For all four import kinds, `accepts_exact` checks both directions of
+import resolution against first-match lookup and WasmCert's external
+type checks. It covers missing names, wrong export kinds, function
+signatures, global types and mutability, table limits and the current
+size and maximum of a memory. `resolve_exact` also relates each resulting
+binding to its defining address. These comparisons assume corresponding
+provider stores and resource bindings. Deriving them across linked
+allocations with shared state remains open.
 
 [StateExecution](tests/StateExecution.v) extends both call theorems
 with global reads and writes, full-width and unsigned loads, all stores,
@@ -2134,7 +2139,7 @@ loop bodies, enclosing labels and parent stacks.
 | [Module framing](proofs/Binary.antt) and [byte equality](proofs/Imports.antt) | The header, section sizes, order and payload lookups agree with the byte grammar. |
 | [Module assembly](proofs/Sections.antt) | Exports, start and both segment kinds type-check in the decoded context. Accepted modules satisfy WasmCert's module typing judgment. |
 | [Import lookup](proofs/Imports.antt) | Given WasmCert provider exports, the translated resolver agrees with first-match lookup and WasmCert's external type checks. |
-| [Runtime imports](specs/Lib.antt) | Function import checks on the actual instance records agree with the reference decision, and the resulting bindings select the same definitions. |
+| [Runtime imports](specs/Lib.antt) | Given matching providers and stores, the runtime's instance records give the same import decisions and addresses for functions, globals, tables and memories. |
 | [Placement](proofs/Initialization.antt) and [initialization](proofs/CoreMemory.antt) | For matching global values and resources, the evaluated offsets, bounds checks and ordered writes agree with WasmCert. |
 | [Allocation](proofs/Initialization.antt) | The initial page charge, global slots, sparse memories and element histories of an import-free module supply the execution proof's initial state. |
 | [Loads](proofs/CoreMemory.antt) | The opcode selects the right source width, destination width and signedness. The little-endian value and its extension agree with the arithmetic rule. |
