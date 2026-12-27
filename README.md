@@ -56,9 +56,12 @@ bytes has no effect as long as out-of-range reads still fail.
 
 For [WebAssembly-only providers](tests/LinkedRequests.v.in), Coq also
 follows the same execution through WasmCert stores and frames, including
-failed imports and out-of-bounds segments. Mixed batches use
-[flat instruction rules](tests/GuestTransitions.v) and check host
-operations against a separate WasmCert host.
+failed imports and out-of-bounds segments. For mixed programs,
+[Coq](tests/MixedCalls.v) follows guest and host calls in one WasmCert
+store. The [loader proof](tests/MixedLinking.v) supplies the initial
+correspondence when guests use only functions and byte capabilities.
+Guests with data bindings still need a separate proof that their
+globals, memories and tables match the reference store.
 
 The [reference rules](tests/Reference.v) use WasmCert reductions and
 explicit rules for 36 numeric instructions and five signed loads.
@@ -1923,9 +1926,26 @@ including indirect calls through the final table after all segment
 writes. It uses the [shared integer rules](#lean-4-checks) for
 bounded binary integer operands. The mixed proof still shares control,
 state, other numeric, import, allocation and export primitives with
-the translated model. Host steps use WasmCert's byte host. The separate
-guest simulation uses its empty host. A simulation of both kinds of
-steps in a single WasmCert store remains open.
+the translated model.
+
+[CombinedStore](tests/CombinedStore.v) preserves guest function addresses
+and puts the installed byte capabilities after the guest closures.
+[MixedCalls.execution](tests/MixedCalls.v) then follows a typed invocation
+through direct and indirect calls, nested guest frames and host reads
+and writes in this store. It uses WasmCert reductions with the explicit
+[Core corrections](tests/Reference.v). Returns and traps reach the
+corresponding result and channel. A fuel, depth or output limit stops
+at a live prefix. The next invocation can reuse the resulting store
+and function addresses. This proves a forward simulation.
+
+[MixedLinking.staged](tests/MixedLinking.v) constructs the closures and
+resolves function imports at every stage, including before startup.
+For guests with no global, memory or table bindings, `MixedLinking.calls`
+derives the complete initial correspondence for any typed entry and
+budget. The host can still supply several input buffers and a bounded
+writer. For stateful guests, the simulation requires matching data
+bindings and store contents. Deriving these for every mixed load and
+relating the whole mixed batch to WasmCert remain open.
 
 [MeteredCalls](tests/MeteredCalls.v.in) checks the call and evaluation
 equations in [Machine.antt](proofs/Machine.antt). For any fuel budget,

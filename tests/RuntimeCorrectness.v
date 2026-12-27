@@ -1,7 +1,7 @@
 (* SPDX-License-Identifier: Apache-2.0 *)
 From Coq Require Import List.
 From Proof Require CoreModule LinkedStartup LinkedRequests Requests CapabilitySafety MixedBatch ReadIsolation
-  HostHistory Command MixedExecution MachineTrace.
+  HostHistory Command MixedExecution MachineTrace MixedCalls MixedLinking.
 Import ListNotations.
 Module S := LinkedStartup.
 Module R := LinkedRequests.
@@ -91,6 +91,8 @@ Record protections plan pages limit : Prop := {
   permissions : C.guarded plan pages limit;
   isolation : ReadIsolation.isolated plan pages limit;
   host_calls : HostHistory.recorded plan pages limit;
+  linking : MixedLinking.linked plan pages limit;
+  simulations : MixedCalls.simulated plan pages limit;
   traces : forall all s budget, C.stage plan pages limit (all,s,budget) ->
     forall n f prev out left, MixedExecution.trace plan all n f prev s out left <->
       MachineTrace.Witness all f prev s n (out,left)
@@ -126,6 +128,8 @@ Proof.
     - now apply C.guards.
     - now apply ReadIsolation.staged.
     - now apply HostHistory.staged.
+    - now apply MixedLinking.staged.
+    - now apply MixedCalls.staged.
     - intros all s budget path n f prev out left. rewrite MachineTrace.exact.
       exact (MixedExecution.trace_exact _ _ _ _ _ _ _ _ _ (proj1 (C.stages _ _ _ _ good path))). }
   intros mode items actual.

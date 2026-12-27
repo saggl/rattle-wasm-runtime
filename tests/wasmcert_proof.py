@@ -1018,6 +1018,9 @@ def prove(work):
         "MixedExecution": Path(__file__).with_name("MixedExecution.v").read_text(),
         "MixedBatch": Path(__file__).with_name("MixedBatch.v").read_text(),
         "HostHistory": Path(__file__).with_name("HostHistory.v").read_text(),
+        "CombinedStore": Path(__file__).with_name("CombinedStore.v").read_text(),
+        "MixedCalls": Path(__file__).with_name("MixedCalls.v").read_text(),
+        "MixedLinking": Path(__file__).with_name("MixedLinking.v").read_text(),
         "ReadIsolation": Path(__file__).with_name("ReadIsolation.v").read_text(),
         "Command": fill("Command", [], [], command_equations()),
         "RuntimeCorrectness": Path(__file__).with_name("RuntimeCorrectness.v").read_text(),
@@ -1039,6 +1042,7 @@ def prove(work):
     print("Checked projected import resolution, segment placement, ordered writes and a startup trap")
     print("Checked global values, sparse memory reads and shared table entries before startup")
     print("Checked loads, Core sign extension, growth, local updates, structured control and calls")
+    print("Checked mixed guest and byte-host closures, nested calls and live fuel cuts")
     print("Checked unique batch reports, host permissions and resource limits from supplied bytes")
 
 
