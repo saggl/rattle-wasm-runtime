@@ -235,6 +235,7 @@ Theorem decoded_entry input source extra name bindings i id sig :
     (valid = true <-> exists inputs outputs, instantiation_spec.module_typing wasm inputs outputs) /\
     sig = TypingBridge.Indexed.tags_of (Tf params results) /\
     nth_error tfs id = Some (Tf params results) /\
+    FunctionTyping.small results = true /\
     nth_error fs i = Some (Build_module_func (Mk_typeidx id)
       (TypingBridge.Indexed.flatten_groups groups) instrs) /\
     FunctionBridge.corresponds tree instrs /\
@@ -253,6 +254,9 @@ Proof.
   cbn [FunctionBridge.type_index] in index. subst j.
   exists tfs,fs,gs,es,ds,fts,defs,params,results,groups,tree,instrs.
   split; [exact checks|]. split; [exact tags|]. split; [exact ty|].
+  split.
+  { apply (FunctionSections.signatures_core _ _ (SectionPayloads.type_bytes _ _ _ _ _ _ _ _ _ enc) params results).
+    exact (nth_error_In _ _ ty). }
   split; [exact found|]. split; [exact paired_tree|].
   unfold entry_body, m, guest. cbn [funcs types code]. split.
   - now rewrite hit, <- tags.

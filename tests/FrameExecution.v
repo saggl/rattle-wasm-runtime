@@ -598,7 +598,7 @@ Proof.
   intros decoded hit m.
   destruct (decoded_entry _ _ _ name bindings _ _ _ decoded hit) as
     (tfs & fs & gs & es & ds & fts & defs & ps & rs & groups & tree & instrs &
-      checked & same & typed & found & corr & body).
+      checked & same & typed & _ & found & corr & body).
   exists tfs,fs,gs,es,ds,fts,defs,ps,rs,groups,tree,instrs.
   do 5 (split; [assumption|]).
   intros valid restricted all j args owner installed <-.

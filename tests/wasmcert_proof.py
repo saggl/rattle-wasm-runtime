@@ -793,6 +793,7 @@ def prove(work):
         "FunctionExecution": Path(__file__).with_name("FunctionExecution.v").read_text(),
         "NumericExecution": Path(__file__).with_name("NumericExecution.v").read_text(),
         "FrameExecution": Path(__file__).with_name("FrameExecution.v").read_text(),
+        "StructuredExecution": Path(__file__).with_name("StructuredExecution.v").read_text(),
         "LinkedExports": linked_exports(),
         "CallExample": call_example(),
     }

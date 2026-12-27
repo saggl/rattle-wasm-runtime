@@ -42,9 +42,11 @@ across successful links from an empty store without start functions.
 For a final module it checks which start function is selected and proves
 WasmCert execution for [starts with direct and indirect calls](#calls-and-control-flow-during-startup)
 that update globals and memory, return results or trap.
-For [straight-line functions using locals, stack operations and 87 numeric instructions](#host-calls-and-resource-limits),
-Coq derives the return values or first trap and the fuel cost from typing
-and the decoded body without requiring a trace.
+For [functions with structured control flow](#host-calls-and-resource-limits),
+locals, stack operations and 87 numeric instructions, Coq derives the
+return, first trap or a resumable state at fuel exhaustion from the
+decoded body and its typing derivation. This includes loops that never
+terminate.
 For [all 14 load instructions](#memory-loads), Coq checks byte order and
 bounds against WasmCert and sign extension against the Core arithmetic rule.
 It also checks [float truncation](#float-to-integer-truncation) from raw
@@ -1865,8 +1867,20 @@ A successful return costs one more step. A trap consumes the failing
 instruction's step and skips the rest of the body. Any smaller allowance
 produces exhaustion, even if only the trap or return is pending.
 
-The two proof assistants still check their own interpretations of the
-machine. Relating the whole evaluator and all linked host addresses to
+[StructuredExecution.from_bytes](tests/StructuredExecution.v) extends
+that instruction set with nested blocks, loops, both forms of `if`,
+`br`, `br_if`, `br_table` and `return`. It derives a matching WasmCert
+execution for every fuel allowance. For example, a branch out of a block
+lands on the closing `end` marker. The proof accounts for the step needed
+to consume that marker, even when fuel runs out there. A branch back to
+a loop resumes at the first instruction in its body.
+
+The theorem requires a decoded and validated module, matching arguments
+and an installed WasmCert closure. It gives the result or trap and the
+exact fuel charge, or a corresponding live state after all available
+steps. It requires no termination assumption. Calls, globals, memory
+operations and the remaining numeric instructions still have separate
+proofs. Relating the whole evaluator and all linked host addresses to
 one WasmCert execution remains open.
 
 #### Float-to-integer truncation
@@ -2067,7 +2081,7 @@ patterns for recursive cases. Python translates the terms, including matches and
 Missing, duplicate or unexpected cases fail the build.
 The script also checks archive digests, builds the required theories,
 copies the signature tables and examples into equalities checked by Coq,
-and rechecks all 50 proof files with `coqchk`.
+and rechecks all 51 proof files with `coqchk`.
 To reproduce it on Debian 12 with `ca-certificates`, `make`, `python3`,
 `coq`, `libcoq-mathcomp-ssreflect`, `libcoq-ext-lib` and `libcoq-flocq`
 installed, run
