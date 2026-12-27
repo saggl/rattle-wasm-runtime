@@ -48,7 +48,8 @@ including cuts through loops and recursion. It also covers rejected
 inputs, failed imports and out-of-bounds segments.
 For mixed lists of WebAssembly modules and [host capabilities](#host-calls-and-resource-limits),
 Coq checks where each byte buffer comes from and enforces the supplied
-output, page and fuel limits. The full execution comparison still
+output, page and fuel limits. Every guest step preserves memories and
+globals outside the executing module's bindings. The full execution comparison still
 excludes host calls.
 
 The [reference rules](tests/Reference.v) use WasmCert reductions and
@@ -1879,6 +1880,19 @@ original quota. It preserves the table entries and every memory slot
 outside those selected by the linked instances. This last guarantee
 counts slot zero as selected for an absent binding, following the
 evaluator's default.
+
+[BindingSafety](tests/BindingSafety.v) removes this exception for
+validated guests, including those linked to host functions. It follows
+each global and memory instruction from WasmCert typing to the flat
+instruction stream. Import resolution and allocation give each such
+instruction a real binding. A guest without a memory cannot use the
+default to reach another module's slot zero.
+
+At each step, the proof uses the bindings of the **executing module**.
+A callee can change a memory shared with its caller, but must preserve
+every slot outside its own bindings. This also applies to globals.
+A guest instruction preserves the output channel. Only a host step can
+append a byte.
 
 [StateAccess](tests/StateAccess.v) checks the instruction fetched by
 the evaluator against the corresponding WasmCert step. The proof uses

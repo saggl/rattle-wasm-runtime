@@ -987,6 +987,7 @@ def prove(work):
         "CoreInitializers": Path(__file__).with_name("CoreInitializers.v").read_text(),
         "CoreSections": Path(__file__).with_name("CoreSections.v").read_text(),
         "CoreModule": Path(__file__).with_name("CoreModule.v").read_text(),
+        "BindingSafety": Path(__file__).with_name("BindingSafety.v").read_text(),
         "CapabilitySafety": Path(__file__).with_name("CapabilitySafety.v").read_text(),
         "CallExample": call_example(),
     }

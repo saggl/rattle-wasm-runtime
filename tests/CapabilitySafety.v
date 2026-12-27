@@ -2,7 +2,7 @@
 From Coq Require Import List Arith Lia.
 From Proof Require Import IndexDecoding ContextDecoding HostExecution MeteredCalls EntryExecution.
 From Proof Require LinkedStartup LinkedRequests Requests Initialization StoreEffects
-  StoreViews LinkedAllocation RuntimeImports LinkedStores Instantiation.
+  BindingSafety StoreViews LinkedAllocation RuntimeImports LinkedStores Instantiation.
 Import ListNotations.
 Module S := LinkedStartup.
 Module Q := Requests.
@@ -135,7 +135,7 @@ Definition octets := Forall (fun n => n < 256).
 Definition sources := list (list nat * S.provider).
 Definition permitted (plan : sources) (c : channel) i m :=
   match code m with
-  | Wasm _ => True
+  | Wasm bodies => BindingSafety.safe (refs m) bodies
   | Input data => nth_error plan i = Some (name m,S.Bytes data) /\
       octets data /\ length data <= 4294967295
   | Output => exists limit buf, nth_error plan i = Some (name m,S.Sink limit) /\
@@ -209,7 +209,7 @@ Definition authorized plan all f prev s :=
   let i := fst (address f) in let x := argument f in
   forall m, nth_error all i = Some m ->
     match code m with
-    | Wasm _ => True
+    | Wasm _ => BindingSafety.framed m s (after (step_once all f prev s))
     | Input data =>
         nth_error plan i = Some (name m,S.Bytes data) /\ octets data /\
         step_once all f prev s = host prev (read_result s data x)
@@ -225,15 +225,18 @@ Proof.
   intros safe. unfold authorized. intros m hit. set (i := fst (address f)) in *.
   set (x := argument f) in *.
   pose proof (granted _ _ _ _ safe i m hit) as grant.
-  unfold permitted in grant. unfold step_once. fold i. rewrite hit.
-  destruct (code m) as [bodies|data|]; [exact I| |].
-  - destruct grant as [source [valid _]]. split; [assumption|]. split; [assumption|].
+  unfold permitted in grant. destruct (code m) as [bodies|data|] eqn:impl.
+  - eapply BindingSafety.guest_step; [exact hit|exact impl|exact grant|].
+    apply E.initial; [exact (images _ _ _ _ safe)|exact (capacity _ _ _ _ safe)].
+  - unfold step_once. fold i. rewrite hit,impl.
+    destruct grant as [source [valid _]]. split; [assumption|]. split; [assumption|].
     unfold read_result,read,cond,ltb. unfold argument in x. fold x.
     destruct (nth_error data x) as [n|] eqn:lookup.
     + assert (x < length data) as inside by (apply nth_error_Some; congruence).
       unfold StoreViews.get_or. now rewrite (proj2 (Nat.ltb_lt _ _) inside),(nth_error_nth _ _ 0 lookup).
     + apply nth_error_None in lookup. now rewrite (proj2 (Nat.ltb_ge _ _) lookup).
-  - destruct grant as (limit & buf & source & out).
+  - unfold step_once. fold i. rewrite hit,impl.
+    destruct grant as (limit & buf & source & out).
     exists limit,buf. split; [assumption|]. split; [assumption|].
     unfold write,write_result,cond,ltb. rewrite out. unfold argument in x. fold x.
     destruct (255 <? x) eqn:big, (x <? 256) eqn:fits; try reflexivity;
@@ -350,7 +353,7 @@ Qed.
 
 Lemma before_start plan quota all s d next t :
   confined plan quota all s ->
-  decoded (L.source d) (L.sections d) ->
+  BindingSafety.approved (L.source d) (L.sections d) ->
   B.install all s d = Some (next,t) -> confined plan quota next t.
 Proof.
   intros state valid. unfold B.install.
@@ -358,9 +361,11 @@ Proof.
   destruct (I.budget _ _) as [pages|] eqn:fits; [|discriminate].
   destruct (I.initialize _ _ _ _ _) as [[out u]|] eqn:init; [|discriminate].
   intros [= <- <-].
-  destruct (allocation _ _ _ _ _ _ _ _ valid (images _ _ _ _ state) imports fits init)
+  destruct (allocation _ _ _ _ _ _ _ _ (BindingSafety.decoded _ _ valid)
+    (images _ _ _ _ state) imports fits init)
     as [ok [balance channel]].
-  eapply extend; [exact state|exact ok|exact balance|exact channel|exact I].
+  eapply extend; [exact state|exact ok|exact balance|exact channel|].
+  exact (BindingSafety.install _ _ _ _ _ _ valid imports init).
 Qed.
 
 Lemma installed plan quota limit all s budget id b extra mode next :
@@ -377,7 +382,7 @@ Proof.
 Qed.
 
 Definition admissible (input : S.payload) :=
-  match input with None => True | Some (source,extra) => decoded source extra end.
+  match input with None => True | Some (source,extra) => BindingSafety.approved source extra end.
 
 Lemma instantiate plan quota limit all s budget key input mode next :
   session_ok plan quota limit (all,s,budget) ->
@@ -511,7 +516,7 @@ Inductive stage (plan : sources) quota limit : S.session -> Prop :=
     stage plan quota limit next
 | allocated all s budget d next t :
     stage plan quota limit (all,s,budget) ->
-    decoded (L.source d) (L.sections d) ->
+    BindingSafety.approved (L.source d) (L.sections d) ->
     B.install all s d = Some (next,t) ->
     stage plan quota limit (next,t,budget)
 | started all s budget key input mode next :
@@ -570,10 +575,7 @@ Lemma checked name raw item :
   S.validates (name,raw) item -> admissible (S.checked item).
 Proof.
   destruct item as [k|d wasm [|]]; try (intros; exact I).
-  intros [_ valid].
-  destruct valid as [_ (ts' & fs' & gs' & es' & ds' & fts' & defs' & ins' & outs' &
-    [[ys fields] _ _ _ _] & _)].
-  exists raw. apply ModuleEncoding.encoding_exact. now exists ys,ts',fts',defs',ins'.
+  intros [_ valid]. destruct d as [key source extra]. now exists raw,key,wasm.
 Qed.
 
 Lemma supplied_plan inputs : exists plan, Forall2 supplied inputs plan /\ Forall suitable plan.
