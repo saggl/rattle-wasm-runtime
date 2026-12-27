@@ -1825,6 +1825,15 @@ outside those selected by the linked instances. This last guarantee
 counts slot zero as selected for an absent binding, following the
 evaluator's default.
 
+[StateAccess](tests/StateAccess.v) checks the instruction fetched by
+the evaluator against the corresponding WasmCert step. The proof uses
+matching global and memory bindings and relates sparse pages to the
+reference bytes. It covers both global instructions, all loads and
+stores, bounds traps, `memory.size` and `memory.grow`. For signed loads
+it checks the raw reference bytes and applies the Core sign rule
+separately. Growth checks the memory maximum, the Core limit and the
+remaining page budget. Failure returns `-1` and leaves the store intact.
+
 The evaluator uses the translated operand and local rules. For each
 float-to-integer conversion, `MeteredCalls.truncation` proves that a
 failed conversion charges one step and traps, and a successful one
@@ -2098,7 +2107,7 @@ patterns for recursive cases. Python translates the terms, including matches and
 Missing, duplicate or unexpected cases fail the build.
 The script also checks archive digests, builds the required theories,
 copies the signature tables and examples into equalities checked by Coq,
-and rechecks all 53 proof files with `coqchk`.
+and rechecks all 54 proof files with `coqchk`.
 To reproduce it on Debian 12 with `ca-certificates`, `make`, `python3`,
 `coq`, `libcoq-mathcomp-ssreflect`, `libcoq-ext-lib` and `libcoq-flocq`
 installed, run

@@ -788,6 +788,7 @@ def prove(work):
         "FloatSteps": Path(__file__).with_name("FloatSteps.v").read_text(),
         "FloatArithmetic": Path(__file__).with_name("FloatArithmetic.v").read_text(),
         "MeteredCalls": metered_calls(),
+        "StateAccess": Path(__file__).with_name("StateAccess.v").read_text(),
         "EntryExecution": entry_execution(),
         "CallDispatch": Path(__file__).with_name("CallDispatch.v").read_text(),
         "FunctionExecution": Path(__file__).with_name("FunctionExecution.v").read_text(),
