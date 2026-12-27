@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: Apache-2.0 *)
-From Coq Require Import List Arith Lia.
+From Coq Require Import List Arith Lia ZArith.
 From Wasm Require Import datatypes datatypes_properties operations typing.
 From Proof Require Import IndexDecoding FunctionBridge BodyStream NumericSteps.
 From Proof Require IntegerSteps FloatSteps.
@@ -274,34 +274,156 @@ Proof.
     | (eexists; split; [|eapply (from_int T.binary64); constructor]); reflexivity ].
 Qed.
 
+(* These are the only instructions that can interrupt a typed segment
+   of local and numeric operations. *)
+Definition division r :=
+  match r with Binop_i (BOI_div _ | BOI_rem _) => true | _ => false end.
+
+Definition can_trap i :=
+  match i with
+  | BI_unreachable => true
+  | BI_binop _ r => division r
+  | BI_cvtop _ CVO_convert u (Some _) => negb (is_int_t u)
+  | _ => false
+  end.
+
+Definition checked i ps t :=
+  forall vs, map typeof vs = ps ->
+  (exists v, typeof v = t /\ computes i vs v) \/
+  (can_trap i = true /\ exists op, FunctionBridge.numeric op (Some i) /\
+    (forall stack env, step (op,[]) (words vs ++ stack) env = None) /\
+    MemoryExecution.numeric (map BI_const vs ++ [i]) None).
+
+Lemma always i ps t : total i ps t -> checked i ps t.
+Proof. intros success vs typed. left. now apply success. Qed.
+
+Definition row_result i vs t :=
+  exists op out, FunctionBridge.numeric op (Some i) /\
+    (forall v, out = Some v -> typeof v = t) /\
+    (forall stack env, step (op,[]) (words vs ++ stack) env =
+      option_map (fun v => (word v :: stack,env)) out) /\
+    MemoryExecution.numeric (map BI_const vs ++ [i]) (MemoryExecution.computed out).
+
+Lemma checked_row i ps t :
+  can_trap i = true ->
+  (forall vs, map typeof vs = ps -> row_result i vs t) ->
+  checked i ps t.
+Proof.
+  intros may spec vs typed.
+  destruct (spec vs typed) as (op & [v|] & row & kind & move & reduction).
+  - left. exists v. split; [now apply kind|]. exists op. auto.
+  - right. split; [exact may|]. exists op. auto.
+Qed.
+
+Lemma divide width x y r : IntegerSteps.pair width x y ->
+  division (Binop_i r) = true ->
+  row_result (BI_binop (typeof x) (Binop_i r)) [x;y] (typeof x).
+Proof.
+  intros operands valid.
+  assert (In r IntegerSteps.arithmetic_ops) as code by
+    (destruct r; try discriminate; destruct s; cbn [IntegerSteps.arithmetic_ops In]; auto 10).
+  destruct (In_nth_error _ _ code) as [k index].
+  assert (compatible : IntegerSteps.compatible width r y) by (destruct r; try discriminate; exact I).
+  exists (IntegerSteps.base width+k),(app_binop (Binop_i r) x y).
+  split; [exact (IntegerSteps.arithmetic_row _ _ _ _ _ operands index)|]. split.
+  - intros v hit. inversion operands; subst; cbn [app_binop] in hit;
+      destruct (app_binop_i _ _ _) in hit; inversion hit; reflexivity.
+  - split.
+    + intros stack env. destruct (IntegerSteps.arithmetic_step _ _ _ _ _ stack env operands index)
+        as [_ [move [_ reference]]].
+      rewrite (proj1 (reference compatible)) in move.
+      destruct (app_binop (Binop_i r) x y); exact move.
+    + apply MemoryExecution.binary; inversion operands; subst; reflexivity.
+Qed.
+
+Theorem binary_checked t r :
+  binop_type_agree t r -> (binary_ok r || division r) = true ->
+  checked (BI_binop t r) [t;t] t.
+Proof.
+  intros legal valid. apply Bool.orb_true_iff in valid as [ok|div].
+  - apply always. now apply binary_total.
+  - apply checked_row; [exact div|].
+    intros [|x [|y [|extra vs]]] typed; try discriminate.
+    injection typed as a b. destruct legal; try discriminate; rewrite <- a;
+      destruct x,y; try discriminate.
+    + apply (divide 32); [constructor|assumption].
+    + apply (divide 64); [constructor|assumption].
+Qed.
+
+Lemma unsigned_trunc op :
+  T.is_trunc op -> T.extension op = Some SX_U ->
+  checked (T.opcode op) [T.input_type op] (T.output_type op).
+Proof.
+  intros valid unsigned. apply checked_row.
+  { unfold T.opcode. rewrite unsigned. unfold T.input_type. destruct (T.source op); reflexivity. }
+  intros [|x [|y vs]] typed; try discriminate. injection typed as ty.
+  assert (ok : Truncation.compatible (T.output_type op) (T.extension op) x)
+    by (rewrite unsigned; destruct (T.output_type op); exact I).
+  set (out := cvt (T.output_type op) (T.extension op) x).
+  exists op,out. split; [now apply T.numeric_row|]. split.
+  - intros v hit. unfold out,cvt in hit. destruct (T.output_type op);
+      match type of hit with option_map _ ?a = _ => destruct a end;
+      inversion hit; reflexivity.
+  - split.
+    + intros stack env. change (words [x] ++ stack) with (word x :: stack).
+      rewrite (proj1 (truncation _ _ stack env valid ty)).
+      pose proof (T.reference_result _ _ ty ok) as same. fold out in same.
+      destruct out as [v|] eqn:result, (T.trunc_raw op (word x)) as [n|]; try discriminate; try reflexivity.
+      * destruct v; try discriminate; injection same as bits;
+          apply (f_equal Z.to_nat) in bits; rewrite Nat2Z.id in bits; rewrite <- bits; reflexivity.
+      * unfold out,cvt,T.output_type in result. destruct (Nat.eqb (Truncation.target op) 32);
+          match type of result with option_map _ ?a = _ => destruct a end;
+          inversion result; subst; discriminate.
+    + unfold out. rewrite (T.decode_result _ _ ty ok). exact (proj2 (T.truncation_step op x valid ty ok)).
+Qed.
+
+Definition conversion_ok u sign :=
+  match sign with SX_S => is_int_t u | SX_U => true end.
+
+Theorem conversion_checked t u sign :
+  convert_helper (Some sign) t u = true -> conversion_ok u sign = true ->
+  checked (BI_cvtop t CVO_convert u (Some sign)) [u] t.
+Proof.
+  intros legal valid. destruct (is_int_t u) eqn:integer.
+  - apply always. now apply conversion_total.
+  - destruct sign; [unfold conversion_ok in valid; congruence|]. destruct t,u; try discriminate.
+    + apply (unsigned_trunc 169); [unfold T.is_trunc; lia|reflexivity].
+    + apply (unsigned_trunc 171); [unfold T.is_trunc; lia|reflexivity].
+    + apply (unsigned_trunc 175); [unfold T.is_trunc; lia|reflexivity].
+    + apply (unsigned_trunc 177); [unfold T.is_trunc; lia|reflexivity].
+Qed.
+
 Definition selected i :=
   match i with
   | BI_testop _ _ | BI_relop _ _ | BI_cvtop _ CVO_reinterpret _ None => true
-  | BI_cvtop _ CVO_convert u (Some _) => is_int_t u
+  | BI_cvtop _ CVO_convert u (Some s) => conversion_ok u s
   | BI_unop _ r => unary_ok r
-  | BI_binop _ r => binary_ok r
+  | BI_binop _ r => binary_ok r || division r
   | _ => false
   end.
 
 Example selected_rows :
   length (filter (fun row => match row with Some i => selected i | None => false end)
-    StackTyping.instructions) = 75.
+    StackTyping.instructions) = 87.
 Proof. vm_compute. reflexivity. Qed.
 
-(* Relate the concrete bytes of any decoded, typed numeric instruction
-   in this group to the computed result and the WasmCert reduction. *)
 Theorem execute op bs i ps t vs :
-  instruction op bs i -> numeric_kind i = true -> total i ps t -> map typeof vs = ps ->
-  exists v, typeof v = t /\
-    FunctionBridge.numeric op (Some i) /\
+  instruction op bs i -> numeric_kind i = true -> checked i ps t -> map typeof vs = ps ->
+  FunctionBridge.numeric op (Some i) /\
+  ((exists v, typeof v = t /\
     (forall stack env, step (op,bytes bs) (words vs ++ stack) env = Some (word v :: stack,env)) /\
-    MemoryExecution.numeric (map BI_const vs ++ [i]) (MemoryExecution.one v).
+    MemoryExecution.numeric (map BI_const vs ++ [i]) (MemoryExecution.one v)) \/
+   (can_trap i = true /\
+    (forall stack env, step (op,bytes bs) (words vs ++ stack) env = None) /\
+    MemoryExecution.numeric (map BI_const vs ++ [i]) None)).
 Proof.
   intros ins kind supported types.
   destruct (numeric_instruction _ _ _ ins kind) as [actual ->].
-  destruct (supported vs types) as (v & ty & n & row & step & reduction).
-  assert (op = n) by (rewrite (number _ _ actual), (number _ _ row); reflexivity).
-  subst n. exists v. split; [exact ty|]. split; [exact actual|now split].
+  split; [exact actual|]. destruct (supported vs types)
+    as [(v & ty & n & row & step & reduction)|(may & n & row & step & reduction)];
+    assert (op = n) by (rewrite (number _ _ actual), (number _ _ row); reflexivity); subst n.
+  - left. exists v. auto.
+  - right. auto.
 Qed.
 
 Print Assumptions execute.

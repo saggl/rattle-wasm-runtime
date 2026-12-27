@@ -66,18 +66,50 @@ Definition agrees C env (ref : datatypes.frame) :=
   exists sparse args, FrameSteps.reflects env sparse args /\
     LocalValues.represents sparse args ref.
 
+Definition fault item xs env :=
+  forall all m f callers s,
+    fetched all m f item -> operands f = xs -> locals f = env ->
+    step_once all f callers s = Done (Err (Trap,s)).
+
+Definition interrupted tokens xs env cost :=
+  exists before item later ys mid,
+    tokens = before ++ item :: later /\ cost = S (length before) /\
+    moves before xs env ys mid /\ fault item ys mid.
+
+Lemma fault_later tokens extra xs env cost :
+  interrupted tokens xs env cost -> interrupted (tokens ++ extra) xs env cost.
+Proof.
+  intros (before & item & later & ys & mid & -> & -> & steps & stop).
+  exists before,item,(later ++ extra),ys,mid. rewrite <- app_assoc. auto.
+Qed.
+
+Lemma fault_after left right xs env ys mid cost :
+  moves left xs env ys mid -> interrupted right ys mid cost ->
+  interrupted (left ++ right) xs env (length left + cost).
+Proof.
+  intros run (before & item & later & zs & final & -> & -> & steps & stop).
+  exists (left ++ before),item,later,zs,final. rewrite app_assoc, app_length.
+  split; [reflexivity|]. split; [lia|]. split; [eapply append_moves; eassumption|assumption].
+Qed.
+
 Definition simulates C (code : list basic_instruction) (tf : function_type) :=
   let '(Tf ps rs) := tf in
   forall tokens, Forall2 encoded tokens code ->
   forall env ref vs, agrees C env ref -> map typeof vs = ps ->
   forall below tail,
-    exists final after results,
+    (exists final after results,
       agrees C final after /\ f_inst after = f_inst ref /\ map typeof results = rs /\
       moves tokens (words (below ++ vs) ++ tail) env (words (below ++ results) ++ tail) final /\
       forall w caller n ls rest,
         reduce_trans (host_instance:=host_instance)
           (body_at w caller ref n ls (surround (below ++ vs) code rest))
-          (body_at w caller after n ls (surround (below ++ results) [] rest)).
+          (body_at w caller after n ls (surround (below ++ results) [] rest))) \/
+    (existsb NumericExecution.can_trap code = true /\
+      (exists cost, interrupted tokens (words (below ++ vs) ++ tail) env cost) /\
+      forall w caller n ls rest,
+        reduce_trans (host_instance:=host_instance)
+          (body_at w caller ref n ls (surround (below ++ vs) code rest))
+          (tt,w,caller,[AI_trap])).
 
 Lemma split_types vs a b :
   map typeof vs = a ++ b ->
@@ -107,14 +139,22 @@ Lemma composition C xs ys a b c :
 Proof.
   intros first second tokens pairs env ref vs same typed below tail.
   destruct (split_tokens _ _ _ pairs) as (left & right & -> & p & q).
+  rewrite existsb_app.
   destruct (first _ p _ _ _ same typed below tail) as
-    (mid & next & us & matched & owner & types & one & steps).
-  destruct (second _ q _ _ _ matched types below tail) as
-    (final & after & values & ok & kept & result & two & more).
-  exists final,after,values. split; [assumption|]. split; [congruence|].
-  split; [assumption|]. split; [eapply append_moves; eassumption|].
-  intros. unfold MemoryExecution.surround. rewrite <- app_assoc.
-  eapply rt_trans; [exact (steps _ _ _ _ (ys ++ rest))|apply more].
+    [(mid & next & us & matched & owner & types & one & steps)|(may & faulted & trapped)].
+  - destruct (second _ q _ _ _ matched types below tail) as
+      [(final & after & values & ok & kept & result & two & more)|(may & [cost stop] & trapped)].
+    + left. exists final,after,values. split; [assumption|]. split; [congruence|].
+      split; [assumption|]. split; [eapply append_moves; eassumption|].
+      intros. unfold MemoryExecution.surround. rewrite <- app_assoc.
+      eapply rt_trans; [exact (steps _ _ _ _ (ys ++ rest))|apply more].
+    + right. rewrite may, Bool.orb_true_r. split; [reflexivity|]. split.
+      * exists (length left + cost). eapply fault_after; eassumption.
+      * intros. unfold MemoryExecution.surround. rewrite <- app_assoc.
+        eapply rt_trans; [exact (steps _ _ _ _ (ys ++ rest))|apply trapped].
+  - right. rewrite may. split; [reflexivity|]. split.
+    + destruct faulted as [cost stop]. exists cost. now apply fault_later.
+    + intros. unfold MemoryExecution.surround. rewrite <- app_assoc. apply trapped.
 Qed.
 
 Lemma weakening C code a b ts :
@@ -123,13 +163,15 @@ Proof.
   intros run tokens pairs env ref vs same typed below tail.
   destruct (split_types _ _ _ typed) as (extra & us & -> & prefix & types).
   destruct (run _ pairs _ _ _ same types (below ++ extra) tail) as
-    (final & after & values & ok & kept & result & steps & more).
-  exists final,after,(extra ++ values). rewrite map_app, prefix, result, !app_assoc.
+    [(final & after & values & ok & kept & result & steps & more)|stop].
+  2: { right. now rewrite !app_assoc. }
+  left. exists final,after,(extra ++ values). rewrite map_app, prefix, result, !app_assoc.
   auto 8.
 Qed.
 
 Definition fixed i :=
   match i with
+  | BI_unreachable => Some (0,None)
   | BI_nop => Some (1,None)
   | BI_drop => Some (26,None)
   | BI_select => Some (27,None)
@@ -189,7 +231,7 @@ Local Ltac start_single :=
 
 Local Ltac unchanged_frame values :=
   match goal with same : agrees _ ?env ?ref |- _ =>
-  exists env,ref,values; split; [exact same|]; split; [reflexivity|];
+  left; exists env,ref,values; split; [exact same|]; split; [reflexivity|];
   split; [cbn [map]; congruence|]; rewrite ?app_nil_r; split end.
 
 Lemma simulate_const C v : simulates C [BI_const v] (Tf [] [typeof v]).
@@ -227,7 +269,7 @@ Proof.
   start_single. destruct vs as [|x [|y [|c [|extra vs]]]]; try discriminate.
   destruct c as [c| | |]; try discriminate. injection typed as a b.
   destruct (fixed_opcode _ _ _ ins) as [-> ->].
-  exists env,ref,[if condition c then x else y]. split; [exact same|].
+  left. exists env,ref,[if condition c then x else y]. split; [exact same|].
   split; [reflexivity|]. split; [destruct (condition c); cbn [map]; congruence|]. split.
   - rewrite !ControlTargets.words_app, <- !app_assoc.
     econstructor; [reflexivity| |constructor].
@@ -267,7 +309,7 @@ Proof.
   destruct same as [types (sparse & args & reflects & rep)].
   destruct (LocalValues.assign_step _ _ _ below _ _ _ _ _ tee rep field found equal)
     as [_ [rep' reduce]].
-  exists (FrameSteps.assign env i (word v)),(set_local ref i v),(if tee then [v] else []).
+  left. exists (FrameSteps.assign env i (word v)),(set_local ref i v),(if tee then [v] else []).
   split.
   { split; [now rewrite (proj1 (proj2 (local_slots _ _ _ _ found equal)))|].
     exists (LocalValues.local_write sparse i (word v)),args. split; [now apply FrameSteps.writes|exact rep']. }
@@ -281,26 +323,48 @@ Proof.
     destruct tee; [exact reduce|now rewrite app_nil_r].
 Qed.
 
+Lemma simulate_unreachable C ps rs : simulates C [BI_unreachable] (Tf ps rs).
+Proof.
+  start_single. destruct (fixed_opcode _ _ _ ins) as [-> ->]. right.
+  split; [reflexivity|]. split.
+  - exists 1,[],(0,[]),[],(words (below ++ vs) ++ tail),env.
+    split; [reflexivity|]. split; [reflexivity|]. split; [constructor|].
+    intros all m f callers s [hit (bodies & body & impl & lookup & fetch)] _ _.
+    unfold step_once. now rewrite hit,impl,lookup,fetch.
+  - intros. apply FunctionExecution.lift_trap. apply rt_step. unfold reduce_tuple.
+    apply r_simple, rs_unreachable.
+Qed.
+
 Lemma simulate_numeric C i ps t :
-  NumericExecution.numeric_kind i = true -> NumericExecution.total i ps t ->
+  NumericExecution.numeric_kind i = true -> NumericExecution.checked i ps t ->
   simulates C [i] (Tf ps [t]).
 Proof.
   intros kind supported. start_single.
   destruct (NumericExecution.execute _ _ _ _ _ _ ins kind supported typed)
-    as (v & ty & row & step & reduction).
-  unchanged_frame [v].
-  - rewrite !ControlTargets.words_app, <- !app_assoc.
-    econstructor; [exact (numeric_pure _ _ row)|apply step|constructor].
-  - intros w caller n ls rest. unfold MemoryExecution.surround.
-    rewrite !map_app, <- !app_assoc.
-    rewrite (app_assoc (map BI_const vs) [i] rest).
-    apply (single_step _ _ _ _ _ _ _ below rest (map BI_const vs ++ [i]) [BI_const v]).
-    apply r_simple. exact (MemoryExecution.numeric_step _ _ reduction).
+    as [row [(v & ty & step & reduction)|(may & step & reduction)]].
+  - unchanged_frame [v].
+    + rewrite !ControlTargets.words_app, <- !app_assoc.
+      econstructor; [exact (numeric_pure _ _ row)|apply step|constructor].
+    + intros w caller n ls rest. unfold MemoryExecution.surround.
+      rewrite !map_app, <- !app_assoc.
+      rewrite (app_assoc (map BI_const vs) [i] rest).
+      apply (single_step _ _ _ _ _ _ _ below rest (map BI_const vs ++ [i]) [BI_const v]).
+      apply r_simple. exact (MemoryExecution.numeric_step _ _ reduction).
+  - right. split; [cbn [existsb]; now rewrite may|]. split.
+    + exists 1,[],(op,bytes bs),[],(words (below ++ vs) ++ tail),env.
+      split; [reflexivity|]. split; [reflexivity|]. split; [constructor|].
+      intros all m f callers s hit stack local.
+      rewrite (operand_step _ _ _ _ _ _ _ hit (numeric_pure _ _ row)), stack, local,
+        ControlTargets.words_app, <- app_assoc, step. reflexivity.
+    + intros w caller n ls rest. unfold MemoryExecution.surround.
+      rewrite map_app, <- !app_assoc, (app_assoc (map BI_const vs) [i] rest).
+      apply (FunctionExecution.lift_trap caller n ls below rest _ _ (map BI_const vs ++ [i])).
+      apply rt_step. unfold reduce_tuple. apply r_simple. exact (MemoryExecution.numeric_step _ _ reduction).
 Qed.
 
 Definition straight_line i :=
   match i with
-  | BI_const _ | BI_drop | BI_nop | BI_select
+  | BI_unreachable | BI_const _ | BI_drop | BI_nop | BI_select
   | BI_get_local _ | BI_set_local _ | BI_tee_local _ => true
   | _ => NumericExecution.selected i
   end.
@@ -310,16 +374,17 @@ Theorem typed_moves C code tf :
 Proof.
   intros types. induction types; intros local; try discriminate.
   - apply simulate_const.
-  - apply simulate_numeric; [reflexivity|]. apply NumericExecution.unary_total; [assumption|].
+  - apply simulate_numeric; [reflexivity|]. apply NumericExecution.always, NumericExecution.unary_total; [assumption|].
     exact (proj1 (proj1 (Bool.andb_true_iff _ _) local)).
-  - apply simulate_numeric; [reflexivity|]. apply NumericExecution.binary_total; [assumption|].
+  - apply simulate_numeric; [reflexivity|]. apply NumericExecution.binary_checked; [assumption|].
     exact (proj1 (proj1 (Bool.andb_true_iff _ _) local)).
-  - apply simulate_numeric; [reflexivity|now apply NumericExecution.test_total].
-  - apply simulate_numeric; [reflexivity|now apply NumericExecution.compare_total].
+  - apply simulate_numeric; [reflexivity|now apply NumericExecution.always, NumericExecution.test_total].
+  - apply simulate_numeric; [reflexivity|now apply NumericExecution.always, NumericExecution.compare_total].
   - destruct sx; [|discriminate]. apply simulate_numeric; [reflexivity|].
-    apply NumericExecution.conversion_total; [assumption|].
+    apply NumericExecution.conversion_checked; [assumption|].
     exact (proj1 (proj1 (Bool.andb_true_iff _ _) local)).
-  - apply simulate_numeric; [reflexivity|now apply NumericExecution.reinterpret_total].
+  - apply simulate_numeric; [reflexivity|now apply NumericExecution.always, NumericExecution.reinterpret_total].
+  - apply simulate_unreachable.
   - apply simulate_nop.
   - apply simulate_drop.
   - apply simulate_select.
@@ -328,7 +393,7 @@ Proof.
   - exact (simulate_write _ _ _ true H0).
   - intros tokens pairs env ref vs same typed below tail.
     inversion pairs; subst. apply map_eq_nil in typed. subst vs.
-    exists env,ref,[]. split; [assumption|]. split; [reflexivity|]. split; [reflexivity|].
+    left. exists env,ref,[]. split; [assumption|]. split; [reflexivity|]. split; [reflexivity|].
     split; [constructor|intros; apply rt_refl].
   - rewrite forallb_app, Bool.andb_true_iff in local. eapply composition; [apply IHtypes1|apply IHtypes2]; tauto.
   - now apply weakening, IHtypes.
@@ -356,7 +421,11 @@ Proof.
   unfold step_once. now rewrite here, wasm, found, last.
 Qed.
 
-Definition returned s vs := Ok (s,nth_error (words vs) 0).
+Definition returned s result :=
+  match result with
+  | Some vs => Ok (s,nth_error (words vs) 0)
+  | None => Err (Trap,s)
+  end.
 Definition outcome_at s vs cost fuel :=
   if Nat.ltb fuel cost then (Err (Exhausted,s),0)
   else (returned s vs,fuel-cost).
@@ -364,7 +433,7 @@ Definition outcome_at s vs cost fuel :=
 Lemma run_moves all m body s f vs final :
   current all m f body -> pc f = 0 ->
   moves (snd body) (operands f) (locals f) (words vs) final ->
-  forall fuel, evaluate fuel all f [] s = outcome_at s vs (S (length (snd body))) fuel.
+  forall fuel, evaluate fuel all f [] s = outcome_at s (Some vs) (S (length (snd body))) fuel.
 Proof.
   intros loaded initial steps fuel.
   assert (pos : skipn (pc f) (snd body) = snd body ++ []) by now rewrite initial, app_nil_r.
@@ -376,6 +445,23 @@ Proof.
     replace fuel with (length (snd body) + S extra) at 1 by (unfold extra; lia).
     rewrite (resume_prefix _ _ _ _ _ _ _ _ run). cbn [evaluate].
     rewrite (end_step _ _ _ _ _ _ current_g last), values. reflexivity.
+Qed.
+
+Lemma run_fault all m body s f cost :
+  current all m f body -> pc f = 0 ->
+  interrupted (snd body) (operands f) (locals f) cost ->
+  forall fuel, evaluate fuel all f [] s = outcome_at s None cost fuel.
+Proof.
+  intros loaded initial (before & item & later & ys & mid & split & -> & steps & stop) fuel.
+  assert (pos : skipn (pc f) (snd body) = before ++ item :: later) by now rewrite initial.
+  destruct (fetched_moves all m body [] s _ _ _ _ _ steps f (item :: later) loaded pos eq_refl eq_refl)
+    as [cut (g & run & current_g & last & stack & local & _)].
+  unfold outcome_at. destruct (Nat.ltb _ _) eqn:lt.
+  - apply Nat.ltb_lt in lt. apply cut. lia.
+  - apply Nat.ltb_ge in lt. set (extra := fuel - S (length before)).
+    replace fuel with (length before + S extra) at 1 by (unfold extra; lia).
+    rewrite (resume_prefix _ _ _ _ _ _ _ _ run). cbn [evaluate].
+    rewrite (stop all m g [] s (at_cursor _ _ _ _ _ _ current_g last) stack local). reflexivity.
 Qed.
 
 Definition metered s values cost (budget : fuel) available :=
@@ -397,6 +483,12 @@ Proof.
   now rewrite H.
 Qed.
 
+Definition outcome code rs result cost :=
+  match result with
+  | Some vs => map typeof vs = rs /\ cost = S (length code)
+  | None => existsb NumericExecution.can_trap code = true /\ 1 <= cost <= length code
+  end.
+
 (* The post-state, result values and execution path are conclusions.
    The same result works for every budget, including zero and exactly
    enough fuel to run the body but not the final return. *)
@@ -408,15 +500,15 @@ Theorem invoke all m addr id args rs groups tree instrs owner C :
   instantiation_spec.module_func_typing C
     (Build_module_func (Mk_typeidx id) ts instrs) (Tf (map typeof args) rs) ->
   forallb straight_line instrs = true ->
-  exists values, map typeof values = rs /\
+  exists result cost, outcome instrs rs result cost /\
     (forall s budget,
       run all addr (map word args) s budget =
-      metered s values (S (length (emit tree []))) budget (allowance m addr budget)) /\
+      metered s result cost budget (allowance m addr budget)) /\
     (forall (w : store_record) a caller,
       nth_error (s_funcs w) a = Some (FC_func_native owner (Tf (map typeof args) rs) ts instrs) ->
       reduce_trans (host_instance:=host_instance)
         (tt,w,caller,seq.cat (v_to_e_list args) [AI_invoke a])
-        (tt,w,caller,v_to_e_list values)).
+        (tt,w,caller,FunctionExecution.result_code result)).
 Proof.
   intros here body corr ts [_ [_ typed]] restricted.
   pose proof (start_call _ _ _ _ _ _ _ _ _ owner here body corr) as
@@ -429,22 +521,33 @@ Proof.
     change (map typeof (args ++ n_zeros ts) = map typeof args ++ ts).
     rewrite map_app. f_equal. apply type_preservation.n_zeros_typing. }
   change (be_typing ctx instrs (Tf [] rs)) in typed.
-  destruct (typed_moves _ _ _ typed restricted _ (linear_encoding _ _ corr restricted)
-    _ _ [] locals_ok eq_refl [] []) as (final & after & values & ok & kept & results & steps & reduced).
-  cbn [app] in steps. rewrite !app_nil_r in steps.
-  exists values. split; [exact results|]. split.
-  - intros s budget. rewrite (proj1 (entry s budget)).
-    assert (loaded : current all m f (CodeSection.render groups tree)).
-    { split; [exact here|exact (proj2 (proj2 body))]. }
-    destruct budget as [limit spent]. unfold expected.
-    rewrite (run_moves _ _ _ s f values final loaded eq_refl steps).
-    apply exact_charge.
-  - intros w a caller lookup. eapply rt_trans; [exact (entered w a caller lookup)|].
-    specialize (reduced w caller (length rs) [] []).
-    unfold MemoryExecution.surround in reduced. cbn [app map] in reduced.
-    rewrite !app_nil_r in reduced.
-    eapply rt_trans; [exact reduced|].
-    rewrite <- results, map_length. apply FunctionExecution.finish_body.
+  assert (loaded : current all m f (CodeSection.render groups tree)).
+  { split; [exact here|exact (proj2 (proj2 body))]. }
+  pose proof (linear_encoding _ _ corr restricted) as encoded_body.
+  pose proof (ModuleValidation.paired_length _ _ _ encoded_body) as count.
+  destruct (typed_moves _ _ _ typed restricted _ encoded_body _ _ [] locals_ok eq_refl [] [])
+    as [(final & after & values & ok & kept & results & steps & reduced)|(may & [cost stop] & reduced)].
+  - cbn [app] in steps. rewrite !app_nil_r in steps.
+    exists (Some values),(S (length (emit tree []))). split; [split; congruence|]. split.
+    + intros s [limit spent]. rewrite (proj1 (entry s (limit,spent))). unfold expected.
+      rewrite (run_moves _ _ _ s f values final loaded eq_refl steps).
+      apply exact_charge.
+    + intros w a caller lookup. eapply rt_trans; [exact (entered w a caller lookup)|].
+      specialize (reduced w caller (length rs) [] []).
+      unfold MemoryExecution.surround in reduced. cbn [app map] in reduced.
+      rewrite !app_nil_r in reduced.
+      eapply rt_trans; [exact reduced|].
+      rewrite <- results, map_length. apply FunctionExecution.finish_body.
+  - exists None,cost. split.
+    { split; [exact may|]. destruct stop as (before & item & later & ys & mid & eq & -> & _).
+      rewrite eq,app_length in count. cbn [length] in count. lia. }
+    split.
+    + intros s [limit spent]. rewrite (proj1 (entry s (limit,spent))). unfold expected.
+      rewrite (run_fault _ _ _ s f cost loaded eq_refl stop). apply exact_charge.
+    + intros w a caller lookup. eapply rt_trans; [exact (entered w a caller lookup)|].
+      specialize (reduced w caller (length rs) [] []).
+      unfold MemoryExecution.surround in reduced. cbn [app map] in reduced.
+      now rewrite app_nil_r in reduced.
 Qed.
 
 Lemma function_at source extra tfs fs gs es ds ins outs i id ps rs ts instrs :
@@ -463,7 +566,7 @@ Proof.
   cbn [tc_types_t]. now rewrite (nth_error_nth _ _ _ sig).
 Qed.
 
-(* From bytes all the way to a return and the exact bill for every
+(* From bytes to a return or trap and the exact bill for every
    straight-line function in this fragment. The WasmCert closure must
    be installed at the address used by its invocation. *)
 Theorem from_bytes input source extra name bindings i id sig :
@@ -483,14 +586,14 @@ Theorem from_bytes input source extra name bindings i id sig :
     (valid = true -> forallb straight_line instrs = true ->
      forall all j args owner,
        nth_error all j = Some m -> map typeof args = ps ->
-       exists values, map typeof values = rs /\
+       exists result cost, outcome instrs rs result cost /\
          (forall s budget, run all (j,i) (map word args) s budget =
-            metered s values (S (length instrs)) budget (allowance m (j,i) budget)) /\
+            metered s result cost budget (allowance m (j,i) budget)) /\
          (forall (w : store_record) a caller,
            nth_error (s_funcs w) a = Some (FC_func_native owner (Tf ps rs) ts instrs) ->
            reduce_trans (host_instance:=host_instance)
              (tt,w,caller,seq.cat (v_to_e_list args) [AI_invoke a])
-             (tt,w,caller,v_to_e_list values))).
+             (tt,w,caller,FunctionExecution.result_code result))).
 Proof.
   intros decoded hit m.
   destruct (decoded_entry _ _ _ name bindings _ _ _ decoded hit) as
@@ -501,10 +604,6 @@ Proof.
   intros valid restricted all j args owner installed <-.
   destruct (proj1 checked valid) as (ins & outs & module_ok).
   destruct (function_at _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ module_ok typed found) as [C legal].
-  assert (length (emit tree []) = length instrs) as count.
-  { pose proof (linear_encoding _ _ corr restricted) as pair.
-    exact (ModuleValidation.paired_length _ _ _ pair). }
-  rewrite <- count.
   exact (invoke all m (j,i) id args rs groups tree instrs owner C installed body corr legal restricted).
 Qed.
 

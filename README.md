@@ -42,9 +42,9 @@ across successful links from an empty store without start functions.
 For a final module it checks which start function is selected and proves
 WasmCert execution for [starts with direct and indirect calls](#calls-and-control-flow-during-startup)
 that update globals and memory, return results or trap.
-For [straight-line functions using locals, stack operations and 75 numeric instructions](#host-calls-and-resource-limits),
-Coq derives the return values and fuel cost from typing and the decoded
-body without requiring a trace.
+For [straight-line functions using locals, stack operations and 87 numeric instructions](#host-calls-and-resource-limits),
+Coq derives the return values or first trap and the fuel cost from typing
+and the decoded body without requiring a trace.
 For [all 14 load instructions](#memory-loads), Coq checks byte order and
 bounds against WasmCert and sign extension against the Core arithmetic rule.
 It also checks [float truncation](#float-to-integer-truncation) from raw
@@ -1851,17 +1851,19 @@ that already reached a terminal step.
 
 [FrameExecution.from_bytes](tests/FrameExecution.v) derives execution
 for functions made up of constants, `local.get`, `local.set`, `local.tee`,
-`nop`, `drop`, `select` and [75 numeric instructions](tests/NumericExecution.v).
+`nop`, `drop`, `select`, `unreachable` and [87 numeric instructions](tests/NumericExecution.v).
 These include all comparisons, both zero tests, integer bit counts,
-addition, subtraction, multiplication, bitwise operations and rotations,
-floating-point `abs` and `neg`, conversions from integers and all four
+addition, subtraction, multiplication, division, remainder, bitwise
+operations and rotations, floating-point `abs` and `neg`, conversions
+from integers, unsigned float-to-integer truncation and all four
 reinterpretations. Starting with the decoded module, the proof uses the
 function's WasmCert typing derivation to construct its steps.
 For any matching arguments, the translated evaluator and the installed
-WasmCert function return the same values. The store is unchanged.
-The evaluator charges one step per instruction and one to return.
-Any smaller allowance produces exhaustion, even if the body has
-finished and only the return is pending.
+WasmCert function return the same values or both trap. The store stays
+unchanged. The evaluator charges one step per instruction it reaches.
+A successful return costs one more step. A trap consumes the failing
+instruction's step and skips the rest of the body. Any smaller allowance
+produces exhaustion, even if only the trap or return is pending.
 
 The two proof assistants still check their own interpretations of the
 machine. Relating the whole evaluator and all linked host addresses to
