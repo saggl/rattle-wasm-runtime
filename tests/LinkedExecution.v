@@ -372,6 +372,15 @@ Proof.
     try discriminate; intros [= <-]; auto.
 Qed.
 
+Definition extend_code p id (w : store_record) wasm :=
+  grow p id (length (s_funcs w))
+    (match gather_m_f_types (mod_types wasm) (mod_funcs wasm) with
+    | Some types => types | None => [] end).
+
+Definition interface_at m owner wasm ins :=
+  Interface m owner (ext_t_globs ins ++ map modglob_type (mod_globals wasm))
+    (ext_t_mems ins ++ mod_mems wasm).
+
 Lemma extend supply bases providers w env st all p objects input d wasm vs u owner exports start r next :
   library bases providers w env st all p objects ->
   binary input d wasm ->
@@ -380,9 +389,12 @@ Lemma extend supply bases providers w env st all p objects input d wasm vs u own
   interp_instantiate w wasm vs = Some (u,owner,exports,start) ->
   L.agrees (bases ++ [length (s_funcs w)]) next u ->
   let i := length env in
-  exists q obj,
+  exists ins,
+    module_imports_typer (mod_types wasm) (mod_imports wasm) = Some ins /\
+    let obj := interface_at (module_at supply i r) owner wasm ins in
     library (bases ++ [length (s_funcs w)]) (providers ++ [R.Provider (L.name d) exports]) u
-      (env ++ [E.register i r st]) next (all ++ [module_at supply i r]) q (objects ++ [obj]) /\
+      (env ++ [E.register i r st]) next (all ++ [module_at supply i r])
+      (extend_code p i w wasm) (objects ++ [obj]) /\
     (functions_alone d -> table (supply i) = None -> independent obj).
 Proof.
   intros lib [pair (tfs & fs & gs & es & ds & fts & defs & ins & outs & encoded & shape & checked)]
@@ -409,7 +421,21 @@ Proof.
   pose (q := grow p i (length (s_funcs w)) fts).
   assert (calls : direct q i (L.functions r) owner (ext_t_funcs ins ++ fts)).
   { apply (resolve_indices _ _ _ _ _ _ _ _ (length fs) checked_refs addresses (eq_sym count)). }
-  exists q,(Interface m owner (tc_global C) (tc_memory C)). split.
+  destruct (ModuleExecution.fields _ _ _ _ _ _ _ _ _ _ _ encoded) as [xs layout].
+  assert (types_of : gather_m_f_types tfs fs = Some fts).
+  { pose proof (SectionPayloads.code_bytes _ _ _ _ _ _ _ _ _ layout) as bodies.
+    assert (exists bs, CodeSection.entries (ModuleContext.declarations (L.source d)) bs defs)
+      as [bs entries_ok] by (destruct bodies; eauto).
+    destruct (CodeSection.entries_functions _ _ _ _ _ entries_ok
+      (SectionPayloads.function_types _ _ _ _ _ _ _ _ _ layout)) as (other & related & _ & gathered).
+    rewrite (SectionPayloads.same_types _ _ _ _
+      (ModuleExecution.functions_encoded _ _ _ _ _ _ _ _ _ _ _ encoded) related). exact gathered. }
+  exists ins. split.
+  { exact (ModuleCompleteness.imports_complete _ _ _
+      (SectionPayloads.imported_types _ _ _ _ _ _ _ _ _ layout)). }
+  cbn zeta. unfold extend_code,interface_at. fold m.
+  rewrite <- globals,<- memories. cbn [ModuleValidation.build mod_funcs mod_types]. rewrite types_of.
+  fold q. split.
   - constructor.
     + now rewrite !app_length,len.
     + exact registry'.
@@ -423,7 +449,6 @@ Proof.
       refine (append all w p objects m u owner C fs fts assembled entries signatures types' closures _).
       rewrite funcs,len. exact calls.
   - intros [only [vars [table_none memory_none]]] empty.
-    destruct (ModuleExecution.fields _ _ _ _ _ _ _ _ _ _ _ encoded) as [xs layout].
     destruct (function_imports _ _ _ _ _ only
       (SectionPayloads.imported_types _ _ _ _ _ _ _ _ _ layout) compatible)
       as (no_globals & no_memories & no_tabs).
@@ -479,7 +504,7 @@ Proof.
       (proj1 first) addresses loaded)
       as (r & next & bound & same & imports & placed & paired & start).
     destruct (extend supply _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ current first
-        bound same imports loaded paired) as (q & obj & library' & free).
+        bound same imports loaded paired) as (ins & _ & library' & free).
     destruct (ih _ _ _ _ _ _ rest library') as (env' & st' & all' & result & objects' & built & lib & independent').
     exists env',st',all',result,objects'. split.
     + cbn [load]. rewrite bound,placed.

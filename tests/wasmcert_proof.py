@@ -891,6 +891,9 @@ def prove(work):
         "LinkedExecution": Path(__file__).with_name("LinkedExecution.v").read_text(),
         "RuntimeImports": runtime_imports(),
         "LinkedAllocation": Path(__file__).with_name("LinkedAllocation.v").read_text(),
+        "LinkedMetadata": Path(__file__).with_name("LinkedMetadata.v").read_text(),
+        "LinkedBindings": Path(__file__).with_name("LinkedBindings.v").read_text(),
+        "LinkedPrograms": Path(__file__).with_name("LinkedPrograms.v").read_text(),
         "CallExample": call_example(),
     }
     for name, text in proofs.items():

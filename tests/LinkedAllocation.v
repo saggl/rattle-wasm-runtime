@@ -409,11 +409,6 @@ Proof.
       unfold StoreViews.target in lookup. destruct (CallDispatch.element _ _ _); [contradiction|reflexivity].
 Qed.
 
-Definition extend_code p id (w : store_record) wasm :=
-  grow p id (length (s_funcs w))
-    (match gather_m_f_types (mod_types wasm) (mod_funcs wasm) with
-    | Some types => types | None => [] end).
-
 Lemma gathered ts fs fts :
   gather_m_f_types ts fs = Some fts -> length fts = length fs.
 Proof.

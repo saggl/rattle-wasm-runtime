@@ -696,7 +696,8 @@ Proof.
       none first this bound addresses loaded) as got.
     destruct (blank _ _ _ _ this same placed) as [same_store _]. subst next.
     destruct (extend plain _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ current first
-        bound same imported loaded paired) as (q & obj & library' & free).
+        bound same imported loaded paired) as (ins & _ & library' & free).
+    pose (obj := interface_at (module_at plain (length env) r) owner wasm ins).
     assert (plain_objects : Forall independent (objects ++ [obj])).
     { apply Forall_app. split; [exact detached|]. constructor; [now apply free|constructor]. }
     assert (directory' : directory (env ++ [E.register (length env) r Initialization.blank])

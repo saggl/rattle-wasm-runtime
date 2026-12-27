@@ -51,9 +51,10 @@ with no imports, Coq derives those bindings and stores from successful
 WasmCert instantiation in an empty store. The [batch proof](tests/Requests.v.in)
 then follows the optional start function and any list of parsed requests,
 including invalid requests, traps and resource limits.
-For [function-only links](tests/RuntimeImports.v.in) without starts, Coq
-checks the runtime's import decisions and follows re-exports to the
-defining instance.
+For [linked modules without starts](tests/LinkedPrograms.v), Coq derives
+the initial stores and bindings for functions, globals, tables and memories
+from successful WasmCert links. It follows named re-exports to the defining
+instance and determines whether the page quota covers the entire chain.
 The [reference rules](tests/Reference.v)
 use WasmCert reductions and explicit rules for 36 numeric instructions
 and five signed loads. Those rules address differences in the pinned
@@ -1975,8 +1976,17 @@ sparse memories and table entries. An imported memory costs no additional
 pages. A new memory must fit the remaining quota. The proof relates the
 shared entry log to each table's own writes, including overwrites through
 an imported table, and checks that every installed target belongs to the
-extended program. It remains to derive all provider bindings again for
-the following link and compose execution across stateful links.
+extended program.
+
+[LinkedPrograms.from_bytes](tests/LinkedPrograms.v) repeats this construction
+from an empty store for any number of decoded modules without starts.
+It recovers [types and limits](tests/LinkedMetadata.v) after each allocation
+and checks [which slots each module owns or shares](tests/LinkedBindings.v).
+Given successful WasmCert links, the translated runtime installs the chain
+exactly when the quota covers the sum of newly defined memories' initial
+sizes. With sufficient pages, every exported function found by provider
+and name has a corresponding execution for matching arguments and any
+fuel budget. Composing starts between links remains open.
 
 [StateExecution](tests/StateExecution.v) extends both call theorems
 with global reads and writes, full-width and unsigned loads, all stores,
@@ -2215,7 +2225,7 @@ patterns for recursive cases. Python translates the terms, including matches and
 Missing, duplicate or unexpected cases fail the build.
 The script also checks archive digests, builds the required theories,
 copies the signature tables and examples into equalities checked by Coq,
-and rechecks all 63 proof files with `coqchk`.
+and rechecks all 66 proof files with `coqchk`.
 To reproduce it on Debian 12 with `ca-certificates`, `make`, `python3`,
 `coq`, `libcoq-mathcomp-ssreflect`, `libcoq-ext-lib` and `libcoq-flocq`
 installed, run
