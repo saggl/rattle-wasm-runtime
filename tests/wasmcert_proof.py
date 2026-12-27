@@ -530,6 +530,20 @@ def frame_steps():
     return fill("FrameSteps", [], [], clauses)
 
 
+def integer_equations():
+    """The implementation equations checked in both Lean and Coq."""
+    root = Path(__file__).resolve().parents[1]
+    integer = root / "specs/Integer.antt"
+    rules = equations(integer, "abbrev negate :", "abbrev pub shift :")
+    rules += equations(integer, "abbrev pub arithmetic :", "abbrev pub unary_integer :")
+    rules += equations(integer, "abbrev pub binary_integer :")
+    return rules
+
+
+def integer_bridge():
+    return fill("IntegerBridge", [], [], integer_equations())
+
+
 def numeric_steps():
     proofs = Path(__file__).resolve().parents[1] / "proofs"
     integer = proofs / "CoreInteger.antt"
@@ -943,6 +957,7 @@ def prove(work):
         "MeteredCalls": metered_calls(),
         "StateAccess": Path(__file__).with_name("StateAccess.v").read_text(),
         "EntryExecution": entry_execution(),
+        "IntegerBridge": integer_bridge(),
         "CallDispatch": Path(__file__).with_name("CallDispatch.v").read_text(),
         "FunctionExecution": Path(__file__).with_name("FunctionExecution.v").read_text(),
         "NumericExecution": Path(__file__).with_name("NumericExecution.v").read_text(),

@@ -101,14 +101,23 @@ theorem remS (x y : Word n) :
     try rfl
   all_goals simp [magnitude y negY] <;> rfl
 
--- Connect both opcode ranges to the same seven arithmetic theorems.
-theorem i32 (op x y : Nat) (lo : 106 ≤ op) (hi : op ≤ 112) :
+theorem bitAnd (x y : Word n) : run shift 113 x y = some (x &&& y).toNat := by
+  rfl
+
+theorem bitOr (x y : Word n) : run shift 114 x y = some (x ||| y).toNat := by
+  rfl
+
+theorem bitXor (x y : Word n) : run shift 115 x y = some (x ^^^ y).toNat := by
+  rfl
+
+-- Connect both opcode ranges to the same ten operation theorems.
+theorem i32 (op x y : Nat) (lo : 106 ≤ op) (hi : op ≤ 115) :
     binary_integer compare shift op x y =
       run shift op (BitVec.ofNat 32 x) (BitVec.ofNat 32 y) := by
   simp [binary_integer, leb, run, show ¬ op ≤ 79 by omega, show ¬ op ≤ 90 by omega,
     lo, show op ≤ 120 by omega]
 
-theorem i64 (op : Nat) (x y : BitVec 64) (lo : 124 ≤ op) (hi : op ≤ 130) :
+theorem i64 (op : Nat) (x y : BitVec 64) (lo : 124 ≤ op) (hi : op ≤ 133) :
     binary_integer compare shift op x.toNat y.toNat = run shift (op - 18) x y := by
   simp [binary_integer, leb, run, show ¬ op ≤ 79 by omega, show ¬ op ≤ 90 by omega,
     show ¬ op ≤ 120 by omega, lo, show op ≤ 138 by omega]

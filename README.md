@@ -1296,12 +1296,12 @@ exhaustion.
 
 ### Lean 4 arithmetic
 
-[Seven width-independent theorems](lean/Integer.lean) compare the
+[Ten width-independent theorems](lean/Integer.lean) compare the
 [AnTT integer rules](specs/Integer.antt) with Lean's built-in bit vectors.
 Two more theorems connect the `i32` and `i64` opcode ranges to those rules.
 For every pair of operands of the appropriate width, the proofs cover
-wrapping addition, subtraction and multiplication, plus signed and unsigned
-division and remainder. A zero divisor traps. Dividing the smallest signed
+wrapping addition, subtraction and multiplication, signed and unsigned
+division and remainder, and bitwise AND, OR and XOR. A zero divisor traps. Dividing the smallest signed
 integer by −1 traps too, while the corresponding remainder is zero.
 
 With Python 3 and [Elan](https://github.com/leanprover/elan) or the
@@ -1311,11 +1311,18 @@ With Python 3 and [Elan](https://github.com/leanprover/elan) or the
 python3 -B tests/lean_proof.py
 ```
 
-The [check](tests/lean_proof.py) compares the translated definitions with
-the current AnTT equations and treats Lean warnings, including unfinished
-proofs, as errors. It requires no additional Lean packages. The translation
-and choice of trap conditions are reviewed by hand. This comparison covers
-the arithmetic rules only. Connecting them to native execution remains open.
+[IntegerBridge.metered](tests/IntegerBridge.v.in) checks the same four
+AnTT equations in Coq. For all 20 opcodes it proves agreement with the
+WasmCert integer result and connects that result to the next stack or
+trap. Either outcome consumes one step. The proof derives the signed
+overflow check from the mathematical quotient.
+
+Both [Lean](tests/lean_proof.py) and [Coq](tests/wasmcert_proof.py) read
+the same equations from the source. Each kernel checks its own theorem.
+The translations and the interpretation of primitive operations still
+require review. The Lean check treats warnings, including unfinished
+proofs, as errors and requires no additional Lean packages. Connecting
+these results to native execution remains open.
 
 ### Independent comparison with WasmCert
 
@@ -2226,7 +2233,7 @@ discrepancies described above.
 
 #### Shared equations
 
-The Coq proofs use 364 distinct equations from the AnTT sources.
+The Coq proofs use 368 distinct equations from the AnTT sources.
 For example, the loop rule puts an empty label on the label stack even
 when the loop returns a value. Coq checks that equation for arbitrary
 loop bodies, enclosing labels and parent stacks.

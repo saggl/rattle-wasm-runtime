@@ -4,19 +4,15 @@ from pathlib import Path
 import re
 import subprocess
 
-from wasmcert_proof import equations
+from wasmcert_proof import integer_equations
 
 
 root = Path(__file__).resolve().parents[1]
 
 
 def definitions():
-    integer = root / "specs/Integer.antt"
-    rules = equations(integer, "abbrev negate :", "abbrev pub shift :")
-    rules += equations(integer, "abbrev pub arithmetic :", "abbrev pub unary_integer :")
-    rules += equations(integer, "abbrev pub binary_integer :")
     result = []
-    for rule in rules:
+    for rule in integer_equations():
         lhs, rhs = rule.split(" =", 1)
         name, args = lhs.split(" ", 1)
         rhs = re.sub(r"let (\w+) =", r"let \1 :=", rhs).replace(" in\n", "\n")

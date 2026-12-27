@@ -1,0 +1,212 @@
+(* SPDX-License-Identifier: Apache-2.0 *)
+From Coq Require Import List Arith Lia ZArith.
+From Wasm Require Import datatypes operations.
+From Proof Require Import IndexDecoding BodyStream NumericSteps IntegerSteps MeteredCalls HostExecution.
+Import ListNotations.
+Local Open Scope bool_scope.
+Local Opaque Nat.pow Nat.div Nat.modulo.
+
+(* Exactly the implementation equations read by lean_proof.py. The
+   ten arithmetic and bitwise operations cannot reach the comparison or shift
+   branches, so their implementations may be arbitrary in both proofs. *)
+Section Implementation.
+Variable compare : nat -> nat -> nat -> nat -> bool.
+Variable shift : nat -> nat -> nat -> nat -> nat -> nat.
+Local Notation bit_and := (bitwise Z.land).
+Local Notation bit_or := (bitwise Z.lor).
+Local Notation bit_xor := (bitwise Z.lxor).
+
+Definition negate bits x := @negate bits x@.
+Definition divide bits sign op x y := @divide bits sign op x y@.
+Definition arithmetic bits sign op x y := @arithmetic bits sign op x y@.
+Definition binary_integer op x y := @binary_integer op x y@.
+End Implementation.
+
+(* Express two's-complement inputs as magnitudes with separate signs.
+   The most negative word has the one magnitude that does not fit in
+   the positive half of the same word size. *)
+Definition negative n x := leb (2 ^ (n-1)) x.
+Definition magnitude n x := cond (negative n x) (negate n x) x.
+Definition apply_sign (b : bool) a := if b then (- Z.of_nat a)%Z else Z.of_nat a.
+
+Lemma halves n : 0 < n -> 0 < 2 ^ (n-1) /\ 2 ^ n = 2 * 2 ^ (n-1).
+Proof.
+  intros positive. split; [apply Nat.neq_0_lt_0,Nat.pow_nonzero; discriminate|].
+  destruct n; [lia|]. replace (S n - 1) with n by lia. rewrite Nat.pow_succ_r by lia. reflexivity.
+Qed.
+
+Lemma shape n x :
+  0 < n -> x < 2 ^ n ->
+  signed n x = apply_sign (negative n x) (magnitude n x) /\
+  magnitude n x <= 2 ^ (n-1) /\
+  (magnitude n x = 0 <-> x = 0) /\
+  (magnitude n x = 2 ^ (n-1) <-> x = 2 ^ (n-1)) /\
+  (negative n x = true -> (magnitude n x = 1 <-> x = 2 ^ n - 1)).
+Proof.
+  intros pos bound. destruct (halves _ pos) as [nonzero half].
+  unfold signed, apply_sign, magnitude, negative, leb, cond, negate.
+  destruct (Nat.ltb x (2^(n-1))) eqn:lt, (Nat.leb (2^(n-1)) x) eqn:ge;
+    apply Nat.ltb_lt in lt || apply Nat.ltb_ge in lt;
+    apply Nat.leb_le in ge || apply Nat.leb_gt in ge; try lia.
+  rewrite Nat.mod_small by lia. rewrite Nat2Z.inj_sub by lia.
+  change (2 ^ Z.of_nat n)%Z with (Z.of_nat 2 ^ Z.of_nat n)%Z.
+  rewrite <- Nat2Z.inj_pow. repeat split; lia.
+Qed.
+
+Lemma encode n b a :
+  a < 2 ^ n ->
+  unsigned n (apply_sign b a) = cond b (negate n a) a.
+Proof.
+  intros bound. unfold unsigned,apply_sign,cond,negate.
+  change (2 ^ Z.of_nat n)%Z with (Z.of_nat 2 ^ Z.of_nat n)%Z.
+  rewrite <- Nat2Z.inj_pow. destruct b.
+  - rewrite <- (Z.mod_add _ 1 (Z.of_nat (2^n)) ltac:(lia)).
+    replace (-Z.of_nat a + 1 * Z.of_nat (2^n))%Z with (Z.of_nat (2^n-a)) by lia.
+    now rewrite <- Nat2Z.inj_mod,Nat2Z.id.
+  - now rewrite Z.mod_small by lia; rewrite Nat2Z.id.
+Qed.
+
+Lemma quotient_sign a b x y : 0 < y ->
+  Z.quot (apply_sign a x) (apply_sign b y) = apply_sign (xorb a b) (x/y).
+Proof.
+  intros pos. destruct a,b; unfold apply_sign; cbn [xorb];
+    rewrite ?Z.quot_opp_l, ?Z.quot_opp_r, Z.quot_div_nonneg, Nat2Z.inj_div by lia; lia.
+Qed.
+
+Lemma remainder_sign a b x y : 0 < y ->
+  Z.rem (apply_sign a x) (apply_sign b y) = apply_sign a (x mod y).
+Proof.
+  intros pos. destruct a,b; unfold apply_sign;
+    rewrite ?Z.rem_opp_l, ?Z.rem_opp_r, Z.rem_mod_nonneg, Nat2Z.inj_mod by lia; lia.
+Qed.
+
+Lemma overflow n x y : 0 < n -> x < 2 ^ n -> y < 2 ^ n -> y <> 0 ->
+  Z.eqb (Z.quot (signed n x) (signed n y)) (Z.of_nat (2 ^ (n-1))) =
+  (eqb x (2 ^ (n-1)) && eqb y (2 ^ n - 1)).
+Proof.
+  intros pos X Y nz. destruct (halves _ pos) as [nonzero half].
+  destruct (shape n x pos X) as (sx & bx & _ & min & _).
+  destruct (shape n y pos Y) as (sy & by' & zero & _ & minus).
+  rewrite sx,sy,quotient_sign by lia.
+  apply Bool.eq_true_iff_eq. unfold eqb. rewrite Z.eqb_eq,Bool.andb_true_iff,!Nat.eqb_eq.
+  assert (top : magnitude n x / magnitude n y = 2 ^ (n-1) <->
+      x = 2 ^ (n-1) /\ magnitude n y = 1).
+  { split.
+    - intros q. destruct (Nat.eq_dec (magnitude n y) 1) as [one|ne].
+      + rewrite one,Nat.div_1_r in q. tauto.
+      + destruct (Nat.eq_dec (magnitude n x) 0) as [z|p].
+        * rewrite z,Nat.div_0_l in q by lia. lia.
+        * pose proof (Nat.div_lt (magnitude n x) (magnitude n y) ltac:(lia) ltac:(lia)). lia.
+    - intros [lo ->]. rewrite Nat.div_1_r. tauto. }
+  clear sx sy bx by' min zero.
+  destruct (negative n x) eqn:a, (negative n y) eqn:b; cbn [xorb apply_sign].
+  - rewrite Nat2Z.inj_iff,top,(minus eq_refl). reflexivity.
+  - apply Nat.leb_gt in b. clear minus top. lia.
+  - apply Nat.leb_gt in a. clear minus top. lia.
+  - apply Nat.leb_gt in a. rewrite Nat2Z.inj_iff,top. lia.
+Qed.
+
+Lemma subtract n x y : y < 2 ^ n ->
+  (x + 2 ^ n - y) mod 2 ^ n = unsigned n (difference x y).
+Proof.
+  intros bound. unfold unsigned,difference.
+  change (2 ^ Z.of_nat n)%Z with (Z.of_nat 2 ^ Z.of_nat n)%Z.
+  rewrite <- Nat2Z.inj_pow, <- (Z.mod_add _ 1 (Z.of_nat (2^n)) ltac:(lia)).
+  replace (Z.of_nat x - Z.of_nat y + 1 * Z.of_nat (2^n))%Z
+    with (Z.of_nat (x + 2^n - y)) by lia.
+  now rewrite <- Nat2Z.inj_mod,Nat2Z.id.
+Qed.
+
+Lemma division n x y : 0 < n -> x < 2 ^ n -> y < 2 ^ n ->
+  divide n (2 ^ (n-1)) 109 x y = quotient n x y /\
+  divide n (2 ^ (n-1)) 111 x y =
+    cond (eqb y 0) None (Some (unsigned n (Z.rem (signed n x) (signed n y)))).
+Proof.
+  intros pos X Y. unfold divide,quotient.
+  destruct (eqb y 0) eqn:zero; [now split|]. apply Nat.eqb_neq in zero.
+  destruct (halves _ pos) as [nonzero half].
+  destruct (shape n x pos X) as (sx & bx & _).
+  destruct (shape n y pos Y) as (sy & by' & nz & _).
+  assert (mag : 0 < magnitude n y) by lia.
+  assert (ok : eqb (magnitude n y) 0 = false) by (apply Nat.eqb_neq; lia).
+  assert (opposite : (ltb x (2^(n-1)) && negative n y || negative n x && ltb y (2^(n-1))) =
+      xorb (negative n x) (negative n y)).
+  { unfold negative,ltb,leb. rewrite !Nat.ltb_antisym.
+    destruct (Nat.leb _ x), (Nat.leb _ y); reflexivity. }
+  fold (negative n x) (negative n y). fold (magnitude n x) (magnitude n y).
+  rewrite opposite,ok,(overflow n x y pos X Y zero),sx,sy,quotient_sign,remainder_sign by assumption.
+  rewrite !encode.
+  - cbn [eqb Nat.eqb cond andb orb]. now rewrite Bool.orb_false_r.
+  - pose proof (Nat.mod_le (magnitude n x) (magnitude n y) ltac:(lia)). lia.
+  - pose proof (Nat.div_le_compat_l (magnitude n x) 1 (magnitude n y) ltac:(lia)) as bound.
+    rewrite Nat.div_1_r in bound. lia.
+Qed.
+
+Section Agreement.
+Variable compare : nat -> nat -> nat -> nat -> bool.
+Variable shift : nat -> nat -> nat -> nat -> nat -> nat.
+Local Notation word := GlobalValues.word.
+
+Lemma result n x y k :
+  0 < n -> x < 2 ^ n -> y < 2 ^ n -> k < 10 ->
+  arithmetic shift n (2 ^ (n-1)) (106+k) x y = calculate_int n k x y.
+Proof.
+  intros pos X Y row. destruct (division _ _ _ pos X Y) as [div rem].
+  do 10 (try destruct k as [|k]); try lia; try reflexivity.
+  - cbn [arithmetic calculate_int cond eqb Nat.eqb Nat.add]. now rewrite subtract by assumption.
+  - exact div.
+  - exact rem.
+Qed.
+
+Lemma dispatch n x y k :
+  pair n x y -> k < 10 ->
+  binary_integer compare shift (base n+k) (word x) (word y) =
+    calculate_int n k (word x) (word y).
+Proof.
+  intros typed row.
+  assert (bound : 0 < n /\ word x < 2 ^ n /\ word y < 2 ^ n).
+  { unfold pair in typed. inversion typed as [a b|a b]; subst;
+      split; [lia|split|lia|split]; first [apply A32.bits_small|apply A64.bits_small]. }
+  destruct bound as (pos & X & Y). rewrite <- (result _ _ _ _ pos X Y row).
+  unfold pair in typed. inversion typed as [a b|a b]; subst.
+  - change (base 32) with 106. unfold binary_integer,leb.
+    rewrite !Nat.mod_small by assumption.
+    rewrite (proj2 (Nat.leb_gt (106+k) 79) ltac:(lia)),
+      (proj2 (Nat.leb_gt (106+k) 90) ltac:(lia)),
+      (proj2 (Nat.leb_le 106 (106+k)) ltac:(lia)),
+      (proj2 (Nat.leb_le (106+k) 120) ltac:(lia)). reflexivity.
+  - change (base 64) with 124. unfold binary_integer,leb.
+    rewrite (proj2 (Nat.leb_gt (124+k) 79) ltac:(lia)),
+      (proj2 (Nat.leb_gt (124+k) 90) ltac:(lia)),
+      (proj2 (Nat.leb_gt (124+k) 120) ltac:(lia)),
+      (proj2 (Nat.leb_le 124 (124+k)) ltac:(lia)),
+      (proj2 (Nat.leb_le (124+k) 138) ltac:(lia)).
+    now replace (124+k-18) with (106+k) by lia.
+Qed.
+
+(* One and the same option controls the reference result, the trap, the
+   stack passed to the next instruction and the fuel charged in either case. *)
+Theorem metered all m f callers s n x y k r stack fuel :
+  fetched all m f (base n+k,[]) -> pair n x y ->
+  k < 10 -> nth_error arithmetic_ops k = Some r ->
+  operands f = word y :: word x :: stack ->
+  let answer := binary_integer compare shift (base n+k) (word x) (word y) in
+  answer = option_map word (app_binop (Binop_i r) x y) /\
+  evaluate (S fuel) all f callers s =
+    match answer with
+    | None => (Err (Trap,s),fuel)
+    | Some v => evaluate fuel all (continued f (v::stack) (locals f)) callers s
+    end.
+Proof.
+  intros hit typed range row input answer.
+  assert (compatible n r y) as ok.
+  { do 10 (destruct k as [|k]; [injection row as <-; exact I|]). lia. }
+  destruct (arithmetic_step _ _ _ _ _ stack (locals f) typed row)
+    as [_ [step [_ agreement]]].
+  unfold answer. rewrite (dispatch _ _ _ _ typed range).
+  split; [exact (proj1 (agreement ok))|].
+  rewrite (charge _ _ _ _ _ _ _ _ _ _ _ hit (arithmetic_row _ _ _ _ _ typed row) input step).
+  now destruct (calculate_int _ _ _ _).
+Qed.
+End Agreement.
+Print Assumptions metered.
