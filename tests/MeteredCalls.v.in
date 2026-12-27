@@ -1,7 +1,7 @@
 (* SPDX-License-Identifier: Apache-2.0 *)
 From Coq Require Import List Arith Lia.
 From Wasm Require Import datatypes operations host opsem.
-From Proof Require Import IndexDecoding BodyStream StoreViews HostExecution.
+From Proof Require Import IndexDecoding BodyStream StoreViews HostExecution StoreEffects.
 Import ListNotations.
 Local Notation "'not'" := negb (at level 10).
 Local Open Scope bool_scope.
@@ -79,9 +79,8 @@ Variable funcs : instance -> list declaration.
 Variable code : instance -> implementation.
 Variable advance : list item -> nat -> list label -> list nat -> item -> bool -> position.
 Variable memory : bindings -> option (nat * option nat).
-Variable global_step : bindings -> store -> nat -> list nat -> list nat -> store * list nat.
-Variable access : option (nat * option nat) -> store -> nat -> list nat -> list nat ->
-    option (store * list nat).
+Variable global_refs : bindings -> list global_ref.
+Definition global_step (r : bindings) := StoreEffects.global_step (global_refs r).
 Variable move : item -> list nat -> (nat -> nat) -> option (list nat * (nat -> nat)).
 
 Definition signature (all : list instance) (addr : nat * nat) := @signature all addr@.
@@ -299,43 +298,88 @@ Definition bounded (callers : list activation) s step :=
   | _ => True
   end.
 
-Lemma enter_bound all addr f callers s : bounded callers s (enter all addr f callers s).
+Definition after step :=
+  match step with More _ _ t => t | Done out => final_store out end.
+(* A physical memory outside the slots selected by this linked world
+   keeps its complete representation through calls and arbitrary loops.
+   The evaluator uses slot zero as the default for an absent binding. *)
+Definition protected (all : list instance) base s :=
+  protects base s /\
+  forall j, (forall m, In m all -> j <> slot_of (memory (refs m))) ->
+    nth_error (memories s) j = nth_error (memories base) j.
+
+Lemma unchanged_memories all base s t :
+  protected all base s -> protects base t /\ memories t = memories s -> protected all base t.
 Proof.
-  unfold enter, cond, ltb. destruct (nth_error all _) as [m|]; [|exact I].
-  destruct (nth_error (funcs m) _) as [[id [ps rs]]|]; [|exact I].
-  destruct (Nat.ltb (length callers) 1023) eqn:ok.
+  intros [_ same] [safe eq]. split; [exact safe|].
+  intros j apart. rewrite eq. now apply same.
+Qed.
+
+Definition preserves all callers s step :=
+  bounded callers s step /\ forall base, protected all base s -> protected all base (after step).
+
+Lemma enter_safe all addr f callers s : preserves all callers s (enter all addr f callers s).
+Proof.
+  unfold enter, cond, ltb. destruct (nth_error all _) as [m|]; [|split; [exact I|auto]].
+  destruct (nth_error (funcs m) _) as [[id [ps rs]]|]; [|split; [exact I|auto]].
+  destruct (Nat.ltb (length callers) 1023) eqn:ok; split; try solve [intros; assumption].
   - apply Nat.ltb_lt in ok. cbn [bounded length]. lia.
   - apply Nat.ltb_ge in ok. now split; [|left].
 Qed.
 
-Lemma instruction_bound all m items f callers s op bs :
-  bounded callers s (instruction all m items f callers s (op,bs)).
+Lemma instruction_safe all m items f callers s op bs :
+  In m all ->
+  preserves all callers s (instruction all m items f callers s (op,bs)).
 Proof.
-  unfold instruction, cond. destruct (eqb op 16 || eqb op 17).
-  - unfold call, cond. destruct (eqb op 16); [apply enter_bound|].
-    destruct (resolve _ _ _ _ _); [apply enter_bound|exact I].
-  - destruct (structure op); [cbn [bounded]; lia|].
-    destruct (eqb op 0); [exact I|].
-    unfold ordinary, cond. destruct (global op); [cbn [bounded]; lia|].
-    destruct (memory_op op).
-    + destruct (access _ _ _ _ _) as [[t xs]|]; [cbn [bounded]; lia|exact I].
-    + destruct (move _ _ _) as [[xs env]|]; [cbn [bounded]; lia|exact I].
+  intros loaded. unfold instruction, cond. destruct (eqb op 16 || eqb op 17).
+  - unfold call, cond. destruct (eqb op 16); [apply enter_safe|].
+    destruct (resolve _ _ _ _ _); [apply enter_safe|split; [exact I|auto]].
+  - destruct (structure op); [split; [cbn [bounded]; lia|auto]|].
+    destruct (eqb op 0); [split; [exact I|auto]|].
+    unfold ordinary, cond. destruct (global op).
+    + split; [cbn [bounded]; lia|]. intros base safe.
+      apply unchanged_memories with (s:=s); [exact safe|].
+      apply global_effect. exact (proj1 safe).
+    + destruct (memory_op op).
+      * destruct (access _ _ _ _ _) as [[t xs]|] eqn:hit; [|split; [exact I|auto]].
+        split; [cbn [bounded]; lia|]. intros base safe.
+        destruct safe as [ok untouched].
+        destruct (memory_effect _ _ _ _ _ _ _ _ ok hit) as [kept [_ [_ other]]].
+        split; [exact kept|]. intros j apart. cbn [after].
+        rewrite other by exact (apart m loaded). now apply untouched.
+      * destruct (move _ _ _) as [[xs env]|]; split; try solve [intros; assumption].
+        -- cbn [bounded]. lia.
+        -- exact I.
 Qed.
 
-Lemma leave_bound callers s xs t : bounded callers s (leave xs callers t).
-Proof. destruct callers; [reflexivity|cbn [leave bounded length]; lia]. Qed.
-
-Theorem step_bound all f callers s : bounded callers s (step_once all f callers s).
+Lemma leave_safe all callers s xs t :
+  (forall base, protected all base s -> protected all base t) -> preserves all callers s (leave xs callers t).
 Proof.
-  unfold step_once. destruct (nth_error all _) as [m|]; [|exact I].
-  destruct (code m) as [bodies|bytes|].
-  - destruct (nth_error bodies _) as [[groups items]|]; [|exact I].
-    destruct (nth_error _ _) as [[op bs]|]; [apply instruction_bound|apply leave_bound].
-  - unfold read, cond. destruct (ltb _ _); [apply leave_bound|exact I].
-  - unfold write, cond. destruct (output s) as [[limit bytes]|] eqn:out; [|exact I].
-    destruct (ltb 255 _); [exact I|].
-    destruct (ltb (length bytes) limit) eqn:ok; [apply leave_bound|].
-    split; [reflexivity|right]. exists limit,bytes. split; [assumption|now apply Nat.ltb_ge].
+  intros keep. destruct callers; split; try exact keep; [reflexivity|cbn [leave bounded length]; lia].
+Qed.
+
+Lemma output_safe all callers s x : preserves all callers s (host callers (write s x)).
+Proof.
+  assert (safe : forall base, protected all base s -> protected all base (final_store (write s x)))
+    by (intros base ok; apply unchanged_memories with (s:=s);
+        [exact ok|apply write_effect; exact (proj1 ok)]).
+  unfold write, cond in *. destruct (output s) as [[limit bytes]|] eqn:out;
+    [|split; [exact I|exact safe]].
+  destruct (ltb 255 _); [split; [exact I|exact safe]|].
+  destruct (ltb (length bytes) limit) eqn:ok; [apply leave_safe; exact safe|].
+  split; [|exact safe]. split; [reflexivity|right].
+  exists limit,bytes. split; [assumption|now apply Nat.ltb_ge].
+Qed.
+
+Theorem step_safe all f callers s : preserves all callers s (step_once all f callers s).
+Proof.
+  unfold step_once. destruct (nth_error all _) as [m|] eqn:loaded; [|split; [exact I|auto]].
+  apply nth_error_In in loaded. destruct (code m) as [bodies|bytes|].
+  - destruct (nth_error bodies _) as [[groups items]|]; [|split; [exact I|auto]].
+    destruct (nth_error _ _) as [[op bs]|]; [apply instruction_safe|now apply leave_safe].
+    exact loaded.
+  - unfold read, cond. destruct (ltb _ _); [now apply leave_safe|split; [exact I|auto]].
+  - apply output_safe.
 Qed.
 
 (* Account for the exact number of charged transitions, including the
@@ -354,7 +398,7 @@ Lemma prefix_bound all f prev s n last saved final :
   length saved <= 1023 /\ length saved <= length prev + n.
 Proof.
   intros run. induction run; intros initial; [lia|].
-  pose proof (step_bound all f prev s) as bound. rewrite H in bound.
+  pose proof (proj1 (step_safe all f prev s)) as bound. rewrite H in bound.
   cbn [bounded] in bound. specialize (IHrun (proj2 bound initial)). lia.
 Qed.
 
@@ -382,12 +426,38 @@ Proof.
   intros result. destruct (accounting _ _ _ _ _ _ _ result) as [[used _]|
     (n & last & saved & final & cost & steps & stop)]; [auto|].
   pose proof (prefix_bound _ _ _ _ _ _ _ _ steps (Nat.le_0_l _)) as depth.
-  pose proof (step_bound all last saved final) as end_step. rewrite stop in end_step.
+  pose proof (proj1 (step_safe all last saved final)) as end_step. rewrite stop in end_step.
   destruct end_step as [-> [limit|quota]]; [right; left; cbn [length] in depth; lia|auto].
+Qed.
+
+Theorem prefix_safety all f prev s n last saved final base :
+  prefix all f prev s n last saved final ->
+  protected all base s -> protected all base final.
+Proof.
+  intros run. induction run; intros safe; [assumption|].
+  pose proof (proj2 (step_safe all f prev s) base safe) as keep.
+  rewrite H in keep. now apply IHrun.
+Qed.
+
+Theorem execution_safety all f callers s fuel :
+  Forall valid (memories s) ->
+  (forall limit bytes, output s = Some (limit,bytes) -> length bytes <= limit) ->
+  protected all s (final_store (fst (evaluate fuel all f callers s))).
+Proof.
+  intros valid_memories channel_ok.
+  assert (safe : protected all s s).
+  { split; [now apply StoreEffects.initial|intros; reflexivity]. }
+  destruct (evaluate fuel all f callers s) as [out left] eqn:result.
+  destruct (accounting _ _ _ _ _ _ _ result) as [[_ (last & saved & final & run & ->)]|
+    (n & last & saved & final & cost & run & stop)].
+  - exact (prefix_safety _ _ _ _ _ _ _ _ _ run safe).
+  - pose proof (proj2 (step_safe all last saved final) _ (prefix_safety _ _ _ _ _ _ _ _ _ run safe)) as keep.
+    rewrite stop in keep. exact keep.
 Qed.
 
 End Dispatch.
 
+Print Assumptions execution_safety.
 Print Assumptions exhaustion.
 Print Assumptions nested_host.
 Print Assumptions metered_invocation.

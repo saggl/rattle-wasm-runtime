@@ -6,9 +6,10 @@ Import ListNotations.
 
 (* The fields observed by Machine.read and Machine.write. The host can
    change only the output. A missing channel differs from a full one. *)
+Definition linear := (nat * nat * pages_type)%type.
 Definition channel := option (nat * list nat).
 Record store := shared {
-  memories : list (nat * nat * pages_type);
+  memories : list linear;
   pages_left : nat;
   globals : list nat;
   entries : list entry_type;

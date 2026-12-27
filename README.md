@@ -1718,10 +1718,21 @@ with fuel left requires at least 1,024 charged steps or a full output
 channel. An indirect call checks the slot and signature before testing
 depth. Entering a host function and running it cost one step each.
 
-The proof takes the effects of non-call instructions as parameters.
-It covers the metering of those instructions independently of their
-results. Relating every such effect and all linked host addresses to
-one WasmCert execution remains open.
+[StoreEffects](tests/StoreEffects.v.in) checks the global, memory and
+output updates used by this evaluator. Start with memories within their
+limits, zero bytes beyond each allocation and an output channel within
+its quota, if supplied. For any fuel budget, `execution_safety` proves
+that allocated pages plus the remaining allowance stay constant. The
+limits and zero tails hold through returns, traps and exhaustion.
+The evaluator can only append bytes to a supplied channel within its
+original quota. It preserves the table entries and every memory slot
+outside those selected by the linked instances. This last guarantee
+counts slot zero as selected for an absent binding, following the
+evaluator's default.
+
+The proof still takes operand and local updates, branch destinations
+and instance projections as parameters. Relating the whole evaluator
+and all linked host addresses to one WasmCert execution remains open.
 
 #### Float-to-integer truncation
 
@@ -1840,7 +1851,7 @@ discrepancies described above.
 
 #### Shared equations
 
-The Coq proofs use 259 distinct equations from the AnTT sources.
+The Coq proofs use 278 distinct equations from the AnTT sources.
 For example, the loop rule puts an empty label on the label stack even
 when the loop returns a value. Coq checks that equation for arbitrary
 loop bodies, enclosing labels and parent stacks.
@@ -1854,6 +1865,7 @@ loop bodies, enclosing labels and parent stacks.
 | [Loads](proofs/CoreMemory.antt) | The opcode selects the right source width, destination width and signedness. The little-endian value and its extension agree with the arithmetic rule. |
 | [Truncation](proofs/CoreFloat.antt) | The input fields, truncation toward zero, range checks and output bits agree with the arithmetic rule for all eight float-to-integer conversions. |
 | [Machine](proofs/Machine.antt) | The interpreter charges for calls, host access, traps and returns. Its input and output rules agree with a WasmCert host for supplied byte buffers. |
+| [Store updates](proofs/ArrayMemory.antt) | Every execution prefix preserves page accounting, memory limits, unselected memory slots and output permissions. |
 | [Startup](proofs/Linked.antt) | Given an execution outcome, an expected trap retains the resulting store and fuel. Exhaustion cannot satisfy an expected trap. |
 | [Type tags](specs/Lib.antt) | WasmCert's value and block type parsers agree with the tag rules for all 256 bytes. The accepted lists of value tags are exactly the encodings of lists of WasmCert value types. This assumes the vector length has already been decoded. |
 | [Signatures](proofs/Binary.antt), [type indices](proofs/Declarations.antt) and [code entries](proofs/Instructions.antt) | The three section payloads determine the function signatures, grouped locals and expressions. All vectors consume exactly their declared counts. |
@@ -1908,7 +1920,7 @@ patterns for recursive cases. Python translates the terms, including matches and
 Missing, duplicate or unexpected cases fail the build.
 The script also checks archive digests, builds the required theories,
 copies the signature tables and examples into equalities checked by Coq,
-and rechecks all 35 proof files with `coqchk`.
+and rechecks all 36 proof files with `coqchk`.
 To reproduce it on Debian 12 with `ca-certificates`, `make`, `python3`,
 `coq`, `libcoq-mathcomp-ssreflect`, `libcoq-ext-lib` and `libcoq-flocq`
 installed, run

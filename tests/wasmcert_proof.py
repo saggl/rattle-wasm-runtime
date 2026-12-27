@@ -304,6 +304,37 @@ def host_execution():
     return fill("HostExecution", [], [], rules)
 
 
+def store_effects():
+    proofs = Path(__file__).resolve().parents[1] / "proofs"
+    memory = proofs / "ArrayMemory.antt"
+    evaluation = proofs / "Evaluation.antt"
+    rules = equations(proofs / "Reduction.antt", "abbrev pub skip :", "abbrev pub signed_digits :")
+    rules += equations(proofs / "MemoryEffects.antt", "abbrev pub update :", "pub replaced :")
+    rules += equations(proofs / "Globals.antt", "abbrev pub with_values :", "unfoldable pub Access :")
+    rules += equations(evaluation, "abbrev top :", "abbrev selected :")
+    rules += equations(evaluation, "abbrev pub global_step :", "abbrev returned :")
+    rules += equations(memory, "abbrev slice :", "pub length_slice :")
+    rules += equations(memory, "abbrev replace :", "pub stored :")
+    rules += equations(proofs / "Machine.antt", "abbrev final_store :", "abbrev pub Derives :")
+    clauses = []
+    for rule in rules:
+        for field, term in (
+            ("(get_or refs.globals (index bytes) (0, 0, false)).0",
+             "(fst (fst (get_or refs (IndexDecoding.index bytes) (0, 0, false))))"),
+            ("store.globals", "(globals store)"), ("store.entries", "(entries store)"),
+            ("store.output", "(output store)"), ("G.with_values", "with_values"),
+            ("M.update", "update"), ("B.width", "MemoryLoads.width"),
+            ("B.word", "MemoryLoads.word"), ("B.extend", "MemoryLoads.extend"),
+            ("B.result_bits", "MemoryLoads.result_bits"), ("B.signed_load", "MemoryLoads.signed_load"),
+            ("m.0", "(fst (fst m))"), ("m.1", "(snd (fst m))"), ("m.2", "(snd m)"),
+            ("t.0", "(fst t)"), ("let slot : ℕ =", "let slot ="),
+            ("let next : LinearMemory =", "let next ="), ("index (skip", "IndexDecoding.index (skip"),
+        ):
+            rule = rule.replace(field, term)
+        clauses.append(rule)
+    return fill("StoreEffects", [], [], clauses)
+
+
 def metered_calls():
     proofs = Path(__file__).resolve().parents[1] / "proofs"
     machine = proofs / "Machine.antt"
@@ -626,6 +657,7 @@ def prove(work):
         "MemoryExecution": Path(__file__).with_name("MemoryExecution.v").read_text(),
         "TruncationBits": truncation_bits(),
         "HostExecution": host_execution(),
+        "StoreEffects": store_effects(),
         "MeteredCalls": metered_calls(),
         "ControlExecution": Path(__file__).with_name("ControlExecution.v").read_text(),
         "LocalValues": local_values(),

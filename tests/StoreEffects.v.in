@@ -1,0 +1,242 @@
+(* SPDX-License-Identifier: Apache-2.0 *)
+From Coq Require Import List Arith Lia.
+From Proof Require Import IndexDecoding BodyStream StoreViews HostExecution.
+From Proof Require MemoryLoads LinkedStores.
+Import ListNotations.
+Local Open Scope bool_scope.
+
+Definition global_ref := (nat * nat * bool)%type.
+
+Definition top (xs : list nat) :=
+  match xs with [] => @top []@ | x :: _ => @top (x ∷ _)@ end.
+Definition pop (stack : list nat) :=
+  match stack with [] => @pop []@ | _ :: xs => @pop (_ ∷ xs)@ end.
+Definition with_values s xs := @with_values s xs@.
+Definition global_step (refs : list global_ref) (store : store) op bytes (stack : list nat) :=
+  @global_step refs store op bytes stack@.
+
+Fixpoint skip (input : list nat) :=
+  match input with [] => @skip []@ | b :: bs => @skip (b ∷ bs)@ end.
+Fixpoint little_endian n x :=
+  match n with
+  | O => []
+  | S k => x mod 256 :: little_endian k (x / 256)
+  end.
+Fixpoint slice (m : linear) pos count :=
+  match count with
+  | O => @slice _ _ zero@
+  | S n => @slice m pos (suc n)@
+  end.
+Definition flat (m : linear) := @flat m@.
+Definition update (store : store) memories left := @update store memories left@.
+Definition replace s slot m left := @replace s slot m left@.
+Definition load (s : store) (m : linear) op addr (tail : list nat) :=
+  @load s m op addr tail@.
+Definition save s slot (m : linear) op addr x (tail : list nat) :=
+  @save s slot m op addr x tail@.
+Definition grow s slot (m : linear) n tail := @grow s slot m n tail@.
+Definition access (ref : option (nat * option nat)) (s : store) op bytes stack :=
+  @reduce ref s op bytes stack@.
+
+Definition count (m : linear) := fst (fst m).
+Definition maximum (m : linear) := snd (fst m).
+Definition empty : linear := (0,0,[]).
+Definition selected (ms : list linear) i := get_or ms i empty.
+Definition valid (m : linear) :=
+  count m <= 65536 /\ count m <= maximum m /\
+  LinkedStores.zero_tail (snd m) (count m * 65536).
+
+Fixpoint allocated (ms : list linear) :=
+  match ms with [] => 0 | m :: rest => count m + allocated rest end.
+Definition budget s := allocated (memories s) + pages_left s.
+
+Definition allowed (before after : channel) :=
+  match before with
+  | None => after = None
+  | Some (limit,bytes) =>
+      exists extra, after = Some (limit,bytes ++ extra) /\
+        length (bytes ++ extra) <= limit /\ Forall (fun n => n < 256) extra
+  end.
+
+Record protects base s := Protects {
+  tables_fixed : entries s = entries base;
+  globals_count : length (globals s) = length (globals base);
+  ceilings : map maximum (memories s) = map maximum (memories base);
+  sound : Forall valid (memories s);
+  remaining : pages_left s <= pages_left base;
+  balanced : budget s = budget base;
+  permission : allowed (output base) (output s)
+}.
+
+Lemma initial base :
+  Forall valid (memories base) ->
+  (forall limit bytes, output base = Some (limit,bytes) -> length bytes <= limit) ->
+  protects base base.
+Proof.
+  intros memories_ok output_ok. constructor; try reflexivity; [assumption|].
+  destruct (output base) as [[limit bytes]|] eqn:out; [|reflexivity].
+  exists []. rewrite app_nil_r. now repeat split; [apply output_ok|constructor].
+Qed.
+
+Lemma selected_valid ms i : Forall valid ms -> valid (selected ms i).
+Proof.
+  intros ok. revert i. induction ok as [|m ms good tail ih]; intros i.
+  - unfold selected, get_or. rewrite nth_overflow by (apply Nat.le_0_l). repeat split; try apply Nat.le_0_l.
+    intros j _. change (read_byte [] j = 0). unfold read_byte, get_or.
+    destruct (j / 65536), (j mod 65536); reflexivity.
+  - destruct i; [exact good|apply ih].
+Qed.
+
+Lemma flat_length m : length (flat m) = count m * 65536.
+Proof.
+  unfold flat, count. generalize (fst (fst m) * 65536).
+  change (forall size, length (slice m 0 size) = size).
+  intros size. generalize 0. induction size; intros pos; [reflexivity|].
+  cbn [slice length]. now rewrite IHsize.
+Qed.
+
+Lemma little_length n x : length (little_endian n x) = n.
+Proof. revert x. induction n; intros x; [reflexivity|cbn [length little_endian]; now rewrite IHn]. Qed.
+
+(* An absent physical slot has maximum zero. Even a successful zero
+   growth there cannot reserve pages or create an allocation. *)
+Lemma allocation ms i m delta :
+  Forall valid ms -> valid m ->
+  count m = count (selected ms i) + delta ->
+  maximum m = maximum (selected ms i) ->
+  let changed := set ms i m in
+  Forall valid changed /\ map maximum changed = map maximum ms /\
+    allocated changed = allocated ms + delta.
+Proof.
+  intros ok good. revert i. induction ok as [|x ms valid_x tail ih]; intros i size cap.
+  - unfold selected, get_or in size, cap. rewrite nth_overflow in size, cap by apply Nat.le_0_l.
+    change (count m = 0 + delta) in size. change (maximum m = 0) in cap.
+    destruct good as [_ [bound _]]. repeat split; [constructor|destruct i; cbn [set allocated]; lia].
+  - destruct i as [|i].
+    + change (count m = count x + delta) in size. change (maximum m = maximum x) in cap.
+      cbn [set map allocated]. split; [now constructor|]. split; [now rewrite cap|lia].
+    + destruct (ih i size cap) as [kept [limits amount]].
+      cbn [set map allocated]. split; [now constructor|]. split; [now rewrite limits|lia].
+Qed.
+
+Definition isolated base s i t :=
+  protects base t /\ globals t = globals s /\ output t = output s /\
+  forall j, j <> i -> nth_error (memories t) j = nth_error (memories s) j.
+
+Lemma replaced base s i m delta :
+  protects base s -> valid m ->
+  count m = count (selected (memories s) i) + delta ->
+  maximum m = maximum (selected (memories s) i) ->
+  delta <= pages_left s ->
+  isolated base s i (replace s i m (pages_left s - delta)).
+Proof.
+  intros [tables slots limits ok left balance channel] good size cap enough.
+  destruct (allocation _ i m delta ok good size cap) as [kept [same used]].
+  unfold isolated, replace, update. split.
+  - constructor; cbn [entries output memories pages_left globals]; try assumption.
+    + exact (eq_trans same limits).
+    + lia.
+    + unfold budget in *. cbn [memories pages_left]. lia.
+  - split; [reflexivity|]. split; [reflexivity|]. cbn [memories].
+    clear -m. generalize (memories s) as ms. intros ms. revert i. induction ms; intros [|i] [|j] diff; try contradiction; try reflexivity.
+    cbn [set nth_error]. apply IHms. congruence.
+Qed.
+
+Lemma saved base s i op addr x tail t ys :
+  protects base s ->
+  save s i (selected (memories s) i) op addr x tail = Some (t,ys) ->
+  isolated base s i t.
+Proof.
+  intros safe. pose proof (selected_valid _ i (sound _ _ safe)) as good.
+  unfold save, cond, leb. set (m := selected (memories s) i) in *.
+  rewrite flat_length. destruct (Nat.leb _ _) eqn:ok; [|discriminate].
+  intros [= <- <-]. apply Nat.leb_le in ok.
+  replace (pages_left s) with (pages_left s - 0) by lia.
+  apply replaced; [exact safe| |now rewrite Nat.add_0_r|reflexivity|apply Nat.le_0_l].
+  destruct good as [small [limit zeros]]. split; [exact small|]. split; [exact limit|].
+  pose proof (Nat.mul_le_mono_r _ _ 65536 small) as bound.
+  change (65536 * 65536) with (2 ^ 16 * 2 ^ 16) in bound.
+  rewrite <- Nat.pow_add_r in bound.
+  apply (LinkedStores.committed_tail (snd m) (count m * 65536)
+    [(addr,little_endian (MemoryLoads.width op) x)] bound zeros).
+  constructor; [|constructor]. unfold fits. cbn [fst snd]. now rewrite little_length.
+Qed.
+
+Lemma grown base s i n tail :
+  protects base s ->
+  isolated base s i (fst (grow s i (selected (memories s) i) n tail)).
+Proof.
+  intros safe. pose proof (selected_valid _ i (sound _ _ safe)) as good.
+  unfold grow, cond, leb. rewrite flat_length, Nat.div_mul by discriminate.
+  set (m := selected (memories s) i) in *.
+  destruct (_ && _) eqn:ok.
+  - rewrite !Bool.andb_true_iff, !Nat.leb_le in ok.
+    destruct ok as [[small bound] room].
+    apply replaced; [exact safe| |reflexivity|reflexivity|exact room].
+    split; [exact small|]. split; [exact bound|].
+    intros j beyond. apply (proj2 (proj2 good)).
+    eapply Nat.le_trans; [|exact beyond]. apply Nat.mul_le_mono_r, Nat.le_add_r.
+  - unfold isolated. auto.
+Qed.
+
+Definition slot_of (ref : option (nat * option nat)) :=
+  match ref with None => 0 | Some t => fst t end.
+
+Theorem memory_effect base s ref op bs stack t ys :
+  protects base s -> access ref s op bs stack = Some (t,ys) ->
+  isolated base s (slot_of ref) t.
+Proof.
+  intros safe. unfold access, cond.
+  destruct (eqb op 63); [intros [= <- <-]; unfold isolated; auto|].
+  destruct stack as [|x xs]; [discriminate|].
+  destruct (eqb op 64).
+  - intros [= pair]. pose proof (grown base s (slot_of ref) x xs safe) as done.
+    change (grow s (slot_of ref) (selected (memories s) (slot_of ref)) x xs = (t,ys)) in pair.
+    rewrite pair in done. exact done.
+  - destruct (leb op 53).
+    + unfold load, cond. destruct (leb _ _); [intros [= <- <-]; unfold isolated; auto|discriminate].
+    + destruct xs as [|a rest]; [discriminate|].
+      apply (saved base s (slot_of ref) op (a + IndexDecoding.index (skip bs)) x rest t ys safe).
+Qed.
+
+Lemma set_length {A} (xs : list A) i x : length (set xs i x) = length xs.
+Proof.
+  revert i. induction xs; intros [|i]; try reflexivity.
+  cbn [set length]. now rewrite IHxs.
+Qed.
+
+Lemma global_effect base s refs op bytes stack :
+  protects base s ->
+  let t := fst (global_step refs s op bytes stack) in
+  protects base t /\ memories t = memories s.
+Proof.
+  intros safe. unfold global_step, cond. destruct (eqb op 35); split; try reflexivity; try assumption.
+  destruct safe. constructor; try assumption. cbn [fst with_values globals].
+  now rewrite set_length.
+Qed.
+
+Definition final_store out :=
+  match out with
+  | Ok (state,_) => @final_store (Ok (state, _))@
+  | Err (_,state) => @final_store (Err (_, state))@
+  end.
+
+Lemma write_effect base s x :
+  protects base s ->
+  let t := final_store (write s x) in protects base t /\ memories t = memories s.
+Proof.
+  intros safe. unfold write, cond, ltb.
+  destruct (output s) as [[limit bytes]|] eqn:out; [|now split].
+  destruct (Nat.ltb 255 x) eqn:byte; [now split|].
+  destruct (Nat.ltb (length bytes) limit) eqn:room; [|now split].
+  split; [|reflexivity].
+  apply Nat.ltb_ge in byte. apply Nat.ltb_lt in room.
+  destruct safe as [tables slots limits good left sum channel].
+  constructor; try assumption. cbn [final_store output].
+  rewrite out in channel. destruct (output base) as [[cap prefix]|]; [|discriminate].
+  destruct channel as (extra & same & _ & valid_bytes).
+  injection same as -> ->. exists (extra ++ [x]). rewrite app_assoc.
+  split; [reflexivity|]. split.
+  - rewrite app_length. cbn [length]. lia.
+  - apply Forall_app. split; [assumption|]. constructor; [lia|constructor].
+Qed.
