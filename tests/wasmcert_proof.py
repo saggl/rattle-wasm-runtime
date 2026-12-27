@@ -430,6 +430,21 @@ def linked_startup():
     return fill("LinkedStartup", [], [], [lhs + " =" + rhs])
 
 
+def linked_requests():
+    specs = Path(__file__).resolve().parents[1] / "specs/Lib.antt"
+    rule, = equations(specs, "abbrev pub invoke :")
+    lhs, rhs = rule.split(" =", 1)
+    for field, term in (
+        ("load_providers ([], empty_store pages, (budget, 0))", "S.providers [] (Initialization.empty pages) (budget, 0)"),
+        ("Ok world", "S.Loaded (all,s,remaining)"), ("world.0", "all"),
+        ("instantiate world", "S.instantiate all s remaining"), ("Ok (instances,", "S.Loaded (instances,"),
+        ("Err fault ↦ Err fault", "S.Failed fault ↦ Q.Failure fault"),
+        ("requests instances", "Q.requests instances"), ("Success ↦", "Instantiation.Success ↦"),
+    ):
+        rhs = rhs.replace(field, term)
+    return fill("LinkedRequests", [], [], [lhs + " =" + rhs])
+
+
 def store_effects():
     proofs = Path(__file__).resolve().parents[1] / "proofs"
     memory = proofs / "ArrayMemory.antt"
@@ -925,6 +940,7 @@ def prove(work):
         "LinkedBindings": Path(__file__).with_name("LinkedBindings.v").read_text(),
         "LinkedPrograms": Path(__file__).with_name("LinkedPrograms.v").read_text(),
         "LinkedStartup": linked_startup(),
+        "LinkedRequests": linked_requests(),
         "CallExample": call_example(),
     }
     for name, text in proofs.items():

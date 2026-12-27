@@ -1,0 +1,462 @@
+(* SPDX-License-Identifier: Apache-2.0 *)
+From Coq Require Import List Arith Lia.
+From Wasm Require Import datatypes operations instantiation_spec instantiation_func interpreter_func.
+From Proof Require Import IndexDecoding FunctionBridge BodyStream ContextDecoding HostExecution
+  MeteredCalls EntryExecution CallExecution LinkedExecution LinkedPrograms.
+From Proof Require Requests LinkedStartup CallSequence StoreEffects GlobalValues Instantiation.
+Import ListNotations interpreter_func.EmptyHost.
+Module Q := Requests.
+Module S := LinkedStartup.
+Local Notation word := GlobalValues.word.
+Local Opaque Nat.pow Nat.div Nat.modulo.
+
+(* Named requests may only select earlier providers. The unqualified
+   request selects the main instance unless its load was expected to
+   fail or its start was expected to trap. *)
+Definition select ps main (trapped : bool) selector :=
+  match selector with
+  | None => if trapped then None else Some main
+  | Some key =>
+    match R.module_id ps key with
+    | Some i => if Nat.ltb i main then Some i else None
+    | None => None
+    end
+  end.
+
+Definition field ps main trapped selector key kind :=
+  match select ps main trapped selector with
+  | None => None
+  | Some id =>
+    match nth_error ps id with
+    | None => None
+    | Some m => R.field (R.provider_exports m) key kind
+    end
+  end.
+
+Definition lookup_field all main trapped selector key kind :=
+  match Q.request_id all main trapped selector with
+  | None => None
+  | Some id =>
+    match at_index all id with
+    | None => None
+    | Some m => option_map (fun i => (id,m,i)) (Q.exported (exports m) key kind)
+    end
+  end.
+
+Lemma provider all key tail ps n :
+  map name tail = map R.provider_name ps -> length all = n + length tail ->
+  Q.provider all key tail = R.find ps n key.
+Proof.
+  revert n ps. induction tail as [|m tail ih]; intros n [|p ps] eq size;
+    try discriminate; [reflexivity|].
+  injection eq as same tags. cbn [Q.provider R.find]. rewrite same. unfold cond.
+  destruct (ModuleFraming.equal _ _).
+  - cbn [length] in size |- *. f_equal. lia.
+  - eapply ih; [exact tags|cbn [length] in size; lia].
+Qed.
+
+Lemma selection ps all main trapped selector :
+  map name all = map R.provider_name ps ->
+  Q.request_id all main trapped selector = select ps main trapped selector.
+Proof.
+  intros eq. destruct selector as [key|]; [|reflexivity].
+  cbn [Q.request_id select]. now rewrite (provider _ _ _ _ 0 eq eq_refl).
+Qed.
+
+Lemma ordered env id scope :
+  map E.id env = List.seq 0 (length env) ->
+  nth_error env id = Some scope -> E.id scope = id.
+Proof.
+  intros order slot. apply (f_equal (fun xs => nth_error xs id)) in order. cbn beta in order.
+  rewrite nth_error_map,slot in order.
+  assert (id < length env) as bound by (apply nth_error_Some; congruence).
+  symmetry in order. apply (nth_error_nth _ _ 0) in order.
+  rewrite seq_nth in order by assumption. symmetry. exact order.
+Qed.
+
+Section Lookup.
+Variables (ps : list R.provider) (bases : list nat) (w : store_record) (env : list E.scope)
+  (s : store) (history : list L.history) (all : list instance) (p : program)
+  (objects : list interface).
+Hypothesis state : world ps bases w env s history all p objects.
+
+Lemma resolve main trapped selector key d :
+  let actual := lookup_field all main trapped selector key (R.kind d) in
+  match field ps main trapped selector key (R.kind d) with
+  | None => actual = None
+  | Some a => exists scope m i, In scope env /\
+      at_index all (E.id scope) = Some m /\ B.same_fields scope m /\
+      actual = Some (E.id scope,m,i) /\
+      R.field (R.provider_exports (E.public scope)) key (R.kind d) = Some i /\
+      E.project scope d i (R.address d a) bases
+  end.
+Proof.
+  unfold field,lookup_field. rewrite (selection _ _ _ _ _ (S.keys _ _ _ _ _ _ _ _ _ state)).
+  destruct (select _ _ _ _) as [id|]; [|reflexivity].
+  destruct (names _ _ _ _ _ _ _ _ _ state) as [pairs order].
+  pose proof (code _ _ _ _ _ _ _ _ _ state) as lib.
+  pose proof (proj2 (registry _ _ _ _ _ _ _ _ lib)) as registered.
+  destruct (nth_error ps id) as [provider|] eqn:chosen.
+  2: { apply nth_error_None in chosen. rewrite lookup.
+       assert (nth_error all id = None) as none; [apply nth_error_None|now rewrite none].
+       rewrite (lengths _ _ _ _ _ _ _ _ lib),(ModuleValidation.paired_length _ _ _ registered).
+       exact chosen. }
+  destruct (ModuleExecution.paired_right _ _ _ _ _ registered chosen) as (scope & hit & _ & fields).
+  destruct (EntryExecution.paired _ _ _ _ _ pairs hit) as (m & slot & same).
+  pose proof (ordered _ _ _ order hit) as number.
+  rewrite lookup,slot,B.exported_exact,<- (proj1 (proj2 same)).
+  specialize (fields key d). rewrite <- (R.field_lookup _ _ _) in fields.
+  unfold R.provider_exports at 1.
+  destruct (R.field (map R.expose (R.registered provider)) key (R.kind d)) as [a|] eqn:found.
+  - destruct fields as (i & index & project).
+    exists scope,m,i. rewrite number,lookup,slot,index. split; [now apply nth_error_In in hit|].
+    exact (conj eq_refl (conj same (conj eq_refl (conj eq_refl project)))).
+  - now rewrite fields.
+Qed.
+
+Lemma function main trapped selector key a :
+  field ps main trapped selector key 0 = Some a ->
+  exists id provider i m cl,
+    let addr := Q.func_addr id (functions (refs provider)) i in
+    lookup_field all main trapped selector key 0 = Some (id,provider,i) /\
+    nth_error all (fst addr) = Some m /\
+    nth_error (s_funcs w) a = Some cl /\ p addr a (cl_type cl).
+Proof.
+  intros found. pose proof (resolve main trapped selector key (Func 0)) as hit.
+  cbn [R.kind] in hit. rewrite found in hit.
+  destruct hit as (scope & provider & i & member & _ & (_ & _ & refs_at) & picked & index &
+    other & eq & projection).
+  injection eq as <-.
+  pose proof (code _ _ _ _ _ _ _ _ _ state) as lib.
+  destruct (exposed _ _ _ _ _ _ _ _ lib scope member _ _ index) as (k & tf & known).
+  destruct (LinkedExecution.projection _ _ _ _ _ _ _ _ lib _ _ _ known) as (flat & cl & stored & actual).
+  rewrite flat in projection. injection projection as ->.
+  assert (exists m, nth_error all (fst (F.address (E.id scope) (E.refs scope) i)) = Some m)
+    as [m here].
+  { destruct tf. destruct (proj1 (ready _ _ _ _ _ _ _ _ _ state) _ _ _ known) as
+      (m & _ & _ & _ & _ & _ & _ & here & _). now exists m. }
+  exists (E.id scope),provider,i,m,cl. cbn zeta.
+  rewrite B.redirect,<- refs_at,actual. now repeat split.
+Qed.
+
+Lemma read main trapped selector key a :
+  field ps main trapped selector key 3 = Some a ->
+  exists id provider i g,
+    lookup_field all main trapped selector key 3 = Some (id,provider,i) /\
+    nth_error (s_globals w) a = Some g /\
+    Q.read_global (global_refs (refs provider)) (globals s) i = Some (word (g_val g)).
+Proof.
+  intros found. pose proof (resolve main trapped selector key (Global 127 false)) as hit.
+  cbn [R.kind] in hit. rewrite found in hit.
+  destruct hit as (scope & m & i & member & slot & _ & chosen & _ & inside & eq).
+  injection eq as ->.
+  pose proof (exported _ _ _ _ _ _ _ _ _ state scope member m slot) as bound.
+  destruct (B.variables _ _ _ _ bound i _ (nth_error_nth' _ 0 inside)) as (g & stored & address).
+  exists (E.id scope),m,i,g. split; [assumption|]. split; [exact stored|].
+  pose proof (proj1 (stores _ _ _ _ _ _ _ _ (code _ _ _ _ _ _ _ _ _ state))) as words.
+  change (globals s = GlobalValues.words w) in words.
+  unfold Q.read_global. rewrite lookup,address,lookup,words. cbn [fst].
+  unfold GlobalValues.words. now rewrite nth_error_map,stored.
+Qed.
+End Lookup.
+
+Definition kind (args : option (list nat)) := match args with Some _ => 0 | None => 3 end.
+Lemma missing ps bases w env s history all p objects main trapped selector key args :
+  world ps bases w env s history all p objects ->
+  field ps main trapped selector key (kind args) = None ->
+  lookup_field all main trapped selector key (kind args) = None.
+Proof.
+  intros state absent.
+  pose proof (resolve _ _ _ _ _ _ _ _ _ state main trapped selector key
+    (match args with Some _ => Func 0 | None => Global 127 false end)) as hit.
+  destruct args; cbn [kind R.kind] in *; now rewrite absent in hit.
+Qed.
+
+(* Fold the lookup branches of the translated request equation together
+   so the name and export comparisons apply to the exact selected field. *)
+Lemma request all main trapped s budget pages results key args selector rest :
+  Q.requests all main trapped s budget pages results ((key,args,selector)::rest) =
+  match lookup_field all main trapped selector key (kind args) with
+  | None => Q.Failure Unsupported
+  | Some (id,m,i) =>
+    match args with
+    | None =>
+      match Q.read_global (global_refs (refs m)) (globals s) i with
+      | None => Q.Failure Unsupported
+      | Some x => Q.requests all main trapped s budget pages (results ++ [x]) rest
+      end
+    | Some xs =>
+      let '(out,remaining) := run all (Q.func_addr id (functions (refs m)) i) xs s budget in
+      match out with
+      | Err (fault,_) => Q.Failure fault
+      | Ok (t,value) => Q.requests all main trapped t remaining pages (Q.append_result results value) rest
+      end
+    end
+  end.
+Proof.
+  unfold lookup_field. cbn [Q.requests fst snd].
+  destruct (Q.request_id _ _ _ _) as [id|]; [|reflexivity].
+  destruct (at_index _ _) as [m|]; [|reflexivity].
+  destruct args; cbn [kind]; destruct (Q.exported _ _ _); reflexivity.
+Qed.
+
+Lemma wrong all s w p m addr a params results xs budget :
+  CallSequence.runnable all p true s w ->
+  nth_error all (fst addr) = Some m ->
+  p addr a (Tf params results) ->
+  accepts (map StackTyping.tag params) xs = false ->
+  run all addr xs s budget = (Err (Unsupported,s),budget).
+Proof.
+  intros [closed _] here known invalid.
+  destruct (closed _ _ _ known) as (guest & id & groups & tree & body & owner & C &
+    found & [decl _] & _).
+  rewrite here in found. injection found as <-.
+  unfold run. rewrite lookup,here,lookup,decl.
+  cbn [TypingBridge.Indexed.tags_of].
+  change (accepts (seq.map StackTyping.tag params) xs = false) in invalid.
+  destruct (code_size _ _); [now rewrite invalid|reflexivity].
+Qed.
+
+Section Batch.
+Variables (ps : list R.provider) (main : nat) (trapped : bool) (all : list instance)
+  (p : program) (root : datatypes.frame).
+Local Notation target := (field ps main trapped).
+
+(* Read global values and signatures directly from the reference store.
+   A wrong argument vector has no typed preimage with the submitted bits. *)
+Inductive answers : store -> store_record -> fuel -> list nat -> list Q.request -> Q.report -> Prop :=
+| done s w budget results :
+    answers s w budget results []
+      (Q.Success (Q.Numbers results,snd budget,StoreEffects.allocated (memories s)))
+| absent s w budget results key args selector rest :
+    target selector key (kind args) = None ->
+    answers s w budget results ((key,args,selector)::rest) (Q.Failure Unsupported)
+| invalid s w budget results key xs selector rest a cl params rs :
+    target selector key 0 = Some a ->
+    nth_error (s_funcs w) a = Some cl -> cl_type cl = Tf params rs ->
+    (forall vs, map typeof vs = params -> map word vs <> xs) ->
+    answers s w budget results ((key,Some xs,selector)::rest) (Q.Failure Unsupported)
+| global s w budget results key selector rest a g reply :
+    target selector key 3 = Some a -> nth_error (s_globals w) a = Some g ->
+    answers s w budget (results ++ [word (g_val g)]) rest reply ->
+    answers s w budget results ((key,None,selector)::rest) reply
+| returned s w budget results key vs selector rest a cl rs addr m t value remaining u reply :
+    target selector key 0 = Some a ->
+    nth_error (s_funcs w) a = Some cl -> cl_type cl = Tf (map typeof vs) rs ->
+    nth_error all (fst addr) = Some m -> p addr a (Tf (map typeof vs) rs) ->
+    CallSequence.observed all p true s w root m addr a vs rs budget (Ok (t,value)) remaining u ->
+    answers t u remaining (Q.append_result results value) rest reply ->
+    answers s w budget results ((key,Some (map word vs),selector)::rest) reply
+| stopped s w budget results key vs selector rest a cl rs addr m fault t remaining u :
+    target selector key 0 = Some a ->
+    nth_error (s_funcs w) a = Some cl -> cl_type cl = Tf (map typeof vs) rs ->
+    nth_error all (fst addr) = Some m -> p addr a (Tf (map typeof vs) rs) ->
+    CallSequence.observed all p true s w root m addr a vs rs budget (Err (fault,t)) remaining u ->
+    answers s w budget results ((key,Some (map word vs),selector)::rest) (Q.Failure fault).
+
+Theorem batch items :
+  Forall Q.supplied items ->
+  forall bases env s history objects w budget pages results,
+    world ps bases w env s history all p objects ->
+    StoreEffects.budget s = pages ->
+    answers s w budget results items (Q.requests all main trapped s budget pages results items).
+Proof.
+  intros inputs. induction inputs as [|[[key args] selector] rest raw tail ih];
+    intros bases env s history objects w budget pages results state total.
+  - cbn [Q.requests]. rewrite (channel _ _ _ _ _ _ _ _ _ state),<- total.
+    unfold StoreEffects.budget. rewrite Nat.add_sub. constructor.
+  - rewrite request.
+    destruct (target selector key (kind args)) as [a|] eqn:chosen.
+    2: { rewrite (missing _ _ _ _ _ _ _ _ _ _ _ _ _ _ state chosen). now apply absent. }
+    destruct args as [xs|].
+    + destruct (function _ _ _ _ _ _ _ _ _ state _ _ _ _ _ chosen)
+        as (id & provider & i & m & cl & field_at & here & stored & known).
+      cbn [kind]. rewrite field_at. destruct (cl_type cl) as [params rs] eqn:sig.
+      destruct (accepts (map StackTyping.tag params) xs) eqn:valid.
+      * destruct (Q.arguments _ _ raw valid) as (vs & <- & <-).
+        destruct (run _ _ _ _ _) as [out remaining] eqn:ran.
+        destruct (dispatch _ _ _ _ _ _ _ _ _ root _ _ _ vs rs _ _ _ state here known ran)
+          as (u & observed & later & pages_ok).
+        destruct out as [[t value]|[fault t]].
+        -- eapply returned; [exact chosen|exact stored|exact sig|exact here|exact known|exact observed|].
+           eapply ih; [exact later|exact (eq_trans pages_ok total)].
+        -- eapply stopped; [exact chosen|exact stored|exact sig|exact here|exact known|exact observed].
+      * rewrite (wrong _ _ _ _ _ _ _ _ _ _ budget (ready _ _ _ _ _ _ _ _ _ state) here known valid).
+        eapply invalid; [exact chosen|exact stored|exact sig|].
+        intros vs <- <-. rewrite (proj1 (argument_words vs)) in valid. discriminate.
+    + destruct (read _ _ _ _ _ _ _ _ _ state _ _ _ _ _ chosen)
+        as (id & provider & i & g & selected & stored & value).
+      cbn [kind]. rewrite selected,value.
+      eapply global; [exact chosen|exact stored|]. eapply ih; eassumption.
+Qed.
+End Batch.
+
+Definition invoke providers input expect items budget pages :=
+  @invoke providers input expect items budget pages@.
+
+Definition checked d (valid : bool) :=
+  if valid then Some (L.source d,L.sections d) else None.
+Definition hidden mode :=
+  match mode with Instantiation.Success => false | _ => true end.
+Definition finish all s budget d valid mode items pages :=
+  match S.instantiate all s budget (L.name d) (checked d valid) mode with
+  | S.Failed fault => Q.Failure fault
+  | S.Loaded (instances,t,remaining) =>
+      Q.requests instances (length all) (hidden mode) t remaining pages [] items
+  end.
+
+Definition typed wasm := exists ins outs, module_typing wasm ins outs.
+
+(* Until the placement converse is available, a well-typed main module
+   with matching imports must instantiate in the reference store. This
+   does not require the start or any of the later calls to succeed. *)
+Definition placeable ps (w : store_record) d wasm :=
+  typed wasm -> forall vs, B.result ps w d wasm = Some vs ->
+    exists mid owner exports start, interp_instantiate w wasm vs = Some (mid,owner,exports,start).
+
+Section Main.
+Variables (ps : list R.provider) (bases : list nat) (w : store_record)
+  (all : list instance) (s : store) (budget : fuel) (root : datatypes.frame)
+  (d : L.declaration) (wasm : module) (mode : Instantiation.expect) (items : list Q.request).
+
+(* The two expected failures have distinct stores. A missing import
+   leaves providers untouched. A trapping start keeps all earlier writes
+   and fuel charges, and only the providers can be named afterwards. *)
+Inductive main : Q.report -> Prop :=
+| ill_typed :
+    ~ typed wasm -> main (Q.Failure Unsupported)
+| mismatch p reply :
+    typed wasm -> B.result ps w d wasm = None ->
+    CallSequence.runnable all p true s w ->
+    (match mode with
+     | Instantiation.LinkFailure => answers ps (length all) true all p root s w budget [] items reply
+     | _ => reply = Q.Failure Unsupported
+     end) ->
+    main reply
+| failed vs mid owner exports start fault :
+    R.addresses ps (ModuleContext.linked (L.source d)) = Some vs ->
+    interp_instantiate w wasm vs = Some (mid,owner,exports,start) ->
+    S.comparison ps bases w all s budget root d mode mid exports start (S.Failed fault) ->
+    main (Q.Failure fault)
+| executed vs mid owner exports start b t u after remaining p reply :
+    R.addresses ps (ModuleContext.linked (L.source d)) = Some vs ->
+    interp_instantiate w wasm vs = Some (mid,owner,exports,start) ->
+    cost d <= pages_left s -> pages_left t = pages_left s - cost d ->
+    StoreEffects.budget t = StoreEffects.budget s ->
+    CallSequence.runnable (S.append all d b) p true t mid ->
+    S.started (S.append all d b) t budget mid p root mode start u
+      (S.Loaded (S.append all d b,after,remaining)) ->
+    S.reached root mid start mode u ->
+    StoreEffects.budget after = StoreEffects.budget s ->
+    CallSequence.runnable (S.append all d b) p true after u ->
+    answers (S.providers_after ps d exports) (length all) (hidden mode) (S.append all d b) p
+      root after u remaining [] items reply ->
+    main reply.
+
+Lemma result_address vs :
+  B.result ps w d wasm = Some vs ->
+  R.addresses ps (ModuleContext.linked (L.source d)) = Some vs.
+Proof.
+  unfold B.result. destruct (module_imports_typer _ _); [|discriminate].
+  destruct (R.addresses _ _); [|discriminate].
+  destruct (seq.all2 _ _ _); [now intros ->|discriminate].
+Qed.
+
+Theorem run_main env history p objects input valid pages :
+  world ps bases w env s history all p objects ->
+  StoreEffects.budget s = pages ->
+  binary input d wasm -> (valid = true <-> typed wasm) ->
+  placeable ps w d wasm -> Forall Q.supplied items ->
+  main (finish all s budget d valid mode items pages).
+Proof.
+  intros state total encoded iff_valid placement words.
+  destruct valid.
+  2: { apply ill_typed. intros good. discriminate (proj2 iff_valid good). }
+  pose proof (proj1 iff_valid eq_refl) as good.
+  unfold finish. cbn [checked]. fold (S.load all s budget d mode).
+  destruct (B.result ps w d wasm) as [vs|] eqn:bound.
+  - pose proof (result_address _ bound) as imports.
+    destruct (placement good _ bound) as (mid & owner & exports & start & ran).
+    pose proof (S.step _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ budget root mode state encoded imports ran)
+      as loaded.
+    destruct (S.load all s budget d mode) as [[[next after] remaining]|fault].
+    + unfold S.comparison in loaded. destruct (Nat.ltb _ _) eqn:enough; [discriminate|].
+      apply Nat.ltb_ge in enough.
+      destruct loaded as (env' & t & hs & b & q & objs & u & amount & balance & initialized &
+          started & -> & path & charge & later).
+      eapply executed; [exact imports|exact ran|exact enough|exact amount|exact balance|
+        exact (ready _ _ _ _ _ _ _ _ _ initialized)|exact started|exact path|exact charge|
+        exact (ready _ _ _ _ _ _ _ _ _ later)|].
+      eapply batch; [exact words|exact later|exact (eq_trans charge total)].
+    + eapply failed; eassumption.
+  - rewrite (S.rejected _ _ _ _ _ _ _ _ _ _ _ _ budget mode state encoded bound).
+    apply (mismatch p); [exact good|exact bound|exact (ready _ _ _ _ _ _ _ _ _ state)|].
+    destruct mode; [reflexivity|reflexivity|].
+    eapply batch; eassumption.
+Qed.
+End Main.
+
+(* The selected WasmCert modules, including the main module, are fixed
+   before choosing the caller, requests, startup policy or budgets. *)
+Definition validation input d wasm valid :=
+  exists ts fs gs es ds fts defs ins outs,
+    ModuleExecution.representation input (L.source d) (L.sections d) ts fs gs es ds fts defs ins /\
+    wasm = ModuleValidation.build (L.source d) ts fs gs es ds (L.sections d) /\
+    valid = seq.all (FunctionBridge.validate ts fs gs (ModuleValidation.imported (L.source d))
+      (ModuleValidation.tabs (L.source d)) (ModuleValidation.mems (L.source d)) fts) defs /\
+    (valid = true <-> module_typing wasm ins outs).
+
+Definition supported root ds modules d wasm :=
+  S.linkable root [] empty_store_record ds modules /\
+  forall ps w, S.sequence root [] empty_store_record ds modules ps w ->
+    placeable ps w d wasm.
+
+Definition comparison ds modules d wasm root mode items limit pages reply :=
+  let s := Initialization.empty pages in
+  let budget := (limit,0) in
+  exists loaded, S.chain root [] [] empty_store_record [] s budget ds modules loaded /\
+    match loaded with
+    | S.Failed fault => reply = Q.Failure fault
+    | S.Loaded (all,t,remaining) =>
+        length all = length ds /\ StoreEffects.budget t = pages /\
+        exists ps w bases env history p objects,
+          S.sequence root [] empty_store_record ds modules ps w /\
+          world ps bases w env t history all p objects /\
+          main ps bases w all t remaining root d wasm mode items reply
+    end.
+
+Theorem from_bytes inputs ds input source extra :
+  Forall2 (L.decoded_request UnicodeNames.utf8) inputs ds ->
+  ModuleValidation.decode UnicodeNames.utf8 (bytes input) = Some (source,extra) ->
+  let d := L.Declaration [] source extra in
+  exists modules wasm valid,
+    encodings inputs ds modules /\ binary input d wasm /\ validation input d wasm valid /\
+    forall root, supported root ds modules d wasm ->
+    forall mode items limit pages, Forall Q.supplied items ->
+      comparison ds modules d wasm root mode items limit pages
+        (invoke ds (checked d valid) mode items limit pages).
+Proof.
+  intros decoded hit d.
+  destruct (choose_all _ _ decoded) as [modules pairs].
+  destruct (choose input d hit) as [wasm encoded].
+  destruct (proj2 encoded) as (ts & fs & gs & es & data & fts & defs & ins & outs & code & shape & check).
+  pose proof (proj1 (ModuleCompleteness.validation_exact _ _ _ _ check)) as same.
+  set (valid := seq.all _ _) in same,check.
+  exists modules,wasm,valid. split; [exact pairs|]. split; [exact encoded|]. split.
+  { exists ts,fs,gs,es,data,fts,defs,ins,outs. split; [assumption|]. split; [assumption|].
+    split; [reflexivity|]. split; [exact (proj2 check)|].
+    intros typed. apply same. now exists ins,outs. }
+  intros root [links place] mode items limit pages words.
+  pose proof (S.replay _ _ _ _ _ links _ _ _ _ _ _ _ _ (limit,0) pairs (empty pages)) as run.
+  unfold comparison,invoke. eexists. split; [exact run|].
+  destruct (S.providers _ _ _ _) as [[[all t] remaining]|fault]; [|reflexivity].
+  destruct (S.complete _ _ _ _ _ _ _ _ _ _ _ _ run)
+    as (size & total & ps & w & bases & env & history & p & objects & path & state).
+  split; [exact size|]. split; [exact total|]. exists ps,w,bases,env,history,p,objects.
+  split; [assumption|]. split; [assumption|].
+  exact (run_main ps bases w all t remaining root d wasm mode items _ _ _ _ _ _ pages
+    state total encoded same (place _ _ path) words).
+Qed.
+
+Print Assumptions batch.
+Print Assumptions from_bytes.

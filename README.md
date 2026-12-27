@@ -37,34 +37,22 @@ function checks has a corresponding WasmCert module typing derivation.
 The proof covers all eleven standard sections. Coq also proves that the
 [name checker](tests/UnicodeNames.v.in) recognizes exactly sequences of
 UTF-8 scalar encodings. The [instantiation comparison](#from-validation-to-instantiation)
-checks named imports, global values, memory bytes and table entries
-across successful links from an empty store without start functions.
-For a final module it checks which start function is selected and proves
-WasmCert execution for [starts with direct and indirect calls](#calls-and-control-flow-during-startup)
-that update globals and memory, return results or trap.
-For [modules without function imports](#host-calls-and-resource-limits),
-Coq derives a corresponding execution for every fuel allowance,
-including cuts through loops and recursion. It covers every decoded
-Core 1.0 instruction, given successful WasmCert instantiation, matching
-bindings and stores, and typed arguments. For a [standalone module](tests/Initialization.v.in)
-with no imports, Coq derives those bindings and stores from successful
-WasmCert instantiation in an empty store. The [batch proof](tests/Requests.v.in)
-then follows the optional start function and any list of parsed requests,
-including invalid requests, traps and resource limits.
-For [linked modules without starts](tests/LinkedPrograms.v), Coq derives
-the initial stores and bindings for functions, globals, tables and memories
-from successful WasmCert links. It follows named re-exports to the defining
-instance and determines whether the page quota covers the entire chain.
-For [WebAssembly providers with starts](tests/LinkedStartup.v.in), each
-start runs before the next provider is loaded. Later imports see its
-global writes, memory changes and remaining budget.
-The [reference rules](tests/Reference.v)
-use WasmCert reductions and explicit rules for 36 numeric instructions
-and five signed loads. Those rules address differences in the pinned
-model, including shift counts and [sign extension](#memory-loads).
-It also checks [float truncation](#float-to-integer-truncation) from raw
-bits and [host calls and resource limits](#host-calls-and-resource-limits)
-against explicit rules for supplied inputs and bounded output.
+checks imports, global values, memory bytes and table entries.
+
+For [WebAssembly providers and a main module](tests/LinkedRequests.v.in),
+Coq follows startup and a batch of parsed calls and global reads from
+an empty store. Earlier calls can change what later requests see. The
+proof covers every decoded Core 1.0 instruction and every fuel allowance,
+including cuts through loops and recursion. It assumes successful
+WasmCert instantiation where imports match and validation succeeds.
+[Host calls](#host-calls-and-resource-limits) have separate proofs for
+supplied bytes and bounded output.
+
+The [reference rules](tests/Reference.v) use WasmCert reductions and
+explicit rules for 36 numeric instructions and five signed loads.
+These account for differences in the pinned model, including shift
+counts and [sign extension](#memory-loads). Coq also checks
+[float truncation](#float-to-integer-truncation) from raw bits.
 Agreement with the W3C specification on every rejected byte string
 and on general execution remains open.
 
@@ -2008,6 +1996,22 @@ failed import check ends the list. The proof derives the start executions.
 It does not cover rejection during segment placement or interleaved host
 providers.
 
+[LinkedRequests.from_bytes](tests/LinkedRequests.v.in) connects the
+provider chain to the main module and the translated `invoke` and
+`requests` equations. Coq chooses the WasmCert modules before the caller
+supplies requests, startup policy, fuel or pages. For each request, it
+checks the selected export against the reference registry, including
+re-exports. Calls take typed arguments or reject the submitted words.
+Global reads use the store left by preceding calls. The result contains
+the ordered values and usage counters or the first failure.
+
+An expected import failure leaves the providers untouched. An expected
+start trap keeps the writes and fuel charges from startup. In both cases,
+only named providers remain available to requests. The proof covers
+decoded modules and parsed requests with 64-bit argument words. It
+assumes successful segment placement in WasmCert for well-typed modules
+whose imports match.
+
 [StateExecution](tests/StateExecution.v) extends both call theorems
 with global reads and writes, full-width and unsigned loads, all stores,
 `memory.size` and `memory.grow`. This requires matching initial values,
@@ -2167,7 +2171,7 @@ discrepancies described above.
 
 #### Shared equations
 
-The Coq proofs use 357 distinct equations from the AnTT sources.
+The Coq proofs use 358 distinct equations from the AnTT sources.
 For example, the loop rule puts an empty label on the label stack even
 when the loop returns a value. Coq checks that equation for arbitrary
 loop bodies, enclosing labels and parent stacks.
@@ -2185,7 +2189,7 @@ loop bodies, enclosing labels and parent stacks.
 | [Truncation](proofs/CoreFloat.antt) | The input fields, truncation toward zero, range checks and output bits agree with the arithmetic rule for all eight float-to-integer conversions. |
 | [Machine](proofs/Machine.antt) | The interpreter charges for calls, host access, traps and returns. Its input and output rules agree with a WasmCert host for supplied byte buffers. |
 | [Entry and budgets](specs/Lib.antt) | The entry checks select the decoded body and initialize the frame. The shared counter accounts for each charged step up to a terminal transition or a fuel cut. |
-| [Requests](specs/Lib.antt) | Starting from a standalone instance, the host receives the ordered results, fuel and pages, or the first failure. |
+| [Invocation and requests](specs/Lib.antt) | A batch can call the main module or an earlier provider. The host receives ordered results, fuel and pages, or the first failure. |
 | [Store updates](proofs/ArrayMemory.antt) | Every execution prefix preserves page accounting, memory limits, unselected memory slots and output permissions. |
 | [Control flow](proofs/Continuations.antt) | The flat instruction scan and label stack locate branch destinations and retain the carried operands for corresponding nested code. |
 | [Operand stack](proofs/Evaluation.antt) and [numeric dispatch](proofs/Reduction.antt) | Local changes agree with the sparse frame. Integer casts and reinterpretations preserve the specified bits. Truncation consumes fuel on success and on a trap. |
@@ -2245,7 +2249,7 @@ patterns for recursive cases. Python translates the terms, including matches and
 Missing, duplicate or unexpected cases fail the build.
 The script also checks archive digests, builds the required theories,
 copies the signature tables and examples into equalities checked by Coq,
-and rechecks all 67 proof files with `coqchk`.
+and rechecks all 68 proof files with `coqchk`.
 To reproduce it on Debian 12 with `ca-certificates`, `make`, `python3`,
 `coq`, `libcoq-mathcomp-ssreflect`, `libcoq-ext-lib` and `libcoq-flocq`
 installed, run
