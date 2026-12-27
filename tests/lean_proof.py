@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """Check Lean's arithmetic, execution and command theorems against the current AnTT equations."""
+import os
 from pathlib import Path
 import re
 import subprocess
+import tempfile
 
 from wasmcert_proof import command_equations, equations, integer_equations, trace_equations
 
@@ -69,18 +71,21 @@ def machine_definitions():
     return "\n".join(result)
 
 
-def check(name, expected, spec):
+def check(name, expected, spec, *options):
     directory = root / "lean"
     source = (directory / name).read_text()
     _, body = source.split("-- Begin AnTT equations\n")
     body, _ = body.split("\n-- End AnTT equations")
     if body != expected:
         raise ValueError(f"Update {name} from {spec}")
-    subprocess.run(["lean", "-DwarningAsError=true", name], cwd=directory, check=True)
+    subprocess.run(["lean", "-DwarningAsError=true", *options, name], cwd=directory, check=True)
 
 
 def main():
-    check("Integer.lean", definitions(), "specs/Integer.antt")
+    with tempfile.TemporaryDirectory() as tmp:
+        check("Integer.lean", definitions(), "specs/Integer.antt", "-o", str(Path(tmp) / "Integer.olean"))
+        subprocess.run(["lean", "-DwarningAsError=true", "Native.lean"], cwd=root / "lean",
+                       env={**os.environ, "LEAN_PATH": tmp}, check=True)
     check("Command.lean", command_cases(), "specs/Lib.antt")
     check("Machine.lean", machine_definitions(), "proofs/Machine.antt")
 

@@ -11,7 +11,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
-      - run: sudo apt-get update && sudo apt-get install -y bubblewrap zstd
+      - run: sudo apt-get update && sudo apt-get install -y binutils bubblewrap zstd
       - run: ./check "$RUNNER_TEMP/rattle-wasm-runtime"
       - name: Compare WasmCert Core 1.0 examples
         run: python3 tests/wasmcert.py "$RUNNER_TEMP/rattle-wasm-runtime/leb128"
@@ -38,7 +38,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Check integer operations, execution traces and command results with Lean 4
+      - name: Check integer operations, native comparisons, execution traces and command results with Lean 4
         run: |
           version=$(sed 's/^leanprover\/lean4:v//' lean/lean-toolchain)
           archive="lean-$version-linux.tar.zst"

@@ -17,6 +17,35 @@ from context_cases import (
 )
 
 
+def check_comparison_code(executable):
+    """Match the proved bytes to the named ELF function in a read-only executable segment."""
+    source = (Path(__file__).resolve().parents[1] / "lean/Native.lean").read_text()
+    literal = source.split("def code : List Nat :=", 1)[1].split("]", 1)[0].strip()
+    if not re.fullmatch(r"\[0x[0-9a-f]{2}(?:,\s+0x[0-9a-f]{2})*", literal):
+        raise SystemExit("Expected the Lean comparison code as a literal list of bytes")
+    expected = bytes(int(byte, 16) for byte in literal[1:].split(","))
+    image = executable.read_bytes()
+    if image[:7] != b"\x7fELF\x02\x01\x01" or image[16:20] != b"\x03\x00\x3e\x00":
+        raise SystemExit("Expected a little-endian x86-64 position-independent ELF")
+    listing = subprocess.check_output(["readelf", "-Wls", executable], text=True)
+    rows = [line.split() for line in listing.splitlines() if line.strip()]
+    symbol = "wasm::integer::compare"
+    matches = [row for row in rows if row[-1] == symbol and row[3:5] == ["FUNC", "GLOBAL"]]
+    if len(matches) != 1 or int(matches[0][2]) != len(expected):
+        raise SystemExit(f"Missing, duplicate or resized {symbol}")
+    address = int(matches[0][1], 16)
+    segments = []
+    for row in rows:
+        if row[0] == "LOAD" and row[6:-1] == ["R", "E"]:
+            offset, base, _, size = (int(field, 16) for field in row[1:5])
+            start = offset + address - base
+            if base <= address and address + len(expected) <= base + size:
+                segments.append(image[start:start + len(expected)])
+    if segments != [expected]:
+        raise SystemExit(f"Executable bytes for {symbol} differ from lean/Native.lean")
+    print(f"Matched {len(expected)} bytes of {symbol} at {address:#x} against Lean")
+
+
 def run(data, status, output, *args, stderr=b""):
     result = subprocess.run([sys.argv[1], *args], input=data, capture_output=True, timeout=5)
     if (result.returncode, result.stdout, result.stderr) != (status, output, stderr):
@@ -156,6 +185,7 @@ def check_headers(source):
     print(f"Passed {sum(counts)} header cases from binary.wast")
 
 
+check_comparison_code(Path(sys.argv[1]))
 fixtures = Path(sys.argv[2])
 leb128 = (fixtures / "binary-leb128.wast").read_text()
 check_u32_suite(leb128)

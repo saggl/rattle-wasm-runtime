@@ -72,12 +72,16 @@ Agreement with the W3C specification on every rejected byte string
 and on general execution remains open.
 
 The comparison excludes file handling, CLI formatting and the behavior
-of the physical processor and operating system.
+of the physical processor and operating system. For the native
+[integer comparison routine](#native-code-and-trusted-components),
+Lean also checks the result from the actual instruction bytes under
+a small x86-64 model.
 
 ## Build and test
 
 On x86-64-v3 Linux, install Bash, curl, GNU tar and coreutils, gzip,
-bubblewrap with user namespaces enabled, and Python 3. Choose a build
+GNU binutils (including `readelf` under `/usr/bin`), bubblewrap with
+user namespaces enabled, and Python 3. Choose a build
 directory with 6 GiB free. Keep zstd installed if you have the original
 cached rattleup archive.
 
@@ -94,7 +98,7 @@ reuse only the downloads.
 
 The [CI workflow](https://github.com/saggl/rattle-wasm-runtime/actions/workflows/check.yml)
 also runs the [WasmCert comparisons](#independent-comparison-with-wasmcert)
-and checks the Coq proofs separately.
+and checks the Coq and Lean proofs in separate jobs.
 
 ### Run two calls with one budget
 
@@ -1309,6 +1313,42 @@ traps, budget exhaustion, the bytes returned on success and the reported
 fuel and page counts. CLI file handling, the 16 MiB caps, stream I/O and
 text formatting are outside the proofs.
 
+### Native code and trusted components
+
+The build checks one routine directly against its machine code.
+[Native.lean](lean/Native.lean) contains the 296 bytes of
+`wasm::integer::compare`. The [native tests](tests/decoder.py) locate
+the symbol with GNU `readelf`, translate its virtual address through
+the executable ELF load segment and compare every byte. A missing,
+resized or changed routine fails the build.
+
+Lean checks the instruction encodings, branch displacements and both
+paths through each conditional. It proves that the return value is
+unique. For every pair of 32-bit or 64-bit operands, `Native.i32` and
+`Native.i64` connect the value in RAX at `RET` to the same 20 comparison
+opcodes checked against Lean bit vectors and the AnTT integer equations.
+To reproduce both halves, run [the build](#build-and-test) and
+[the Lean checks](#lean-4-checks) on the same revision.
+
+The proof assumes the caller supplies the normalized opcode in DIL,
+zero-extended operands in RSI and RDX and the sign threshold in RCX.
+It models the register operations and flags this routine uses. The
+instruction semantics, ELF inspection and correspondence with the
+processor need independent review. The proof stops before the return
+address is popped. It does not cover the caller, ELF loading, the
+other functions or the behavior of the complete process.
+
+Rattle's [backend refinement theorem](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/compiler/backend/refinement/README.md)
+relates verified MIR to a model of Linux and x86-64 for builds without
+foreign code. The [command](src/main.rt) has a result contract. The
+[unconfined](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/docs/GUIDE.md)
+CLI entry point has no contract connecting process I/O to that result.
+The AnTT kernel, elaborator and caches, source-to-MIR translation,
+library contracts, compiler bootstrap and build driver are trusted.
+The model assumes Linux 6.18 behavior, a fair scheduler, ordinary
+files and no external process modification. Stack or allocation
+failure can still stop execution.
+
 The build trusts the rattleup community distribution, including its
 compiler and prechecked dependencies. The original release is offline.
 Fresh builds fetch the pinned toolchain layer from
@@ -1355,8 +1395,10 @@ Both [Lean](tests/lean_proof.py) and [Coq](tests/wasmcert_proof.py) read
 the same equations from the source. Each kernel checks its own theorem.
 The translations and the interpretation of primitive operations still
 require review. The Lean check treats warnings, including unfinished
-proofs, as errors and requires no additional Lean packages. Connecting
-these results to native execution remains open.
+proofs, as errors and requires no additional Lean packages. The
+[native proof](#native-code-and-trusted-components) covers the comparison
+routine. The remaining arithmetic operations, control flow and command
+boundary still need machine-code proofs.
 
 ### Independent comparison with WasmCert
 

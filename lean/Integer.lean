@@ -1,9 +1,9 @@
 -- SPDX-License-Identifier: Apache-2.0
 namespace Integer
 
-private def eqb (x y : Nat) := x == y
-private def leb (x y : Nat) := decide (x ≤ y)
-private def ltb (x y : Nat) := decide (x < y)
+def eqb (x y : Nat) := x == y
+def leb (x y : Nat) := decide (x ≤ y)
+def ltb (x y : Nat) := decide (x < y)
 
 private def bit_and (x y : Nat) := x &&& y
 private def bit_or (x y : Nat) := x ||| y
