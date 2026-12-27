@@ -1736,6 +1736,16 @@ the pinned reference. Coq checks the translated result for all counts
 against WasmCert with the reduced count. It proves the original
 WasmCert step when the count is already in range.
 
+[FloatSteps](tests/FloatSteps.v) checks the twelve floating-point
+comparisons, eight integer-to-float conversions, promotion and demotion.
+Precision changes agree exactly for non-NaNs. Both sides return a
+canonical NaN for NaN inputs, and the proof allows either reference
+sign. The proof of `abs`, `neg` and `copysign` uses the sign bit above
+the exponent and fraction. All other bits survive, including a NaN's
+payload. WasmCert v1.0 implements a sign change in `copysign` with
+`opp`, which leaves the NaN payload unspecified. The comparison with
+that step excludes a sign change on a NaN.
+
 `load_add_store` proves the effect of three operations.
 A full-width or unsigned integer load reads the original bytes. Addition
 wraps at 32 or 64 bits. The store writes the requested bytes, even when
@@ -1799,8 +1809,9 @@ continues with the converted word and the remaining fuel.
 The same fuel rule handles integer arithmetic, bit counts and traps.
 `compare_branch` checks two consecutive instructions. Given their
 bytes and typed operands, the interpreter spends two units of fuel
-and takes the branch selected by WasmCert's integer comparison.
-Floating-point operations and instance projections remain parameters.
+and takes the branch selected by WasmCert's integer or floating-point
+comparison. Floating-point arithmetic, rounding and instance projections
+remain parameters.
 Relating the whole evaluator and all linked host addresses to one
 WasmCert execution remains open.
 
@@ -1928,7 +1939,7 @@ discrepancies described above.
 
 #### Shared equations
 
-The Coq proofs use 314 distinct equations from the AnTT sources.
+The Coq proofs use 316 distinct equations from the AnTT sources.
 For example, the loop rule puts an empty label on the label stack even
 when the loop returns a value. Coq checks that equation for arbitrary
 loop bodies, enclosing labels and parent stacks.
@@ -1945,6 +1956,7 @@ loop bodies, enclosing labels and parent stacks.
 | [Store updates](proofs/ArrayMemory.antt) | Every execution prefix preserves page accounting, memory limits, unselected memory slots and output permissions. |
 | [Control flow](proofs/Continuations.antt) | The flat instruction scan and label stack locate branch destinations and retain the carried operands for corresponding nested code. |
 | [Operand stack](proofs/Evaluation.antt) and [numeric dispatch](proofs/Reduction.antt) | Local changes agree with the sparse frame. Integer casts and reinterpretations preserve the specified bits. Truncation consumes fuel on success and on a trap. |
+| [Floating-point operations](proofs/CoreFloat.antt) | Comparisons use IEEE equality and ordering. Conversions to floats interpret the integer signedness or change precision. |
 | [Integer operations](proofs/CoreInteger.antt) | The interpreter computes the specified bit counts, comparisons, results and traps for both word widths, reducing shift counts as Core requires. |
 | [Startup](proofs/Linked.antt) | Given an execution outcome, an expected trap retains the resulting store and fuel. Exhaustion cannot satisfy an expected trap. |
 | [Type tags](specs/Lib.antt) | WasmCert's value and block type parsers agree with the tag rules for all 256 bytes. The accepted lists of value tags are exactly the encodings of lists of WasmCert value types. This assumes the vector length has already been decoded. |
@@ -2000,7 +2012,7 @@ patterns for recursive cases. Python translates the terms, including matches and
 Missing, duplicate or unexpected cases fail the build.
 The script also checks archive digests, builds the required theories,
 copies the signature tables and examples into equalities checked by Coq,
-and rechecks all 45 proof files with `coqchk`.
+and rechecks all 46 proof files with `coqchk`.
 To reproduce it on Debian 12 with `ca-certificates`, `make`, `python3`,
 `coq`, `libcoq-mathcomp-ssreflect`, `libcoq-ext-lib` and `libcoq-flocq`
 installed, run

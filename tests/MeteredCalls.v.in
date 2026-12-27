@@ -2,7 +2,7 @@
 From Coq Require Import List Arith Lia.
 From Wasm Require Import datatypes operations host opsem.
 From Proof Require Import IndexDecoding BodyStream StoreViews HostExecution StoreEffects.
-From Proof Require ControlTargets FrameSteps NumericSteps IntegerSteps.
+From Proof Require ControlTargets FrameSteps NumericSteps IntegerSteps FloatSteps.
 Import ListNotations.
 Local Notation "'not'" := negb (at level 10).
 Local Open Scope bool_scope.
@@ -290,12 +290,34 @@ Proof.
   rewrite cond_word, (ControlTargets.conditional _ _ _ _ _ _ _ _ depth). reflexivity.
 Qed.
 
-Definition tested x y r := wasm_bool (app_relop (Relop_i r) x y).
+Inductive comparison : nat -> value -> value -> relop -> Prop :=
+| integer_comparison base width x y k r :
+    NumericSteps.integer_pair base width x y ->
+    nth_error NumericSteps.int_relations k = Some r ->
+    comparison (base+k) x y (Relop_i r)
+| float_comparison fmt x y k r :
+    FloatSteps.pair fmt x y -> nth_error FloatSteps.comparisons k = Some r ->
+    comparison (FloatSteps.comparison_base fmt+k) x y (Relop_f r).
 
-Theorem compare_branch all m f body callers s bs d base width x y k r stack rest fuel :
+Definition tested x y r := wasm_bool (app_relop r x y).
+
+Lemma comparison_step op x y r stack env :
+  comparison op x y r ->
+  (FrameSteps.pure op || FrameSteps.variable op) = true /\
+  NumericSteps.step ops (op,[]) (GlobalValues.word y :: GlobalValues.word x :: stack) env =
+    Some (GlobalValues.word (VAL_int32 (tested x y r)) :: stack,env).
+Proof.
+  intros test. destruct test.
+  - split; [exact (numeric_pure _ _ (NumericSteps.relation_tag _ _ _ _ _ _ H H0))|].
+    exact (proj1 (proj2 (NumericSteps.compare_step ops _ _ _ _ _ _ stack env H H0))).
+  - split; [exact (numeric_pure _ _ (FloatSteps.comparison_row _ _ _ _ _ H H0))|].
+    exact (proj1 (proj2 (FloatSteps.compare_step ops _ _ _ _ _ stack env H H0))).
+Qed.
+
+Theorem compare_branch all m f body callers s bs d op x y r stack rest fuel :
   current all m f body ->
-  skipn (pc f) (snd body) = (base+k,[]) :: (13,bytes bs) :: rest ->
-  NumericSteps.integer_pair base width x y -> nth_error NumericSteps.int_relations k = Some r ->
+  skipn (pc f) (snd body) = (op,[]) :: (13,bytes bs) :: rest ->
+  comparison op x y r ->
   IndexDecoding.field_at bs d [] ->
   operands f = GlobalValues.word y :: GlobalValues.word x :: stack ->
   let target := if ControlExecution.condition (tested x y r)
@@ -305,10 +327,9 @@ Theorem compare_branch all m f body callers s bs d base width x y k r stack rest
   current all m after body /\
   evaluate (S (S fuel)) all f callers s = evaluate fuel all after callers s.
 Proof.
-  intros loaded at_pc pair row depth input target after. split; [exact loaded|].
+  intros loaded at_pc test depth input target after. split; [exact loaded|].
   pose proof (at_cursor _ _ _ _ _ _ loaded at_pc) as fetch.
-  pose proof (numeric_pure _ _ (NumericSteps.relation_tag _ _ _ _ _ _ pair row)) as pure.
-  destruct (NumericSteps.compare_step ops _ _ _ _ _ _ stack (locals f) pair row) as [_ [cmp _]].
+  destruct (comparison_step _ _ _ _ stack (locals f) test) as [pure cmp].
   set (next_f := continued f (GlobalValues.word (VAL_int32 (tested x y r)) :: stack) (locals f)).
   pose proof (branch_if all m next_f body callers s bs d (tested x y r) stack rest
     loaded (ControlTargets.advance_pc _ _ _ _ at_pc) depth eq_refl) as taken.

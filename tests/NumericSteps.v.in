@@ -42,6 +42,40 @@ Definition of_bits (f : format) (x : nat) := (f,x).
 Definition to_bits (_ : format) (x : nat) := x.
 Definition top f := 2 ^ T.select f 31 63.
 
+Definition float_type f := match f with binary32 => T_f32 | binary64 => T_f64 end.
+Definition float_value (a : raw) := of_word (float_type (fst a)) (snd a).
+Definition compare_bits c a b :=
+  match float_value a, float_value b with
+  | VAL_float32 x,VAL_float32 y => Floats.Float32.cmp c x y
+  | VAL_float64 x,VAL_float64 y => Floats.Float.cmp c x y
+  | _,_ => false
+  end.
+Definition fp_eq := compare_bits Integers.Ceq.
+Definition fp_lt := compare_bits Integers.Clt.
+Definition compare_float k a b := @relation k a b@.
+
+Definition of_int f z :=
+  match f with
+  | binary32 => word (VAL_float32 (Wasm_float.Float32.BofZ z))
+  | binary64 => word (VAL_float64 (Wasm_float.Float64.BofZ z))
+  end.
+(* Precision changes choose a positive canonical NaN for any NaN input.
+   The only uses of rounded and canonicalize here change the format. *)
+Definition narrow (x : Floats.float) :=
+  if Wasm_float.Float64.is_nan x then Wasm_float.Float32.canonical_nan false
+  else Floats.Float.to_single x.
+Definition widen (x : Floats.float32) :=
+  if Wasm_float.Float32.is_nan x then Wasm_float.Float64.canonical_nan false
+  else Floats.Float.of_single x.
+Definition rounded (f : format) a :=
+  match f, float_value a with
+  | binary32, VAL_float64 x => word (VAL_float32 (narrow x))
+  | binary64, VAL_float32 x => word (VAL_float64 (widen x))
+  | _,_ => snd a
+  end.
+Definition canonicalize := rounded binary64.
+Definition convert_float f k x := @converted f k x@.
+
 (* The raw representation follows CoreFloat.integer_word. *)
 Definition truncate_bits n sign (v : raw) :=
   let f := fst v in
@@ -49,8 +83,6 @@ Definition truncate_bits n sign (v : raw) :=
 
 Record operators := {
   whole : format -> nat -> raw -> nat;
-  convert_float : format -> nat -> nat -> nat;
-  compare_float : nat -> raw -> raw -> bool;
   calculate_float : format -> nat -> raw -> raw -> nat
 }.
 

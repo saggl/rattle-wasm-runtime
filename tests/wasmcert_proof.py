@@ -386,6 +386,9 @@ def numeric_steps():
     rules += equations(integer, "abbrev pub count :", "pub places_bound :")
     rules += equations(integer, "abbrev pub relation :", "pub compare_value :")
     rules += equations(integer, "abbrev pub by_width :", "abbrev pub type_code :")
+    floating = proofs / "CoreFloat.antt"
+    rules += equations(floating, "abbrev pub relation :", "pub comparison :")
+    rules += equations(floating, "abbrev pub converted :", "pub demotion :")
     rules += equations(proofs / "Reduction.antt", "abbrev truth :", "abbrev pub index :")
     clauses = []
     for rule in rules:
@@ -398,10 +401,11 @@ def numeric_steps():
             ("bit_xor ", "bitwise Z.lxor "),
             ("ltb_ℤ", "Z.ltb"), ("leb_ℤ", "Z.leb"),
             ("I.relation", "compare_int"), ("I.calculate", "calculate_int"),
+            ("(eq ", "(fp_eq "), ("|| eq ", "|| fp_eq "), ("(lt ", "(fp_lt "), ("(not ", "(negb "),
             ("F.select", "TruncationBits.select"), ("F.source", "TruncationBits.source"),
             ("F.target", "Truncation.target"), ("F.integer", "truncate_bits"),
-            ("F.whole", "whole ops"), ("F.converted", "convert_float ops"),
-            ("F.relation", "compare_float ops"), ("F.calculate", "calculate_float ops"),
+            ("F.whole", "whole ops"), ("F.converted", "convert_float"),
+            ("F.relation", "compare_float"), ("F.calculate", "calculate_float ops"),
         ):
             rule = rule.replace(field, term)
         clauses.append(rule)
@@ -741,6 +745,7 @@ def prove(work):
         "FrameSteps": frame_steps(),
         "NumericSteps": numeric_steps(),
         "IntegerSteps": Path(__file__).with_name("IntegerSteps.v").read_text(),
+        "FloatSteps": Path(__file__).with_name("FloatSteps.v").read_text(),
         "MeteredCalls": metered_calls(),
         "CallDispatch": Path(__file__).with_name("CallDispatch.v").read_text(),
         "FunctionExecution": Path(__file__).with_name("FunctionExecution.v").read_text(),
