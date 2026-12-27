@@ -30,7 +30,48 @@ Proof.
   - exact (ih _ _ found hit).
 Qed.
 
-Definition executable mutable fn := forallb (supported (linked_scope mutable)) (modfunc_body fn).
+(* The Core rules remove the opcode restriction entirely. This proof
+   traverses the actual nested syntax emitted by the decoder. *)
+Local Notation full := (linked_scope true true).
+
+Lemma leaf_supported op bs i :
+  FunctionBridge.instruction op bs i -> supported full i = true.
+Proof.
+  intros ins. destruct ins; try reflexivity.
+  - match goal with r : row _ _ _ _ |- _ =>
+      cbn [row seq combine In] in r;
+      destruct r as [e|[e|[e|[e|[e|[]]]]]]; inversion e; subst; reflexivity
+    end.
+  - match goal with r : access_at _ _ |- _ =>
+      pose proof (in_combine_r _ _ _ _ r) as possible;
+      cbn [StackTyping.accesses In] in possible;
+      repeat destruct possible as [<-|possible]; first [reflexivity|contradiction]
+    end.
+  - match goal with r : FunctionBridge.numeric _ _ |- _ =>
+      pose proof (in_combine_r _ _ _ _ r) as possible;
+      assert (test : forallb (fun row => match row with
+        | Some j => supported full j | None => false end) StackTyping.instructions = true)
+        by (vm_compute; reflexivity);
+      apply forallb_forall with (x:=Some i) in test; [exact test|exact possible]
+    end.
+Qed.
+
+Theorem all_supported tree instrs :
+  corresponds tree instrs -> forallb (supported full) instrs = true.
+Proof.
+  intros corr. induction corr as
+    [|op bs i rest code ins _ tail|op rs inner rest xs ys cases small _ inside _ tail|
+      rs yes no rest xs ys zs small _ left _ right _ tail].
+  - reflexivity.
+  - cbn [forallb]. now rewrite (leaf_supported _ _ _ ins),tail.
+  - destruct cases as [->|[->| ->]]; cbn [B.Scope forallb supported]; now rewrite inside,tail.
+  - cbn [B.Choice forallb supported]. now rewrite left,right,tail.
+Qed.
+
+Definition executable mutable core fn :=
+  forallb (supported (linked_scope mutable core)) (modfunc_body fn).
+Definition fragment mutable core fs :=
+  if (mutable && core)%bool then True else forallb (executable mutable core) fs = true.
 
 (* Every function in the validated module uses the same context.
    An index into its signatures identifies both the original flat
@@ -186,23 +227,25 @@ Definition resources s w m owner gs ms :=
   StateExecution.links (map StoreEffects.maximum (memories s)) (MemoryExecution.layout w)
     m owner gs ms.
 
-Lemma closures all m s w index fs fts C owner prior mutable :
+Lemma closures all m s w index fs fts C owner prior mutable core :
   nth_error all index = Some m ->
   functions (refs m) = [] -> tc_func_t C = fts ->
   types m = map tags (tc_types_t C) ->
-  functions_at m C fs fts -> forallb (executable mutable) fs = true ->
+  functions_at m C fs fts -> fragment mutable core fs ->
   inst_types owner = tc_types_t C ->
   inst_funcs owner = IP.gen_index (length prior) (length fs) ->
   s_funcs w = prior ++ map (fun fn => IP.gen_func_instance host_function_eqType fn owner) fs ->
   slots s m w owner index (length prior) fts ->
   (mutable = true -> resources s w m owner (tc_global C) (tc_memory C)) ->
-  closed all s w (local_program index (length prior) fts) mutable.
+  closed all s w (local_program index (length prior) fts) mutable core.
 Proof.
   intros loaded no_imports funcs sigs entries enabled types addresses store table links.
   intros [mid i] a [ps rs] [same [at_i found]]. cbn [fst snd] in *. subst mid a.
   destruct (entries _ _ _ found) as (id & groups & tree & body & hit & entry & corr & small & typed).
   exists m,id,groups,tree,body,owner,C. do 5 (split; [assumption|]). split.
-  - apply forallb_forall with (x:=Build_module_func (Mk_typeidx id) (flatten groups) body) in enabled;
+  - unfold fragment in enabled. destruct (mutable && core)%bool eqn:complete.
+    + apply Bool.andb_true_iff in complete as [-> ->]. exact (all_supported _ _ corr).
+    + apply forallb_forall with (x:=Build_module_func (Mk_typeidx id) (flatten groups) body) in enabled;
       [exact enabled|exact (nth_error_In _ _ hit)].
   - split.
     + rewrite store,nth_error_app2 by lia.
@@ -221,7 +264,7 @@ Qed.
 (* The instantiation premise supplies actual function addresses, including
    the offset of every closure in a nonempty WasmCert store. The table
    premise is only about data, never the outcome of an indirect call. *)
-Theorem from_bytes mutable input source extra name bindings :
+Theorem from_bytes mutable core input source extra name bindings :
   ModuleValidation.decode UnicodeNames.utf8 (bytes input) = Some (source,extra) ->
   let m := guest name source extra bindings in
   exists tfs fs gs es ds fts defs ins outs,
@@ -230,7 +273,7 @@ Theorem from_bytes mutable input source extra name bindings :
     let wasm := ModuleValidation.build source tfs fs gs es ds extra in
     (valid = true <-> module_typing wasm ins outs) /\
     (valid = true -> ext_t_funcs ins = [] -> functions bindings = [] ->
-      forallb (executable mutable) fs = true ->
+      fragment mutable core fs ->
       forall all index s (old w : store_record) vs owner exports start,
         let base := length (s_funcs old) in
         nth_error all index = Some m -> ext_funcs vs = [] ->
@@ -241,7 +284,7 @@ Theorem from_bytes mutable input source extra name bindings :
           (ext_t_globs ins ++ map modglob_type (mod_globals wasm))
           (ext_t_mems ins ++ mod_mems wasm)) ->
         forall i args rs caller budget, nth_error fts i = Some (Tf (map typeof args) rs) ->
-          agreement all s w (local_program index base fts) mutable caller rs m (index,i) (base+i) args budget).
+          agreement all s w (local_program index base fts) mutable core caller rs m (index,i) (base+i) args budget).
 Proof.
   intros hit m. destruct (decoded _ _ _ name bindings hit) as
     (tfs & fs & gs & es & ds & fts & defs & ins & outs & checked & functions).
@@ -252,8 +295,8 @@ Proof.
   rewrite no_functions in context.
   destruct (instantiated _ _ _ _ _ _ _ allocation) as (owner_types & addresses_ok & store).
   unfold addresses in addresses_ok. rewrite externals in addresses_ok.
-  assert (ready : closed all s w (local_program index base fts) mutable).
-  { apply (closures all m s w index fs fts C owner (s_funcs old) mutable);
+  assert (ready : closed all s w (local_program index base fts) mutable core).
+  { apply (closures all m s w index fs fts C owner (s_funcs old) mutable core);
       first [assumption|rewrite types; assumption|rewrite globals,memories; assumption]. }
   apply invoke; [assumption|exact initial|exact loaded|]. unfold local_program. now cbn [fst snd].
 Qed.
@@ -264,15 +307,15 @@ Print Assumptions from_bytes.
 (* In a module with no imported functions the only participating
    instance is the selected one, even if other modules are installed.
    This applies to every return, trap and resource limit. *)
-Theorem private_slots all m index base fts s w mutable caller rs i args budget out billed :
+Theorem private_slots all m index base fts s w mutable core caller rs i args budget out billed :
   nth_error all index = Some m ->
-  agreement all s w (local_program index base fts) mutable caller rs m (index,i) (base+i) args budget ->
+  agreement all s w (local_program index base fts) mutable core caller rs m (index,i) (base+i) args budget ->
   run all (index,i) (map GlobalValues.word args) s budget = (out,billed) ->
   let t := StoreEffects.final_store out in
   StateExecution.outside m s t /\ output t = output s /\ entries t = entries s.
 Proof.
   intros here agreed actual t.
-  destruct (final_state _ _ _ _ _ _ _ _ _ _ _ _ _ _ agreed actual) as [after paired].
+  destruct (final_state _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ agreed actual) as [after paired].
   assert (only : forall other, participates all (local_program index base fts) other -> other = m).
   { intros other (addr & a & tf & [where_at _] & lookup).
     rewrite where_at,here in lookup. now injection lookup. }

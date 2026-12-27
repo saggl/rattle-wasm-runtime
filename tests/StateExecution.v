@@ -61,11 +61,13 @@ Inductive item : nat -> list Byte.byte -> basic_instruction -> Prop :=
 | grow : item 64 [Byte.x00] BI_grow_memory
 | load op bs align off t packed :
     argument bs align off -> access_at op (BI_load t packed) ->
-    MemoryLoads.signed_load op = false ->
     item op bs (BI_load t packed (N.of_nat align) (N.of_nat off))
 | store_at op bs align off t packed :
     argument bs align off -> access_at op (BI_store t packed) ->
     item op bs (BI_store t packed (N.of_nat align) (N.of_nat off)).
+
+Definition signed_load i :=
+  match i with BI_load _ (Some (_,SX_S)) _ _ => true | _ => false end.
 
 Definition enabled i :=
   match i with
@@ -75,7 +77,10 @@ Definition enabled i :=
   | _ => false
   end.
 
-Lemma classified op bs i : FunctionBridge.instruction op bs i -> enabled i = true -> item op bs i.
+Definition access_instruction i := (enabled i || signed_load i)%bool.
+
+Lemma classified op bs i :
+  FunctionBridge.instruction op bs i -> access_instruction i = true -> item op bs i.
 Proof.
   intros ins allowed. destruct ins; try discriminate; try solve [constructor].
   - match goal with r : row _ _ _ _ |- _ =>
@@ -86,12 +91,11 @@ Proof.
       pose proof (in_combine_r _ _ _ _ r) as possible;
       cbn [StackTyping.accesses In] in possible;
       repeat destruct possible as [<-|possible]; try discriminate; try contradiction;
-      first [apply store_at; assumption|apply load; [assumption|assumption|];
-        rewrite (proj1 (proj2 (proj2 (MemoryLoads.load_shape _ _ _ r)))); reflexivity]
+      constructor; assumption
     end.
   - match goal with r : FunctionBridge.numeric _ _ |- _ =>
       pose proof (in_combine_r _ _ _ _ r) as possible;
-      assert (test : forallb (fun x => match x with Some j => negb (enabled j) | None => false end)
+      assert (test : forallb (fun x => match x with Some j => negb (access_instruction j) | None => false end)
         StackTyping.instructions = true) by reflexivity;
       apply forallb_forall with (x:=Some i) in test; [|exact possible];
       cbn beta iota in test; now rewrite allowed in test
@@ -175,12 +179,12 @@ Qed.
 
 Theorem execute m C op bs i vs ts :
   agrees s w -> Forall valid (memories s) -> ready s w m ref C ->
-  fetched all m f (op,bytes bs) -> item op bs i ->
+  fetched all m f (op,bytes bs) -> item op bs i -> enabled i = true ->
   be_typing C [i] (Tf (map typeof vs) ts) -> operands f = words vs ++ tail ->
   effect i vs ts.
 Proof.
-  intros same healthy linked fetched ins typed stack.
-  destruct ins as [bs j index|bs j index| | |op bs align off t packed arg row unsigned|
+  intros same healthy linked fetched ins allowed typed stack.
+  destruct ins as [bs j index|bs j index| | |op bs align off t packed arg row|
     op bs align off t packed arg row].
   - destruct (Get_global_typing typed) as (t & hit & -> & _).
     destruct (nth_error (tc_global C) j) as [g|] eqn:decl; [|discriminate].
@@ -217,14 +221,17 @@ Proof.
       change (effect BI_grow_memory (below ++ [VAL_int32 c]) (map typeof below ++ [T_i32])); rewrite <- type;
       exact (success BI_grow_memory below [VAL_int32 c] [v] _ _ updated stable fixed move step)
     end.
-  - destruct (Load_typing typed) as (base & input & -> & present & _).
+  - assert (unsigned : MemoryLoads.signed_load op = false).
+    { rewrite (proj1 (proj2 (proj2 (MemoryLoads.load_shape _ _ _ row)))).
+      destruct packed as [[tp []]|]; try discriminate; reflexivity. }
+    destruct (Load_typing typed) as (base & input & -> & present & _).
     destruct (pop_word _ _ input) as (below & k & -> & <-).
     destruct (memory_slot _ _ _ _ _ linked healthy present) as (i & mem & max & bound & slot & _).
     rewrite ControlTargets.words_app, <- app_assoc in stack.
     pose proof (StateAccess.read _ _ _ _ _ _ _ _ _ _ _ _ _ _ k (words below ++ tail)
       same bound slot fetched arg row stack) as load.
     cbn zeta in load. destruct (Nat.leb _ _) eqn:ok.
-    + destruct load as (x & move & step & _ & bits & raw).
+    + destruct load as (x & move & step & _ & _ & bits & raw).
       specialize (raw unsigned). subst x.
       rewrite <- bits in move.
       match type of step with
@@ -290,7 +297,7 @@ Theorem isolation all m f prev s g t op bs i base w ref C ps ts :
   outside m s t.
 Proof.
   intros safe links fetch ins typed move.
-  destruct ins as [bs j index|bs j index| | |op bs align off ty packed arg row unsigned|
+  destruct ins as [bs j index|bs j index| | |op bs align off ty packed arg row|
     op bs align off ty packed arg row].
   - destruct fetch as [here (bodies & body & impl & at_body & item_at)].
     unfold step_once in move. rewrite here,impl,at_body,item_at in move.

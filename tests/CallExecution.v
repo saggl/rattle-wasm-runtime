@@ -3,12 +3,11 @@ From Coq Require Import List Arith Lia Relations.Relation_Operators.
 From Wasm Require Import datatypes operations opsem typing interpreter_func.
 From Proof Require Import IndexDecoding FunctionBridge BodyStream ControlExecution
   HostExecution MeteredCalls EntryExecution StructuredExecution.
-From Proof Require StateAccess StateExecution StoreEffects MemoryExecution FunctionExecution CallDispatch.
+From Proof Require Reference StateAccess StateExecution StoreEffects MemoryExecution FunctionExecution CallDispatch.
 Import ListNotations interpreter_func.EmptyHost.
 Local Notation words := ControlTargets.words.
 Local Notation word := GlobalValues.word.
 Local Notation surround := MemoryExecution.surround.
-Local Notation reduces := (reduce_trans (host_instance:=host_instance)).
 Local Notation config := (unit * store_record * datatypes.frame * list administrative_instruction)%type.
 Local Notation address_of := ImportResolution.FunctionAddresses.address.
 Local Notation tags := TypingBridge.Indexed.tags_of.
@@ -24,9 +23,10 @@ Variable all : list instance.
 Variable s : store.
 Variable w : store_record.
 Variable defined : program.
-Variable mutable : bool.
+Variable mutable core : bool.
+Local Notation reduces := (Reference.path core).
 
-Local Notation mode := (linked_scope mutable).
+Local Notation mode := (linked_scope mutable core).
 Local Notation layout := MemoryExecution.layout.
 Local Notation maxima state := (map StoreEffects.maximum (memories state)).
 
@@ -229,7 +229,7 @@ Lemma lift prev caller rs plug x y :
   callers prev caller rs plug -> reduces x y -> reduces (plug x) (plug y).
 Proof.
   intros suspended. revert x y. induction suspended; intros x y steps; [exact steps|].
-  apply IHsuspended. now apply FunctionExecution.lift_steps.
+  apply IHsuspended. now apply Reference.lift.
 Qed.
 
 Lemma propagate (u : store_record) prev caller rs plug :
@@ -239,7 +239,7 @@ Proof.
   intros suspended. induction suspended as
     [|saved prev ref results caller rs plug ls below rest resume ih next].
   - apply rt_refl.
-  - eapply rt_trans; [|exact ih]. eapply lift; [exact resume|]. apply unwind.
+  - eapply rt_trans; [|exact ih]. eapply lift; [exact resume|]. apply rt_step,Reference.propagate.
 Qed.
 
 Lemma restore (u : store_record) caller ref n ls below rest vs :
@@ -291,35 +291,6 @@ Proof.
     eapply rt_trans; [exact reduced|]. now apply (propagate u prev caller rs).
 Qed.
 
-Lemma dispatch_trap caller ref n ls below rest args c j :
-  CallDispatch.rejected (MemoryExecution.layout u) ref c j ->
-  reduces (body_at u caller ref n ls
-    (surround below (FunctionExecution.call_code args (Some c) j) rest))
-    (tt,u,caller,[AI_trap]).
-Proof.
-  intros bad. unfold FunctionExecution.call_code, MemoryExecution.surround.
-  rewrite app_nil_r, <- app_assoc.
-  replace (map BI_const below ++ map BI_const args ++ CallDispatch.call_instruction (Some c) j ++ rest)
-    with (surround (below ++ args) (CallDispatch.call_instruction (Some c) j) rest)
-    by (unfold MemoryExecution.surround; now rewrite map_app, <- app_assoc).
-  apply FunctionExecution.lift_trap. apply rt_step. exact (CallDispatch.rejected_step _ _ _ _ bad).
-Qed.
-
-Lemma dispatch_step caller ref n ls below rest args selector j a results ts instrs owner :
-  let closure := FC_func_native owner (Tf (map typeof args) results) ts instrs in
-  CallDispatch.resolves (MemoryExecution.layout u) ref selector j a closure ->
-  nth_error (s_funcs u) a = Some closure ->
-  reduces (body_at u caller ref n ls (surround below (FunctionExecution.call_code args selector j) rest))
-    (FunctionExecution.suspended caller n ls below rest
-      (Instantiation.active_body u ref (FunctionExecution.callee_frame owner args ts) (length results) instrs)).
-Proof.
-  intros closure resolved found.
-  unfold body_at. rewrite <- MemoryExecution.surround_code.
-  apply (FunctionExecution.lift_steps caller n ls below rest
-    (tt,u,ref,to_e_list (FunctionExecution.call_code args selector j))).
-  eapply FunctionExecution.call_steps; [exact resolved|exact found|apply rt_refl].
-Qed.
-
 Theorem step f prev before :
   closed -> length prev <= 1023 -> live u f prev before -> advance f prev before.
 Proof.
@@ -327,7 +298,7 @@ Proof.
   destruct (one_step _ _ _ _ _ _ _ _ _ _ _ declared state) as
     [g after move reduced next|result stop reduced typed|
      ref ls below rest selector j args results tail enabled bound signature -> call resume|
-     ref ls vs rest op bs i ts enabled bound -> fetched ins typed stack resume].
+     ref ls vs rest op bs i ts enabled bound -> fetched ins permit typed stack resume].
   - eapply more; [exact (move prev t)|exact paired|exact (lift _ _ _ _ _ _ suspended reduced)|].
     exists caller,rs,after,plug. split; [assumption|]. split; [|reflexivity].
     exists m,body,C. auto.
@@ -354,8 +325,8 @@ Proof.
         pose proof (resolves (FC_func_native owner (Tf (map typeof args) results) ts instrs) eq_refl)
           as resolved.
         rewrite <- (fixed_layout _ _ paired) in resolved.
-        pose proof (dispatch_step caller ref (length rs) ls below rest args selector j a results
-          ts instrs owner resolved found) as reduction.
+        pose proof (rt_step _ _ _ _ (Reference.call core u caller ref (length rs) ls below rest args selector j a results
+          ts instrs owner resolved found)) as reduction.
         eapply more; [exact call|exact paired|exact (lift _ _ _ _ _ _ suspended reduction)|].
         exists ref,results,
           (Instantiation.active_body u ref
@@ -375,14 +346,14 @@ Proof.
       rewrite <- (fixed_layout _ _ paired) in rejected.
       apply (finish _ _ _ None); [exact call| |exact I].
       eapply rt_trans; [|exact (propagate u _ _ _ _ suspended)].
-      exact (lift _ _ _ _ _ _ suspended (dispatch_trap _ _ _ _ _ _ _ _ _ rejected)).
+      eapply lift; [exact suspended|]. apply rt_step. now apply Reference.rejected.
   - change (mutable = true) in enabled.
     destruct (matching _ _ paired enabled) as [[safe _] same].
     assert (ready_here : StateExecution.ready t u m ref (context_at C rs ls)).
     { unfold StateExecution.ready. rewrite (StoreEffects.ceilings _ _ safe),(fixed_layout _ _ paired).
       exact (proj1 bound enabled). }
-    destruct (StateExecution.execute _ _ _ _ _ _ _ _ _ _ _ _ _ same
-      (StoreEffects.sound _ _ safe) ready_here fetched ins typed stack) as
+    destruct (Reference.access core _ _ _ _ _ _ _ _ _ _ _ _ _ same
+      (StoreEffects.sound _ _ safe) ready_here fetched ins permit typed stack) as
       [(state' & final & us & updated & stable & channel & types & move & reduced)|(trap & reduced)].
     + pose proof (StateExecution.isolation all m f prev t _ _ op bs i s u ref _ _ _ safe
         ready_here fetched ins typed (move prev)) as outside.
@@ -470,7 +441,7 @@ Proof.
     (guest & id & groups & tree & body & owner & C & here & entry & corr & small &
      legal & allowed & found & linked).
   rewrite loaded in here. injection here as <-.
-  destruct (start_call _ _ _ _ _ _ _ _ _ owner loaded entry corr) as [_ [started entered]].
+  destruct (start_call _ _ _ _ _ _ _ _ _ owner loaded entry corr) as [_ [started _]].
   assert (member : participates m).
   { exists addr,a,(Tf (map typeof args) outputs). now split. }
   pose proof (enter_active w _ _ _ _ _ _ _ _ _ _ root member loaded entry corr small legal allowed linked) as local.
@@ -482,7 +453,8 @@ Proof.
   - destruct (accounting _ _ _ _ _ _ _ eval) as [[-> _]|(k & g & saved & final & used & _)]; lia.
   - split.
     + rewrite (proj1 (started s (limit,spent))). now apply charge_result.
-    + eapply execution; [exact ready|exact good| |exact (entered w a root found)|exact eval].
+    + eapply execution; [exact ready|exact good| | |exact eval].
+      2: { apply rt_step. exact (Reference.enter core w root a owner args outputs _ _ found). }
       exists root,outputs. eexists. exists (fun cfg => cfg).
       split; [constructor|]. split; [exact local|reflexivity].
 Qed.

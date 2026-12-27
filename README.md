@@ -42,15 +42,14 @@ across successful links from an empty store without start functions.
 For a final module it checks which start function is selected and proves
 WasmCert execution for [starts with direct and indirect calls](#calls-and-control-flow-during-startup)
 that update globals and memory, return results or trap.
-For [functions with loops and recursive calls](#host-calls-and-resource-limits),
-Coq derives the return, trap or resource cutoff from the decoded module
-and WasmCert instantiation. This covers locals, structured control,
-direct and indirect calls, stack operations and 87 numeric instructions.
-With matching stores and bindings it also covers globals, all stores,
-full-width and unsigned loads, memory size and growth. The proof works
-for every fuel allowance, including in infinite loops.
-For [all 14 load instructions](#memory-loads), Coq checks byte order and
-bounds against WasmCert and sign extension against the Core arithmetic rule.
+For [modules without function imports](#host-calls-and-resource-limits),
+Coq derives a corresponding execution for every fuel allowance,
+including cuts through loops and recursion. It covers every decoded
+Core 1.0 instruction, given successful WasmCert instantiation, matching
+bindings and stores, and typed arguments. The [reference rules](tests/Reference.v)
+use WasmCert reductions and explicit rules for 36 numeric instructions
+and five signed loads. Those rules address differences in the pinned
+model, including shift counts and [sign extension](#memory-loads).
 It also checks [float truncation](#float-to-integer-truncation) from raw
 bits and [host calls and resource limits](#host-calls-and-resource-limits)
 against explicit rules for supplied inputs and bounded output.
@@ -1893,10 +1892,10 @@ steps. It requires no termination assumption.
 
 [ModuleExecution.from_bytes](tests/ModuleExecution.v) also covers
 `call` and `call_indirect`, including mutual recursion. It derives
-the installed closures from successful WasmCert instantiation. Every
-function in the module must use the supported instructions. This theorem
-requires no function imports and matching table entries in both stores.
-For a module without a table, `no_table` discharges the table condition.
+the installed closures from successful WasmCert instantiation. This
+theorem requires no function imports and matching table entries in both
+stores. For a module without a table, `no_table` discharges the table
+condition.
 
 [CallExecution.invoke](tests/CallExecution.v) handles a set of linked
 functions given corresponding bindings, signatures, tables and typed
@@ -1920,9 +1919,27 @@ access to slot zero. Table entries and output stay unchanged. For linked
 calls, the protected slots are those outside the bindings of all modules
 supplying functions to the program.
 
-Signed packed loads, host calls and the remaining numeric instructions
-still have separate proofs. Relating them to a single execution of
-the linked evaluator remains open.
+The two reference modes have different guarantees.
+
+* With the original rules, [`Reference.replay`](tests/Reference.v)
+  translates the entire execution back to WasmCert v1.0 reductions.
+  This mode covers the 87 numeric instructions above and excludes
+  signed packed loads.
+* `ModuleExecution.from_bytes true true` enables state changes and
+  [explicit arithmetic rules](tests/CoreNumbers.v) for the other 36
+  numeric instructions. These use masked shift counts, signed truncation
+  ranges, IEEE operations and bit-preserving sign replacement. For the
+  five signed loads, WasmCert supplies the raw bytes or bounds trap and
+  the Core rule determines the extended word. `Reference.disjoint`
+  excludes the original rule for each of these instructions.
+  `ModuleExecution.all_supported` proves by induction on the decoded
+  tree that this mode needs no instruction filter.
+
+The second mode proves a forward simulation to the project's reference
+rules. Some floating-point primitives are shared. Proving independent
+agreement with the full W3C semantics, deriving all initial bindings
+and stores, and composing host calls with recursive execution remain
+open.
 
 #### Float-to-integer truncation
 
@@ -2122,7 +2139,7 @@ patterns for recursive cases. Python translates the terms, including matches and
 Missing, duplicate or unexpected cases fail the build.
 The script also checks archive digests, builds the required theories,
 copies the signature tables and examples into equalities checked by Coq,
-and rechecks all 55 proof files with `coqchk`.
+and rechecks all 57 proof files with `coqchk`.
 To reproduce it on Debian 12 with `ca-certificates`, `make`, `python3`,
 `coq`, `libcoq-mathcomp-ssreflect`, `libcoq-ext-lib` and `libcoq-flocq`
 installed, run

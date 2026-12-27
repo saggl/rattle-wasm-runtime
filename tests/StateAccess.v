@@ -178,7 +178,7 @@ Theorem read all m f s w ref i mem op bs align off t packed k tail :
       (forall prev, step_once all f prev s = More (continued f (x::tail) (locals f)) prev s) /\
       reduction w ref code w [constant (of_word t raw)] /\
       Z.of_nat x = core_load n (result_bits op) (signed_load op) raw /\
-      bits_of (of_word t x) = x /\
+      bits_of (of_word t raw) = raw /\ bits_of (of_word t x) = x /\
       (signed_load op = false -> x = raw)
   else
     (forall prev, step_once all f prev s = Done (Err (Trap,s))) /\
@@ -204,7 +204,8 @@ Proof.
   destruct (Nat.leb _ _) eqn:ok; [|now split].
   destruct load as [step [value [bits [core unsigned]]]].
   rewrite flat, <- value in machine.
-  eexists. split; [exact machine|]. split; [exact step|]. split; [exact core|]. split.
+  eexists. split; [exact machine|]. split; [exact step|]. split; [exact core|].
+  split; [exact bits|]. split.
   - rewrite word_bits, <- (proj1 (proj2 (load_shape _ _ _ row))). apply Nat.mod_small.
     apply Nat2Z.inj_lt. rewrite core,Nat2Z.inj_pow. unfold core_load.
     apply Z.mod_pos_bound. apply Z.pow_pos_nonneg; lia.
