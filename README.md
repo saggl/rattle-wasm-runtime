@@ -1493,9 +1493,16 @@ corresponding module has a typing derivation. A rejection rules out
 every choice of import and export types for that module.
 
 The `assembly_exact` theorem works in both directions from the binary
-layout of the container, types, declarations and code. It still assumes
-successful reads of the other section payloads. Proving that every valid
-Core binary reaches this point remains open.
+layout of the container, types, declarations and code, given the other
+section reads. [SectionPayloads](tests/SectionPayloads.v) proves those
+reads from the encoded fields. The `accepted` theorem starts with a
+layout for all eleven standard sections, matching function bodies and
+a WasmCert typing derivation. It proves that the translated decoder
+returns the specified sections and the translated function checks pass.
+The layout includes Core-specific restrictions such as a single memory
+and distinct export names. It uses the project's LEB128 field relations
+and a supplied name checker. A proof that every valid Core binary
+admits this layout remains open.
 
 The proof checks that each export refers to an existing function, table,
 memory or global. It also proves that export names are unique, a condition
@@ -1959,7 +1966,7 @@ patterns for recursive cases. Python translates the terms, including matches and
 Missing, duplicate or unexpected cases fail the build.
 The script also checks archive digests, builds the required theories,
 copies the signature tables and examples into equalities checked by Coq,
-and rechecks all 40 proof files with `coqchk`.
+and rechecks all 41 proof files with `coqchk`.
 To reproduce it on Debian 12 with `ca-certificates`, `make`, `python3`,
 `coq`, `libcoq-mathcomp-ssreflect`, `libcoq-ext-lib` and `libcoq-flocq`
 installed, run
