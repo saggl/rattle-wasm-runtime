@@ -1,6 +1,6 @@
 (* SPDX-License-Identifier: Apache-2.0 *)
 From Coq Require Import List.
-From Proof Require CoreModule LinkedStartup LinkedRequests Requests CapabilitySafety MixedBatch.
+From Proof Require CoreModule LinkedStartup LinkedRequests Requests CapabilitySafety MixedBatch ReadIsolation.
 Import ListNotations.
 Module S := LinkedStartup.
 Module R := LinkedRequests.
@@ -92,7 +92,7 @@ Theorem from_bytes inputs input :
   exists plan main,
     Forall2 supplied inputs plan /\ admission ([],input) main /\
     guest_comparison inputs plan main /\
-    forall limit pages, C.guarded plan pages limit /\
+    forall limit pages, C.guarded plan pages limit /\ ReadIsolation.isolated plan pages limit /\
       forall mode items,
         let actual := R.invoke plan (S.checked main) mode items limit pages in
         (forall reply, behavior inputs input mode items limit pages reply <-> actual = reply) /\
@@ -105,7 +105,8 @@ Proof.
   assert (admission ([],input) main) as decision by (split; [exact valid|now apply CoreModule.decision]).
   exists plan,main. split; [assumption|]. split; [assumption|].
   split; [exact (guest_exact _ _ _ _ checked good valid)|].
-  intros limit pages. split; [now apply C.guards|]. intros mode items actual.
+  intros limit pages. split; [now apply C.guards|].
+  split; [now apply ReadIsolation.staged|]. intros mode items actual.
   split.
   - intros reply. unfold actual. rewrite <- (MixedBatch.batch_exact _ _ _ _ _ _ reply good approved).
     split.
@@ -120,7 +121,7 @@ Corollary deterministic inputs input mode items limit pages :
   exists! reply, behavior inputs input mode items limit pages reply.
 Proof.
   destruct (from_bytes inputs input) as (plan & main & _ & _ & _ & run).
-  destruct (proj2 (run limit pages) mode items) as [exact _].
+  destruct (proj2 (proj2 (run limit pages)) mode items) as [exact _].
   exists (R.invoke plan (S.checked main) mode items limit pages).
   split; [now apply exact|intros reply; now apply exact].
 Qed.

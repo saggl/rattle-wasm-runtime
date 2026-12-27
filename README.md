@@ -46,7 +46,9 @@ modules, [host capabilities](#host-calls-and-resource-limits) and
 budgets, Coq proves there is exactly one report. It contains the
 ordered results or output bytes and usage counts, or the first failure.
 Every guest step preserves memories and globals outside the executing
-module's bindings. The proof covers cuts through loops and recursion.
+module's bindings. Changing data outside the bindings of the modules
+a call enters cannot affect its result or fuel use. The proof covers
+cuts through loops and recursion.
 
 For [WebAssembly-only providers](tests/LinkedRequests.v.in), Coq also
 follows the same execution through WasmCert stores and frames, including
@@ -1913,6 +1915,17 @@ A callee can change a memory shared with its caller, but must preserve
 every slot outside its own bindings. This also applies to globals.
 A guest instruction preserves the output channel. Only a host step can
 append a byte.
+
+[ReadIsolation.call](tests/ReadIsolation.v) compares two runs of
+the same call. Keep the linked code, arguments, fuel and remaining
+page allowance fixed. The stores need only agree on the memories,
+globals and table slots bound to instances entered before the first
+run stops. If the writer runs, the output channel must also agree.
+The second run produces the same return value or fault, spends the
+same fuel and leaves the visible state equal. The proof uses the
+first run to determine the set of instances. It does not assume the
+second run follows the same path. The shared page allowance is
+observable because it can affect whether `memory.grow` succeeds.
 
 [StateAccess](tests/StateAccess.v) checks the instruction fetched by
 the evaluator against the corresponding WasmCert step. The proof uses

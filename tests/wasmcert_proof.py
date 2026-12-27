@@ -991,6 +991,7 @@ def prove(work):
         "CapabilitySafety": Path(__file__).with_name("CapabilitySafety.v").read_text(),
         "MixedExecution": Path(__file__).with_name("MixedExecution.v").read_text(),
         "MixedBatch": Path(__file__).with_name("MixedBatch.v").read_text(),
+        "ReadIsolation": Path(__file__).with_name("ReadIsolation.v").read_text(),
         "RuntimeCorrectness": Path(__file__).with_name("RuntimeCorrectness.v").read_text(),
         "CallExample": call_example(),
     }
