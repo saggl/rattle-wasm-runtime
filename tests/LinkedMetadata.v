@@ -313,6 +313,17 @@ Proof.
   - unfold P.table_bound in *. destruct (inst_tab _); [exact tab|now apply keep_array].
 Qed.
 
+Lemma published env all :
+  B.published w history env all -> B.published u later env all.
+Proof.
+  intros known scope member obj found.
+  destruct (known _ member obj found) as [tables memories globals].
+  constructor; intros i k hit.
+  - now apply keep_array, (tables i).
+  - now apply keep_buffer, (memories i).
+  - exact (keep_variable _ _ (globals i k hit)).
+Qed.
+
 Lemma published_after env all m :
   B.directory env all -> B.published w history env all ->
   B.published u later env (all ++ [m]).
@@ -320,11 +331,7 @@ Proof.
   intros [pairs order] known scope member obj found.
   pose proof (in_map E.id _ _ member) as pos. rewrite order,in_seq in pos.
   rewrite lookup,nth_error_app1 in found by (rewrite <- (ModuleValidation.paired_length _ _ _ pairs); lia).
-  destruct (known _ member obj ltac:(now rewrite lookup)) as [tables memories globals].
-  constructor; intros i k hit.
-  - now apply keep_array, (tables i).
-  - now apply keep_buffer, (memories i).
-  - exact (keep_variable _ _ (globals i k hit)).
+  exact (published _ _ known scope member obj ltac:(now rewrite lookup)).
 Qed.
 End Preservation.
 
@@ -445,6 +452,23 @@ Definition fits (header : nat * nat) (info : Integers.Byte.int * option N) :=
   fst header <= snd header /\ snd header <= 65536 /\
   info = (Integers.Byte.zero,snd info) /\ snd header = StateAccess.cap (snd info).
 Definition capacities s w := Forall2 fits (map fst (memories s)) (memory_limits w).
+
+Lemma resized (ms old : list linear) limits :
+  Forall StoreEffects.valid ms ->
+  map StoreEffects.maximum ms = map StoreEffects.maximum old ->
+  Forall2 fits (map fst old) limits ->
+  Forall2 fits (map fst ms) limits.
+Proof.
+  intros valid. revert old limits.
+  induction valid as [|m ms [_ [bound _]] valid ih]; intros [|x xs] limits same paired;
+    try discriminate; [exact paired|].
+  injection same as max rest. inversion paired as [|? info ? tail head more]; subst.
+  constructor; [|exact (ih _ _ rest more)].
+  destruct head as [_ [cap [init size]]]. split; [exact bound|].
+  change (StoreEffects.maximum m <= 65536 /\ info = (Integers.Byte.zero,snd info) /\
+      StoreEffects.maximum m = StateAccess.cap (snd info)).
+  now rewrite max.
+Qed.
 
 Lemma fresh_capacity d :
   I.bounds_ok d ->

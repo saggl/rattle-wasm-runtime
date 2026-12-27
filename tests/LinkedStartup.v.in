@@ -1,0 +1,400 @@
+(* SPDX-License-Identifier: Apache-2.0 *)
+From Coq Require Import List Arith Lia.
+From Wasm Require Import datatypes operations instantiation_spec instantiation_func interpreter_func.
+From Proof Require Import IndexDecoding FunctionBridge BodyStream ContextDecoding HostExecution
+  MeteredCalls EntryExecution CallExecution LinkedExecution LinkedPrograms.
+From Proof Require Initialization Instantiation RuntimeImports Requests CallSequence StoreEffects
+  Reference FunctionExecution.
+Import ListNotations interpreter_func.EmptyHost.
+Import Instantiation (expect, Success, StartTrap, LinkFailure).
+Local Opaque Nat.pow Nat.div Nat.modulo.
+
+Inductive result :=
+| Loaded : list instance * store * fuel -> result
+| Failed : fault -> result.
+
+(* Input is the result of checked_module. An accepted module consists of
+   the source and extra fields used by the decoder and validator. *)
+Definition instantiate (instances : list instance) (store : store) (budget : fuel) (name : list nat)
+    (input : option (ModuleContext.decoded * ModuleValidation.remaining)) (expect : expect) :=
+  @instantiate (instances, store, budget) name input expect@.
+
+Definition load all s budget d mode :=
+  instantiate all s budget (L.name d) (Some (L.source d,L.sections d)) mode.
+
+Definition missing all s budget mode :=
+  match mode with LinkFailure => Loaded (all,s,budget) | _ => Failed Unsupported end.
+
+Definition idle all s budget mode :=
+  match mode with Success => Loaded (all,s,budget) | _ => Failed Unsupported end.
+
+Definition response all out left mode :=
+  match mode,out with
+  | LinkFailure,_ => Failed Unsupported
+  | Success,Ok (t,_) | StartTrap,Err (Trap,t) => Loaded (all,t,left)
+  | _,Err (f,_) => Failed f
+  | _,Ok _ => Failed Unsupported
+  end.
+
+Definition installed all s budget id b extra mode :=
+  match mode with
+  | LinkFailure => Failed Unsupported
+  | _ =>
+    match ModuleValidation.startup extra with
+    | None => idle all s budget mode
+    | Some i =>
+      let '(out,remaining) := run all (Requests.func_addr id (functions b) i) [] s budget in
+      response all out remaining mode
+    end
+  end.
+
+Lemma unavailable all s budget d mode :
+  B.imports all s d = None -> load all s budget d mode = missing all s budget mode.
+Proof.
+  unfold load,instantiate,B.imports,Initialization.fresh. now intros ->.
+Qed.
+
+Lemma rejected ps bases w env s history all p objects input d wasm budget mode :
+  world ps bases w env s history all p objects ->
+  binary input d wasm ->
+  B.result ps w d wasm = None ->
+  load all s budget d mode = missing all s budget mode.
+Proof.
+  intros state encoded mismatch.
+  pose proof (code _ _ _ _ _ _ _ _ _ state) as lib.
+  pose proof (B.resolve_exact _ _ _ _ _ _ _ _ (names _ _ _ _ _ _ _ _ _ state)
+    (proj2 (registry _ _ _ _ _ _ _ _ lib)) (exposed _ _ _ _ _ _ _ _ lib)
+    (projection _ _ _ _ _ _ _ _ lib) (proj1 (ready _ _ _ _ _ _ _ _ _ state))
+    (stores _ _ _ _ _ _ _ _ lib) (exported _ _ _ _ _ _ _ _ _ state) _ _ _ encoded) as decision.
+  rewrite mismatch in decision. now apply unavailable.
+Qed.
+
+Lemma limited all s budget d mode b :
+  B.imports all s d = Some b -> pages_left s < cost d ->
+  load all s budget d mode = Failed Exhausted.
+Proof.
+  unfold load,instantiate,B.imports,Initialization.fresh,cost. intros -> short.
+  unfold Initialization.budget,cond,ltb. now rewrite (proj2 (Nat.ltb_lt _ _) short).
+Qed.
+
+Definition append all d b := all ++ [guest (L.name d) (L.source d) (L.sections d) b].
+
+Lemma initialized all s budget d mode b t :
+  B.install all s d = Some (append all d b,t) ->
+  load all s budget d mode =
+    installed (append all d b) t budget (length all) b (L.sections d) mode.
+Proof.
+  unfold B.install,load,instantiate,B.imports,Initialization.fresh.
+  destruct (B.resolve_imports _ _ _ _ _) as [imports|]; [|discriminate].
+  destruct (Initialization.budget _ _) as [leftover|]; [|discriminate].
+  destruct (Initialization.initialize _ _ _ _ _) as [[out state]|]; [|discriminate].
+  unfold append,guest,installed. intros [= same <-]. apply app_inv_head in same. injection same as ->.
+  destruct mode; [| |reflexivity]; destruct (ModuleValidation.startup _) as [i|]; try reflexivity;
+    destruct (run _ _ _ _ _) as [[[after value]|[[] after]] remaining]; reflexivity.
+Qed.
+
+(* Expected link failure does not execute a start. A start that is
+   actually invoked must have the empty signature at its WasmCert
+   address. A trap and a resource cutoff retain different evidence. *)
+Inductive started (all : list instance) s budget w (p : program) root :
+    expect -> option nat -> store_record -> result -> Prop :=
+| no_start mode : started all s budget w p root mode None w (idle all s budget mode)
+| unexpected a : started all s budget w p root LinkFailure (Some a) w (Failed Unsupported)
+| called mode addr a m out left u :
+    mode <> LinkFailure ->
+    nth_error all (fst addr) = Some m ->
+    p addr a (Tf [] []) ->
+    CallSequence.observed all p true s w root m addr a [] [] budget out left u ->
+    started all s budget w p root mode (Some a) u (response all out left mode).
+
+Definition reached root w start mode u :=
+  match start,mode with
+  | None,Success => u = w
+  | Some a,Success => Reference.path true (tt,w,root,[AI_invoke a]) (tt,u,root,[])
+  | Some a,StartTrap => Reference.path true (tt,w,root,[AI_invoke a]) (tt,u,root,[AI_trap])
+  | _,_ => False
+  end.
+
+Lemma finished all s budget w p root mode start u actual t left :
+  started all s budget w p root mode start u (Loaded (actual,t,left)) ->
+  actual = all /\ reached root w start mode u /\
+    StoreEffects.budget t = StoreEffects.budget s /\
+    (t = s /\ u = w \/ coupled all s w p true t u).
+Proof.
+  intros proof. remember (Loaded (actual,t,left)) as reply eqn:ok.
+  destruct proof as [mode|a|mode addr a m out next u permitted here code observed].
+  - destruct mode; try discriminate. injection ok as <- <- <-. repeat split; auto.
+  - discriminate.
+  - assert (forall t, out <> Err (Exhausted,t)) as ran.
+    { intros v ->. now destruct mode. }
+    pose proof (CallSequence.end_stores _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ observed) as paired.
+    destruct (CallSequence.completed _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ observed ran)
+      as ([vs|] & done & valid & steps).
+    1: destruct vs; [|discriminate].
+    all: rewrite done in ok; destruct mode; try discriminate; injection ok as <- <- <-;
+      split; [reflexivity|]; split; [exact steps|]; split; [|now right];
+      exact (CallSequence.pages _ _ _ _ _ _ paired).
+Qed.
+
+Lemma execute all s budget w p root id b d mode start :
+  CallSequence.runnable all p true s w ->
+  entry_point p id b d start ->
+  exists u, started all s budget w p root mode start u
+    (installed all s budget id b (L.sections d) mode).
+Proof.
+  intros ready. unfold entry_point,installed.
+  destruct (ModuleValidation.startup _) as [i|],start as [a|]; intros at_start; try contradiction.
+  2: { exists w. destruct mode; apply no_start. }
+  destruct (proj1 ready _ _ _ at_start) as (m & _ & _ & _ & _ & _ & _ & here & _).
+  destruct (run all (Requests.func_addr id (functions b) i) [] s budget) as [out next] eqn:ran.
+  destruct (CallSequence.dispatch all p true s w root m _ a [] [] budget out next
+    ready here at_start ran) as (u & observed & _).
+  destruct mode; [| |exists w; apply unexpected].
+  all: exists u; eapply called; [discriminate|exact here|exact at_start|exact observed].
+Qed.
+
+Definition providers_after providers d exports := providers ++ [R.Provider (L.name d) exports].
+Definition bases_after bases (w : store_record) := bases ++ [length (s_funcs w)].
+
+(* The reference store after the call is an output. It is never supplied
+   as a premise for proving the call's execution or resource charge. *)
+Definition comparison providers bases w all s budget root d mode mid exports start reply :=
+  if Nat.ltb (pages_left s) (cost d) then reply = Failed Exhausted
+  else exists env t history b p objects u,
+    let next := append all d b in
+    let providers' := providers_after providers d exports in
+    let bases' := bases_after bases w in
+    pages_left t = pages_left s - cost d /\ StoreEffects.budget t = StoreEffects.budget s /\
+    world providers' bases' mid env t history next p objects /\
+    started next t budget mid p root mode start u reply /\
+    match reply with
+    | Failed _ => True
+    | Loaded (actual,after,remaining) =>
+        actual = next /\ reached root mid start mode u /\
+        StoreEffects.budget after = StoreEffects.budget s /\
+        world providers' bases' u env after history actual p objects
+    end.
+
+Theorem step providers bases w env s history all p objects input d wasm vs mid owner exports start
+    budget root mode :
+  world providers bases w env s history all p objects ->
+  binary input d wasm ->
+  R.addresses providers (ModuleContext.linked (L.source d)) = Some vs ->
+  interp_instantiate w wasm vs = Some (mid,owner,exports,start) ->
+  comparison providers bases w all s budget root d mode mid exports start (load all s budget d mode).
+Proof.
+  intros state encoded names ran.
+  destruct (prepare _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ state encoded names ran)
+    as [_ (imports & resolved & built)].
+  unfold comparison. destruct (Nat.ltb _ _) eqn:fits.
+  - apply Nat.ltb_lt in fits. exact (limited _ _ _ _ _ _ resolved fits).
+  - destruct built as (env' & t & hs & b & q & objs & hit & pages & balance & later & selected).
+    rewrite (initialized _ _ _ _ _ b _ hit).
+    destruct (execute _ _ budget _ _ root _ _ _ mode _ (ready _ _ _ _ _ _ _ _ _ later) selected)
+      as [u outcome].
+    exists env',t,hs,b,q,objs,u. split; [assumption|]. split; [assumption|].
+    split; [exact later|]. split; [exact outcome|].
+    fold (append all d b) in outcome,later.
+    cbn zeta. destruct (installed _ _ _ _ _ _ _) as [[[actual after] remaining]|fault]; [|exact I].
+    destruct (finished _ _ _ _ _ _ _ _ _ _ _ _ outcome) as [-> [path [charge stores]]].
+    split; [reflexivity|]. split; [exact path|]. split; [congruence|].
+    destruct stores as [[-> ->]|paired]; [exact later|].
+    exact (after_call _ _ _ _ _ _ _ _ _ _ _ later paired).
+Qed.
+
+(* A provider list rejects duplicate names before instantiating the new
+   provider. No uniqueness check is imposed on the final unnamed module. *)
+Fixpoint providers all s budget ds :=
+  match ds with
+  | [] => Loaded (all,s,budget)
+  | d :: rest =>
+    match Requests.provider all (L.name d) all with
+    | Some _ => Failed Unsupported
+    | None =>
+      match load all s budget d Success with
+      | Failed fault => Failed fault
+      | Loaded (next,t,remaining) => providers next t remaining rest
+      end
+    end
+  end.
+
+Lemma keys ps bases w env s history all p objects :
+  world ps bases w env s history all p objects ->
+  map name all = map R.provider_name ps.
+Proof.
+  intros [lib [fields order] _ _ _ _ _].
+  transitivity (map (fun scope => R.provider_name (E.public scope)) env).
+  - clear -fields. induction fields as [|scope m env all [same _] tail ih]; [reflexivity|].
+    cbn [map]. now rewrite ih,same.
+  - pose proof (proj2 (registry _ _ _ _ _ _ _ _ lib)) as registered.
+    clear -registered. induction registered as [|scope item env ps [same _] tail ih]; [reflexivity|].
+    cbn [map]. now rewrite ih,same.
+Qed.
+
+Lemma fresh all key tail :
+  Requests.provider all key tail = None <-> ~ In key (map name tail).
+Proof.
+  induction tail as [|m tail ih]; [now split|]. cbn [Requests.provider map In]. unfold cond.
+  destruct (ModuleFraming.equal (name m) key) eqn:equal.
+  - apply ModuleFraming.equal_exact in equal. split; [discriminate|tauto].
+  - assert (name m <> key) by (intros eq; apply ModuleFraming.equal_exact in eq; congruence).
+    now rewrite ih; tauto.
+Qed.
+
+(* Each successful reference instantiation chooses the next start
+   address. Only its possible completed reference stores need to admit
+   the next link. No execution trace or metering premise is required. *)
+Inductive linkable root : list R.provider -> store_record -> list L.declaration -> list module -> Prop :=
+| empty_list ps w : linkable root ps w [] []
+| repeated ps w d wasm ds modules :
+    In (L.name d) (map R.provider_name ps) ->
+    linkable root ps w (d :: ds) (wasm :: modules)
+| incompatible ps w d wasm ins outs ds modules :
+    module_typing wasm ins outs -> B.result ps w d wasm = None ->
+    linkable root ps w (d :: ds) (wasm :: modules)
+| next_link ps w d wasm vs mid owner exports start ds modules :
+    R.addresses ps (ModuleContext.linked (L.source d)) = Some vs ->
+    interp_instantiate w wasm vs = Some (mid,owner,exports,start) ->
+    (forall u, reached root mid start Success u ->
+      linkable root (providers_after ps d exports) u ds modules) ->
+    linkable root ps w (d :: ds) (wasm :: modules).
+
+(* Follow every link up to the first failure. The next provider uses the
+   actual remaining fuel and both stores left by the preceding start. *)
+Inductive chain root : list R.provider -> list nat -> store_record -> list instance ->
+    store -> fuel -> list L.declaration -> list module -> result -> Prop :=
+| done ps bases w all s budget env history p objects :
+    world ps bases w env s history all p objects ->
+    chain root ps bases w all s budget [] [] (Loaded (all,s,budget))
+| duplicate ps bases w all s budget d wasm ds modules :
+    In (L.name d) (map R.provider_name ps) ->
+    chain root ps bases w all s budget (d::ds) (wasm::modules) (Failed Unsupported)
+| mismatch ps bases w all s budget d wasm ds modules ins outs :
+    module_typing wasm ins outs -> B.result ps w d wasm = None ->
+    chain root ps bases w all s budget (d::ds) (wasm::modules) (Failed Unsupported)
+| stopped ps bases w all s budget d wasm ds modules vs mid owner exports start fault :
+    ~ In (L.name d) (map R.provider_name ps) ->
+    R.addresses ps (ModuleContext.linked (L.source d)) = Some vs ->
+    interp_instantiate w wasm vs = Some (mid,owner,exports,start) ->
+    comparison ps bases w all s budget root d Success mid exports start (Failed fault) ->
+    chain root ps bases w all s budget (d::ds) (wasm::modules) (Failed fault)
+| more ps bases w all s budget d wasm ds modules vs mid owner exports start b t u after remaining
+    env history p objects reply :
+    ~ In (L.name d) (map R.provider_name ps) ->
+    R.addresses ps (ModuleContext.linked (L.source d)) = Some vs ->
+    interp_instantiate w wasm vs = Some (mid,owner,exports,start) ->
+    cost d <= pages_left s ->
+    pages_left t = pages_left s - cost d ->
+    StoreEffects.budget t = StoreEffects.budget s ->
+    world (providers_after ps d exports) (bases_after bases w) mid env t history (append all d b) p objects ->
+    started (append all d b) t budget mid p root Success start u (Loaded (append all d b,after,remaining)) ->
+    StoreEffects.budget after = StoreEffects.budget s ->
+    chain root (providers_after ps d exports) (bases_after bases w) u
+      (append all d b) after remaining ds modules reply ->
+    chain root ps bases w all s budget (d::ds) (wasm::modules) reply.
+
+Theorem replay root ps w ds modules :
+  linkable root ps w ds modules ->
+  forall inputs bases env s history all p objects budget,
+    encodings inputs ds modules ->
+    world ps bases w env s history all p objects ->
+    chain root ps bases w all s budget ds modules (providers all s budget ds).
+Proof.
+  intros links. induction links as
+    [ps w|ps w d wasm ds modules repeated|ps w d wasm ins outs ds modules typed invalid|
+      ps w d wasm vs mid owner exports start ds modules addresses ran rest ih];
+    intros inputs bases env s history all p objects budget encoded state.
+  - eapply done. exact state.
+  - pose proof (fresh all (L.name d) all) as unique. rewrite (keys _ _ _ _ _ _ _ _ _ state) in unique.
+    cbn [providers]. destruct (Requests.provider _ _ _).
+    + now apply duplicate.
+    + contradiction (proj1 unique eq_refl).
+  - inversion encoded as [|input d' wasm' tail ds' modules' first others]; subst.
+    cbn [providers]. rewrite (rejected _ _ _ _ _ _ _ _ _ _ _ _ budget Success state first invalid).
+    destruct (Requests.provider _ _ _); eapply mismatch; eassumption.
+  - inversion encoded as [|input d' wasm' tail ds' modules' first others]; subst.
+    pose proof (fresh all (L.name d) all) as unique. rewrite (keys _ _ _ _ _ _ _ _ _ state) in unique.
+    cbn [providers]. destruct (Requests.provider _ _ _) as [old|] eqn:prior.
+    + apply duplicate. destruct (in_dec (list_eq_dec Nat.eq_dec) (L.name d) (map R.provider_name ps));
+        [assumption|exfalso; apply (proj2 unique) in n; discriminate].
+    + pose proof (proj1 unique eq_refl) as free.
+      pose proof (step _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ budget root Success
+        state first addresses ran) as current.
+      destruct (load _ _ _ _ _) as [[[next after] remaining]|fault] eqn:loaded.
+      * unfold comparison in current. destruct (Nat.ltb _ _) eqn:enough; [discriminate|].
+        apply Nat.ltb_ge in enough.
+        destruct current as (env' & t & hs & b & q & objs & u & pages & balance & initialized &
+          started & -> & path & charge & later).
+        eapply more; [exact free|exact addresses|exact ran|exact enough|exact pages|exact balance|
+          exact initialized|exact started|exact charge|].
+        exact (ih u path _ _ _ _ _ _ _ _ remaining others later).
+      * eapply stopped; eassumption.
+Qed.
+
+(* Project a successful chain onto reference instantiations and start
+   reductions alone, ending at the store available to later requests. *)
+Inductive sequence root : list R.provider -> store_record -> list L.declaration -> list module ->
+    list R.provider -> store_record -> Prop :=
+| end_of_chain ps w : sequence root ps w [] [] ps w
+| linked ps w d wasm vs mid owner exports start u ds modules final last :
+    ~ In (L.name d) (map R.provider_name ps) ->
+    R.addresses ps (ModuleContext.linked (L.source d)) = Some vs ->
+    interp_instantiate w wasm vs = Some (mid,owner,exports,start) ->
+    reached root mid start Success u ->
+    sequence root (providers_after ps d exports) u ds modules final last ->
+    sequence root ps w (d::ds) (wasm::modules) final last.
+
+Lemma complete root ps bases w all s budget ds modules next t remaining :
+  chain root ps bases w all s budget ds modules (Loaded (next,t,remaining)) ->
+  length next = length all + length ds /\
+  StoreEffects.budget t = StoreEffects.budget s /\
+  exists final last addresses env history p objects,
+    sequence root ps w ds modules final last /\
+    world final addresses last env t history next p objects.
+Proof.
+  intros steps. remember (Loaded (next,t,remaining)) as reply eqn:ok.
+  induction steps as
+    [ps bases w all s budget env history p objects state| | | |
+     ps bases w all s budget d wasm ds modules vs mid owner exports start b allocated u after left
+       env history p objects reply fresh found entered fits pages balance ready ran charge rest ih];
+    try discriminate.
+  - injection ok as <- <- <-. rewrite Nat.add_0_r. split; [reflexivity|]. split; [reflexivity|].
+    exists ps,w,bases,env,history,p,objects. split; [constructor|exact state].
+  - destruct (ih ok) as (len & same & final & last & addresses & env' & hs & q & objs & path & done).
+    split; [unfold append in len; rewrite app_length in len; cbn [length] in *; lia|].
+    split; [congruence|]. exists final,last,addresses,env',hs,q,objs. split; [|exact done].
+    eapply linked; [exact fresh|exact found|exact entered| |exact path].
+    exact (proj1 (proj2 (finished _ _ _ _ _ _ _ _ _ _ _ _ ran))).
+Qed.
+
+Theorem from_bytes inputs ds :
+  Forall2 (L.decoded_request UnicodeNames.utf8) inputs ds ->
+  exists modules, encodings inputs ds modules /\
+    forall root, linkable root [] empty_store_record ds modules ->
+    forall quota budget, let s := Initialization.empty quota in
+    let reply := providers [] s budget ds in
+    chain root [] [] empty_store_record [] s budget ds modules reply /\
+    match reply with
+    | Failed _ => True
+    | Loaded (all,t,remaining) =>
+        length all = length ds /\ StoreEffects.budget t = quota /\
+        exists ps w bases env history p objects,
+          sequence root [] empty_store_record ds modules ps w /\
+          world ps bases w env t history all p objects /\
+          CallSequence.runnable all p true t w /\ B.public ps all t w p
+    end.
+Proof.
+  intros decoded. destruct (choose_all _ _ decoded) as [modules pairs].
+  exists modules. split; [exact pairs|]. intros root links quota budget s reply.
+  pose proof (replay _ _ _ _ _ links _ _ _ _ _ _ _ _ budget pairs (empty quota)) as proof.
+  fold s reply in proof. split; [exact proof|].
+  destruct reply as [[[all t] remaining]|fault]; [|exact I].
+  destruct (complete _ _ _ _ _ _ _ _ _ _ _ _ proof)
+    as (size & total & ps & w & bases & env & history & p & objects & path & state).
+  split; [exact size|]. split; [exact total|]. exists ps,w,bases,env,history,p,objects.
+  split; [assumption|]. split; [assumption|].
+  exact (conj (ready _ _ _ _ _ _ _ _ _ state) (public _ _ _ _ _ _ _ _ _ state)).
+Qed.
+
+Print Assumptions step.
+Print Assumptions from_bytes.

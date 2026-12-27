@@ -381,6 +381,10 @@ Definition interface_at m owner wasm ins :=
   Interface m owner (ext_t_globs ins ++ map modglob_type (mod_globals wasm))
     (ext_t_mems ins ++ mod_mems wasm).
 
+Definition start_entry (p : program) id refs extra :=
+  forall i, ModuleValidation.startup extra = Some i ->
+    exists a, p (F.address id refs i) a (Tf [] []).
+
 Lemma extend supply bases providers w env st all p objects input d wasm vs u owner exports start r next :
   library bases providers w env st all p objects ->
   binary input d wasm ->
@@ -395,6 +399,7 @@ Lemma extend supply bases providers w env st all p objects input d wasm vs u own
     library (bases ++ [length (s_funcs w)]) (providers ++ [R.Provider (L.name d) exports]) u
       (env ++ [E.register i r st]) next (all ++ [module_at supply i r])
       (extend_code p i w wasm) (objects ++ [obj]) /\
+    start_entry (extend_code p i w wasm) i (L.functions r) (L.sections d) /\
     (functions_alone d -> table (supply i) = None -> independent obj).
 Proof.
   intros lib [pair (tfs & fs & gs & es & ds & fts & defs & ins & outs & encoded & shape & checked)]
@@ -448,20 +453,24 @@ Proof.
     + fold m. unfold q. replace i with (length all) by exact len.
       refine (append all w p objects m u owner C fs fts assembled entries signatures types' closures _).
       rewrite funcs,len. exact calls.
-  - intros [only [vars [table_none memory_none]]] empty.
-    destruct (function_imports _ _ _ _ _ only
-      (SectionPayloads.imported_types _ _ _ _ _ _ _ _ _ layout) compatible)
-      as (no_globals & no_memories & no_tabs).
-    destruct (L.pair_effects _ _ _ _ _ _ _ _ pair ran) as
-      (_ & _ & _ & values & allocated & alloc & _).
-    destruct (R.ResourceAddresses.layout _ _ _ _ _ _ _ alloc) as [_ [_ tab]].
-    pose proof (ModuleExecution.globals_encoded _ _ _ _ _ _ _ _ _ _ _ encoded) as globs.
-    rewrite vars in globs. inversion globs; subst gs.
-    unfold independent. cbn [global_types memory_types guest_instance LinkedExecution.owner].
-    rewrite globals,memories,no_globals,no_memories,tab,no_tabs.
-    cbn [ModuleValidation.build mod_globals mod_tables mod_mems].
-    unfold ModuleValidation.tabs,ModuleValidation.mems. rewrite table_none,memory_none.
-    repeat split; exact empty.
+  - split.
+    + pose proof (SectionPayloads.startup_bytes _ _ _ _ _ _ _ _ _ layout) as selected.
+      unfold start_entry. destruct selected as [|bs j field hit]; [discriminate|].
+      intros k [= <-]. destruct (calls _ _ hit) as (a & _ & provided). now exists a.
+    + intros [only [vars [table_none memory_none]]] empty.
+      destruct (function_imports _ _ _ _ _ only
+        (SectionPayloads.imported_types _ _ _ _ _ _ _ _ _ layout) compatible)
+        as (no_globals & no_memories & no_tabs).
+      destruct (L.pair_effects _ _ _ _ _ _ _ _ pair ran) as
+        (_ & _ & _ & values & allocated & alloc & _).
+      destruct (R.ResourceAddresses.layout _ _ _ _ _ _ _ alloc) as [_ [_ tab]].
+      pose proof (ModuleExecution.globals_encoded _ _ _ _ _ _ _ _ _ _ _ encoded) as globs.
+      rewrite vars in globs. inversion globs; subst gs.
+      unfold independent. cbn [global_types memory_types guest_instance LinkedExecution.owner].
+      rewrite globals,memories,no_globals,no_memories,tab,no_tabs.
+      cbn [ModuleValidation.build mod_globals mod_tables mod_mems].
+      unfold ModuleValidation.tabs,ModuleValidation.mems. rewrite table_none,memory_none.
+      repeat split; exact empty.
 Qed.
 
 Inductive encodings : list (list Byte.byte) -> list L.declaration -> list module -> Prop :=
@@ -504,7 +513,7 @@ Proof.
       (proj1 first) addresses loaded)
       as (r & next & bound & same & imports & placed & paired & start).
     destruct (extend supply _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ current first
-        bound same imports loaded paired) as (ins & _ & library' & free).
+        bound same imports loaded paired) as (ins & _ & library' & _ & free).
     destruct (ih _ _ _ _ _ _ rest library') as (env' & st' & all' & result & objects' & built & lib & independent').
     exists env',st',all',result,objects'. split.
     + cbn [load]. rewrite bound,placed.

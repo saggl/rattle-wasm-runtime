@@ -5,17 +5,18 @@ From Proof Require Import FunctionBridge SegmentPlacement Instantiation GlobalVa
   StoreViews LinkedStores GlobalWrites MemoryWrites MemoryLoads MemoryGrowth Truncation.
 Import ListNotations interpreter_func.EmptyHost.
 
-(* Global values change during execution. Their types and the functions
-   in the linked store remain fixed across every call. *)
+(* Calls preserve global types, code, tables and memory limits. Indirect
+   calls use only table entries, but later imports also check the maximum. *)
 Definition declaration g := Build_global_type (g_mut g) (typeof (g_val g)).
 Record environment := Environment {
   functions_of : list function_closure;
   declarations : list global_type;
-  slots_of : list (list (option funcaddr));
+  tables_of : list tableinst;
   memory_limits : list (Integers.Byte.int * option BinNums.N)
 }.
 Definition layout (s : store_record) :=
-  Environment (s_funcs s) (map declaration (s_globals s)) (GlobalValues.tables s) (limits (s_mems s)).
+  Environment (s_funcs s) (map declaration (s_globals s)) (s_tables s) (limits (s_mems s)).
+Definition slots_of env := map table_data (tables_of env).
 
 Lemma decode_global v : of_word (typeof v) (GlobalValues.word v) = v.
 Proof.
@@ -37,7 +38,7 @@ Lemma assign_layout (s : store_record) k v :
   nth_error (declarations (layout s)) k = Some (Build_global_type MUT_mut (typeof v)) ->
   layout (assign s k v) = layout s.
 Proof.
-  unfold layout, assign. cbn [s_funcs s_globals declarations GlobalValues.tables s_tables s_mems]. intros hit. f_equal.
+  unfold layout, assign. cbn [s_funcs s_globals declarations s_tables s_mems]. intros hit. f_equal.
   remember (s_globals s) as gs. clear Heqgs s. revert gs hit.
   induction k as [|k ih]; intros [|g gs] hit; try discriminate.
   - injection hit as m t. cbn [map StoreViews.set]. unfold declaration. now rewrite m,t.
@@ -158,7 +159,7 @@ Proof.
     destruct (Nat.leb _ _) eqn:ok; [|exact store].
     destruct store as [ms [limits_ok [step post]]]. exists (upd_s_mem s ms).
     split; [exact post|]. split; [|exact step].
-    unfold layout, GlobalValues.tables. cbn [upd_s_mem s_funcs s_globals s_tables s_mems].
+    unfold layout. cbn [upd_s_mem s_funcs s_globals s_tables s_mems].
     now rewrite limits_ok.
   - apply numeric_step in pure_step. destruct out as [values|].
     + exists s. split; [exact same|]. split; [reflexivity|]. now apply r_simple.

@@ -140,7 +140,7 @@ Definition memory_update s w t after :=
 Lemma same_layout w ms :
   limits ms = limits (s_mems w) -> layout (upd_s_mem w ms) = layout w.
 Proof.
-  intros same. unfold layout,GlobalValues.tables.
+  intros same. unfold layout.
   cbn [upd_s_mem s_funcs s_globals s_tables s_mems]. now rewrite same.
 Qed.
 

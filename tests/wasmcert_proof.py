@@ -400,6 +400,36 @@ def runtime_imports():
     return fill("RuntimeImports", [], [], clauses)
 
 
+def linked_startup():
+    specs = Path(__file__).resolve().parents[1] / "specs/Lib.antt"
+    rule, = equations(specs, "abbrev pub instantiate :", "pub data Provider :")
+    lhs, rhs = rule.split(" =", 1)
+    # Input is the checked module split into the decoder's two records.
+    # Initialization.exact and charged supply the allocation and reserve
+    # equations. Only the outer Result uses Loaded and Failed.
+    for field, term in (
+        ("let failure : Result World Fault =", "let failure ="),
+        ("let expect_trap : Bool =", "let expect_trap ="),
+        ("(checked_module input)", "input"), ("Some m ↦", "Some (source, extra) ↦"),
+        ("allocate id imports store m.table m.memory m.globals m.elements m.data_segments",
+         "Initialization.initialize id imports store source extra"),
+        ("reserve m.memory", "Initialization.budget (ModuleContext.memory source)"),
+        ("store.pages_left", "(pages_left store)"), ("store.memories", "(memories store)"),
+        ("m.types", "(ModuleContext.signatures source)"), ("m.imports", "(ModuleContext.linked source)"),
+        ("m.functions", "(ModuleContext.declarations source)"), ("m.code", "(ModuleContext.bodies source)"),
+        ("m.exports", "(ModuleValidation.labels extra)"), ("m.start", "(ModuleValidation.startup extra)"),
+        ("resolve_imports ", "RuntimeImports.resolve_imports "), ("bindings ", "bind "),
+        ("refs.functions", "(functions refs)"), ("func_addr ", "Requests.func_addr "),
+        ("[ linked ", "(linked "), (" refs ]", " refs :: nil)"),
+        ("let (outcome, left) =", "let '(outcome, remaining) :="), (", left)", ", remaining)"),
+        ("Ok (instances,", "Loaded (instances,"), ("Ok (next,", "Loaded (next,"),
+    ):
+        rhs = rhs.replace(field, term)
+    rhs = re.sub(r"allocated\.(\w+)", r"(HostExecution.\1 allocated)", rhs)
+    rhs = re.sub(r"\bErr (?!\()", "Failed ", rhs)
+    return fill("LinkedStartup", [], [], [lhs + " =" + rhs])
+
+
 def store_effects():
     proofs = Path(__file__).resolve().parents[1] / "proofs"
     memory = proofs / "ArrayMemory.antt"
@@ -894,6 +924,7 @@ def prove(work):
         "LinkedMetadata": Path(__file__).with_name("LinkedMetadata.v").read_text(),
         "LinkedBindings": Path(__file__).with_name("LinkedBindings.v").read_text(),
         "LinkedPrograms": Path(__file__).with_name("LinkedPrograms.v").read_text(),
+        "LinkedStartup": linked_startup(),
         "CallExample": call_example(),
     }
     for name, text in proofs.items():

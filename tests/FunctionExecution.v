@@ -194,7 +194,7 @@ Proof.
       same index image info aligned) as step. rewrite growth in step.
     destruct step as [ms [limits_ok [agree reduce_grow]]].
     assert (layout (upd_s_mem s ms) = env) as unchanged.
-    { rewrite <- fixed. unfold layout, GlobalValues.tables.
+    { rewrite <- fixed. unfold layout.
       cbn [upd_s_mem s_funcs s_globals s_mems s_tables]. now rewrite limits_ok. }
     destruct (ih _ caller agree unchanged) as [after [post [stable finish]]].
     exists after. split; [exact post|]. split; [exact stable|].

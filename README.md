@@ -55,6 +55,9 @@ For [linked modules without starts](tests/LinkedPrograms.v), Coq derives
 the initial stores and bindings for functions, globals, tables and memories
 from successful WasmCert links. It follows named re-exports to the defining
 instance and determines whether the page quota covers the entire chain.
+For [WebAssembly providers with starts](tests/LinkedStartup.v.in), each
+start runs before the next provider is loaded. Later imports see its
+global writes, memory changes and remaining budget.
 The [reference rules](tests/Reference.v)
 use WasmCert reductions and explicit rules for 36 numeric instructions
 and five signed loads. Those rules address differences in the pinned
@@ -1986,7 +1989,24 @@ Given successful WasmCert links, the translated runtime installs the chain
 exactly when the quota covers the sum of newly defined memories' initial
 sizes. With sufficient pages, every exported function found by provider
 and name has a corresponding execution for matching arguments and any
-fuel budget. Composing starts between links remains open.
+fuel budget.
+
+[LinkedStartup.from_bytes](tests/LinkedStartup.v.in) follows a list of
+WebAssembly providers with optional start functions. Each start may call
+earlier providers, including through a re-export. The proof carries the
+resulting store and fuel into the next link. Memory growth can affect
+both the next import check and the pages left for a new allocation.
+Duplicate provider names, incompatible imports, traps and resource cuts
+stop the list. For a single module, `step` also covers an expected start
+trap. It retains writes and charges the steps taken before the trap.
+Exhaustion cannot satisfy that expectation.
+
+The proof uses the translated `instantiate` equation on checked modules.
+It requires each provider to instantiate in WasmCert after every possible
+successful reference start in the prefix, unless a duplicate name or
+failed import check ends the list. The proof derives the start executions.
+It does not cover rejection during segment placement or interleaved host
+providers.
 
 [StateExecution](tests/StateExecution.v) extends both call theorems
 with global reads and writes, full-width and unsigned loads, all stores,
@@ -2020,9 +2040,8 @@ The two reference modes have different guarantees.
 
 The second mode proves a forward simulation to the project's reference
 rules. Some floating-point primitives are shared. Proving independent
-agreement with the full W3C semantics, deriving execution bindings for
-arbitrary linked modules, and composing host calls with recursive
-execution remain open.
+agreement with the full W3C semantics and composing host calls with
+recursive execution remain open.
 
 #### Float-to-integer truncation
 
@@ -2148,7 +2167,7 @@ discrepancies described above.
 
 #### Shared equations
 
-The Coq proofs use 356 distinct equations from the AnTT sources.
+The Coq proofs use 357 distinct equations from the AnTT sources.
 For example, the loop rule puts an empty label on the label stack even
 when the loop returns a value. Coq checks that equation for arbitrary
 loop bodies, enclosing labels and parent stacks.
@@ -2159,6 +2178,7 @@ loop bodies, enclosing labels and parent stacks.
 | [Module assembly](proofs/Sections.antt) | Exports, start and both segment kinds type-check in the decoded context. Accepted modules satisfy WasmCert's module typing judgment. |
 | [Import lookup](proofs/Imports.antt) | Given WasmCert provider exports, the translated resolver agrees with first-match lookup and WasmCert's external type checks. |
 | [Runtime imports](specs/Lib.antt) | Given matching providers and stores, the runtime's instance records give the same import decisions and addresses for functions, globals, tables and memories. |
+| [Instantiation](specs/Lib.antt) | The checked module's imports, page reservation, allocation and optional start determine the next store and fuel or the first failure. |
 | [Placement](proofs/Initialization.antt) and [initialization](proofs/CoreMemory.antt) | For matching global values and resources, the evaluated offsets, bounds checks and ordered writes agree with WasmCert. |
 | [Allocation](proofs/Initialization.antt) | The initial page charge, global slots, sparse memories and element histories of an import-free module supply the execution proof's initial state. |
 | [Loads](proofs/CoreMemory.antt) | The opcode selects the right source width, destination width and signedness. The little-endian value and its extension agree with the arithmetic rule. |
@@ -2225,7 +2245,7 @@ patterns for recursive cases. Python translates the terms, including matches and
 Missing, duplicate or unexpected cases fail the build.
 The script also checks archive digests, builds the required theories,
 copies the signature tables and examples into equalities checked by Coq,
-and rechecks all 66 proof files with `coqchk`.
+and rechecks all 67 proof files with `coqchk`.
 To reproduce it on Debian 12 with `ca-certificates`, `make`, `python3`,
 `coq`, `libcoq-mathcomp-ssreflect`, `libcoq-ext-lib` and `libcoq-flocq`
 installed, run
