@@ -32,8 +32,9 @@ gets an error and no partial results.
 **Where the proofs stop.** The comparison starts with in-memory bytes and
 parsed requests. The reference rules are handwritten and share some
 definitions with the runtime contracts. [Coq](#from-module-bytes-to-module-typing)
-proves that a module accepted by the translated AnTT decoder and
-function checks has a corresponding WasmCert module typing derivation.
+checks acceptance and rejection against a [separate byte grammar](tests/CoreModule.v)
+and WasmCert typing with Core 1.0 side conditions. For every valid
+encoding, the loader gets the same module the grammar describes.
 The proof covers all eleven standard sections. Coq also proves that the
 [name checker](tests/UnicodeNames.v.in) recognizes exactly sequences of
 UTF-8 scalar encodings. The [instantiation comparison](#from-validation-to-instantiation)
@@ -44,9 +45,7 @@ Coq follows startup and a batch of parsed calls and global reads from
 an empty store. Earlier calls can change what later requests see. The
 proof covers every decoded Core 1.0 instruction and every fuel allowance,
 including cuts through loops and recursion. It also covers rejected
-inputs, failed imports and out-of-bounds segments. The byte grammar
-includes static checks, so rejection here means rejection under that
-grammar and the WasmCert typing rules.
+inputs, failed imports and out-of-bounds segments.
 For mixed lists of WebAssembly modules and [host capabilities](#host-calls-and-resource-limits),
 Coq checks where each byte buffer comes from and enforces the supplied
 output, page and fuel limits. The full execution comparison still
@@ -1494,6 +1493,33 @@ fails the comparison even when the expected typing result is rejection.
 
 #### From module bytes to module typing
 
+[CoreModule.decision](tests/CoreModule.v) checks the decoder and validator
+together. For **every byte string**, the loader gets a module if and only
+if the bytes have a valid encoding in the separate Core 1.0 grammar.
+When the encoding describes a particular module, the proof identifies
+that same module at the loader. No parse success is assumed.
+
+* [CoreInstructions](tests/CoreInstructions.v) specifies the opcodes,
+  immediate fields, nested arms and delimiters. A local index is just an
+  unsigned integer in the grammar. Typing proves that the decoder's early
+  index check cannot reject a valid instruction, even inside a nested arm.
+* [CoreFunctions](tests/CoreFunctions.v) connects signatures, declarations
+  and sized bodies. It expands runs of locals and checks the combined
+  count against the 32-bit limit.
+* [CoreSections](tests/CoreSections.v) specifies the section order,
+  names, limits, imports, exports and start index. A missing vector and
+  an explicitly empty vector both describe an empty list.
+* [CoreInitializers](tests/CoreInitializers.v) uses ordinary expressions
+  for global initializers and segment offsets. Each instruction in a
+  constant expression pushes one value. A well-typed initializer must
+  therefore contain exactly one instruction.
+
+The validity judgment combines WasmCert typing with Core restrictions
+including unique export names, at most one memory and table, the page
+limit and imported-only offset references. This is a handwritten
+formalization. The theorem does not establish that the formalization
+captures every rule of the W3C document.
+
 [ModuleValidation](tests/ModuleValidation.v.in) checks the assembly rule
 from [Sections.antt](proofs/Sections.antt). For every successful decode,
 `module_validation` constructs a corresponding WasmCert module. Its
@@ -1524,8 +1550,9 @@ export names by a `u32` byte count followed by encoded Unicode scalars.
 With this checker the decoder succeeds exactly when the bytes have that
 eleven-section layout. The proof recovers the import types, function
 bodies, globals and segments used in validation, even if a body fails
-typing. The layout includes the project's instruction grammar and static
-checks. Equivalence of that layout to every rule of Core 1.0 remains open.
+typing. This intermediate layout includes static checks.
+`CoreModule.exact_module` relates it to the separate grammar for typed
+modules.
 
 The proof checks that each export refers to an existing function, table,
 memory or global. It also proves that export names are unique, a condition
@@ -2138,8 +2165,8 @@ branch tables and stores where the pinned parser differs from Core 1.0.
 [LinkedStartup.admission](tests/LinkedStartup.v.in) proves that the
 loader receives a module exactly when the bytes represent a module
 with a WasmCert typing derivation. A failed decode rules out every
-representation in this grammar. Equivalence with an independent Core
-binary grammar remains open.
+representation in this grammar. [CoreModule](tests/CoreModule.v)
+removes the decoder representation from the acceptance condition.
 
 [ContextDecoding](tests/ContextDecoding.v.in) resolves imported functions
 against the decoded type section. It checks that imports and local
@@ -2289,8 +2316,8 @@ python3 -B tests/wasmcert_proof.py
 **What remains open.** AnTT and Coq check separate theorems. The
 translation script and the interpretation of AnTT terms in Coq still
 require review. The general framing proof accepts a name predicate.
-Agreement between the Coq and compiled AnTT scanners and acceptance
-of every valid Core binary remain open. The comparison uses
+Agreement between the Coq and compiled AnTT scanners and a full review
+of the separate grammar against the W3C specification remain open. The comparison uses
 WasmCert's instruction constructors directly where its experimental
 v1.0 parser differs from Core. The Coq proofs inherit classical logic,
 functional extensionality and equality of dependent transports

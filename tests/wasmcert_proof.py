@@ -967,6 +967,11 @@ def prove(work):
         "LinkedPlacement": Path(__file__).with_name("LinkedPlacement.v").read_text(),
         "LinkedStartup": linked_startup(),
         "LinkedRequests": linked_requests(),
+        "CoreInstructions": Path(__file__).with_name("CoreInstructions.v").read_text(),
+        "CoreFunctions": Path(__file__).with_name("CoreFunctions.v").read_text(),
+        "CoreInitializers": Path(__file__).with_name("CoreInitializers.v").read_text(),
+        "CoreSections": Path(__file__).with_name("CoreSections.v").read_text(),
+        "CoreModule": Path(__file__).with_name("CoreModule.v").read_text(),
         "CapabilitySafety": Path(__file__).with_name("CapabilitySafety.v").read_text(),
         "CallExample": call_example(),
     }
@@ -982,6 +987,7 @@ def prove(work):
     print("Checked 159 non-control and 11 control instruction typing rules and whole-function typing")
     print("Checked AnTT module framing, imports, tables, memories, globals and function validation")
     print("Checked exports, start, element and data sections against WasmCert module validation")
+    print("Checked acceptance and rejection against the Core byte grammar and WasmCert typing")
     print("Checked projected import resolution, segment placement, ordered writes and a startup trap")
     print("Checked global values, sparse memory reads and shared table entries before startup")
     print("Checked loads, Core sign extension, growth, local updates, structured control and calls")
