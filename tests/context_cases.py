@@ -11,6 +11,16 @@ def small_section(section_id, body):
     return bytes([section_id, len(body)]) + body
 
 
+# Boundaries between UTF-8 lengths and on either side of the surrogate gap.
+scalars = (0, 0x7f, 0x80, 0x7ff, 0x800, 0xd7ff, 0xe000, 0xffff, 0x10000, 0x10ffff)
+scalar_boundaries = "".join(map(chr, scalars)).encode()
+name_cases = (
+    (scalar_boundaries, 0), (scalar_boundaries[:-1], 1),
+    (b"\xed\xa0\x80", 1), (b"\xed\xbf\xbf", 1),  # surrogate range
+    (b"\xf4\x90\x80\x80", 1), (b"\xf0\x8f\xbf\xbf", 1),
+)
+
+
 # One populated section of every kind. The import occupies function index 0.
 payloads = [
     "01 600000", "01 03656e76 0166 00 00", "01 00", "01 70 00 01", "01 00 01",

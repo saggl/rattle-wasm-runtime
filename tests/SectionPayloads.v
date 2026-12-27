@@ -1,5 +1,6 @@
 (* SPDX-License-Identifier: Apache-2.0 *)
-From Coq Require Import List Strings.Byte Arith Lia.
+From Coq Require Import List Strings.Byte Arith Lia ZArith.
+From Proof Require IntegerFields UnicodeNames.
 From Wasm Require Import datatypes operations instantiation_spec instantiation_func.
 From Proof Require Import IndexDecoding FunctionBridge BodyStream CodeSection FunctionSections
   ModuleFraming ContextDecoding ModuleContext ModuleValidation ModuleCompleteness.
@@ -30,6 +31,21 @@ Qed.
 
 Definition text check (input : stream) (value : list nat) tail :=
   exists raw, CodeSection.framed input raw tail /\ value = bytes raw /\ check value = true.
+
+Theorem name_grammar input value tail :
+  text UnicodeNames.utf8 input value tail <->
+  exists size raw cs, input = size ++ raw ++ tail /\
+    IntegerFields.leb128 false 32 size (Z.of_nat (length raw)) /\
+    value = bytes raw /\ UnicodeNames.spelling cs value.
+Proof.
+  unfold text, CodeSection.framed. split.
+  - intros (raw & prefix & -> & valid). apply IntegerFields.exact_index in prefix.
+    destruct prefix as (size & eq & encoded). apply UnicodeNames.utf8_exact in valid as [cs words].
+    now exists size,raw,cs.
+  - intros (size & raw & cs & eq & encoded & -> & words). exists raw.
+    split; [apply IntegerFields.exact_index; now exists size|].
+    split; [reflexivity|apply UnicodeNames.utf8_exact; now exists cs].
+Qed.
 
 Lemma name_accepts check : accepts (name check) (text check).
 Proof.
@@ -152,9 +168,9 @@ Inductive literal_bytes (types : list nat) : nat -> Byte.byte -> stream -> Prop 
 | get_import t raw i :
     field_at raw i [] -> nth_error types i = Some t -> 0 < t ->
     literal_bytes types t x23 raw
-| const32 raw : IndexDecoding.width true 32 (bytes raw) = Some (length raw) ->
+| const32 raw n : IntegerFields.leb128 true 32 raw n ->
     literal_bytes types 127 x41 raw
-| const64 raw : IndexDecoding.width true 64 (bytes raw) = Some (length raw) ->
+| const64 raw n : IntegerFields.leb128 true 64 raw n ->
     literal_bytes types 126 x42 raw
 | single raw : length raw = 4 -> literal_bytes types 125 x43 raw
 | double raw : length raw = 8 -> literal_bytes types 124 x44 raw.
@@ -171,9 +187,8 @@ Proof.
       | Some u => cond (eqb t u && ltb 0 u) (IndexDecoding.width false 32 (bytes (raw ++ tail))) None
       end = Some (length raw)).
     unfold eqb, ltb. rewrite value, H0, Nat.eqb_refl, (proj2 (Nat.ltb_lt _ _) H1), len, size. reflexivity.
-  - unfold bytes. rewrite map_app.
-    exact (proj1 (proj2 (prefix _ _ _ _ H) (bytes tail))).
-  - unfold bytes. rewrite map_app. exact (proj1 (proj2 (prefix _ _ _ _ H) (bytes tail))).
+  1,2: apply IntegerFields.exact_integer in H as [len _]; unfold bytes; rewrite map_app;
+    exact (proj1 (proj2 (prefix _ _ _ _ len) (bytes tail))).
   - rewrite H. reflexivity.
   - rewrite H. reflexivity.
 Qed.
@@ -405,5 +420,6 @@ Proof.
     end. rewrite ok in typed. discriminate.
 Qed.
 
+Print Assumptions name_grammar.
 Print Assumptions section_acceptance.
 Print Assumptions accepted.

@@ -2,6 +2,7 @@
 From Coq Require Import List Arith Lia Strings.Byte ZArith Relations.Relation_Operators.
 From Wasm Require Import datatypes operations opsem binary_format_parser interpreter_func instantiation_spec instantiation_func
   instantiation_properties interp_instantiate_sound.
+From Proof Require UnicodeNames.
 From Proof Require Instantiation.
 From Proof Require Import IndexDecoding FunctionBridge BodyStream CodeSection ModuleFraming ContextDecoding
   ModuleContext ModuleValidation ImportResolution SegmentPlacement OffsetEvaluation
@@ -509,7 +510,7 @@ Qed.
    modules. The CLI consumes the same bytes from context_cases.py. *)
 Definition decode_named name input :=
   option_map (fun '(m,x) => Declaration name m x)
-    (decode (forallb (fun b => Nat.ltb b 128)) (bytes input)).
+    (decode UnicodeNames.utf8 (bytes input)).
 
 Definition example_imports env input :=
   option_map (fun c =>

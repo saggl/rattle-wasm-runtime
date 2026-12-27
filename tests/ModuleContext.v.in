@@ -1,6 +1,7 @@
 (* SPDX-License-Identifier: Apache-2.0 *)
 From Coq Require Import List Strings.Byte Arith Lia.
 From Wasm Require Import datatypes operations type_checker instantiation_spec instantiation_func.
+From Proof Require UnicodeNames.
 From Proof Require Import IndexDecoding FunctionBridge BodyStream CodeSection FunctionSections
   ModuleFraming ContextDecoding.
 Import ListNotations.

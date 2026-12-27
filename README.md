@@ -34,8 +34,9 @@ parsed requests. The reference rules are handwritten and share some
 definitions with the runtime contracts. [Coq](#from-module-bytes-to-module-typing)
 proves that a module accepted by the translated AnTT decoder and
 function checks has a corresponding WasmCert module typing derivation.
-The proof covers all eleven standard sections and takes a UTF-8 checker
-as a parameter. The [instantiation comparison](#from-validation-to-instantiation)
+The proof covers all eleven standard sections. Coq also proves that the
+[name checker](tests/UnicodeNames.v.in) recognizes exactly sequences of
+UTF-8 scalar encodings. The [instantiation comparison](#from-validation-to-instantiation)
 checks named imports, global values, memory bytes and table entries
 across successful links from an empty store without start functions.
 For a final module it checks which start function is selected and proves
@@ -1357,6 +1358,12 @@ at most five bytes, the value fits in 32 bits and WasmCert reads the same
 value with exactly the same bytes left over. The proof covers padded
 encodings and arbitrary suffixes.
 
+[IntegerFields](tests/IntegerFields.v) gives a grammar for signed and
+unsigned LEB128. Each continuation contributes seven low bits. The last
+byte must fit the remaining width, with sign extension for negative values.
+Coq proves both directions between this grammar and the translated width
+and value calculations. For indices it also identifies the exact suffix.
+
 For a complete instruction, Coq follows WasmCert's `run_parse_be` through
 opcode dispatch for the five variable instructions, both calls, `br`,
 `br_if` and `br_table`. The indirect call proof requires the index to be
@@ -1500,9 +1507,10 @@ layout for all eleven standard sections, matching function bodies and
 a WasmCert typing derivation. It proves that the translated decoder
 returns the specified sections and the translated function checks pass.
 The layout includes Core-specific restrictions such as a single memory
-and distinct export names. It uses the project's LEB128 field relations
-and a supplied name checker. A proof that every valid Core binary
-admits this layout remains open.
+and distinct export names. It relates signed initializers to the LEB128
+grammar. With the UTF-8 checker, `name_grammar` characterizes import and
+export names by a `u32` byte count followed by encoded Unicode scalars.
+A proof that every valid Core binary admits this layout remains open.
 
 The proof checks that each export refers to an existing function, table,
 memory or global. It also proves that export names are unique, a condition
@@ -1831,6 +1839,13 @@ Standard IDs must increase strictly. Custom sections can appear
 anywhere. When name checking is enabled, the proof passes each custom
 section's length-delimited name to a supplied UTF-8 checker.
 
+[UnicodeNames](tests/UnicodeNames.v.in) supplies a checker for this
+parameter and for imports and exports. It selects a candidate width from
+the first byte and checks the scalar equations from
+[Binary.antt](proofs/Binary.antt). The proof covers arbitrary sequences.
+The native and Coq tests share examples at length and surrogate boundaries,
+including truncated, overlong and out-of-range encodings.
+
 [ModuleContext](tests/ModuleContext.v.in) connects the decoded sections
 in `context_from_bytes`. Whenever the translated context decoder
 succeeds, it constructs a WasmCert typing context and proves that both
@@ -1895,7 +1910,7 @@ discrepancies described above.
 
 #### Shared equations
 
-The Coq proofs use 303 distinct equations from the AnTT sources.
+The Coq proofs use 309 distinct equations from the AnTT sources.
 For example, the loop rule puts an empty label on the label stack even
 when the loop returns a value. Coq checks that equation for arbitrary
 loop bodies, enclosing labels and parent stacks.
@@ -1966,7 +1981,7 @@ patterns for recursive cases. Python translates the terms, including matches and
 Missing, duplicate or unexpected cases fail the build.
 The script also checks archive digests, builds the required theories,
 copies the signature tables and examples into equalities checked by Coq,
-and rechecks all 41 proof files with `coqchk`.
+and rechecks all 43 proof files with `coqchk`.
 To reproduce it on Debian 12 with `ca-certificates`, `make`, `python3`,
 `coq`, `libcoq-mathcomp-ssreflect`, `libcoq-ext-lib` and `libcoq-flocq`
 installed, run
@@ -1977,8 +1992,9 @@ python3 -B tests/wasmcert_proof.py
 
 **What remains open.** AnTT and Coq check separate theorems. The
 translation script and the interpretation of AnTT terms in Coq still
-require review. The proof takes a UTF-8 predicate as a parameter and
-does not establish that every valid Core binary is accepted. It uses
+require review. The general framing proof accepts a name predicate.
+Agreement between the Coq and compiled AnTT scanners and acceptance
+of every valid Core binary remain open. The comparison uses
 WasmCert's instruction constructors directly where its experimental
 v1.0 parser differs from Core. The Coq proofs inherit classical and
 functional extensionality assumptions printed in the build log.

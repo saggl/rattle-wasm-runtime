@@ -11,7 +11,7 @@ from time import perf_counter_ns
 
 from context_cases import (
     bad_globals, bad_sections, calling_start, constants, custom, global_get, header, imported_context,
-    imported_start, indirect_writer, missing_imports, origin, padded_whole, parts, relay, resource_section,
+    imported_start, indirect_writer, missing_imports, name_cases, origin, padded_whole, parts, relay, resource_section,
     resources, small_section, start_cases, start_relay, trapping_start, updating_provider, whole,
     write_return, write_trap,
 )
@@ -700,14 +700,7 @@ check_declarations(
     b'(export "" (table 0))\n(export "\\c3\\a9" (memory 0))\n'
     b'(export "e\\cc\\81" (memory 0))\n(export "\\00\\22\\5c" (memory 0))\n',
 )
-# Boundaries between UTF-8 lengths and on either side of the surrogate gap.
-scalars = (0, 0x7f, 0x80, 0x7ff, 0x800, 0xd7ff, 0xe000, 0xffff, 0x10000, 0x10ffff)
-label = "".join(map(chr, scalars)).encode()
-for name, status in (
-    (label, 0), (label[:-1], 1),
-    (b"\xed\xa0\x80", 1), (b"\xed\xbf\xbf", 1),  # surrogate range
-    (b"\xf4\x90\x80\x80", 1), (b"\xf0\x8f\xbf\xbf", 1),
-):
+for name, status in name_cases:
     entry = bytes([1, len(name)]) + name + b"\x02\x00"
     run(locals_only + small_section(7, entry), status, b"", "--validate")
 for bad in (

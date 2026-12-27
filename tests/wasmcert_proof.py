@@ -193,6 +193,18 @@ def framing_proof():
     return fill("ModuleFraming", [], definitions, clauses) + shared_functions()
 
 
+def unicode_names():
+    binary = Path(__file__).resolve().parents[1] / "proofs/Binary.antt"
+    rules = equations(binary, "abbrev continuation :", "pub produced :")
+    names = "; ".join(byte_list(name) for name, _ in context_cases.name_cases)
+    valid = "; ".join("false" if status else "true" for _, status in context_cases.name_cases)
+    return fill("UnicodeNames", [], [], rules) + f"""
+Example shared_names :
+  map (fun raw => utf8 (bytes raw)) [{names}] = [{valid}].
+Proof. vm_compute. reflexivity. Qed.
+"""
+
+
 def context_proof():
     root = Path(__file__).resolve().parents[1]
     decl = root / "proofs/Declarations.antt"
@@ -454,7 +466,7 @@ def instantiation():
     return fill("Instantiation", [], [], clauses) + f"""
 Example shared_trapping_start :
   let input := {byte_list(context_cases.trapping_start)} in
-  match decode (fun _ => true) (bytes input) with
+  match decode UnicodeNames.utf8 (bytes input) with
   | Some (m,x) =>
     let ts := [Tf nil nil] in
     let body := Function 0 nil (Plain (0,nil) Done) in
@@ -542,7 +554,7 @@ def shared_contexts():
     ]
     rejected = ";\n    ".join(map(byte_list, conflicts + cases.bad_globals))
     return f"""
-Definition example_context input := decode (forallb (fun b => Nat.ltb b 128)) (bytes input).
+Definition example_context input := decode UnicodeNames.utf8 (bytes input).
 Example shared_contexts :
   let full := Decoded [(nil, nil)] [([101;110;118], [102], Func 0)]
     [(0, (nil, nil))] (Some (Table 1 None)) (Some (Memory 1 None))
@@ -632,7 +644,7 @@ def shared_sections():
 (* Check the complete assembly rule with the same modules as decoder.py.
    The names are ASCII. Data bytes, including 0xff, are opaque. *)
 Definition extra_fields input :=
-  option_map snd (decode (forallb (fun b => Nat.ltb b 128)) (bytes input)).
+  option_map snd (decode UnicodeNames.utf8 (bytes input)).
 Example shared_sections :
   let local := Extra [([102],0,1)] (Some 1) [(0,65,[0],[1])] [(0,65,[0],[72;105])] in
   let linked := Extra [([102],0,0); ([116],1,0); ([109],2,0); ([103],3,1)]
@@ -686,6 +698,8 @@ def prove(work):
         "TypingBridge": bridge_proof(),
         "FunctionBridge": function_bridge(),
         "BodyStream": stream_proof(),
+        "UnicodeNames": unicode_names(),
+        "IntegerFields": Path(__file__).with_name("IntegerFields.v").read_text(),
         "CodeSection": section_proof(),
         "FunctionSections": function_sections(),
         "ModuleFraming": framing_proof(),

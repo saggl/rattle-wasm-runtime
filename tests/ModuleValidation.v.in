@@ -2,6 +2,7 @@
 From Coq Require Import List Strings.Byte Arith Lia.
 From Wasm Require Import datatypes operations type_checker instantiation_spec instantiation_func.
 From Wasm Require interp_instantiate_sound.
+From Proof Require UnicodeNames.
 From Proof Require Import IndexDecoding FunctionBridge BodyStream CodeSection FunctionSections
   ModuleFraming ContextDecoding ModuleContext.
 Import ListNotations.

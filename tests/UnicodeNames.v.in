@@ -1,0 +1,106 @@
+(* SPDX-License-Identifier: Apache-2.0 *)
+From Coq Require Import List Strings.Byte Arith Lia.
+From Proof Require Import IndexDecoding BodyStream.
+Import ListNotations.
+Local Open Scope bool_scope.
+
+(* These six clauses are the scalar grammar used by Binary.utf8.
+   The shortest encoding, surrogate exclusion and upper bound are
+   enforced by the grammar itself. *)
+Definition continuation b := @continuation b@.
+Definition scalar c chunk :=
+  match chunk with
+  | [a] => @scalar c [ a ]@
+  | [a;b] => @scalar c [ a, b ]@
+  | [a;b;d] => @scalar c [ a, b, d ]@
+  | [a;b;d;e] => @scalar c [ a, b, d, e ]@
+  | _ => @scalar _ _@
+  end.
+
+Inductive spelling : list nat -> list nat -> Prop :=
+| empty : spelling [] []
+| append c cs chunk rest :
+    scalar c chunk = true -> spelling cs rest -> spelling (c :: cs) (chunk ++ rest).
+
+Definition payload chunk :=
+  match chunk with
+  | [a] => a
+  | [a;b] => (a-192)*64 + (b-128)
+  | [a;b;d] => (a-224)*4096 + (b-128)*64 + (d-128)
+  | [a;b;d;e] => (a-240)*262144 + (b-128)*4096 + (d-128)*64 + (e-128)
+  | _ => 0
+  end.
+
+(* Select a candidate width by the leading byte, then ask the shared
+   grammar whether the candidate is a scalar. *)
+Definition size lead :=
+  if ltb lead 128 then 1 else if ltb lead 224 then 2 else if ltb lead 240 then 3 else 4.
+
+Lemma unique_chunk c chunk :
+  scalar c chunk = true ->
+  forall rest, exists a bs, chunk ++ rest = a :: bs /\
+    size a = length chunk /\ payload chunk = c.
+Proof.
+  destruct chunk as [|a [|b [|d [|e [|more xs]]]]]; try discriminate;
+    cbn [scalar payload length app]; intros ok rest;
+    exists a; eexists; split; try reflexivity.
+  all: apply Bool.andb_true_iff in ok as [previous last].
+  1: { apply Nat.eqb_eq in previous. subst c. unfold size. now rewrite last. }
+  all: apply Nat.eqb_eq in last; split; [|symmetry; exact last].
+  - apply Bool.andb_true_iff in previous as [previous _].
+    apply Bool.andb_true_iff in previous as [previous upper].
+    apply Bool.andb_true_iff in previous as [_ bound]. apply Nat.leb_le in bound.
+    unfold size, ltb in *. now rewrite (proj2 (Nat.ltb_ge a 128) ltac:(lia)), upper.
+  - do 2 (apply Bool.andb_true_iff in previous as [previous _]).
+    apply Bool.andb_true_iff in previous as [previous upper].
+    apply Bool.andb_true_iff in previous as [_ bound]. apply Nat.leb_le in bound.
+    unfold size, ltb in *.
+    now rewrite (proj2 (Nat.ltb_ge a 128) ltac:(lia)), (proj2 (Nat.ltb_ge a 224) bound), upper.
+  - do 4 (apply Bool.andb_true_iff in previous as [previous _]).
+    apply Bool.andb_true_iff in previous as [_ bound]. apply Nat.leb_le in bound.
+    unfold size, ltb in *.
+    now rewrite (proj2 (Nat.ltb_ge a 128) ltac:(lia)), (proj2 (Nat.ltb_ge a 224) ltac:(lia)),
+      (proj2 (Nat.ltb_ge a 240) bound).
+Qed.
+
+Fixpoint scan fuel (input : list nat) : bool :=
+  match input, fuel with
+  | [],_ => true
+  | _ :: _,0 => false
+  | a :: _,S n =>
+      let chunk := firstn (size a) input in
+      scalar (payload chunk) chunk && scan n (skipn (size a) input)
+  end.
+
+Definition utf8 input := scan (length input) input.
+
+Lemma scan_sound fuel input :
+  scan fuel input = true -> exists cs, spelling cs input.
+Proof.
+  revert input. induction fuel; intros [|a bs] ok; try discriminate;
+    try solve [exists []; constructor].
+  cbn [scan] in ok. apply Bool.andb_true_iff in ok as [head tail].
+  destruct (IHfuel _ tail) as [cs words].
+  exists (payload (firstn (size a) (a :: bs)) :: cs).
+  pose proof (append _ _ _ _ head words) as both. now rewrite firstn_skipn in both.
+Qed.
+
+Lemma scan_complete cs input :
+  spelling cs input -> forall fuel, length input <= fuel -> scan fuel input = true.
+Proof.
+  intros words. induction words as [|c cs chunk rest head tail ih]; [intros [|fuel]; reflexivity|].
+  destruct (unique_chunk _ _ head rest) as (a & bs & eq & count & value).
+  intros [|fuel] length; [rewrite eq in length; inversion length|].
+  assert (short : List.length rest <= fuel).
+  { rewrite app_length in length. destruct chunk; [discriminate|]. cbn [List.length] in length. lia. }
+  rewrite eq. cbn [scan]. rewrite <- eq, count, firstn_app, skipn_app,
+    firstn_all, skipn_all, Nat.sub_diag, app_nil_r. cbn [app skipn].
+  now rewrite value, head, (ih _ short).
+Qed.
+
+Theorem utf8_exact input : utf8 input = true <-> exists cs, spelling cs input.
+Proof.
+  unfold utf8. split; [apply scan_sound|]. intros [cs name]. now apply (scan_complete _ _ name).
+Qed.
+
+Print Assumptions utf8_exact.
