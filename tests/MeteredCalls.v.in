@@ -19,9 +19,8 @@ Definition pc (f : activation) := fst (fst (snd (fst f))).
 Definition labels (f : activation) := snd (fst (snd (fst f))).
 Definition operands (f : activation) := snd (snd (fst f)).
 Definition locals (f : activation) := snd f.
-Definition item := (nat * list nat)%type.
-Definition body := (list (nat * nat) * list item)%type.
-Definition declaration := (nat * (list nat * list nat))%type.
+Definition item := BodyStream.token.
+Definition body := CodeSection.entry.
 Inductive implementation := Wasm : list body -> implementation
   | Input : list nat -> implementation | Output.
 Inductive transition :=
@@ -67,16 +66,22 @@ Proof.
   now rewrite H.
 Qed.
 
-Section Dispatch.
-Context {instance bindings : Type}.
-Variable refs : instance -> bindings.
-Variable table : bindings -> option (nat * nat * option nat).
-Variable functions : bindings -> list (nat * nat).
-Variable types : instance -> list (list nat * list nat).
-Variable funcs : instance -> list declaration.
-Variable code : instance -> implementation.
-Variable memory : bindings -> option (nat * option nat).
-Variable global_refs : bindings -> list global_ref.
+(* Bindings and Instance in specs/Lib.antt. The decoder and the evaluator
+   use the same signature, declaration and export representations. *)
+Record bindings := bind {
+  functions : list (nat * nat);
+  global_refs : list global_ref;
+  table : option ImportResolution.ResourceAddresses.table_ref;
+  memory : option ImportResolution.ResourceAddresses.memory_ref
+}.
+Record instance := linked {
+  name : list nat;
+  types : list TypingBridge.Indexed.tags;
+  funcs : list TypingBridge.Indexed.declaration;
+  code : implementation;
+  exports : list ModuleValidation.export;
+  refs : bindings
+}.
 Definition global_step (r : bindings) := StoreEffects.global_step (global_refs r).
 
 Definition signature (all : list instance) (addr : nat * nat) := @signature all addr@.
@@ -680,8 +685,6 @@ Proof.
   - pose proof (proj2 (step_safe all last saved final) _ (prefix_safety _ _ _ _ _ _ _ _ _ run safe)) as keep.
     rewrite stop in keep. exact keep.
 Qed.
-
-End Dispatch.
 
 Print Assumptions execution_safety.
 Print Assumptions float_unary.

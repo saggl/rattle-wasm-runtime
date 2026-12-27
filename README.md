@@ -1829,9 +1829,26 @@ arithmetic, rounding and traps.
 `compare_branch` checks two consecutive instructions. Given their
 bytes and typed operands, the interpreter spends two units of fuel
 and takes the branch selected by WasmCert's integer or floating-point
-comparison. The evaluator takes the instance projections as parameters.
-Relating the whole evaluator and all linked host addresses to one
-WasmCert execution remains open.
+comparison.
+
+[EntryExecution](tests/EntryExecution.v.in) connects the decoder to the
+first frame of a defined function. The same function index determines
+the signature, grouped locals, flat instructions and WasmCert body.
+Given the installed instance and matching WasmCert closure, the invocation
+starts with corresponding locals, labels and operands.
+
+The Coq translation of `run` checks the entry address, code size and
+arguments, then uses the evaluator in `Machine.Match`. In AnTT,
+`Machine.exact` proves that this evaluator agrees with runtime execution
+on live states. Coq checks charging against both budget policies. With
+a shared budget, a valid starting counter stays between its original
+value and the limit. A live fuel cut can resume with additional fuel,
+including all suspended callers. Extra fuel cannot change an outcome
+that already reached a terminal step.
+
+The two proof assistants still check their own interpretations of the
+machine. Relating the whole evaluator and all linked host addresses to
+one WasmCert execution remains open.
 
 #### Float-to-integer truncation
 
@@ -1957,7 +1974,7 @@ discrepancies described above.
 
 #### Shared equations
 
-The Coq proofs use 319 distinct equations from the AnTT sources.
+The Coq proofs use 333 distinct equations from the AnTT sources.
 For example, the loop rule puts an empty label on the label stack even
 when the loop returns a value. Coq checks that equation for arbitrary
 loop bodies, enclosing labels and parent stacks.
@@ -1971,6 +1988,7 @@ loop bodies, enclosing labels and parent stacks.
 | [Loads](proofs/CoreMemory.antt) | The opcode selects the right source width, destination width and signedness. The little-endian value and its extension agree with the arithmetic rule. |
 | [Truncation](proofs/CoreFloat.antt) | The input fields, truncation toward zero, range checks and output bits agree with the arithmetic rule for all eight float-to-integer conversions. |
 | [Machine](proofs/Machine.antt) | The interpreter charges for calls, host access, traps and returns. Its input and output rules agree with a WasmCert host for supplied byte buffers. |
+| [Entry and budgets](specs/Lib.antt) | The entry checks select the decoded body and initialize the frame. The shared counter accounts for each charged step up to a terminal transition or a fuel cut. |
 | [Store updates](proofs/ArrayMemory.antt) | Every execution prefix preserves page accounting, memory limits, unselected memory slots and output permissions. |
 | [Control flow](proofs/Continuations.antt) | The flat instruction scan and label stack locate branch destinations and retain the carried operands for corresponding nested code. |
 | [Operand stack](proofs/Evaluation.antt) and [numeric dispatch](proofs/Reduction.antt) | Local changes agree with the sparse frame. Integer casts and reinterpretations preserve the specified bits. Truncation consumes fuel on success and on a trap. |
@@ -2030,7 +2048,7 @@ patterns for recursive cases. Python translates the terms, including matches and
 Missing, duplicate or unexpected cases fail the build.
 The script also checks archive digests, builds the required theories,
 copies the signature tables and examples into equalities checked by Coq,
-and rechecks all 47 proof files with `coqchk`.
+and rechecks all 48 proof files with `coqchk`.
 To reproduce it on Debian 12 with `ca-certificates`, `make`, `python3`,
 `coq`, `libcoq-mathcomp-ssreflect`, `libcoq-ext-lib` and `libcoq-flocq`
 installed, run

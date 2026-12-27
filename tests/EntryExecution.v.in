@@ -1,0 +1,353 @@
+(* SPDX-License-Identifier: Apache-2.0 *)
+From Coq Require Import List Arith Lia FunctionalExtensionality.
+From Wasm Require Import datatypes operations opsem interpreter_func.
+From Proof Require Import IndexDecoding BodyStream StoreViews HostExecution MeteredCalls.
+From Proof Require ModuleEncoding SectionPayloads NumericSteps.
+Import ListNotations.
+Local Open Scope bool_scope.
+Local Notation reverse := List.rev.
+Local Notation result_type := TypingBridge.FrameRules.result_type.
+Local Notation local_read := LocalValues.local_read.
+Local Notation word := GlobalValues.word.
+Local Opaque Nat.pow.
+
+Definition invocation := (nat * nat * list nat * bool * (nat * list ControlTargets.label)
+  * list nat * LocalValues.local_state)%type.
+Definition machine := (invocation * list invocation * store)%type.
+Definition fuel := (option nat * nat)%type.
+Definition view (c : nat * list ControlTargets.label) (xs : list nat) := @view c xs@.
+Definition frame (a : invocation) : activation :=
+  let '(addr,args,ret,control,values,locals) := a in @frame a@.
+Definition stack (callers : list invocation) := @stack callers@.
+
+(* This is the right side of Machine.Match. Machine.exact establishes
+   the runtime equality for live invocations on the AnTT side. *)
+Definition execution n instances (state : machine) :=
+  let '(a,prev,s) := state in evaluate n instances (frame a) (stack prev) s.
+
+Definition at_index {A} (xs : list A) i := @at_index xs i@.
+Fixpoint accepts (params args : list nat) :=
+  match params, args with
+  | [], _ => @accepts [] args@
+  | _::_, [] => @accepts (_ ∷ _) []@
+  | t::params, x::args => @accepts (t ∷ params) (x ∷ args)@
+  end.
+Definition code_size impl index :=
+  match impl with
+  | Input _ => @code_size (Input _) _@
+  | Output => @code_size Output _@
+  | Wasm bodies => @code_size (Wasm bodies) index@
+  end.
+Definition run (instances : list MeteredCalls.instance) (index : nat * nat) args store
+    (budget : fuel) := @run instances index args store budget@.
+
+Definition size_of m (addr : nat * nat) := @size_of m addr@.
+Definition allowance m addr (budget : fuel) :=
+  let '(limit,spent) := budget in @allowance m addr (limit, spent)@.
+Definition expected all m addr args rs s (budget : fuel) :=
+  let '(limit,spent) := budget in @expected all m addr args rs s (limit, spent)@.
+
+Lemma lookup {A} (xs : list A) i : at_index xs i = nth_error xs i.
+Proof.
+  unfold at_index, cond, ltb. destruct (Nat.ltb i (length xs)) eqn:ok; [reflexivity|].
+  symmetry. apply nth_error_None. now apply Nat.ltb_ge.
+Qed.
+
+Lemma sized m addr n : code_size (code m) (snd addr) = Some n -> size_of m addr = n.
+Proof.
+  unfold code_size, size_of. destruct (code m); try (now intros [= <-]).
+  rewrite lookup. unfold get_or. destruct (nth_error _ _) eqn:hit; [|discriminate].
+  intros [= <-]. exact (f_equal (fun b => length (snd b)) (nth_error_nth _ _ ([],[]) hit)).
+Qed.
+
+Lemma boundary size n :
+  cond (ltb size n) (S n) (size+1) = cond (ltb n size) (size+1) (S n).
+Proof.
+  unfold cond, ltb. destruct (size <? n) eqn:lt, (n <? size) eqn:gt; try reflexivity;
+    apply Nat.ltb_lt in lt || apply Nat.ltb_ge in lt;
+    apply Nat.ltb_lt in gt || apply Nat.ltb_ge in gt; lia.
+Qed.
+
+Lemma initial_frame addr args rs :
+  frame (addr,args,cond (eqb (result_type rs) 64) false true,(0,[]),[],[]) =
+    start addr args rs.
+Proof.
+  unfold frame, start, view. cbn [fst snd rev].
+  assert (local_read [] args = FrameSteps.start args) as env.
+  { apply functional_extensionality. intro i. symmetry. apply FrameSteps.initial. }
+  rewrite env. destruct (eqb (result_type rs) 64); reflexivity.
+Qed.
+
+Theorem entry all m addr id ps rs args s budget n :
+  nth_error all (fst addr) = Some m ->
+  nth_error (funcs m) (snd addr) = Some (id,(ps,rs)) ->
+  code_size (code m) (snd addr) = Some n ->
+  accepts ps args = true ->
+  run all addr args s budget = expected all m addr args rs s budget.
+Proof.
+  intros here found size valid. unfold run.
+  rewrite lookup, here, lookup, found, size, valid.
+  destruct budget as [limit spent]. unfold expected, allowance.
+  rewrite (sized _ _ _ size). unfold execution. rewrite initial_frame.
+  cbn [fst snd]. destruct limit; [reflexivity|].
+  pose proof (boundary n 1500000) as same.
+  now rewrite same.
+Qed.
+
+(* Supply the very words used for the initial local environment. *)
+Theorem argument_words vs :
+  accepts (map StackTyping.tag (map typeof vs)) (map word vs) = true /\
+  Forall (fun n => n < 2 ^ 64) (map word vs).
+Proof.
+  induction vs as [|v vs [valid fits]]; [now split; constructor|].
+  cbn [map accepts]. rewrite valid, Bool.andb_true_r.
+  pose proof (NumericSteps.bits_bound v) as bound.
+  split.
+  - destruct v; try reflexivity; now apply Nat.ltb_lt.
+  - constructor; [|exact fits]. eapply Nat.lt_le_trans; [exact bound|].
+    apply Nat.pow_le_mono_r; [discriminate|]. destruct v; cbn [typeof t_length]; lia.
+Qed.
+
+(* A cut is a live state, including all pending callers, not just
+   an exhausted result. Resuming at it reproduces the longer run. *)
+Theorem resume_prefix all f prev s n g callers t :
+  prefix all f prev s n g callers t ->
+  forall extra, evaluate (n + extra) all f prev s = evaluate extra all g callers t.
+Proof.
+  intros steps. induction steps; intros extra; [reflexivity|].
+  cbn [Nat.add evaluate]. rewrite H. apply IHsteps.
+Qed.
+
+Definition billed (limit : option nat) spent steps : fuel :=
+  let used := spent + steps in (limit, Nat.min used (2 ^ 64 - 1)).
+
+Lemma bill limit spent steps :
+  let used := spent + steps in
+  (limit,cond (ltb used (2 ^ 64)) used (2 ^ 64 - 1)) = billed limit spent steps.
+Proof.
+  unfold billed, cond, ltb. destruct (Nat.ltb _ _) eqn:lt.
+  - apply Nat.ltb_lt in lt. rewrite Nat.min_l by lia. reflexivity.
+  - apply Nat.ltb_ge in lt. rewrite Nat.min_r by lia. reflexivity.
+Qed.
+
+Definition accounted all f s budget n (out : outcome * fuel) :=
+  exists k g callers t,
+    prefix all f [] s k g callers t /\
+    length callers <= 1023 /\
+    (k = n /\ out = (Err (Exhausted,t),billed (fst budget) (snd budget) n) \/
+     k < n /\ step_once all g callers t = Done (fst out) /\
+       snd out = billed (fst budget) (snd budget) (S k)).
+
+Theorem charge_entry all m addr args rs s budget :
+  accounted all (start addr args rs) s budget (allowance m addr budget)
+    (expected all m addr args rs s budget).
+Proof.
+  destruct budget as [limit spent]. unfold expected.
+  set (n := allowance m addr (limit,spent)).
+  set (f := start addr args rs).
+  destruct (evaluate n all f [] s) as [out left] eqn:result.
+  cbn [fst snd]. rewrite bill.
+  destruct (accounting _ _ _ _ _ _ _ result) as
+    [[-> (g & callers & t & steps & ->)] | (k & g & callers & t & cost & steps & done)].
+  - exists n,g,callers,t. split; [assumption|]. split.
+    + exact (proj1 (prefix_bound _ _ _ _ _ _ _ _ steps (Nat.le_0_l _))).
+    + left. now rewrite Nat.sub_0_r.
+  - exists k,g,callers,t. split; [assumption|]. split.
+    + exact (proj1 (prefix_bound _ _ _ _ _ _ _ _ steps (Nat.le_0_l _))).
+    + right. cbn [fst snd]. replace (n-left) with (S k) by lia. split; [lia|now split].
+Qed.
+
+(* Check the public entry conditions before debiting any fuel. *)
+Theorem run_safety all addr args s budget :
+  Forall StoreEffects.valid (memories s) ->
+  (forall limit bytes, output s = Some (limit,bytes) -> length bytes <= limit) ->
+  let out := run all addr args s budget in
+  protected all s (StoreEffects.final_store (fst out)) /\
+  (out = (Err (Unsupported,s),budget) \/
+   exists m id ps rs n,
+     nth_error all (fst addr) = Some m /\
+     nth_error (funcs m) (snd addr) = Some (id,(ps,rs)) /\
+     code_size (code m) (snd addr) = Some n /\ accepts ps args = true /\
+     accounted all (start addr args rs) s budget (allowance m addr budget) out).
+Proof.
+  intros good sink out.
+  assert (unchanged : protected all s s).
+  { split; [now apply StoreEffects.initial|intros; reflexivity]. }
+  destruct (nth_error all (fst addr)) as [m|] eqn:here;
+    [|unfold out, run; rewrite lookup, here; auto].
+  destruct (nth_error (funcs m) (snd addr)) as [[id [ps rs]]|] eqn:found;
+    [|unfold out, run; rewrite lookup, here, lookup, found; auto].
+  destruct (code_size (code m) (snd addr)) as [n|] eqn:size;
+    [|unfold out, run; rewrite lookup, here, lookup, found, size; auto].
+  destruct (accepts ps args) eqn:valid;
+    [|unfold out, run; rewrite lookup, here, lookup, found, size, valid; auto].
+  unfold out. rewrite (entry _ _ _ _ _ _ _ _ _ _ here found size valid).
+  split.
+  - destruct budget as [limit spent]. unfold expected. cbn [fst].
+    now apply execution_safety.
+  - right. exists m,id,ps,rs,n. split; [reflexivity|].
+    do 3 (split; [assumption|]). apply charge_entry.
+Qed.
+
+(* The guest installed by instantiate has exactly the decoded definitions,
+   with imports kept in refs. Kinds, declarations and bodies use different
+   index spaces from the caller's function references. *)
+Definition guest name source extra bindings :=
+  linked name (ModuleContext.signatures source) (ModuleContext.declarations source)
+    (Wasm (ModuleContext.bodies source)) (ModuleValidation.labels extra) bindings.
+
+Lemma paired {A B} (R : A -> B -> Prop) xs ys i x :
+  Forall2 R xs ys -> nth_error xs i = Some x ->
+  exists y, nth_error ys i = Some y /\ R x y.
+Proof.
+  intros rel. revert i. induction rel as [|a b xs ys ab more ih]; intros [|i] hit; try discriminate.
+  - injection hit as ->. exists b. now split.
+  - exact (ih i hit).
+Qed.
+
+Lemma body_index ds input defs i id sig :
+  CodeSection.section ds input defs -> nth_error ds i = Some (id,sig) ->
+  exists d, nth_error defs i = Some d /\ FunctionBridge.type_index d = id.
+Proof.
+  intros layout. assert (Forall2 (fun p d => fst p = FunctionBridge.type_index d) ds defs).
+  { destruct layout as [defs entries|bs rest defs count entries];
+      try clear count; induction entries; constructor; auto. }
+  intros hit. destruct (paired _ _ _ _ _ H hit) as (d & found & same).
+  exists d. now split; [|symmetry].
+Qed.
+
+Definition entry_body m i id params results groups tree :=
+  nth_error (funcs m) i = Some (id,TypingBridge.Indexed.tags_of (Tf params results)) /\
+  nth_error (types m) id = Some (TypingBridge.Indexed.tags_of (Tf params results)) /\
+  exists bodies, code m = Wasm bodies /\
+    nth_error bodies i = Some (CodeSection.render groups tree).
+
+(* Use the same witnesses that give validation completeness. In particular
+   no separate assumption about the fetched body or its type is needed. *)
+Theorem decoded_entry input source extra name bindings i id sig :
+  ModuleValidation.decode UnicodeNames.utf8 (bytes input) = Some (source,extra) ->
+  nth_error (ModuleContext.declarations source) i = Some (id,sig) ->
+  let m := guest name source extra bindings in
+  exists tfs fs gs es ds fts defs params results groups tree instrs,
+    let wasm := ModuleValidation.build source tfs fs gs es ds extra in
+    let valid := seq.all (FunctionBridge.validate tfs fs gs (ModuleValidation.imported source)
+      (ModuleValidation.tabs source) (ModuleValidation.mems source) fts) defs in
+    (valid = true <-> exists inputs outputs, instantiation_spec.module_typing wasm inputs outputs) /\
+    sig = TypingBridge.Indexed.tags_of (Tf params results) /\
+    nth_error tfs id = Some (Tf params results) /\
+    nth_error fs i = Some (Build_module_func (Mk_typeidx id)
+      (TypingBridge.Indexed.flatten_groups groups) instrs) /\
+    FunctionBridge.corresponds tree instrs /\
+    entry_body m i id params results groups tree.
+Proof.
+  intros decoded hit m.
+  destruct (ModuleEncoding.decoded_validation _ _ _ _ decoded) as
+    (xs & tfs & fs & gs & fts & defs & ins & es & ds & outs & enc & paired_defs &
+      _ & _ & _ & checks & _).
+  destruct (paired _ _ _ _ _ (SectionPayloads.function_types _ _ _ _ _ _ _ _ _ enc) hit)
+    as ([params results] & at_type & ty & tags).
+  destruct (body_index _ _ _ _ _ _ (SectionPayloads.code_bytes _ _ _ _ _ _ _ _ _ enc) hit)
+    as (d & body & index).
+  destruct (paired _ _ _ _ _ paired_defs body) as (fn & found & corresponds).
+  destruct corresponds as [j groups tree instrs paired_tree].
+  cbn [FunctionBridge.type_index] in index. subst j.
+  exists tfs,fs,gs,es,ds,fts,defs,params,results,groups,tree,instrs.
+  split; [exact checks|]. split; [exact tags|]. split; [exact ty|].
+  split; [exact found|]. split; [exact paired_tree|].
+  unfold entry_body, m, guest. cbn [funcs types code]. split.
+  - now rewrite hit, <- tags.
+  - split.
+    + rewrite (SectionPayloads.type_tags _ _ _ _ _ _ _ _ _ enc), nth_error_map.
+      cbn [fst] in ty. now rewrite ty.
+    + exists (ModuleContext.bodies source). split; [reflexivity|].
+      now rewrite (SectionPayloads.rendered _ _ _ _ _ _ _ _ _ enc), nth_error_map, body.
+Qed.
+
+(* Both the local slots and the control stack refer to the same WasmCert
+   frame as the invocation step. This invariant is independent of fuel. *)
+Definition matches_body all m f ref ls vs instrs :=
+  exists body,
+    current all m f body /\
+    ControlTargets.aligned (snd body) (pc f,labels f,operands f) ls vs instrs /\
+    forall j v, nth_error (f_locs ref) j = Some v -> locals f j = word v.
+
+Definition result_tags rs := map StackTyping.tag rs.
+
+Theorem start_call all m addr id args rs groups tree instrs owner :
+  nth_error all (fst addr) = Some m ->
+  entry_body m (snd addr) id (map typeof args) rs groups tree ->
+  FunctionBridge.corresponds tree instrs ->
+  let xs := map word args in
+  let ret := result_tags rs in
+  let f := start addr xs ret in
+  let ts := TypingBridge.Indexed.flatten_groups groups in
+  let ref := Build_frame (seq.cat args (n_zeros ts)) owner in
+  matches_body all m f ref [] [] instrs /\
+  (forall s budget, run all addr xs s budget = expected all m addr xs ret s budget /\
+     accounted all f s budget (allowance m addr budget) (run all addr xs s budget)) /\
+  (forall (w : interpreter_func.EmptyHost.store_record) a caller,
+    nth_error (s_funcs w) a = Some (FC_func_native owner (Tf (map typeof args) rs) ts instrs) ->
+    reduce_trans (host_instance:=interpreter_func.EmptyHost.host_instance)
+      (tt,w,caller,seq.cat (v_to_e_list args) [AI_invoke a])
+      (Instantiation.active_body w caller ref (length rs) instrs)).
+Proof.
+  intros here [found [_ (bodies & wasm & body)]] corr xs ret f ts ref.
+  split.
+  - exists (CodeSection.render groups tree). split.
+    + split; [exact here|]. now exists bodies.
+    + split; [exact (ControlTargets.start_aligned _ _ corr)|].
+      intros j v local.
+      transitivity (local_read [] xs j); [apply FrameSteps.initial|].
+      exact (LocalValues.initial_frame args ts owner _ _ local).
+  - split; [|intros; now apply Instantiation.enter_function].
+    intros s budget.
+    assert (size : code_size (code m) (snd addr) = Some (length (emit tree []))).
+    { rewrite wasm. cbn [code_size]. now rewrite lookup, body. }
+    rewrite (entry all m addr id _ ret xs s budget _ here found size (proj1 (argument_words args))).
+    split; [reflexivity|apply charge_entry].
+Qed.
+
+(* Shared budgets measure total work across invocations. The counter
+   saturates at u64::MAX only when there is no tighter shared bound. *)
+Theorem shared_budget all addr args s total spent :
+  spent <= total -> total < 2 ^ 64 ->
+  exists used, spent <= used <= total /\
+    snd (run all addr args s (Some total,spent)) = (Some total,used).
+Proof.
+  intros within bounded.
+  unfold run. destruct (at_index all _) as [m|];
+    [|exists spent; now repeat split].
+  destruct (at_index (funcs m) _) as [[id [ps rs]]|];
+    [|exists spent; now repeat split].
+  destruct (code_size _ _) as [size|]; [|exists spent; now repeat split].
+  cbn [fst snd]. destruct (accepts ps args); [|exists spent; now repeat split].
+  unfold cond at 1. cbn [snd].
+  match goal with
+  | |- context[ltb ?used (2 ^ 64)] =>
+      assert (fits : spent <= used <= total) by lia;
+      exists used; split; [exact fits|];
+      assert (ok : ltb used (2 ^ 64) = true) by (apply Nat.ltb_lt; lia); now rewrite ok
+  end.
+Qed.
+
+(* Additional fuel cannot alter an already returned value, trap or
+   resource failure. A live cut retains its complete continuation. *)
+Theorem more_fuel all f callers s n :
+  (exists g prev t, prefix all f callers s n g prev t /\
+    forall extra, evaluate (n + extra) all f callers s = evaluate extra all g prev t) \/
+  (exists out left, forall extra, evaluate (n + extra) all f callers s = (out,left + extra)).
+Proof.
+  destruct (evaluate n all f callers s) as [out left] eqn:result.
+  destruct (accounting _ _ _ _ _ _ _ result) as
+    [[_ (g & prev & t & steps & _)]|(k & g & prev & t & cost & steps & done)].
+  - left. exists g,prev,t. split; [assumption|]. now apply resume_prefix.
+  - right. exists out,left. intros extra.
+    replace (n + extra) with (k + S (left + extra)) by lia.
+    rewrite (resume_prefix _ _ _ _ _ _ _ _ steps). cbn [evaluate]. now rewrite done.
+Qed.
+
+Print Assumptions decoded_entry.
+Print Assumptions start_call.
+Print Assumptions run_safety.
+Print Assumptions shared_budget.
+Print Assumptions more_fuel.

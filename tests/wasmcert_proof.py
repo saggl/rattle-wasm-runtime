@@ -456,6 +456,39 @@ def metered_calls():
     return fill("MeteredCalls", [], [], clauses)
 
 
+def entry_execution():
+    root = Path(__file__).resolve().parents[1]
+    specs = root / "specs/Lib.antt"
+    machine = root / "proofs/Machine.antt"
+    rules = equations(specs, "abbrev pub accepts :", "abbrev pub fixed_bits :")
+    rules += equations(specs, "abbrev pub at_index :", "abbrev pub func_addr :")
+    rules += equations(specs, "abbrev pub code_size :", "-- Shared limit")
+    rules += equations(specs, "abbrev pub run :", "abbrev pub Request :")
+    rules += equations(machine, "abbrev pub size_of :", "pub linked :")
+    rules += equations(machine, "abbrev pub frame :", "abbrev pub project :")
+    rules += equations(root / "proofs/Continuations.antt", "abbrev pub view :", "-- Distance to")
+    clauses = []
+    for rule in rules:
+        for field, term in (
+            # Keep the shared bound symbolic during kernel conversion.
+            ("1500001", "(S 1500000)"),
+            ("let invalid : Outcome × Fuel =", "let invalid ="),
+            ("let entry : Invocation =", "let entry ="), ("let initial : Machine =", "let initial ="),
+            ("let limit : ℕ =", "let limit ="), ("m.code", "(code m)"), ("m.funcs", "(funcs m)"),
+            ("body.1", "(snd body)"), ("index.1", "(snd index)"), ("addr.1", "(snd addr)"),
+            ("(get_or bodies (snd addr) ([], [])).1", "(snd (get_or bodies (snd addr) ([], [])))"),
+            ("budget.0", "(fst budget)"), ("budget.1", "(snd budget)"),
+            ("step.0", "(fst step)"), ("step.1", "(snd step)"),
+            ("K.view", "view"), ("c.0", "(fst c)"), ("c.1", "(snd c)"),
+        ):
+            rule = rule.replace(field, term)
+        if rule.startswith("frame "):
+            for i, field in enumerate(("addr", "args", "ret", "control", "values", "locals")):
+                rule = rule.replace(f"a.{i}", field)
+        clauses.append(rule)
+    return fill("EntryExecution", [], [], clauses)
+
+
 def local_values():
     specs = Path(__file__).resolve().parents[1] / "specs/Lib.antt"
     rules = equations(specs, "abbrev pub local_position :", "abbrev pub local_access :")
@@ -755,6 +788,7 @@ def prove(work):
         "FloatSteps": Path(__file__).with_name("FloatSteps.v").read_text(),
         "FloatArithmetic": Path(__file__).with_name("FloatArithmetic.v").read_text(),
         "MeteredCalls": metered_calls(),
+        "EntryExecution": entry_execution(),
         "CallDispatch": Path(__file__).with_name("CallDispatch.v").read_text(),
         "FunctionExecution": Path(__file__).with_name("FunctionExecution.v").read_text(),
         "LinkedExports": linked_exports(),
