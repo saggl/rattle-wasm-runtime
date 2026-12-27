@@ -206,14 +206,11 @@ Theorem assembly_exact check input m x :
   decode check (bytes input) = Some (m,x) <-> assembled check input m x.
 Proof.
   split; [|apply assembly_complete]. intros hit.
-  destruct (project_sections _ _ _ _ hit) as [context final].
-  apply context_from_bytes in context.
-  destruct context as (xs & tfs & fts & fs & defs & ins & gs & framed &
-    inputs & types & sigs & decls & declarations_ok & gathered_ok & layout & body & more).
-  exists xs,tfs,fts,defs. split; [assumption|]. split; [assumption|]. split; [assumption|].
-  split; [assumption|]. split; [rewrite <- declarations_ok; now apply gathered|].
-  split; [assumption|]. split; [assumption|]. split; [assumption|].
-  apply final, container_exact. now exists xs.
+  destruct (module_validation _ _ _ _ hit) as (tfs & fs & gs & fts & defs & ins & es & ds & outs &
+    sigs & decl & types & _ & body & _ & _ & _ & _ & _ &
+    (xs & framed & types_ok & decls & layout & context & final) & _).
+  exists xs,tfs,fts,defs. repeat (split; [assumption|]).
+  split; [rewrite <- decl; now apply gathered|]. repeat (split; [assumption|]). assumption.
 Qed.
 
 (* For one decoded module the same WasmCert witness works both ways,
@@ -237,7 +234,7 @@ Proof.
   intros assembly. apply assembly_complete in assembly. split; [assumption|].
   apply module_validation in assembly.
   destruct assembly as (tfs & fs & gs & fts & defs & ins & es & ds & outs &
-    ts & decls & funcs & imports & code & paired & glob & elem & dat & unique & checked).
+    ts & decls & funcs & imports & code & paired & glob & elem & dat & unique & _ & checked).
   exists tfs,fs,gs,fts,defs,ins,es,ds,outs. do 10 (split; [assumption|]).
   now apply validation_exact.
 Qed.

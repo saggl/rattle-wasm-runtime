@@ -301,7 +301,7 @@ Proof.
   - unfold decoded_request in first.
     destruct (module_validation _ _ _ _ first) as
       [ts [fs [gs [fts [defs [ins [es [ds [outs
-        [tags [decls [types [imports [code [funcs [gm [em [dm [_ typed]]]]]]]]]]]]]]]]]]].
+        [tags [decls [types [imports [code [funcs [gm [em [dm [_ [_ typed]]]]]]]]]]]]]]]]]]]].
     exists (build (source r) ts fs gs es ds (sections r) :: modules). constructor; [|exact ih].
     split; [eapply decoded_limits; exact first|].
     exists ts,fs,gs,fts,defs,ins,es,ds,outs. repeat (split; [assumption || reflexivity|]).

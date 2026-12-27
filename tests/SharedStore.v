@@ -415,7 +415,7 @@ Theorem linked_store check input m x :
 Proof.
   intros ok. apply module_validation in ok.
   destruct ok as [ts [fs [gs [fts [defs [ins [es [ds [outs
-    [_ [_ [_ [imports [code [functions [gm [em [dm [_ typed]]]]]]]]]]]]]]]]]]].
+    [_ [_ [_ [imports [code [functions [gm [em [dm [_ [_ typed]]]]]]]]]]]]]]]]]]]].
   exists ts,fs,gs,fts,defs,es,ds. intros wasm valid.
   do 2 (split; [assumption|]). intros all s final inst exps start.
   rewrite <- (link_agrees _ wasm _ _ _ imports typed). unfold link.

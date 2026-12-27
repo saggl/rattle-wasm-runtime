@@ -58,7 +58,7 @@ Theorem from_bytes check input m x :
 Proof.
   intros ok. apply module_validation in ok.
   destruct ok as [ts [fs [gs [fts [defs [ins [es [ds [outs
-    [_ [_ [_ [imports [code [functions [_ [els [dat [_ typed]]]]]]]]]]]]]]]]]]].
+    [_ [_ [_ [imports [code [functions [_ [els [dat [_ [_ typed]]]]]]]]]]]]]]]]]]]].
   exists ts, fs, gs, fts, defs, ins, es, ds, outs.
   intros wasm valid. do 5 (split; [assumption|]).
   intros all s. split; [eapply link_agrees; [exact imports|exact typed]|].

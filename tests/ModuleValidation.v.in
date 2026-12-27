@@ -465,6 +465,15 @@ Proof.
   now apply interp_instantiate_sound.module_type_checker_sound.
 Qed.
 
+(* Keep the original framing and payloads alongside the function trees
+   and WasmCert witnesses, including when a function fails typing. *)
+Definition section_layout check input m x tfs defs :=
+  exists xs, format check true input xs /\
+    counted type_entries (lookup 1 xs) tfs /\
+    counted indices (lookup 3 xs) (map fst (declarations m)) /\
+    section (declarations m) (lookup 10 xs) defs /\
+    context_sections check xs m /\ remaining_sections check (selected xs) m x.
+
 Theorem module_validation check input m x :
   decode check (bytes input) = Some (m,x) ->
   exists tfs fs gs fts defs exts es ds outputs,
@@ -477,6 +486,7 @@ Theorem module_validation check input m x :
     Forall2 (element_match (ext_t_globs exts)) (elements x) es /\
     Forall2 (data_match (ext_t_globs exts)) (data x) ds /\
     NoDup (map modexp_name (map export_of (labels x))) /\
+    section_layout check input m x tfs defs /\
     checked (build m tfs fs gs es ds x)
       (seq.all (validate tfs fs gs (imported m) (tabs m) (mems m) fts) defs)
       exts outputs.
@@ -485,7 +495,7 @@ Proof.
   rename m into ctx, x into extra_fields.
   apply context_from_bytes in ok.
   destruct ok as [xs [tfs [fts [fs [defs [exts [gs
-    [layout [inputs [_ [sigs [_ [decl [gathered [_ [encoded [paired
+    [layout [inputs [types [sigs [indices_ok [decl [gathered [code_ok [encoded [paired
     [well [imports [_ [_ [tt [mt [glob [gt agree]]]]]]]]]]]]]]]]]]]]]]]]].
   assert (container check true (bytes input) = Some (selected xs)) as found.
   { apply container_exact. exists xs. auto. }
@@ -494,6 +504,7 @@ Proof.
     as [es [ds [outputs [els [dat [nd [exp [st [et dt]]]]]]]]].
   exists tfs, fs, gs, fts, defs, exts, es, ds, outputs.
   repeat (split; [assumption|]).
+  split; [exists xs; repeat (split; [assumption|]); assumption|].
   apply checker_sound.
   unfold build, module_type_checker. fold (imported ctx) in imports.
   rewrite gathered, imports.

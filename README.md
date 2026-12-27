@@ -1510,7 +1510,12 @@ The layout includes Core-specific restrictions such as a single memory
 and distinct export names. It relates signed initializers to the LEB128
 grammar. With the UTF-8 checker, `name_grammar` characterizes import and
 export names by a `u32` byte count followed by encoded Unicode scalars.
-A proof that every valid Core binary admits this layout remains open.
+[ModuleEncoding](tests/ModuleEncoding.v) proves the reverse direction.
+With this checker the decoder succeeds exactly when the bytes have that
+eleven-section layout. The proof recovers the import types, function
+bodies, globals and segments used in validation, even if a body fails
+typing. The layout includes the project's instruction grammar and static
+checks. Equivalence of that layout to every rule of Core 1.0 remains open.
 
 The proof checks that each export refers to an existing function, table,
 memory or global. It also proves that export names are unique, a condition
@@ -1981,7 +1986,7 @@ patterns for recursive cases. Python translates the terms, including matches and
 Missing, duplicate or unexpected cases fail the build.
 The script also checks archive digests, builds the required theories,
 copies the signature tables and examples into equalities checked by Coq,
-and rechecks all 43 proof files with `coqchk`.
+and rechecks all 44 proof files with `coqchk`.
 To reproduce it on Debian 12 with `ca-certificates`, `make`, `python3`,
 `coq`, `libcoq-mathcomp-ssreflect`, `libcoq-ext-lib` and `libcoq-flocq`
 installed, run
