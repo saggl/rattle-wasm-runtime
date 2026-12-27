@@ -335,6 +335,22 @@ def store_effects():
     return fill("StoreEffects", [], [], clauses)
 
 
+def control_targets():
+    path = Path(__file__).resolve().parents[1] / "proofs/Continuations.antt"
+    rules = equations(path, "abbrev distance :", "pub offsets :")
+    clauses = []
+    for rule in rules:
+        for field, term in (
+            ("index bs", "IndexDecoding.index bs"), ("R.skip", "StoreEffects.skip"),
+            ("target.0", "(fst (fst target))"), ("target.1", "(snd (fst target))"),
+            ("target.2", "(snd target)"), ("let resume : ℕ =", "let resume ="),
+            ("let label : Label =", "let label ="), ("drop ", "skipn "),
+        ):
+            rule = rule.replace(field, term)
+        clauses.append(rule)
+    return fill("ControlTargets", [], [], clauses)
+
+
 def metered_calls():
     proofs = Path(__file__).resolve().parents[1] / "proofs"
     machine = proofs / "Machine.antt"
@@ -358,7 +374,7 @@ def metered_calls():
             ("part.0", "(fst (fst part))"), ("part.1", "(snd (fst part))"), ("part.2", "(snd part)"),
             ("m.refs.table", "(table (refs m))"), ("m.refs.functions", "(functions (refs m))"),
             ("m.refs", "(refs m)"), ("tab.0", "(fst (fst tab))"), ("m.types", "(types m)"),
-            ("I.matches", "matches"), ("I.address", "F.address"), ("K.advance", "advance"),
+            ("I.matches", "matches"), ("I.address", "F.address"), ("K.advance", "ControlTargets.advance"),
             ("G.global", "global"), ("M.memory_op", "memory_op"),
             ("E.global_step", "global_step"), ("A.reduce", "access"), ("E.move", "move"),
             ("refs.memory", "(memory refs)"), ("pair.1", "(snd pair)"), ("pair.0", "(fst pair)"),
@@ -658,9 +674,10 @@ def prove(work):
         "TruncationBits": truncation_bits(),
         "HostExecution": host_execution(),
         "StoreEffects": store_effects(),
-        "MeteredCalls": metered_calls(),
         "ControlExecution": Path(__file__).with_name("ControlExecution.v").read_text(),
         "LocalValues": local_values(),
+        "ControlTargets": control_targets(),
+        "MeteredCalls": metered_calls(),
         "CallDispatch": Path(__file__).with_name("CallDispatch.v").read_text(),
         "FunctionExecution": Path(__file__).with_name("FunctionExecution.v").read_text(),
         "LinkedExports": linked_exports(),

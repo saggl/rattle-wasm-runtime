@@ -1,0 +1,590 @@
+(* SPDX-License-Identifier: Apache-2.0 *)
+From Coq Require Import List Arith Lia ZArith Relations.Relation_Operators.
+From Wasm Require Import datatypes operations opsem interpreter_func.
+From Proof Require Import IndexDecoding FunctionBridge BodyStream StoreViews.
+From Proof Require StoreEffects ControlExecution GlobalValues MemoryExecution.
+Import ListNotations interpreter_func.EmptyHost.
+Local Open Scope bool_scope.
+Local Notation "'not'" := negb (at level 10).
+
+Definition label := (option nat * nat * bool)%type.
+Definition position := (nat * list label * list nat)%type.
+Fixpoint distance (xs : list token) d alt :=
+  match xs with
+  | [] => @distance [] _ _@
+  | (op,_) :: code => @distance ((op, _) ∷ code) d alt@
+  end.
+Definition landing code pc d alt := @landing code pc d alt@.
+Fixpoint entry n bs :=
+  match n with
+  | O => @entry zero bs@
+  | S n => @entry (suc n) bs@
+  end.
+Definition table bs x := @table bs x@.
+Definition payload keep h stack := @payload keep h stack@.
+Definition jump code pc (labels : list label) stack d (returns : bool) :=
+  @jump code pc labels stack d returns@.
+Definition advance code pc (labels : list label) stack (item : token) (returns : bool) :=
+  match item with (op,bs) => @advance code pc labels stack (op, bs) returns@ end.
+
+(* The machine reads directly from a field followed by arbitrary bytes.
+   Validation first takes the field's width and then reads the prefix. *)
+Lemma split_field bs bits n :
+  width false bits bs = Some n ->
+  IndexDecoding.index bs = IndexDecoding.index (take n bs) /\
+  StoreEffects.skip bs = drop n bs.
+Proof.
+  revert bits n. induction bs as [|b bs ih]; intros bits n; [discriminate|].
+  cbn [width cond]. destruct (ltb b 128) eqn:low.
+  - destruct (terminal false bits b); [intros [= <-]|discriminate].
+    cbn [take drop firstn skipn IndexDecoding.index StoreEffects.skip cond]. now rewrite low.
+  - destruct (ltb 7 bits); [|discriminate].
+    destruct (width false (bits-7) bs) as [k|] eqn:hit; [|discriminate].
+    intros [= <-]. rewrite Nat.add_1_r. destruct (ih _ _ hit) as [value rest].
+    cbn [take drop firstn skipn IndexDecoding.index StoreEffects.skip cond].
+    now rewrite low, value, rest.
+Qed.
+
+Lemma decoded bs i tail : IndexDecoding.read bs = Some (i,tail) ->
+  IndexDecoding.index bs = i /\ StoreEffects.skip bs = tail.
+Proof.
+  unfold IndexDecoding.read. destruct (width false 32 bs) eqn:len; [|discriminate].
+  intros [= <- <-]. now apply (split_field _ _ _ len).
+Qed.
+
+Lemma entries bs ids last d :
+  IndexDecoding.fields bs ids last -> field_at last d [] ->
+  forall x, entry (Nat.min x (length ids)) (bytes bs) = nth x ids d.
+Proof.
+  intros fields. induction fields; intros hit [|x].
+  - exact (proj1 (decoded _ _ _ hit)).
+  - exact (proj1 (decoded _ _ _ hit)).
+  - exact (proj1 (decoded _ _ _ H)).
+  - cbn [length Nat.min entry nth]. rewrite (proj2 (decoded _ _ _ H)). now apply IHfields.
+Qed.
+
+Theorem table_target bs ids d x :
+  table_bytes bs ids d -> table (bytes bs) x = nth x ids d.
+Proof.
+  intros (mid & last & count & fields & final). unfold table, cond, ltb.
+  destruct (decoded _ _ _ count) as [len rest]. rewrite len, rest.
+  rewrite <- (entries _ _ _ _ fields final x). destruct (Nat.ltb x (length ids)) eqn:lt.
+  - apply Nat.ltb_lt in lt. now rewrite Nat.min_l by lia.
+  - apply Nat.ltb_ge in lt. now rewrite Nat.min_r by lia.
+Qed.
+
+Lemma emit_append tree tail : emit tree tail = emit tree [] ++ tail.
+Proof.
+  induction tree as [|[op xs] rest ih|op t inner a rest b|t yes a no b rest c] in tail |- *;
+    cbn [emit app]; [reflexivity|now rewrite ih| |].
+  - rewrite a, (a ((11,[]) :: emit rest [])), b, <- app_assoc. reflexivity.
+  - rewrite a, (a ((5,[]) :: emit no ((11,[]) :: emit rest []))), <- app_assoc.
+    cbn [app]. rewrite b, (b ((11,[]) :: emit rest [])), c, <- app_assoc. reflexivity.
+Qed.
+
+Lemma close_distance tail d alt :
+  distance ((11,[]) :: tail) (S d) alt = 1 + distance tail d alt.
+Proof. cbn [distance eqb Nat.eqb cond andb Nat.sub]. now rewrite Nat.sub_0_r. Qed.
+
+Lemma else_distance tail d alt :
+  distance ((5,[]) :: tail) (S d) alt = 1 + distance tail (S d) alt.
+Proof. reflexivity. Qed.
+
+Lemma open_distance tail d alt op tag :
+  op = 2 \/ op = 3 \/ op = 4 ->
+  distance ((op,[tag]) :: tail) d alt = 1 + distance tail (S d) alt.
+Proof.
+  intros [->|[->| ->]]; cbn [distance eqb leb Nat.leb Nat.eqb cond];
+    rewrite !Bool.andb_false_r, Nat.add_1_r; reflexivity.
+Qed.
+
+Lemma plain_distance tail d alt op bs i : instruction op bs i ->
+  distance ((op,bytes bs) :: tail) d alt = 1 + distance tail d alt.
+Proof.
+  intros parsed.
+  pose proof (proj1 (boundary _ _ _ (S (IndexDecoding.index (bytes bs))) [] parsed
+    (fun _ => Nat.lt_succ_diag_r _))) as normal.
+  destruct (no_marker _ normal) as [stop open]. unfold BodyStream.stop in stop.
+  apply Bool.orb_false_iff in stop as [alt_op end_op]. cbn [distance].
+  unfold opens in open. now rewrite end_op, alt_op, open, !Bool.andb_false_r.
+Qed.
+
+(* Ignore nested else and end delimiters, including both arms of every
+   inner if. The distance is measured in flat instructions, never bytes. *)
+Lemma scan_distance tree code :
+  corresponds tree code -> forall tail d alt,
+  distance (emit tree tail) d alt = length (emit tree []) + distance tail d alt.
+Proof.
+  intros linked. induction linked; intros tail d alt; cbn [emit length]; [reflexivity| | |].
+  - rewrite (plain_distance _ _ _ _ _ _ H), IHlinked. lia.
+  - rewrite (open_distance _ _ _ _ _ H), IHlinked1, close_distance, IHlinked2.
+    rewrite (emit_append inner ((11,[]) :: emit rest [])), app_length. cbn [length]. lia.
+  - rewrite open_distance by auto.
+    rewrite IHlinked1, else_distance, IHlinked2, close_distance, IHlinked3.
+    rewrite (emit_append yes ((5,[]) :: _)), app_length.
+    cbn [length]. rewrite (emit_append no ((11,[]) :: _)), app_length. cbn [length]. lia.
+Qed.
+
+Definition scan xs d alt := skipn (distance xs d alt) xs.
+
+Lemma scan_body tree code tail d alt :
+  corresponds tree code -> scan (emit tree tail) d alt = scan tail d alt.
+Proof.
+  intros linked. unfold scan. rewrite (scan_distance _ _ linked), (emit_append tree tail).
+  rewrite skipn_app, skipn_all2 by lia. rewrite Nat.add_sub_swap by lia. now rewrite Nat.sub_diag.
+Qed.
+
+(* A branch leaves zero or more nested scopes. Each remaining arm is
+   an emitted tree. Its else, if any, is followed by a second tree. *)
+Inductive closes : list token -> nat -> list token -> Prop :=
+| here rest : closes ((11,[]) :: rest) 0 rest
+| close_inner rest d tail : closes rest d tail -> closes ((11,[]) :: rest) (S d) tail
+| other_arm rest d tail : closes rest d tail -> closes ((5,[]) :: rest) d tail
+| close_body tree code rest d tail :
+    corresponds tree code -> closes rest d tail -> closes (emit tree rest) d tail.
+
+Lemma end_target xs d tail :
+  closes xs d tail -> scan xs d false = (11,[]) :: tail.
+Proof.
+  intros hit. induction hit; [reflexivity| | |].
+  - unfold scan. rewrite close_distance. exact IHhit.
+  - unfold scan. cbn [distance eqb Nat.eqb cond leb Nat.leb].
+    rewrite !Bool.andb_false_r. exact IHhit.
+  - now rewrite (scan_body _ _ _ _ _ H).
+Qed.
+
+Lemma landed code pc d alt :
+  skipn (landing code pc d alt) code = scan (skipn pc code) d alt.
+Proof.
+  unfold landing, scan. generalize (distance (skipn pc code) d alt) as n.
+  revert code. induction pc; intros [|x xs] [|n]; try reflexivity; apply IHpc.
+Qed.
+
+Theorem forward code pc d tail :
+  closes (skipn pc code) d tail ->
+  skipn (landing code pc d false) code = (11,[]) :: tail.
+Proof. intros scope. rewrite landed. now apply end_target. Qed.
+
+Theorem false_arm code pc tree yes tail :
+  corresponds tree yes ->
+  skipn pc code = emit tree ((5,[]) :: tail) ->
+  skipn (landing code pc 0 true) code = tail.
+Proof. intros linked at_pc. rewrite landed, at_pc, (scan_body _ _ _ _ _ linked). reflexivity. Qed.
+
+Theorem omitted_else code pc tree yes tail :
+  corresponds tree yes ->
+  skipn pc code = emit tree ((11,[]) :: tail) ->
+  skipn (landing code pc 0 true) code = (11,[]) :: tail.
+Proof. intros linked at_pc. rewrite landed, at_pc, (scan_body _ _ _ _ _ linked). reflexivity. Qed.
+
+Definition words (vs : list datatypes.value) := rev (map GlobalValues.word vs).
+
+Lemma condition_word c :
+  eqb (GlobalValues.word (VAL_int32 c)) 0 = negb (ControlExecution.condition c).
+Proof.
+  unfold ControlExecution.condition, eqb. destruct Wasm_int.Int32.eq_dec as [->|nz].
+  - reflexivity.
+  - apply Nat.eqb_neq. intros eq. apply nz.
+    change (Z.to_nat (Wasm_int.Int32.unsigned c) = 0) in eq.
+    apply (f_equal Z.of_nat) in eq. rewrite Z2Nat.id in eq by apply Wasm_int.Int32.unsigned_range.
+    rewrite <- (Wasm_int.Int32.repr_unsigned c), eq. reflexivity.
+Qed.
+
+Lemma carried (keep : bool) vs discard below :
+  length vs = (if keep then 1 else 0) ->
+  payload keep (length below) (words vs ++ discard ++ below) = words vs ++ below.
+Proof.
+  intros count. unfold payload, cond.
+  assert (arity : length (words vs) = (if keep then 1 else 0))
+    by (unfold words; rewrite rev_length,map_length; assumption).
+  rewrite <- arity. unfold take. rewrite firstn_app, firstn_all, skipn_app, skipn_all,
+    Nat.sub_diag, app_nil_r. cbn [skipn app]. rewrite app_length, Nat.add_sub.
+  now rewrite skipn_app, skipn_all, Nat.sub_diag.
+Qed.
+
+Lemma jump_scope code pc (inner outer : list label) back (keep : bool) vs discard below returns :
+  length vs = (if keep then 1 else 0) ->
+  let l := (back,length below,keep) in
+  jump code pc (inner ++ l :: outer) (words vs ++ discard ++ below) (length inner) returns =
+    (match back with Some start => start | None => landing code pc (length inner) false end,
+     l :: outer, words vs ++ below).
+Proof.
+  intros count l. unfold jump, get_or, cond, eqb.
+  rewrite app_length. cbn [length].
+  rewrite (proj2 (Nat.eqb_neq (length inner) (length inner + S (length outer))) ltac:(lia)).
+  rewrite app_nth2 by lia. rewrite skipn_app, skipn_all, Nat.sub_diag.
+  unfold l. cbn [skipn nth app fst snd]. now rewrite carried.
+Qed.
+
+Lemma jump_exit code pc labels vs below (returns : bool) :
+  length vs = (if returns then 1 else 0) ->
+  jump code pc labels (words vs ++ below) (length labels) returns = (length code,[],words vs).
+Proof.
+  intros count. unfold jump, eqb, cond. rewrite Nat.eqb_refl. unfold take.
+  rewrite <- count, <- (map_length GlobalValues.word vs), <- (rev_length (map GlobalValues.word vs)).
+  fold (words vs). now rewrite firstn_app, firstn_all, Nat.sub_diag, app_nil_r.
+Qed.
+
+(* Branch selection consumes the condition before unwinding the stack. *)
+Theorem branch code pc labels stack bs d returns :
+  field_at bs d [] ->
+  advance code pc labels stack (12,bytes bs) returns =
+    jump code (pc+1) labels stack d returns.
+Proof. intros hit. rewrite <- (proj1 (decoded _ _ _ hit)). reflexivity. Qed.
+
+Theorem conditional code pc labels stack bs d c returns :
+  field_at bs d [] ->
+  advance code pc labels (GlobalValues.word (VAL_int32 c) :: stack) (13,bytes bs) returns =
+    if ControlExecution.condition c then jump code (pc+1) labels stack d returns
+    else (pc+1,labels,stack).
+Proof.
+  intros hit. rewrite <- (proj1 (decoded _ _ _ hit)).
+  cbn [advance get_or nth skipn cond]. rewrite condition_word.
+  destruct (ControlExecution.condition c); reflexivity.
+Qed.
+
+Theorem dispatch code pc labels stack bs ids d c returns :
+  table_bytes bs ids d ->
+  advance code pc labels (GlobalValues.word (VAL_int32 c) :: stack) (14,bytes bs) returns =
+    jump code (pc+1) labels stack (nth (Wasm_int.nat_of_uint i32m c) ids d) returns.
+Proof.
+  intros hit. rewrite <- (table_target _ _ _ _ hit). reflexivity.
+Qed.
+
+Module C := ControlExecution.
+
+Fixpoint saved (ls : list C.label) :=
+  match ls with
+  | [] => []
+  | l :: outer => words (C.pending l) ++ saved outer
+  end.
+
+(* The operand height includes every enclosing stack. A loop remembers
+   the first instruction of its own body. An if may still have an
+   unexecuted else arm between the current expression and its end. *)
+Inductive marker : list token -> list token -> Prop :=
+| end_at tail : marker ((11,[]) :: tail) tail
+| else_at tree no tail :
+    corresponds tree no -> marker ((5,[]) :: emit tree ((11,[]) :: tail)) tail.
+
+Inductive destination (code : list token) (tail : list token) :
+    option (list basic_instruction) -> option nat -> list token -> Prop :=
+| forward_to xs : marker xs tail -> destination code tail None None xs
+| back_to start tree instructions :
+    corresponds tree instructions ->
+    skipn start code = emit tree ((11,[]) :: tail) ->
+    destination code tail (Some instructions) (Some start) ((11,[]) :: tail).
+
+Definition keeps l := negb (eqb (C.arity l) 0).
+Definition address l ls (back : option nat) : label :=
+  (back,length (saved (l :: ls)),keeps l).
+
+Inductive context (code : list token) : list token -> list label -> list C.label -> Prop :=
+| outside : context code [] [] []
+| inside l ls labels tail tree back xs :
+    context code tail labels ls ->
+    corresponds tree (C.suffix l) ->
+    destination code (emit tree tail) (C.repeat_body l) back xs ->
+    C.arity l <= 1 ->
+    context code xs (address l ls back :: labels) (l :: ls).
+
+Definition aligned code (p : position) ls vs rest :=
+  let '(pc,labels,xs) := p in
+  xs = words vs ++ saved ls /\ exists tree tail,
+    corresponds tree rest /\ skipn pc code = emit tree tail /\ context code tail labels ls.
+
+Lemma same_depth code tail labels ls : context code tail labels ls -> length labels = length ls.
+Proof. intros linked. induction linked; [reflexivity|cbn [length]; congruence]. Qed.
+
+Lemma marker_end xs tail : marker xs tail -> closes xs 0 tail.
+Proof.
+  intros at_end. destruct at_end; [constructor|apply other_arm; eapply close_body; [eassumption|constructor]].
+Qed.
+
+Lemma earlier code xs tail back instructions d rest :
+  destination code tail instructions back xs -> closes tail d rest -> closes xs (S d) rest.
+Proof.
+  intros dest after. destruct dest; [destruct H|]; try now apply close_inner.
+  apply other_arm. eapply close_body; [eassumption|now apply close_inner].
+Qed.
+
+Lemma find_target code xs labels inner l ls :
+  context code xs labels (inner ++ l :: ls) ->
+  exists skipped back remaining tree tail marker,
+    length skipped = length inner /\ labels = skipped ++ address l ls back :: remaining /\
+    context code tail remaining ls /\ corresponds tree (C.suffix l) /\
+    destination code (emit tree tail) (C.repeat_body l) back marker /\
+    C.arity l <= 1 /\ closes xs (length inner) (emit tree tail).
+Proof.
+  revert xs labels. induction inner as [|i inner ih]; intros xs labels linked;
+    inversion linked as [|l' ls' labels' tail tree back marker out suffix dest arity]; subst.
+  - exists [],back,labels',tree,tail,xs. repeat split; try assumption.
+    inversion dest; subst; [now apply marker_end|constructor].
+  - destruct (ih _ _ out) as (skipped & start & remaining & t & after & m &
+      depth & -> & outer_ctx & rest & target & count & closes_inner).
+    exists (address i (inner ++ l :: ls) back :: skipped),start,remaining,t,after,m.
+    repeat split; try assumption; [cbn [length]; congruence|].
+    eapply earlier; [exact dest|]. eapply close_body; eassumption.
+Qed.
+
+Lemma saved_app inner outer : saved (inner ++ outer) = saved inner ++ saved outer.
+Proof. induction inner; [reflexivity|cbn [saved app]; now rewrite IHinner, app_assoc]. Qed.
+
+Lemma words_app xs ys : words (xs ++ ys) = words ys ++ words xs.
+Proof. unfold words. now rewrite map_app, rev_app_distr. Qed.
+
+Lemma advance_pc {A} (code : list A) pc token tail :
+  skipn pc code = token :: tail -> skipn (pc+1) code = tail.
+Proof. revert code. induction pc; intros [|x xs] hit; try discriminate; [now inversion hit|now apply IHpc]. Qed.
+
+Definition resumed code p l ls vs :=
+  match C.repeat_body l with
+  | None =>
+      let '(pc,labels,stack) := (p : position) in
+      skipn pc code = (11,[]) :: skipn (pc+1) code /\
+      aligned code (advance code pc labels stack (11,[]) false) ls (C.pending l ++ vs) (C.suffix l)
+  | Some body => aligned code p (l :: ls) vs body
+  end.
+
+Theorem unwind code pc labels stack vs rest inner l ls returns suffix_code :
+  aligned code (pc,labels,stack) (inner ++ l :: ls) (rest ++ vs) suffix_code ->
+  length vs = C.arity l ->
+  resumed code (jump code pc labels stack (length inner) returns) l ls vs.
+Proof.
+  intros [-> (rest_tree & xs & suffix & after & ctx)] size.
+
+  destruct (find_target _ _ _ _ _ _ ctx) as
+    (skipped & back & remaining & t & tail & m & depth & -> & out & continuation & dest & limit & end_at_pc).
+  assert (arity : length vs = (if keeps l then 1 else 0)).
+  { unfold keeps, eqb. rewrite size. destruct (C.arity l) as [|[|]]; try reflexivity; lia. }
+  rewrite words_app, saved_app, <- !app_assoc.
+  replace (words rest ++ saved inner ++ saved (l :: ls))
+    with ((words rest ++ saved inner) ++ saved (l :: ls)) by now rewrite app_assoc.
+  assert (closes (skipn pc code) (length inner) (emit t tail)) as dest_at_pc.
+  { rewrite after. eapply close_body; eassumption. }
+  unfold address. rewrite <- depth, (jump_scope _ _ _ _ _ _ _ _ _ _ arity), depth.
+  unfold resumed. inversion dest; subst.
+  - cbn [advance cond skipn].
+    pose proof (forward _ _ _ _ dest_at_pc) as hit.
+    rewrite (advance_pc _ _ _ _ hit), hit. split; [reflexivity|].
+    split; [rewrite words_app, <- app_assoc; reflexivity|].
+    exists t,tail. repeat split; try assumption. now apply (advance_pc _ _ _ _ hit).
+  - split; [reflexivity|]. exists tree, ((11,[]) :: emit t tail).
+    repeat split; try assumption. eapply inside; eassumption.
+Qed.
+
+
+Lemma finish_label code pc labels stack l ls vs returns :
+  aligned code (pc,labels,stack) (l :: ls) vs [] ->
+  exists op more,
+    skipn pc code = (op,[]) :: more /\
+    ((op = 11 /\ aligned code (advance code pc labels stack (op,[]) returns) ls
+      (C.pending l ++ vs) (C.suffix l)) \/
+     (op = 5 /\ let '(pc',labels',stack') := advance code pc labels stack (op,[]) returns in
+       skipn pc' code = (11,[]) :: skipn (pc'+1) code /\
+       aligned code (advance code pc' labels' stack' (11,[]) returns) ls
+         (C.pending l ++ vs) (C.suffix l))).
+Proof.
+  intros [-> (tree & xs & suffix & after & ctx)].
+  inversion suffix; subst. cbn [emit] in after. subst xs.
+  inversion ctx as [|? ? ? tail rest back ? out next dest limit]; subst.
+  assert (finish : forall k, skipn k code = (11,[]) :: emit rest tail ->
+    aligned code (k+1,labels0,words vs ++ saved (l :: ls)) ls (C.pending l ++ vs) (C.suffix l)).
+  { intros k hit. split; [rewrite words_app, <- app_assoc; reflexivity|].
+    exists rest,tail. repeat split; try assumption. now apply (advance_pc _ _ _ _ hit). }
+  assert (mark : marker (skipn pc code) (emit rest tail)).
+  { inversion dest; subst; [assumption|constructor]. }
+  inversion mark; subst.
+  - exists 11,(emit rest tail). split; [reflexivity|left]. split; [reflexivity|]. now apply finish.
+  - exists 5,(emit tree ((11,[]) :: emit rest tail)). split; [reflexivity|right].
+    split; [reflexivity|]. cbn [advance cond].
+    assert (hit : skipn (landing code (pc+1) 0 false) code = (11,[]) :: emit rest tail).
+    { apply forward. rewrite (advance_pc _ _ _ _ (eq_sym H)).
+      eapply close_body; [eassumption|constructor]. }
+    split; [rewrite hit; f_equal; symmetry; now apply (advance_pc _ _ _ _ hit)|now apply finish].
+Qed.
+
+Lemma result_count tag :
+  block_tag tag = true ->
+  length (TypingBridge.BodyRules.block_result tag) = (if eqb tag 64 then 0 else 1).
+Proof.
+  intros valid. destruct (BodyStream.result _ valid) as ([|[] [|u us]] & size & ->);
+    try reflexivity; inversion size.
+Qed.
+
+Definition scope_label stack tag rest :=
+  C.Label stack (TypingBridge.BodyRules.block_result tag) None rest.
+
+Lemma scope_context code labels stack ls tag rest suffix tail xs :
+  block_tag tag = true ->
+  corresponds rest suffix ->
+  context code tail labels ls ->
+  marker xs (emit rest tail) ->
+  context code xs ((None,length (words stack ++ saved ls),negb (eqb tag 64)) :: labels)
+    (scope_label stack tag suffix :: ls).
+Proof.
+  intros valid next ctx mark.
+  pose proof (result_count tag valid) as size.
+  assert (keep : keeps (scope_label stack tag suffix) = negb (eqb tag 64)).
+  { unfold keeps. cbn [scope_label C.arity C.outputs C.repeat_body].
+    rewrite size. now destruct (eqb tag 64). }
+  rewrite <- keep. eapply (inside code (scope_label stack tag suffix) ls labels tail rest None xs);
+    [exact ctx|exact next|constructor; assumption|].
+  cbn [scope_label C.arity C.outputs C.repeat_body]. rewrite size. destruct (eqb tag 64); lia.
+Qed.
+
+Theorem enter_block code pc labels stack ls tag tree body rest suffix returns tail :
+  block_tag tag = true ->
+  corresponds tree body -> corresponds rest suffix ->
+  context code tail labels ls ->
+  skipn pc code = emit (Scope 2 tag tree rest) tail ->
+  aligned code (advance code pc labels (words stack ++ saved ls) (2,[tag]) returns)
+    (scope_label stack tag suffix :: ls) [] body.
+Proof.
+  intros valid linked next ctx here. cbn [advance cond skipn get_or nth].
+  split; [reflexivity|]. exists tree, ((11,[]) :: emit rest tail).
+  split; [assumption|]. split; [exact (advance_pc _ _ _ _ here)|].
+  eapply scope_context; try eassumption. constructor.
+Qed.
+
+Theorem enter_loop code pc labels stack ls tag tree body rest suffix returns tail :
+  corresponds tree body -> corresponds rest suffix ->
+  context code tail labels ls ->
+  skipn pc code = emit (Scope 3 tag tree rest) tail ->
+  aligned code (advance code pc labels (words stack ++ saved ls) (3,[tag]) returns)
+    (C.Label stack (TypingBridge.BodyRules.block_result tag) (Some body) suffix :: ls) [] body.
+Proof.
+  intros linked next ctx here. cbn [advance cond skipn get_or nth].
+  split; [reflexivity|]. exists tree, ((11,[]) :: emit rest tail).
+  split; [assumption|]. split; [exact (advance_pc _ _ _ _ here)|].
+  eapply (inside code (C.Label stack (TypingBridge.BodyRules.block_result tag) (Some body) suffix) ls labels tail rest
+    (Some (pc+1)) ((11,[]) :: emit rest tail)); [exact ctx|exact next| |cbn [C.arity C.repeat_body]; lia].
+  eapply back_to; [exact linked|exact (advance_pc _ _ _ _ here)].
+Qed.
+
+Theorem enter_if code pc labels stack ls tag yes no a b rest suffix returns tail c :
+  block_tag tag = true ->
+  corresponds yes a -> corresponds no b -> corresponds rest suffix ->
+  context code tail labels ls ->
+  skipn pc code = emit (Choice tag yes no rest) tail ->
+  aligned code (advance code pc labels
+    (GlobalValues.word (VAL_int32 c) :: words stack ++ saved ls) (4,[tag]) returns)
+    (scope_label stack tag suffix :: ls) [] (if C.condition c then a else b).
+Proof.
+  intros valid then_body else_body next ctx here.
+  change (aligned code
+    ((if eqb (GlobalValues.word (VAL_int32 c)) 0 then landing code (pc+1) 0 true else pc+1),
+     (None,length (words stack ++ saved ls),negb (eqb tag 64)) :: labels,words stack ++ saved ls)
+    (scope_label stack tag suffix :: ls) [] (if C.condition c then a else b)).
+  rewrite condition_word. destruct (C.condition c).
+  - split; [reflexivity|]. exists yes,((5,[]) :: emit no ((11,[]) :: emit rest tail)).
+    split; [assumption|]. split; [exact (advance_pc _ _ _ _ here)|].
+    eapply scope_context; try eassumption. econstructor; eassumption.
+  - split; [reflexivity|]. exists no,((11,[]) :: emit rest tail).
+    split; [assumption|]. split; [exact (false_arm _ _ _ _ _ then_body (advance_pc _ _ _ _ here))|].
+    eapply scope_context; try eassumption. constructor.
+Qed.
+
+Lemma start_aligned tree body :
+  corresponds tree body -> aligned (emit tree []) (0,[],[]) [] [] body.
+Proof. intros linked. split; [reflexivity|]. exists tree,[]. repeat split; try assumption. constructor. Qed.
+
+(* A non-loop branch lands on end, which takes one additional machine
+   step. At a loop, WasmCert instead reduces the loop instruction again. *)
+Definition after_jump code (p : position) l :=
+  match C.repeat_body l, p with
+  | None, (pc,labels,xs) => advance code pc labels xs (11,[]) false
+  | Some _, _ => p
+  end.
+
+Definition resumed_labels l ls :=
+  match C.repeat_body l with None => ls | Some _ => l :: ls end.
+Definition resumed_values l vs :=
+  match C.repeat_body l with None => C.pending l ++ vs | Some _ => vs end.
+Definition resumed_code l :=
+  match C.repeat_body l with None => C.suffix l | Some body => body end.
+
+Theorem branch_execution s caller f n code pc labels stack inner l ls below vs rest bs returns :
+  field_at bs (length inner) [] ->
+  aligned code (pc+1,labels,stack) (inner ++ l :: ls) (below ++ vs) rest ->
+  length vs = C.arity l ->
+  let target := advance code pc labels stack (12,bytes bs) returns in
+  aligned code (after_jump code target l) (resumed_labels l ls) (resumed_values l vs)
+    (resumed_code l) /\
+  reduce_trans (host_instance:=host_instance)
+    (C.body_at s caller f n (inner ++ l :: ls) (C.branch_code below vs (length inner) rest))
+    (C.body_at s caller f n (resumed_labels l ls)
+      (MemoryExecution.surround (resumed_values l vs) [] (resumed_code l))).
+Proof.
+  intros index linked arity target. unfold target. rewrite (branch _ _ _ _ _ _ _ index).
+  split.
+  - pose proof (unwind _ _ _ _ _ _ _ _ _ returns _ linked arity) as found.
+    unfold resumed in found. unfold after_jump, resumed_labels, resumed_values, resumed_code.
+    destruct (C.repeat_body l); [exact found|].
+    destruct (jump _ _ _ _ _ _) as [[? ?] ?]. exact (proj2 found).
+  - eapply rt_trans; [exact (C.branch_step s caller f n inner l ls below vs rest arity)|].
+    unfold resumed_labels, resumed_values, resumed_code.
+    destruct l as [pending results [body|] suffix].
+    + cbn [C.arity C.repeat_body] in arity. apply length_zero_iff_nil in arity. subst vs.
+      apply C.control_step. apply C.enter_loop.
+    + cbn [C.repeat_body C.suffix C.pending C.continuation]. unfold MemoryExecution.surround.
+      rewrite map_app, <- !app_assoc. apply rt_refl.
+Qed.
+
+Theorem exit_execution s caller f code pc labels stack ls below vs rest bs (returns : bool) :
+  field_at bs (length ls) [] ->
+  aligned code (pc+1,labels,stack) ls (below ++ vs) rest ->
+  length vs = (if returns then 1 else 0) ->
+  advance code pc labels stack (12,bytes bs) returns = (length code,[],words vs) /\
+  reduce_trans (host_instance:=host_instance)
+    (C.body_at s caller f (length vs) ls (C.branch_code below vs (length ls) rest))
+    (tt,s,caller,v_to_e_list vs).
+Proof.
+  intros index [-> (tree & tail & linked & after & ctx)] size.
+  rewrite (branch _ _ _ _ _ _ _ index), <- (same_depth _ _ _ _ ctx),
+    words_app, <- app_assoc. split; [now apply jump_exit|].
+  rewrite (same_depth _ _ _ _ ctx). apply C.branch_exit.
+Qed.
+
+
+Theorem enter_if_short code pc labels stack ls tag yes a rest suffix returns tail c :
+  block_tag tag = true ->
+  corresponds yes a -> corresponds rest suffix ->
+  context code tail labels ls ->
+  skipn pc code = emit (Scope 4 tag yes rest) tail ->
+  aligned code (advance code pc labels
+    (GlobalValues.word (VAL_int32 c) :: words stack ++ saved ls) (4,[tag]) returns)
+    (scope_label stack tag suffix :: ls) [] (if C.condition c then a else []).
+Proof.
+  intros valid then_body next ctx here.
+  change (aligned code
+    ((if eqb (GlobalValues.word (VAL_int32 c)) 0 then landing code (pc+1) 0 true else pc+1),
+     (None,length (words stack ++ saved ls),negb (eqb tag 64)) :: labels,words stack ++ saved ls)
+    (scope_label stack tag suffix :: ls) [] (if C.condition c then a else [])).
+  rewrite condition_word. destruct (C.condition c).
+  - split; [reflexivity|]. exists yes,((11,[]) :: emit rest tail).
+    split; [assumption|]. split; [exact (advance_pc _ _ _ _ here)|].
+    eapply scope_context; try eassumption. constructor.
+  - split; [reflexivity|]. exists Done,((11,[]) :: emit rest tail).
+    split; [constructor|]. split; [exact (omitted_else _ _ _ _ _ then_body (advance_pc _ _ _ _ here))|].
+    eapply scope_context; try eassumption. constructor.
+Qed.
+
+Theorem return_execution s caller f code pc labels stack ls below vs rest (returns : bool) :
+  aligned code (pc+1,labels,stack) ls (below ++ vs) rest ->
+  length vs = (if returns then 1 else 0) ->
+  advance code pc labels stack (15,[]) returns = (length code,[],words vs) /\
+  reduce_trans (host_instance:=host_instance)
+    (C.body_at s caller f (length vs) ls
+        (MemoryExecution.surround below (map BI_const vs ++ [BI_return]) rest))
+    (tt,s,caller,v_to_e_list vs).
+Proof.
+  intros [-> _] size. split; [|apply C.explicit_return].
+  rewrite words_app, <- app_assoc.
+  pose proof (jump_exit code (pc+1) labels vs (words below ++ saved ls) returns size) as exit.
+  unfold jump, eqb, cond in exit. now rewrite Nat.eqb_refl in exit.
+Qed.
+
+Print Assumptions branch_execution.
+Print Assumptions exit_execution.
+Print Assumptions return_execution.

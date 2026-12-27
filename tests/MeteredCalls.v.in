@@ -2,6 +2,7 @@
 From Coq Require Import List Arith Lia.
 From Wasm Require Import datatypes operations host opsem.
 From Proof Require Import IndexDecoding BodyStream StoreViews HostExecution StoreEffects.
+From Proof Require ControlTargets.
 Import ListNotations.
 Local Notation "'not'" := negb (at level 10).
 Local Open Scope bool_scope.
@@ -10,9 +11,7 @@ Local Notation reverse := List.rev.
 Local Notation result_type := TypingBridge.FrameRules.result_type.
 
 (* Machine.Frame stores operands and suspended callers top first. *)
-Definition label := (option nat * nat * bool)%type.
-Definition position := (nat * list label * list nat)%type.
-Definition activation := (nat * nat * (list nat) * bool * position * (nat -> nat))%type.
+Definition activation := (nat * nat * (list nat) * bool * ControlTargets.position * (nat -> nat))%type.
 Definition address (f : activation) := fst (fst (fst (fst f))).
 Definition arguments (f : activation) := snd (fst (fst (fst f))).
 Definition returns (f : activation) := snd (fst (fst f)).
@@ -77,7 +76,6 @@ Variable functions : bindings -> list (nat * nat).
 Variable types : instance -> list (list nat * list nat).
 Variable funcs : instance -> list declaration.
 Variable code : instance -> implementation.
-Variable advance : list item -> nat -> list label -> list nat -> item -> bool -> position.
 Variable memory : bindings -> option (nat * option nat).
 Variable global_refs : bindings -> list global_ref.
 Definition global_step (r : bindings) := StoreEffects.global_step (global_refs r).
