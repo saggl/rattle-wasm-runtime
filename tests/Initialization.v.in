@@ -355,7 +355,7 @@ Qed.
 Definition ready source extra name b s w owner fts gs quota :=
   let m := guest name source extra b in
   load quota source extra = Some (b,s) /\
-  functions b = [] /\ StoreEffects.budget s = quota /\
+  functions b = [] /\ output s = None /\ StoreEffects.budget s = quota /\
   slots s m w owner 0 0 fts /\
   initial_stores s w true /\
   resources s w m owner (map modglob_type gs) (ModuleValidation.mems source).
@@ -394,7 +394,7 @@ Proof.
     unfold initialize. cbn [fresh empty global_refs functions globals table memory memories length].
     unfold StoreEffects.global_ref,R.global_ref,linear,R.linear,pages_type in made,initialized,result |- *.
     now rewrite made,initialized,result.
-  - split; [reflexivity|]. split.
+  - split; [reflexivity|]. split; [reflexivity|]. split.
     + unfold StoreEffects.budget. cbn [s pages_left memories]. rewrite (proj1 shape).
       now rewrite Nat.add_comm,Nat.sub_add.
     + split; [eapply table_agreement; [exact paired|reflexivity|exact tab|exact table_ok]|].
@@ -472,11 +472,9 @@ Qed.
 (* An empty instance list and store determine every binding. The one
    remaining instance in this theorem is the result of the load, before
    the optional start is invoked. *)
-Definition loaded_instance name source extra fts w quota :=
-  exists b s, let m := guest name source extra b in
-    load quota source extra = Some (b,s) /\
-    functions b = [] /\ StoreEffects.budget s = quota /\
-    initial_stores s w true /\ closed [m] s w (local_program 0 0 fts) true true.
+Definition loaded_instance name source extra fts gs w owner quota :=
+  exists b s, ready source extra name b s w owner fts gs quota /\
+    closed [guest name source extra b] s w (local_program 0 0 fts) true true.
 
 Theorem standalone input source extra tfs fs gs es ds fts defs name w owner exports start :
   representation input source extra tfs fs gs es ds fts defs [] ->
@@ -488,7 +486,7 @@ Theorem standalone input source extra tfs fs gs es ds fts defs name w owner expo
   (forall i, start = Some i -> nth_error fts i = Some (Tf [] [])) /\
   forall quota, if Nat.ltb quota (pages (ModuleContext.memory source))
     then load quota source extra = None
-    else loaded_instance name source extra fts w quota.
+    else loaded_instance name source extra fts gs w owner quota.
 Proof.
   intros encoded wasm loaded.
   pose proof (interp_instantiate_sound.interp_instantiate_imp_instantiate _ _ _ _ _ _ _ loaded) as spec.
@@ -501,8 +499,9 @@ Proof.
   destruct (Nat.ltb _ _) eqn:short; [apply reservation; now apply Nat.ltb_lt|].
   apply Nat.ltb_ge in short.
   destruct (initialized _ _ _ _ _ _ _ _ _ _ _ name _ _ _ _ _ encoded typed loaded short)
-    as (b & s & made & empty & charged & table & initial & links).
-  exists b,s. do 4 (split; [assumption|]).
+    as (b & s & ready).
+  exists b,s. split; [exact ready|].
+  destruct ready as (_ & empty & _ & _ & table & _ & links).
   exact (ModuleExecution.install true true _ _ _ _ _ _ _ _ _ _ _ _ name b
     [guest name source extra b] 0 s empty_store_record w [] owner exports start
     encoded typed I eq_refl empty eq_refl eq_refl spec table (fun _ => links)).
@@ -547,7 +546,7 @@ Proof.
     as (_ & valid & same & typed & loaded).
   do 3 (split; [assumption|]). intros quota. specialize (loaded quota).
   destruct (Nat.ltb _ _); [exact loaded|].
-  destruct loaded as (b & s & made & no_imports & charged & initial & ready).
+  destruct loaded as (b & s & (made & no_imports & _ & charged & _ & initial & _) & ready).
   exists b,s. do 3 (split; [assumption|]).
   intros i args results caller fuel _ found.
   apply invoke; [exact ready|exact initial|reflexivity|]. unfold local_program. now cbn [fst snd Nat.add].

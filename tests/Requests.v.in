@@ -1,0 +1,464 @@
+(* SPDX-License-Identifier: Apache-2.0 *)
+From Coq Require Import List Arith Lia.
+From Wasm Require Import datatypes operations interpreter_func instantiation_func.
+From Proof Require Import IndexDecoding BodyStream HostExecution MeteredCalls EntryExecution CallExecution CallSequence.
+From Proof Require MemoryLoads ModuleExecution Initialization StateAccess StoreEffects MemoryExecution.
+Import ListNotations interpreter_func.EmptyHost.
+Local Notation word := GlobalValues.word.
+Local Notation final := StoreEffects.final_store.
+Local Opaque Nat.pow.
+
+Definition request := (list nat * option (list nat) * option (list nat))%type.
+Inductive response := Numbers : list nat -> response | Written : list nat -> response.
+Inductive report := Success : response * nat * nat -> report | Failure : fault -> report.
+
+Fixpoint exported (xs : list ModuleValidation.export) name kind :=
+  match xs with
+  | [] => @exported [] _ _@
+  | item :: rest => @exported (item ∷ rest) name kind@
+  end.
+Definition func_addr id (funcs : list (nat * nat)) i := @func_addr id funcs i@.
+Fixpoint provider (all : list instance) name (providers : list instance) :=
+  match providers with
+  | [] => @provider _ _ []@
+  | m :: rest => @provider all name (m ∷ rest)@
+  end.
+Definition read_global (refs : list StoreEffects.global_ref) (values : list nat) index :=
+  @read_global refs values index@.
+Definition request_id instances main trapped selector :=
+  match selector with
+  | None => @request_id _ main trapped None@
+  | Some name => @request_id instances main _ (Some name)@
+  end.
+Fixpoint requests instances main trapped store (budget : fuel) pages results (items : list request) :=
+  match items with
+  | [] => @requests _ _ _ store budget pages results []@
+  | item :: rest => @requests instances main trapped store budget pages results (item ∷ rest)@
+  end.
+
+(* Every field name of a decoded instance is unique. The reference
+   requests below use export membership, independently of lookup order. *)
+Lemma exported_field labels key kind i :
+  NoDup (map ModuleValidation.label labels) ->
+  In (key,kind,i) labels -> exported labels key kind = Some i.
+Proof.
+  induction labels as [|[[name tag] n] rest ih]; intros fresh found; [contradiction|].
+  inversion fresh as [|? ? different unique]; subst.
+  cbn [exported fst snd]. unfold cond,eqb.
+  destruct found as [equal|in_rest].
+  - injection equal as -> -> ->. rewrite Nat.eqb_refl,(proj2 (ModuleFraming.equal_exact key key) eq_refl).
+    reflexivity.
+  - destruct (ModuleFraming.equal name key) eqn:eq.
+    + apply ModuleFraming.equal_exact in eq. subst name. exfalso. apply different.
+      exact (in_map ModuleValidation.label _ _ in_rest).
+    + exact (ih unique in_rest).
+Qed.
+
+Definition words64 := Forall (fun n => n < 2 ^ 64).
+Definition supplied (r : request) :=
+  match snd (fst r) with Some args => words64 args | None => True end.
+
+(* The public argument representation is a list of u64 bit patterns.
+   A value of type i32 or f32 must fit the narrower width. *)
+Lemma arguments params xs :
+  words64 xs -> accepts (map StackTyping.tag params) xs = true ->
+  exists vs, map typeof vs = params /\ map word vs = xs.
+Proof.
+  revert xs. induction params as [|t params ih]; intros [|x xs] bounded ok;
+    try discriminate; [now exists []|].
+  inversion bounded as [|? ? small rest]; subst.
+  cbn [map accepts] in ok. apply Bool.andb_true_iff in ok as [fits tail].
+  destruct (ih _ rest tail) as (vs & types & bits).
+  exists (MemoryLoads.of_word t x :: vs). cbn [map]. rewrite types,bits,MemoryLoads.word_bits.
+  split; [now destruct t|]. f_equal. apply Nat.mod_small.
+  destruct t; [apply Nat.ltb_lt| |apply Nat.ltb_lt|]; assumption.
+Qed.
+
+Inductive denied (labels : list ModuleValidation.export) (fts : list function_type) : request -> Prop :=
+| provider_absent key args name : denied labels fts (key,args,Some name)
+| export_absent key args :
+    (forall i, ~ In (key,match args with Some _ => 0 | None => 3 end,i) labels) ->
+    denied labels fts (key,args,None)
+| wrong_arguments key i params results args :
+    In (key,0,i) labels ->
+    nth_error fts i = Some (Tf params results) ->
+    words64 args ->
+    (forall vs, map typeof vs = params -> map word vs <> args) ->
+    denied labels fts (key,Some args,None).
+
+Lemma export_hit labels key kind i :
+  exported labels key kind = Some i -> In (key,kind,i) labels.
+Proof.
+  induction labels as [|[[name tag] n] rest ih]; [discriminate|].
+  cbn [exported fst snd]. unfold cond.
+  destruct (_ && _)%bool eqn:test; [|intros hit; right; now apply ih].
+  apply Bool.andb_true_iff in test as [same equal].
+  apply ModuleFraming.equal_exact in same. apply Nat.eqb_eq in equal. intros [= <-].
+  subst. now left.
+Qed.
+
+Inductive command :=
+| Call : list nat -> nat -> list datatypes.value -> list value_type -> command
+| Get : list nat -> nat -> command
+| Invalid : request -> command.
+
+Definition encode cmd : request :=
+  match cmd with
+  | Call key _ args _ => (key,Some (map word args),None)
+  | Get key _ => (key,None,None)
+  | Invalid item => item
+  end.
+
+Definition typed labels fts (gs : list global_type) cmd :=
+  match cmd with
+  | Call key i args results => In (key,0,i) labels /\
+      nth_error fts i = Some (Tf (map typeof args) results)
+  | Get key i => In (key,3,i) labels /\ i < length gs
+  | Invalid item => denied labels fts item
+  end.
+
+Section Standalone.
+Variable m : instance.
+Variable owner : datatypes.instance.
+Variable fts : list function_type.
+Variable gs : list global_type.
+Variable quota : nat.
+Local Notation functions_at := (ModuleExecution.local_program 0 0 fts).
+
+Record available s w : Prop := Ready {
+  execution : runnable [m] functions_at true s w;
+  no_imports : functions (refs m) = [];
+  no_output : output s = None;
+  total : StoreEffects.budget s = quota;
+  global_slots : forall j g, nth_error gs j = Some g ->
+    exists k tag mut, nth_error (global_refs (refs m)) j = Some (k,tag,mut) /\
+      nth_error (inst_globs owner) j = Some k /\
+      nth_error (MemoryExecution.declarations (MemoryExecution.layout w)) k = Some g
+}.
+
+Lemma after_call s w t u :
+  available s w -> coupled [m] s w functions_at true t u -> available t u.
+Proof.
+  intros [run imports channel budget slots] paired. constructor.
+  - exact (retained _ _ _ _ _ _ _ run paired).
+  - exact imports.
+  - now rewrite (fixed_output _ _ _ _ _ _ _ paired).
+  - now rewrite (CallSequence.pages _ _ _ _ _ _ paired).
+  - now rewrite (fixed_layout _ _ _ _ _ _ _ paired).
+Qed.
+
+Lemma global_read s w i :
+  available s w -> i < length gs ->
+  exists v, sglob_val w owner i = Some v /\
+    read_global (global_refs (refs m)) (globals s) i = Some (word v).
+Proof.
+  intros [ready _ _ _ bound] inside.
+  apply nth_error_Some in inside. destruct (nth_error gs i) as [g|] eqn:decl; [|contradiction].
+  destruct (bound _ _ decl) as (k & tag & mut & slot & address & found).
+  cbn [MemoryExecution.layout MemoryExecution.declarations] in found.
+  rewrite nth_error_map in found. destruct (nth_error (s_globals w) k) as [item|] eqn:hit;
+    [|discriminate].
+  exists (g_val item). split.
+  - unfold sglob_val,sglob,sglob_ind. rewrite address. cbn [option_bind]. now rewrite hit.
+  - destruct (proj1 (proj2 ready eq_refl)) as (bases & histories & words & _).
+    change (globals s = GlobalValues.words w) in words.
+    unfold read_global. rewrite lookup,slot,lookup,words. cbn [fst].
+    unfold GlobalValues.words. now rewrite nth_error_map,hit.
+Qed.
+
+Definition append_result (xs : list nat) value :=
+  match value with None => xs | Some x => xs ++ [x] end.
+
+Variable root : datatypes.frame.
+Local Notation invoke := (observed [m] functions_at true).
+(* Each operation starts at the preceding reference store. A failure
+   returns only the first fault, discarding the partial result list. *)
+Inductive answers : store -> store_record -> fuel -> list nat -> list command -> report -> Prop :=
+| done s w budget results :
+    answers s w budget results []
+      (Success (Numbers results,snd budget,StoreEffects.allocated (memories s)))
+| read s w budget results key i rest v reply :
+    sglob_val w owner i = Some v ->
+    answers s w budget (results ++ [word v]) rest reply ->
+    answers s w budget results (Get key i :: rest) reply
+| returned s w budget results key i args rs rest t value next u reply :
+    invoke s w root m (0,i) i args rs budget (Ok (t,value)) next u ->
+    answers t u next (append_result results value) rest reply ->
+    answers s w budget results (Call key i args rs :: rest) reply
+| failed s w budget results key i args rs rest fault t next u :
+    invoke s w root m (0,i) i args rs budget (Err (fault,t)) next u ->
+    answers s w budget results (Call key i args rs :: rest) (Failure fault)
+| rejected s w budget results item rest :
+    denied (exports m) fts item ->
+    answers s w budget results (Invalid item :: rest) (Failure Unsupported).
+
+Lemma call s w i args rs budget out next :
+  available s w ->
+  nth_error fts i = Some (Tf (map typeof args) rs) ->
+  run [m] (0,i) (map word args) s budget = (out,next) ->
+  exists u, invoke s w root m (0,i) i args rs budget out next u /\
+    available (final out) u.
+Proof.
+  intros ready typed actual.
+  assert (bound : functions_at (0,i) i (Tf (map typeof args) rs))
+    by (unfold ModuleExecution.local_program; now cbn [fst snd Nat.add]).
+  destruct (dispatch [m] functions_at true s w root m (0,i) i args rs budget out next
+    (execution _ _ ready) eq_refl bound actual) as (u & observed & _).
+  exists u. split; [exact observed|]. apply (after_call _ _ _ _ ready).
+  exact (end_stores _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ observed).
+Qed.
+
+Lemma local i :
+  func_addr 0 [] i = (0,i).
+Proof. unfold func_addr. rewrite lookup, Nat.sub_0_r. now destruct i. Qed.
+
+Lemma refuses item rest s w budget results :
+  NoDup (map ModuleValidation.label (exports m)) ->
+  available s w -> denied (exports m) fts item ->
+  requests [m] 0 false s budget quota results (item :: rest) = Failure Unsupported.
+Proof.
+  intros unique ready bad.
+  destruct bad as [key args name|key args missing|key i ps rs xs field sig bounded bad].
+  - cbn [requests request_id provider cond fst snd]. destruct (ModuleFraming.equal _ _); reflexivity.
+  - cbn [requests request_id cond fst snd]. rewrite lookup. cbn [nth_error].
+    destruct args as [xs|]; destruct (exported _ _ _) as [i|] eqn:hit; try reflexivity;
+      exfalso; apply (missing i); exact (export_hit _ _ _ _ hit).
+  - cbn [requests request_id cond fst snd]. rewrite lookup. cbn [nth_error].
+    rewrite (exported_field _ _ _ _ unique field),(no_imports _ _ ready),local.
+    assert (provided : functions_at (0,i) i (Tf ps rs))
+      by (unfold ModuleExecution.local_program; now cbn [fst snd Nat.add]).
+    destruct (proj1 (execution _ _ ready) _ _ _ provided) as
+      (guest & id & groups & tree & body & env & C & here & [decl _] & _).
+    injection here as <-. cbn [snd] in decl. unfold run. cbn [fst snd]. rewrite lookup. cbn [nth_error].
+    rewrite lookup,decl.
+    destruct (code_size _ _); [|reflexivity].
+    assert (invalid : accepts (map StackTyping.tag ps) xs = false).
+    { destruct (accepts _ _) eqn:ok; [|reflexivity].
+      destruct (arguments _ _ bounded ok) as (vs & types & bits). contradiction (bad vs types bits). }
+    cbn [TypingBridge.Indexed.tags_of].
+    change (accepts (seq.map StackTyping.tag ps) xs = false) in invalid. now rewrite invalid.
+Qed.
+
+Theorem batch commands :
+  NoDup (map ModuleValidation.label (exports m)) ->
+  Forall (typed (exports m) fts gs) commands ->
+  forall s w budget results, available s w ->
+    answers s w budget results commands
+      (requests [m] 0 false s budget quota results (map encode commands)).
+Proof.
+  intros unique valid.
+  induction valid as [|[key i args rs|key i|bad] rest legal more ih];
+    intros s w budget results ready.
+  - cbn [map requests]. rewrite (no_output _ _ ready).
+    rewrite <- (total _ _ ready) at 1. unfold StoreEffects.budget.
+    rewrite Nat.add_sub. constructor.
+  - destruct legal as [field checked]. cbn [map encode requests request_id cond fst snd]. rewrite lookup.
+    cbn [nth_error]. rewrite (exported_field _ _ _ _ unique field), (no_imports _ _ ready),local.
+    destruct (run _ _ _ _ _) as [out next] eqn:ran.
+    destruct (call _ _ _ _ _ _ _ _ ready checked ran) as (u & observed & after).
+    destruct out as [[t value]|[fault t]].
+    + eapply returned; [exact observed|]. exact (ih t u next _ after).
+    + eapply failed. exact observed.
+  - destruct legal as [field checked]. cbn [map encode requests request_id cond fst snd]. rewrite lookup.
+    cbn [nth_error]. rewrite (exported_field _ _ _ _ unique field).
+    destruct (global_read _ _ _ ready checked) as (v & global & value).
+    rewrite value. eapply read; [exact global|]. now apply ih.
+  - cbn [map encode]. rewrite (refuses _ _ _ _ _ _ unique ready legal). now constructor.
+Qed.
+
+(* This is the successful-link policy of Lib.instantiate followed by
+   Lib.requests. A start trap stops before the first requested export. *)
+Definition start_then start s budget commands :=
+  match start with
+  | None => requests [m] 0 false s budget quota [] commands
+  | Some i =>
+      let '(out,next) := run [m] (func_addr 0 (functions (refs m)) i) [] s budget in
+      match out with
+      | Err (fault,_) => Failure fault
+      | Ok (t,_) => requests [m] 0 false t next quota [] commands
+      end
+  end.
+
+Inductive startup s w budget commands : option nat -> report -> Prop :=
+| no_start reply : answers s w budget [] commands reply ->
+    startup s w budget commands None reply
+| started i t next u reply :
+    invoke s w root m (0,i) i [] [] budget (Ok (t,None)) next u ->
+    answers t u next [] commands reply ->
+    startup s w budget commands (Some i) reply
+| stopped i t next u fault :
+    invoke s w root m (0,i) i [] [] budget (Err (fault,t)) next u ->
+    startup s w budget commands (Some i) (Failure fault).
+
+Theorem execute s w budget commands start :
+  NoDup (map ModuleValidation.label (exports m)) ->
+  Forall (typed (exports m) fts gs) commands ->
+  available s w ->
+  (forall i, start = Some i -> nth_error fts i = Some (Tf [] [])) ->
+  startup s w budget commands start (start_then start s budget (map encode commands)).
+Proof.
+  intros unique valid ready sig.
+  destruct start as [i|]; [|apply no_start; now apply batch].
+  unfold start_then. rewrite (no_imports _ _ ready),local.
+  destruct (run _ _ _ _ _) as [out next] eqn:ran.
+  destruct (call s w i [] [] _ _ _ ready (sig i eq_refl) ran) as (u & observed & after).
+  destruct out as [[t value]|[fault t]]; [|eapply stopped; exact observed].
+  destruct (CallSequence.completed _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ observed ltac:(discriminate))
+    as ([vs|] & result & checked & _); [|discriminate].
+  destruct vs; [|discriminate]. injection result as ->.
+  eapply started; [exact observed|]. exact (batch _ unique valid t u next [] after).
+Qed.
+End Standalone.
+
+(* Keep reservation failure distinct from segment failure. Successful
+   WasmCert instantiation below rules out the second failure branch. *)
+Definition run_module name source extra quota budget items :=
+  if Nat.ltb quota (Initialization.pages (ModuleContext.memory source)) then Failure Exhausted
+  else match Initialization.load quota source extra with
+    | None => Failure Unsupported
+    | Some (b,s) => start_then (guest name source extra b) quota
+        (ModuleValidation.startup extra) s budget items
+    end.
+
+Definition comparison source extra name fts w owner start quota budget root commands :=
+  let reply := run_module name source extra quota budget (map encode commands) in
+  if Nat.ltb quota (Initialization.pages (ModuleContext.memory source))
+  then Initialization.load quota source extra = None /\ reply = Failure Exhausted
+  else exists b s, Initialization.load quota source extra = Some (b,s) /\
+    startup (guest name source extra b) owner fts root s w budget commands start reply.
+
+Theorem from_bytes input source extra name :
+  ModuleValidation.decode UnicodeNames.utf8 (bytes input) = Some (source,extra) ->
+  ModuleContext.linked source = [] ->
+  exists tfs fs gs es ds fts defs outs,
+    let wasm := ModuleValidation.build source tfs fs gs es ds extra in
+    ModuleExecution.representation input source extra tfs fs gs es ds fts defs [] /\
+    (ModuleExecution.validates source tfs fs gs fts defs <->
+      instantiation_spec.module_typing wasm [] outs) /\
+    forall w owner exports start,
+      instantiation_func.interp_instantiate empty_store_record wasm [] = Some (w,owner,exports,start) ->
+      ModuleExecution.validates source tfs fs gs fts defs /\
+      start = ModuleValidation.startup extra /\
+      forall quota budget root commands,
+        Forall (typed (ModuleValidation.labels extra) fts (map modglob_type gs)) commands ->
+        comparison source extra name fts w owner start quota budget root commands.
+Proof.
+  intros hit empty. destruct (Initialization.from_bytes _ _ _ name hit empty)
+    as (tfs & fs & gs & es & ds & fts & defs & outs & encoded & checked & _).
+  exists tfs,fs,gs,es,ds,fts,defs,outs.
+  split; [exact encoded|]. split; [exact checked|]. intros w owner exports start ran.
+  destruct (Initialization.standalone _ _ _ _ _ _ _ _ _ _ name _ _ _ _ encoded ran)
+    as (_ & valid & same & selected & loaded).
+  split; [exact valid|]. split; [exact same|].
+  destruct (ModuleExecution.fields _ _ _ _ _ _ _ _ _ _ _ encoded) as [xs layout].
+  pose proof (SectionPayloads.export_names _ _ _ _ _ _ _ _ _ layout) as unique.
+  intros quota budget root commands legal. specialize (loaded quota).
+  unfold comparison,run_module.
+  destruct (Nat.ltb _ _); [now split|].
+  destruct loaded as (b & s & (made & imports & channel & charged & table & initial & links) & closed).
+  rewrite made. exists b,s. split; [reflexivity|]. subst start.
+  apply (execute (guest name source extra b) owner fts (map modglob_type gs) quota root
+    s w budget commands _ unique legal); [|assumption].
+  constructor; [now split|exact imports|exact channel|exact charged|exact (proj1 links)].
+Qed.
+
+
+(* Every parsed request, including a bad field or an ill-typed argument
+   list, has an interpretation. This does not assume requests succeed. *)
+Definition scoped labels (fts : list function_type) (gs : list global_type) :=
+  NoDup (map ModuleValidation.label labels) /\
+  (forall key i, In (key,0,i) labels -> i < length fts) /\
+  (forall key i, In (key,3,i) labels -> i < length gs).
+
+Lemma export_bounds check source input labels :
+  FunctionSections.counted (SectionPayloads.sequence (SectionPayloads.export_bytes check source))
+    input labels ->
+  forall key kind i, In (key,kind,i) labels -> i < ModuleValidation.total source kind.
+Proof.
+  intros entries. destruct entries as [|bs rest fields size entries]; [contradiction|].
+  clear size bs. induction entries as [|bs entry tail xs first more ih]; [contradiction|].
+  intros key kind i [eq|found].
+  - destruct first. injection eq as <- <- <-. assumption.
+  - exact (ih _ _ _ found).
+Qed.
+
+Lemma scoped_exports input source extra tfs fs gs es ds fts defs :
+  ModuleExecution.representation input source extra tfs fs gs es ds fts defs [] ->
+  ModuleContext.linked source = [] ->
+  scoped (ModuleValidation.labels extra) fts (map modglob_type gs).
+Proof.
+  intros [[xs layout] _ glob _ _] empty.
+  pose proof (export_bounds _ _ _ _ (SectionPayloads.export_entries _ _ _ _ _ _ _ _ _ layout)) as valid.
+  unfold ModuleValidation.total in valid. rewrite empty in valid.
+  split; [exact (SectionPayloads.export_names _ _ _ _ _ _ _ _ _ layout)|].
+  split; intros key i found.
+  - rewrite <- (ModuleValidation.paired_length _ _ _
+      (SectionPayloads.function_types _ _ _ _ _ _ _ _ _ layout)). exact (valid _ _ _ found).
+  - rewrite map_length,<- (ModuleValidation.paired_length _ _ _ glob). exact (valid _ _ _ found).
+Qed.
+
+Lemma classify labels fts gs item :
+  scoped labels fts gs -> supplied item ->
+  exists cmd, encode cmd = item /\ typed labels fts gs cmd.
+Proof.
+  intros [unique [calls reads]] bounded. destruct item as [[key [xs|]] [name|]];
+    try (eexists (Invalid _); split; [reflexivity|apply provider_absent]).
+  - change (words64 xs) in bounded.
+    destruct (exported labels key 0) as [i|] eqn:hit.
+    + apply export_hit in hit. specialize (calls _ _ hit). apply nth_error_Some in calls.
+      destruct (nth_error fts i) as [[ps rs]|] eqn:found; [|contradiction].
+      destruct (accepts (map StackTyping.tag ps) xs) eqn:ok.
+      * destruct (arguments _ _ bounded ok) as (vs & types & bits).
+        exists (Call key i vs rs). cbn [encode typed]. now rewrite types,bits.
+      * eexists (Invalid _). split; [reflexivity|]. eapply wrong_arguments;
+          [exact hit|exact found|exact bounded|].
+        intros vs <- <-. rewrite (proj1 (argument_words vs)) in ok. discriminate.
+    + eexists (Invalid _). split; [reflexivity|]. apply export_absent.
+      intros i exists_field. rewrite (exported_field _ _ _ _ unique exists_field) in hit. discriminate.
+  - destruct (exported labels key 3) as [i|] eqn:hit.
+    + apply export_hit in hit. exists (Get key i). split; [reflexivity|].
+      split; [exact hit|now apply (reads key)].
+    + eexists (Invalid _). split; [reflexivity|]. apply export_absent.
+      intros i exists_field. rewrite (exported_field _ _ _ _ unique exists_field) in hit. discriminate.
+Qed.
+
+Lemma classify_all labels fts gs items :
+  scoped labels fts gs -> Forall supplied items ->
+  exists commands, map encode commands = items /\ Forall (typed labels fts gs) commands.
+Proof.
+  intros scope bounded. induction bounded as [|item items current more [commands [<- legal]]].
+  - exists []. split; constructor.
+  - destruct (classify _ _ _ _ scope current) as (cmd & <- & valid).
+    exists (cmd :: commands). split; [reflexivity|now constructor].
+Qed.
+
+Theorem raw input source extra name :
+  ModuleValidation.decode UnicodeNames.utf8 (bytes input) = Some (source,extra) ->
+  ModuleContext.linked source = [] ->
+  exists tfs fs gs es ds fts defs outs,
+    let wasm := ModuleValidation.build source tfs fs gs es ds extra in
+    ModuleExecution.representation input source extra tfs fs gs es ds fts defs [] /\
+    (ModuleExecution.validates source tfs fs gs fts defs <->
+      instantiation_spec.module_typing wasm [] outs) /\
+    forall items, Forall supplied items ->
+      exists commands, map encode commands = items /\
+      Forall (typed (ModuleValidation.labels extra) fts (map modglob_type gs)) commands /\
+      forall w owner exports start,
+        interp_instantiate empty_store_record wasm [] = Some (w,owner,exports,start) ->
+        ModuleExecution.validates source tfs fs gs fts defs /\ start = ModuleValidation.startup extra /\
+        forall quota budget root,
+          comparison source extra name fts w owner start quota budget root commands.
+Proof.
+  intros hit empty. destruct (from_bytes _ _ _ name hit empty)
+    as (tfs & fs & gs & es & ds & fts & defs & outs & encoded & checked & run).
+  exists tfs,fs,gs,es,ds,fts,defs,outs.
+  split; [exact encoded|]. split; [exact checked|]. intros items bounded.
+  destruct (classify_all _ _ _ _ (scoped_exports _ _ _ _ _ _ _ _ _ _ encoded empty) bounded)
+    as (commands & same & typed).
+  exists commands. split; [exact same|]. split; [exact typed|].
+  intros w owner exports start loaded.
+  destruct (run _ _ _ _ loaded) as [valid [address verified]].
+  split; [assumption|]. split; [assumption|]. intros quota budget root. now apply verified.
+Qed.
+
+Print Assumptions raw.

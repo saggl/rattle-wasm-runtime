@@ -48,7 +48,10 @@ including cuts through loops and recursion. It covers every decoded
 Core 1.0 instruction, given successful WasmCert instantiation, matching
 bindings and stores, and typed arguments. For a [standalone module](tests/Initialization.v.in)
 with no imports, Coq derives those bindings and stores from successful
-WasmCert instantiation in an empty store. The [reference rules](tests/Reference.v)
+WasmCert instantiation in an empty store. The [batch proof](tests/Requests.v.in)
+then follows the optional start function and any list of parsed requests,
+including invalid requests, traps and resource limits.
+The [reference rules](tests/Reference.v)
 use WasmCert reductions and explicit rules for 36 numeric instructions
 and five signed loads. Those rules address differences in the pinned
 model, including shift counts and [sign extension](#memory-loads).
@@ -1915,6 +1918,22 @@ indices. The first call is the start function if present. Without a start
 the theorem allows any defined function with matching arguments. Export
 selection is a separate step.
 
+[Requests.raw](tests/Requests.v.in) covers that selection and an entire
+batch for a standalone module. Each request supplies an export name,
+optional argument words and an optional provider name. The proof derives
+the target and argument types, or explains rejection by a missing provider,
+missing export of the requested kind, wrong arity or out-of-range word.
+It assumes each supplied argument fits in 64 bits, as in the parsed API.
+
+The [call sequence proof](tests/CallSequence.v) carries the same reference
+store from a successful start to the first request and between successive
+calls. Later calls and global reads see earlier writes. The batch shares
+one fuel counter and reports the final allocated page count. A failed
+start or request ends the batch without returning partial results.
+This proof uses the translated request equations and the project's Core
+reference rules. It assumes successful WasmCert instantiation and covers
+the normal startup policy, where a start trap is an error.
+
 [CallExecution.invoke](tests/CallExecution.v) handles a set of linked
 functions given corresponding bindings, signatures, tables and typed
 closures. The proof follows suspended callers, restores their stacks
@@ -2083,7 +2102,7 @@ discrepancies described above.
 
 #### Shared equations
 
-The Coq proofs use 341 distinct equations from the AnTT sources.
+The Coq proofs use 351 distinct equations from the AnTT sources.
 For example, the loop rule puts an empty label on the label stack even
 when the loop returns a value. Coq checks that equation for arbitrary
 loop bodies, enclosing labels and parent stacks.
@@ -2099,6 +2118,7 @@ loop bodies, enclosing labels and parent stacks.
 | [Truncation](proofs/CoreFloat.antt) | The input fields, truncation toward zero, range checks and output bits agree with the arithmetic rule for all eight float-to-integer conversions. |
 | [Machine](proofs/Machine.antt) | The interpreter charges for calls, host access, traps and returns. Its input and output rules agree with a WasmCert host for supplied byte buffers. |
 | [Entry and budgets](specs/Lib.antt) | The entry checks select the decoded body and initialize the frame. The shared counter accounts for each charged step up to a terminal transition or a fuel cut. |
+| [Requests](specs/Lib.antt) | Starting from a standalone instance, the host receives the ordered results, fuel and pages, or the first failure. |
 | [Store updates](proofs/ArrayMemory.antt) | Every execution prefix preserves page accounting, memory limits, unselected memory slots and output permissions. |
 | [Control flow](proofs/Continuations.antt) | The flat instruction scan and label stack locate branch destinations and retain the carried operands for corresponding nested code. |
 | [Operand stack](proofs/Evaluation.antt) and [numeric dispatch](proofs/Reduction.antt) | Local changes agree with the sparse frame. Integer casts and reinterpretations preserve the specified bits. Truncation consumes fuel on success and on a trap. |
@@ -2158,7 +2178,7 @@ patterns for recursive cases. Python translates the terms, including matches and
 Missing, duplicate or unexpected cases fail the build.
 The script also checks archive digests, builds the required theories,
 copies the signature tables and examples into equalities checked by Coq,
-and rechecks all 58 proof files with `coqchk`.
+and rechecks all 60 proof files with `coqchk`.
 To reproduce it on Debian 12 with `ca-certificates`, `make`, `python3`,
 `coq`, `libcoq-mathcomp-ssreflect`, `libcoq-ext-lib` and `libcoq-flocq`
 installed, run

@@ -341,6 +341,38 @@ def initialization():
     return fill("Initialization", [], [], clauses)
 
 
+def requests():
+    specs = Path(__file__).resolve().parents[1] / "specs/Lib.antt"
+    rules = equations(specs, "abbrev pub exported :", "abbrev pub accepts :")
+    rules += equations(specs, "abbrev pub func_addr :", "abbrev pub matches_function :")
+    rules += equations(specs, "abbrev pub read_global :", "abbrev pub const_value :")
+    rules += equations(specs, "abbrev pub request_id :", "pub data Response :")
+    rules += equations(specs, "List ℕ → Requests → Result Report Fault", "-- Element and data writes")
+    clauses = []
+    for rule in rules:
+        # Project RefValue to its current bytes. The two Result types have
+        # distinct constructors in Coq. Preserve the inner invocation result.
+        lhs, rhs = rule.split(" =", 1)
+        if lhs.startswith("exported "):
+            rhs = rhs.replace("item.0", "(fst (fst item))").replace("item.1", "(snd (fst item))")
+            rhs = rhs.replace("item.2", "(snd item)")
+        for field, term in (
+            ("text_eq", "ModuleFraming.equal"), ("m.name", "(MeteredCalls.name m)"),
+            ("name.now", "name"), ("m.exports", "(exports m)"),
+            ("item.0.now", "(fst (fst item))"), ("item.1", "(snd (fst item))"),
+            ("item.2", "(snd item)"), ("m.refs.functions", "(functions (refs m))"),
+            ("m.refs.globals", "(global_refs (refs m))"), ("store.globals", "(globals store)"),
+            ("store.output", "(output store)"), ("store.pages_left", "(pages_left store)"),
+            ("budget.1", "(snd budget)"), ("let response : Response =", "let response ="),
+            ("let (outcome, left) =", "let '(outcome, remaining) :="),
+            ("next left pages", "next remaining pages"), ("Err Unsupported", "Failure Unsupported"),
+            ("Err fault", "Failure fault"), ("Ok (response,", "Success (response,"),
+        ):
+            rhs = rhs.replace(field, term)
+        clauses.append(lhs + " =" + rhs)
+    return fill("Requests", [], [], clauses)
+
+
 def store_effects():
     proofs = Path(__file__).resolve().parents[1] / "proofs"
     memory = proofs / "ArrayMemory.antt"
@@ -826,6 +858,8 @@ def prove(work):
         "CallExecution": Path(__file__).with_name("CallExecution.v").read_text(),
         "ModuleExecution": Path(__file__).with_name("ModuleExecution.v").read_text(),
         "Initialization": initialization(),
+        "CallSequence": Path(__file__).with_name("CallSequence.v").read_text(),
+        "Requests": requests(),
         "LinkedExports": linked_exports(),
         "CallExample": call_example(),
     }
