@@ -1,0 +1,349 @@
+(* SPDX-License-Identifier: Apache-2.0 *)
+From Coq Require Import List Arith ZArith Lia.
+From Wasm Require Import datatypes operations opsem interpreter_func.
+From Proof Require Import IndexDecoding BodyStream.
+Import ListNotations interpreter_func.EmptyHost.
+Local Open Scope bool_scope.
+Local Definition not := negb.
+
+Definition checked (width : nat) (sign negative : bool) (n : nat) :=
+  @checked width sign negative n@.
+Definition target (op : nat) := @target op@.
+
+(* The upper endpoint of signed i64 truncation in WasmCert v1.0 is
+   Int32.max_signed. Both source formats can represent 2^31 exactly. *)
+Example signed_i64_limit :
+  let a := Floats.Float32.of_bits (Integers.Int.repr 0x4f000000) in
+  let b := Floats.Float.of_bits (Integers.Int64.repr 0x41e0000000000000) in
+  Wasm_float.Float32.trunco a = Some 2147483648%Z /\
+  Wasm_float.Float64.trunco b = Some 2147483648%Z /\
+  cvt T_i64 (Some SX_S) (VAL_float32 a) = None /\
+  cvt T_i64 (Some SX_S) (VAL_float64 b) = None /\
+  (2147483648 <= Wasm_int.Int64.max_signed)%Z.
+Proof. repeat split; discriminate. Qed.
+
+(* Start with the exact truncated magnitude. Test the endpoints on Z
+   independently and compare both the trap decision and the result bits. *)
+Local Open Scope Z_scope.
+Definition range (bits : nat) (signed : bool) (z : Z) :=
+  let half := 2 ^ Z.of_nat (bits - 1)%nat in
+  let modulus := 2 ^ Z.of_nat bits in
+  let lo := if signed then -half else 0 in
+  let hi := if signed then half else modulus in
+  if (lo <=? z) && (z <? hi) then Some (z mod modulus) else None.
+
+Lemma checked_range bits sign negative n :
+  (0 < bits)%nat ->
+  option_map Z.of_nat (checked bits sign negative n) =
+    range bits sign (if negative then - Z.of_nat n else Z.of_nat n).
+Proof.
+  intros positive. unfold range, checked, cond, ltb, leb, eqb, not.
+  change 2 with (Z.of_nat 2%nat). rewrite <- !Nat2Z.inj_pow.
+  assert (wide : (2 ^ bits = 2 * 2 ^ (bits - 1))%nat).
+  { rewrite <- Nat.pow_succ_r by lia. f_equal. lia. }
+  assert (half : (0 < 2 ^ (bits - 1))%nat) by (pose proof (Nat.pow_nonzero 2 (bits-1) ltac:(discriminate)); lia).
+  destruct sign, negative; cbn [negb orb].
+  all: destruct (Z.leb _ _) eqn:lo; [apply Z.leb_le in lo|apply Z.leb_gt in lo].
+  all: destruct (Z.ltb _ _) eqn:hi; [apply Z.ltb_lt in hi|apply Z.ltb_ge in hi];
+    cbn [andb];
+    repeat match goal with
+    | |- context [Nat.leb ?a ?b] =>
+        destruct (Nat.leb a b) eqn:le; [apply Nat.leb_le in le|apply Nat.leb_gt in le]
+    | |- context [Nat.ltb ?a ?b] =>
+        destruct (Nat.ltb a b) eqn:lt; [apply Nat.ltb_lt in lt|apply Nat.ltb_ge in lt]
+    | |- context [Nat.eqb ?a ?b] =>
+        destruct (Nat.eqb a b) eqn:eq; [apply Nat.eqb_eq in eq|apply Nat.eqb_neq in eq]
+    end; cbn [andb option_map]; try reflexivity; try lia.
+  all: f_equal.
+  all: try solve [symmetry; apply Z.mod_small; lia].
+  all: try solve [assert (n = 0%nat) by lia; subst; now rewrite Z.mod_0_l by lia].
+  rewrite Nat2Z.inj_mod, Nat2Z.inj_sub by lia.
+  replace (Z.of_nat (2 ^ bits) - Z.of_nat n) with
+    (- Z.of_nat n + 1 * Z.of_nat (2 ^ bits)) by lia.
+  apply Z.mod_add. lia.
+Qed.
+
+Example signed_i32_negative :
+  let a := Floats.Float32.of_bits (Integers.Int.repr 0xbf800000) in
+  let b := Floats.Float.of_bits (Integers.Int64.repr 0xbff0000000000000) in
+  Wasm_float.Float32.trunco a = Some (-1) /\
+  Wasm_float.Float64.trunco b = Some (-1) /\
+  cvt T_i32 (Some SX_S) (VAL_float32 a) = None /\
+  cvt T_i32 (Some SX_S) (VAL_float64 b) = None /\
+  range 32 true (-1) = Some 4294967295.
+Proof. repeat split. Qed.
+
+(* Relate CoreFloat.integer to the reference's truncated integer before
+   its conversion dispatch and range checks. Work at arbitrary precision. *)
+Definition magnitude (m : positive) e :=
+  (Pos.to_nat m * 2 ^ Z.to_nat e / 2 ^ Z.to_nat (-e))%nat.
+
+Definition truncate {prec emax} bits signed (x : Binary.binary_float prec emax) :=
+  match x with
+  | Binary.B754_zero s => checked bits signed s 0
+  | Binary.B754_finite s m e _ => checked bits signed s (magnitude m e)
+  | _ => None
+  end.
+
+Definition truncated {prec emax} (x : Binary.binary_float prec emax) :=
+  match x with
+  | Binary.B754_zero _ => Some 0
+  | Binary.B754_finite s m e _ =>
+    let z := Z.of_nat (magnitude m e) in Some (if s then -z else z)
+  | _ => None
+  end.
+
+Lemma scaled m e :
+  Z.of_nat (magnitude m e) =
+    match e with
+    | Z0 => Z.pos m
+    | Zpos k => Z.pos m * Z.pow_pos 2 k
+    | Zneg k => Z.pos m / Z.pow_pos 2 k
+    end.
+Proof.
+  unfold magnitude. rewrite Nat2Z.inj_div, Nat2Z.inj_mul, !Nat2Z.inj_pow, positive_nat_Z.
+  destruct e as [|k|k].
+  - now rewrite Z.div_1_r, Z.mul_1_r.
+  - rewrite Z2Nat.id by lia. now rewrite Z.div_1_r.
+  - rewrite (Z2Nat.id (- Z.neg k)) by lia. now rewrite Z.mul_1_r.
+Qed.
+
+Lemma truncation_range prec emax bits signed (x : Binary.binary_float prec emax) :
+  (0 < bits)%nat ->
+  option_map Z.of_nat (truncate bits signed x) =
+    option_bind (range bits signed) (truncated x).
+Proof.
+  intros positive. destruct x as [s| | |s m e valid]; try reflexivity.
+  - cbn [truncate truncated option_bind]. rewrite checked_range by assumption.
+    now destruct s.
+  - apply checked_range. assumption.
+Qed.
+
+Lemma source32 (x : Floats.float32) : truncated x = Wasm_float.Float32.trunco x.
+Proof.
+  destruct x as [s| | |s m e valid]; try reflexivity.
+  cbn [truncated]. rewrite scaled. destruct e, s; try reflexivity.
+  cbn [Wasm_float.Float32.trunco Wasm_float.Float32.ZofB_param]. now rewrite Z.mul_opp_l.
+Qed.
+
+Lemma source64 (x : Floats.float) : truncated x = Wasm_float.Float64.trunco x.
+Proof.
+  destruct x as [s| | |s m e valid]; try reflexivity.
+  cbn [truncated]. rewrite scaled. destruct e, s; try reflexivity.
+  cbn [Wasm_float.Float64.trunco Wasm_float.Float64.ZofB_param]. now rewrite Z.mul_opp_l.
+Qed.
+
+Definition integer_bits (v : datatypes.value) :=
+  match v with
+  | VAL_int32 x => Some (Wasm_int.Int32.unsigned x)
+  | VAL_int64 x => Some (Wasm_int.Int64.unsigned x)
+  | _ => None
+  end.
+
+(* For either unsigned target, the full instruction agrees with the
+   translated range test even on nonfinite inputs and negative fractions. *)
+Lemma unsigned_range n z :
+  range n false z =
+    if (z >=? 0) && (z <=? 2 ^ Z.of_nat n - 1) then Some (z mod 2 ^ Z.of_nat n) else None.
+Proof.
+  unfold range.
+  assert ((z >=? 0) = (0 <=? z)) as low.
+  { apply Bool.eq_true_iff_eq. rewrite Z.geb_le, Z.leb_le. reflexivity. }
+  assert ((z <=? 2 ^ Z.of_nat n - 1) = (z <? 2 ^ Z.of_nat n)) as high.
+  { apply Bool.eq_true_iff_eq. rewrite Z.leb_le, Z.ltb_lt. lia. }
+  now rewrite low, high.
+Qed.
+
+Lemma unsigned32 z :
+  option_bind integer_bits
+    (option_map VAL_int32 (Wasm_float.Float32.to_int_range i32m 0 Wasm_int.Int32.max_unsigned z))
+    = range 32 false z.
+Proof.
+  rewrite unsigned_range. unfold Wasm_float.Float32.to_int_range.
+  change (2 ^ Z.of_nat 32 - 1) with Wasm_int.Int32.max_unsigned.
+  destruct (_ && _)%bool; [|reflexivity]. apply (f_equal (Some (A:=Z))).
+  apply Wasm_int.Int32.unsigned_repr_eq.
+Qed.
+Lemma unsigned64 z :
+  option_bind integer_bits
+    (option_map VAL_int64 (Wasm_float.Float32.to_int_range i64m 0 Wasm_int.Int64.max_unsigned z))
+    = range 64 false z.
+Proof.
+  rewrite unsigned_range. unfold Wasm_float.Float32.to_int_range.
+  change (2 ^ Z.of_nat 64 - 1) with Wasm_int.Int64.max_unsigned.
+  destruct (_ && _)%bool; [|reflexivity]. apply (f_equal (Some (A:=Z))).
+  apply Wasm_int.Int64.unsigned_repr_eq.
+Qed.
+
+Theorem unsigned_f32 (x : Floats.float32) :
+  option_bind integer_bits (cvt T_i32 (Some SX_U) (VAL_float32 x)) =
+    option_map Z.of_nat (truncate (target 169) false x) /\
+  option_bind integer_bits (cvt T_i64 (Some SX_U) (VAL_float32 x)) =
+    option_map Z.of_nat (truncate (target 175) false x).
+Proof.
+  change (target 169) with 32%nat. change (target 175) with 64%nat.
+  rewrite !truncation_range by lia. rewrite source32.
+  change (option_bind integer_bits (option_map VAL_int32 (Wasm_float.Float32.ui32_trunc x)) =
+          option_bind (range 32 false) (Wasm_float.Float32.trunco x) /\
+          option_bind integer_bits (option_map VAL_int64 (Wasm_float.Float32.ui64_trunc x)) =
+          option_bind (range 64 false) (Wasm_float.Float32.trunco x)).
+  unfold Wasm_float.Float32.ui32_trunc, Wasm_float.Float32.ui64_trunc.
+  destruct (Wasm_float.Float32.trunco x); split; [apply unsigned32|apply unsigned64|reflexivity..].
+Qed.
+
+Theorem unsigned_f64 (x : Floats.float) :
+  option_bind integer_bits (cvt T_i32 (Some SX_U) (VAL_float64 x)) =
+    option_map Z.of_nat (truncate (target 171) false x) /\
+  option_bind integer_bits (cvt T_i64 (Some SX_U) (VAL_float64 x)) =
+    option_map Z.of_nat (truncate (target 177) false x).
+Proof.
+  change (target 171) with 32%nat. change (target 177) with 64%nat.
+  rewrite !truncation_range by lia. rewrite source64.
+  change (option_bind integer_bits (option_map VAL_int32 (Wasm_float.Float64.ui32_trunc x)) =
+          option_bind (range 32 false) (Wasm_float.Float64.trunco x) /\
+          option_bind integer_bits (option_map VAL_int64 (Wasm_float.Float64.ui64_trunc x)) =
+          option_bind (range 64 false) (Wasm_float.Float64.trunco x)).
+  unfold Wasm_float.Float64.ui32_trunc, Wasm_float.Float64.ui64_trunc.
+  destruct (Wasm_float.Float64.trunco x); split; [apply unsigned32|apply unsigned64|reflexivity..].
+Qed.
+
+(* For i32 the reference dispatches to ui32_trunc for both signs. *)
+Definition pinned64 z :=
+  if (z <=? Wasm_int.Int32.max_signed) then range 64 true z else None.
+
+Lemma signed64 z :
+  option_bind integer_bits
+    (option_map VAL_int64 (Wasm_float.Float32.to_int_range i64m
+      Wasm_int.Int64.min_signed Wasm_int.Int32.max_signed z)) = pinned64 z.
+Proof.
+  unfold Wasm_float.Float32.to_int_range, pinned64, range.
+  change (- 2 ^ Z.of_nat (64 - 1)%nat) with Wasm_int.Int64.min_signed.
+  rewrite Z.geb_leb. destruct (z <=? Wasm_int.Int32.max_signed) eqn:ok.
+  - assert ((z <? 2 ^ Z.of_nat 63) = true) as high.
+    { apply Z.ltb_lt. apply Z.leb_le in ok. eapply Z.le_lt_trans; [exact ok|reflexivity]. }
+    change (64 - 1)%nat with 63%nat. rewrite high.
+    destruct (_ && _)%bool; [|reflexivity]. apply (f_equal (Some (A:=Z))).
+    apply Wasm_int.Int64.unsigned_repr_eq.
+  - rewrite Bool.andb_false_r. reflexivity.
+Qed.
+
+Theorem signed_f32 (x : Floats.float32) :
+  option_bind integer_bits (cvt T_i32 (Some SX_S) (VAL_float32 x)) =
+    option_bind (range 32 false) (truncated x) /\
+  option_bind integer_bits (cvt T_i64 (Some SX_S) (VAL_float32 x)) =
+    option_bind pinned64 (truncated x).
+Proof.
+  split.
+  - rewrite <- (truncation_range _ _ 32 false x ltac:(lia)).
+    exact (proj1 (unsigned_f32 x)).
+  - rewrite source32.
+    change (option_bind integer_bits (option_map VAL_int64 (Wasm_float.Float32.si64_trunc x)) =
+      option_bind pinned64 (Wasm_float.Float32.trunco x)).
+    unfold Wasm_float.Float32.si64_trunc. destruct (Wasm_float.Float32.trunco x);
+      [apply signed64|reflexivity].
+Qed.
+
+Theorem signed_f64 (x : Floats.float) :
+  option_bind integer_bits (cvt T_i32 (Some SX_S) (VAL_float64 x)) =
+    option_bind (range 32 false) (truncated x) /\
+  option_bind integer_bits (cvt T_i64 (Some SX_S) (VAL_float64 x)) =
+    option_bind pinned64 (truncated x).
+Proof.
+  split.
+  - rewrite <- (truncation_range _ _ 32 false x ltac:(lia)).
+    exact (proj1 (unsigned_f64 x)).
+  - rewrite source64.
+    change (option_bind integer_bits (option_map VAL_int64 (Wasm_float.Float64.si64_trunc x)) =
+      option_bind pinned64 (Wasm_float.Float64.trunco x)).
+    unfold Wasm_float.Float64.si64_trunc. destruct (Wasm_float.Float64.trunco x);
+      [apply signed64|reflexivity].
+Qed.
+
+(* Exact intervals on which the pinned and Core results differ.
+   These are intervals of the truncated integer, so −0.5 maps to zero. *)
+Lemma mismatch32 z :
+  range 32 false z <> range 32 true z <->
+    (-2147483648 <= z < 0 \/ 2147483648 <= z < 4294967296).
+Proof.
+  unfold range.
+  change ((if (0 <=? z) && (z <? 4294967296) then Some (z mod 4294967296) else None) <>
+    (if (-2147483648 <=? z) && (z <? 2147483648) then Some (z mod 4294967296) else None) <->
+    (-2147483648 <= z < 0 \/ 2147483648 <= z < 4294967296)).
+  destruct ((0 <=? z) && (z <? 4294967296))%bool eqn:a;
+    destruct ((-2147483648 <=? z) && (z <? 2147483648))%bool eqn:b;
+    rewrite ?Bool.andb_true_iff, ?Bool.andb_false_iff,
+      ?Z.leb_le, ?Z.ltb_lt, ?Z.leb_gt, ?Z.ltb_ge in a;
+    rewrite ?Bool.andb_true_iff, ?Bool.andb_false_iff,
+      ?Z.leb_le, ?Z.ltb_lt, ?Z.leb_gt, ?Z.ltb_ge in b;
+    split; intros; try discriminate; try lia; try congruence; try (exfalso; lia).
+Qed.
+
+Lemma mismatch64 z :
+  pinned64 z <> range 64 true z <-> 2147483648 <= z < 9223372036854775808.
+Proof.
+  unfold pinned64, range.
+  change Wasm_int.Int32.max_signed with 2147483647.
+  change (- 2 ^ Z.of_nat (64 - 1)%nat) with (-9223372036854775808).
+  change (2 ^ Z.of_nat (64 - 1)%nat) with 9223372036854775808.
+  destruct (z <=? 2147483647) eqn:ok.
+  - apply Z.leb_le in ok. split; [congruence|lia].
+  - apply Z.leb_gt in ok.
+    destruct ((-9223372036854775808 <=? z) && (z <? 9223372036854775808))%bool eqn:b;
+      rewrite ?Bool.andb_true_iff, ?Bool.andb_false_iff,
+        ?Z.leb_le, ?Z.ltb_lt, ?Z.leb_gt, ?Z.ltb_ge in b;
+      split; intros; try discriminate; try lia; try congruence; try (exfalso; lia).
+Qed.
+
+Definition signed_source (v : datatypes.value) :=
+  match v with
+  | VAL_float32 x => truncated x
+  | VAL_float64 x => truncated x
+  | _ => None
+  end.
+
+Definition compatible t sign v :=
+  match t,sign,signed_source v with
+  | T_i32,Some SX_S,Some z =>
+      ~ (-2147483648 <= z < 0 \/ 2147483648 <= z < 4294967296)
+  | T_i64,Some SX_S,Some z => ~ (2147483648 <= z < 9223372036854775808)
+  | _,_,_ => True
+  end.
+
+Lemma result_equal (a b : option Z) : ~ (a <> b) -> a = b.
+Proof.
+  intros h. destruct a as [x|], b as [y|]; try reflexivity; try (exfalso; apply h; discriminate).
+  destruct (Z.eq_dec x y); [now subst|exfalso; apply h; congruence].
+Qed.
+
+Lemma compatible_result v :
+  (compatible T_i32 (Some SX_S) v ->
+     option_bind (range 32 false) (signed_source v) = option_bind (range 32 true) (signed_source v)) /\
+  (compatible T_i64 (Some SX_S) v ->
+     option_bind pinned64 (signed_source v) = option_bind (range 64 true) (signed_source v)).
+Proof.
+  unfold compatible. destruct (signed_source v) as [z|]; [|split; intros; reflexivity].
+  split; intros ok; apply result_equal.
+  - intro bad. apply ok. now apply mismatch32.
+  - intro bad. apply ok. now apply mismatch64.
+Qed.
+
+Lemma signed_match v :
+  (typeof v = T_f32 \/ typeof v = T_f64) ->
+  (compatible T_i32 (Some SX_S) v ->
+     option_bind integer_bits (cvt T_i32 (Some SX_S) v) =
+     option_bind (range 32 true) (signed_source v)) /\
+  (compatible T_i64 (Some SX_S) v ->
+     option_bind integer_bits (cvt T_i64 (Some SX_S) v) =
+     option_bind (range 64 true) (signed_source v)).
+Proof.
+  intros kind. destruct v as [a|a|x|x]; try (destruct kind; discriminate).
+  - destruct (signed_f32 x) as [narrow wide]. rewrite narrow, wide.
+    change (truncated x) with (signed_source (VAL_float32 x)).
+    apply compatible_result.
+  - destruct (signed_f64 x) as [narrow wide]. rewrite narrow, wide.
+    change (truncated x) with (signed_source (VAL_float64 x)).
+    apply compatible_result.
+Qed.
+
+Print Assumptions truncation_range.
+Print Assumptions signed_match.

@@ -998,6 +998,22 @@ for name in ("i32", "i64", "f32", "f64", "f32_bitwise", "f64_bitwise", "f32_cmp"
         run(data, 0, b"2147483648\n2147483648\n",
             *trunc, str(0xc1e0000000000001), *trunc, str(0xc1e00000001fffff))
         run(data, 3, b"", *trunc, str(0xc1e0000000200000))
+        # Signed i32 truncation of -1 must succeed for both input formats.
+        run(data, 0, b"4294967295\n4294967295\n",
+            "--invoke", "i32.trunc_f32_s", str(0xbf800000),
+            "--invoke", "i32.trunc_f64_s", str(0xbff0000000000000))
+        # Both signed i64 conversions accept 2^31. WasmCert v1.0 uses
+        # the i32 upper bound here. Core permits values up to 2^63 - 1.
+        for fmt, first, last, limit in (
+            ("f32", 0x4f000000, 0x5effffff, 0x5f000000),
+            ("f64", 0x41e0000000000000, 0x43dfffffffffffff, 0x43e0000000000000),
+        ):
+            run(data, 3, b"", "--invoke", f"i32.trunc_{fmt}_s", str(first))
+            trunc = ["--invoke", f"i64.trunc_{fmt}_s"]
+            step = 1 << (39 if fmt == "f32" else 10)
+            run(data, 0, b"2147483648\n%d\n" % ((1 << 63) - step),
+                *trunc, str(first), *trunc, str(last))
+            run(data, 3, b"", *trunc, str(limit))
     operators = re.findall(r"\(([if]\d+\.\w+) \(local\.get \$x\)( \(local\.get \$y\))?\)", source)
     if case != "module" or len(operators) != source.count("(func "):
         raise SystemExit(f"unexpected numeric functions in {name}.wast")

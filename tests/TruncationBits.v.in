@@ -1,0 +1,229 @@
+(* SPDX-License-Identifier: Apache-2.0 *)
+From Coq Require Import List Arith ZArith Lia.
+From Wasm Require Import datatypes operations opsem interpreter_func.
+From Proof Require Import IndexDecoding FunctionBridge BodyStream GlobalValues Truncation MemoryLoads MemoryExecution.
+Import ListNotations interpreter_func.EmptyHost.
+Local Open Scope bool_scope.
+Local Notation suc := S.
+
+(* These are the raw-bit equations used in CoreFloat.trunc_raw_step. *)
+Inductive format := binary32 | binary64.
+Definition select (fmt : format) (a b : nat) :=
+  match fmt with
+  | binary32 => @select binary32 a _@
+  | binary64 => @select binary64 _ b@
+  end.
+Definition source (op : nat) := @source op@.
+Definition trunc_fields bits sign hidden high shift s (exponent t : nat) :=
+  match exponent with
+  | O => @trunc_fields bits sign hidden high shift s zero t@
+  | S k => @trunc_fields bits sign hidden high shift s (suc k) t@
+  end.
+Definition trunc_word bits sign hidden high shift x :=
+  @trunc_word bits sign hidden high shift x@.
+Definition trunc_raw op x := @trunc_raw op x@.
+
+(* Flocq puts the whole power of two in one signed exponent. *)
+Lemma shift_magnitude m k l :
+  magnitude m (Z.of_nat k - Z.of_nat l) = Pos.to_nat m * 2 ^ k / 2 ^ l.
+Proof.
+  unfold magnitude.
+  set (a := Z.to_nat (Z.of_nat k - Z.of_nat l)).
+  set (b := Z.to_nat (- (Z.of_nat k - Z.of_nat l))).
+  assert (a + l = k + b) as same by (unfold a, b; lia).
+  assert (nz : forall n, 2 ^ n <> 0) by (intros; apply Nat.pow_nonzero; discriminate).
+  rewrite <- (Nat.div_mul_cancel_r _ (2 ^ b) (2 ^ l)) by apply nz.
+  rewrite <- (Nat.div_mul_cancel_r (Pos.to_nat m * 2 ^ k) (2 ^ l) (2 ^ b)) by apply nz.
+  now rewrite <- !Nat.mul_assoc, <- !Nat.pow_add_r, same, (Nat.add_comm l b).
+Qed.
+
+Lemma fields_split mw ew x :
+  Bits.split_bits (Z.of_nat mw) (Z.of_nat ew) (Z.of_nat x) =
+    let weight := 2 ^ mw * 2 ^ ew in
+    (Nat.leb weight x, Z.of_nat (x mod 2 ^ mw), Z.of_nat (x mod weight / 2 ^ mw)).
+Proof.
+  unfold Bits.split_bits.
+  change 2%Z with (Z.of_nat 2).
+  rewrite <- !Nat2Z.inj_pow, <- Nat2Z.inj_mul, <- !Nat2Z.inj_mod, <- Nat2Z.inj_div.
+  rewrite <- Nat2Z.inj_mod.
+  assert (nz : forall n, 2 ^ n <> 0) by (intros; apply Nat.pow_nonzero; discriminate).
+  rewrite Nat.mod_mul_r by apply nz. rewrite (Nat.mul_comm (2 ^ mw) (_ mod _)), Nat.div_add by apply nz.
+  rewrite (Nat.div_small (_ mod _)), Nat.add_0_l by (apply Nat.mod_upper_bound; apply nz).
+  f_equal. f_equal. apply Bool.eq_true_iff_eq. rewrite Z.leb_le, Nat.leb_le. lia.
+Qed.
+
+Definition full_trunc bits sign x :=
+  match x with
+  | Binary.F754_zero s => checked bits sign s 0
+  | Binary.F754_finite s m e => checked bits sign s (magnitude m e)
+  | _ => None
+  end.
+
+Lemma full_value prec emax bits sign (x : Binary.binary_float prec emax) :
+  truncate bits sign x = full_trunc bits sign (Binary.B2FF prec emax x).
+Proof. destruct x; reflexivity. Qed.
+
+Lemma fields_agree bits sign mw ew shift x :
+  0 < ew ->
+  SpecFloat.emin (Z.of_nat mw + 1) (2 ^ (Z.of_nat ew - 1)) = (-Z.of_nat shift)%Z ->
+  trunc_word bits sign (2 ^ mw) (2 ^ ew - 1) shift x =
+    full_trunc bits sign (Bits.binary_float_of_bits_aux (Z.of_nat mw) (Z.of_nat ew) (Z.of_nat x)).
+Proof.
+  intros positive offset.
+  unfold Bits.binary_float_of_bits_aux, trunc_word. rewrite fields_split, offset.
+  assert (wide : 0 < 2 ^ ew) by (apply Nat.neq_0_lt_0, Nat.pow_nonzero; discriminate).
+  replace (2 ^ ew - 1 + 1) with (2 ^ ew) by lia.
+  cbn zeta. unfold leb.
+  generalize (Nat.leb (2 ^ mw * 2 ^ ew) x) (x mod 2 ^ mw) (x mod (2 ^ mw * 2 ^ ew) / 2 ^ mw).
+  intros s t [|k].
+  - cbn [trunc_fields]. destruct t as [|n].
+    + rewrite Nat.div_0_l by (apply Nat.pow_nonzero; discriminate). reflexivity.
+    + change (checked bits sign s (S n / 2 ^ shift) =
+        checked bits sign s (magnitude (Pos.of_succ_nat n) (Z.of_nat 0 - Z.of_nat shift))).
+      now rewrite shift_magnitude, SuccNat2Pos.id_succ, Nat.mul_1_r.
+  - cbn [trunc_fields]. change (Zeq_bool (Z.of_nat (S k)) 0) with false.
+    change 2%Z with (Z.of_nat 2).
+    rewrite <- !Nat2Z.inj_pow.
+    assert (top : Zeq_bool (Z.of_nat (S k)) (Z.of_nat (2 ^ ew) - 1) =
+                  eqb (S k) (2 ^ ew - 1)).
+    { apply Bool.eq_true_iff_eq. unfold eqb. rewrite <- Zeq_is_eq_bool, Nat.eqb_eq. lia. }
+    rewrite top. unfold cond. destruct (eqb (S k) (2 ^ ew - 1)).
+    + destruct t; reflexivity.
+    + replace (Z.of_nat (S k) + - Z.of_nat shift - 1)%Z with
+        (Z.of_nat k - Z.of_nat shift)%Z by lia.
+      replace (Z.of_nat t + Z.of_nat (2 ^ mw))%Z with (Z.of_nat (2 ^ mw + t)) by lia.
+      remember (2 ^ mw + t) as v eqn:sum. destruct v as [|n].
+      * pose proof (Nat.pow_nonzero 2 mw ltac:(discriminate)). lia.
+      * change (checked bits sign s (S n * 2 ^ k / 2 ^ shift) =
+          checked bits sign s (magnitude (Pos.of_succ_nat n) (Z.of_nat k - Z.of_nat shift))).
+        now rewrite shift_magnitude, SuccNat2Pos.id_succ.
+Qed.
+
+Local Transparent Floats.Float32.of_bits Floats.Float.of_bits.
+Lemma word32 bits sign x :
+  trunc_word bits sign (2 ^ 23) 255 149 (GlobalValues.word (VAL_float32 x)) = truncate bits sign x.
+Proof.
+  cbn [GlobalValues.word]. rewrite full_value.
+  rewrite <- (Floats.Float32.of_to_bits x) at 2.
+  unfold Floats.Float32.of_bits, Bits.b32_of_bits, Bits.binary_float_of_bits.
+  rewrite Binary.B2FF_FF2B.
+  change 255 with (2 ^ 8 - 1).
+  rewrite (fields_agree bits sign 23 8 149) by (try lia; reflexivity).
+  rewrite Z2Nat.id; [reflexivity|apply Integers.Int.unsigned_range].
+Qed.
+
+Lemma word64 bits sign x :
+  trunc_word bits sign (2 ^ 52) 2047 1074 (GlobalValues.word (VAL_float64 x)) = truncate bits sign x.
+Proof.
+  cbn [GlobalValues.word]. rewrite full_value.
+  rewrite <- (Floats.Float.of_to_bits x) at 2.
+  unfold Floats.Float.of_bits, Bits.b64_of_bits, Bits.binary_float_of_bits.
+  rewrite Binary.B2FF_FF2B.
+  change 2047 with (2 ^ 11 - 1).
+  rewrite (fields_agree bits sign 52 11 1074) by (try lia; reflexivity).
+  rewrite Z2Nat.id; [reflexivity|apply Integers.Int64.unsigned_range].
+Qed.
+
+Definition is_trunc op := 168 <= op <= 171 \/ 174 <= op <= 177.
+Definition input_type op :=
+  match source op with binary32 => T_f32 | binary64 => T_f64 end.
+Definition output_type op := if Nat.eqb (target op) 32 then T_i32 else T_i64.
+Definition signed op := eqb (op mod 2) 0.
+Definition extension op := if signed op then Some SX_S else Some SX_U.
+Definition opcode op := BI_cvtop (output_type op) CVO_convert (input_type op) (extension op).
+
+Lemma width op : target op = 32 \/ target op = 64.
+Proof. unfold target, cond. destruct (leb op 171); auto. Qed.
+
+(* Connect the formula to the parser, including both sign choices. *)
+Lemma parsed op : is_trunc op -> instruction op [] (opcode op).
+Proof.
+  intros h. apply Numeric. unfold FunctionBridge.numeric, row, StackTyping.instructions.
+  apply nth_error_In with (n := op - 69).
+  assert (op = 168 \/ op = 169 \/ op = 170 \/ op = 171 \/
+          op = 174 \/ op = 175 \/ op = 176 \/ op = 177) as cases by (unfold is_trunc in h; lia).
+  destruct cases as [->|[->|[->|[->|[->|[->|[->| ->]]]]]]]; vm_compute; reflexivity.
+Qed.
+
+(* This statement covers all inputs, even when the pinned signed
+   conversion has a different result. *)
+Theorem raw_range op v :
+  typeof v = input_type op ->
+  option_map Z.of_nat (trunc_raw op (GlobalValues.word v)) =
+    option_bind (range (target op) (signed op)) (signed_source v).
+Proof.
+  assert (positive : 0 < target op) by (destruct (width op) as [->| ->]; lia).
+  unfold input_type, trunc_raw, signed. cbn zeta.
+  destruct (source op), v; intros kind; try discriminate kind.
+  - cbn [select signed_source]. rewrite word32. now apply truncation_range.
+  - cbn [select signed_source]. rewrite word64. now apply truncation_range.
+Qed.
+
+Lemma unsigned_match v :
+  (typeof v = T_f32 \/ typeof v = T_f64) ->
+  option_bind integer_bits (cvt T_i32 (Some SX_U) v) =
+    option_bind (range 32 false) (signed_source v) /\
+  option_bind integer_bits (cvt T_i64 (Some SX_U) v) =
+    option_bind (range 64 false) (signed_source v).
+Proof.
+  intros kind. destruct v as [a|a|x|x]; try (destruct kind; discriminate).
+  - pose proof (unsigned_f32 x) as ok.
+    change (target 169) with 32 in ok. change (target 175) with 64 in ok.
+    now rewrite !truncation_range in ok by lia.
+  - pose proof (unsigned_f64 x) as ok.
+    change (target 171) with 32 in ok. change (target 177) with 64 in ok.
+    now rewrite !truncation_range in ok by lia.
+Qed.
+
+Lemma reference_result op v :
+  typeof v = input_type op ->
+  compatible (output_type op) (extension op) v ->
+  option_bind integer_bits (cvt (output_type op) (extension op) v) =
+    option_map Z.of_nat (trunc_raw op (GlobalValues.word v)).
+Proof.
+  intros kind. rewrite raw_range by assumption.
+  assert (typed : typeof v = T_f32 \/ typeof v = T_f64).
+  { rewrite kind. unfold input_type. destruct (source op); auto. }
+  destruct (signed_match v typed) as [a b]. destruct (unsigned_match v typed) as [c d].
+  unfold output_type, extension. destruct (width op) as [->| ->], (signed op);
+    cbn [Nat.eqb]; auto.
+Qed.
+
+Definition converted op v :=
+  option_map (of_word (output_type op)) (trunc_raw op (GlobalValues.word v)).
+
+Lemma decode_result op v :
+  typeof v = input_type op ->
+  compatible (output_type op) (extension op) v ->
+  cvt (output_type op) (extension op) v = converted op v.
+Proof.
+  intros kind ok. pose proof (reference_result op v kind ok) as same.
+  unfold converted.
+  apply (f_equal (option_map (fun z => of_word (output_type op) (Z.to_nat z)))) in same.
+  assert (recover : forall xs, option_map (fun z => of_word (output_type op) (Z.to_nat z))
+    (option_map Z.of_nat xs) = option_map (of_word (output_type op)) xs).
+  { intros [n|]; cbn [option_map]; [now rewrite Nat2Z.id|reflexivity]. }
+  rewrite recover in same.
+  rewrite <- same. unfold output_type, cvt. destruct (Nat.eqb (target op) 32).
+  - destruct (cvt_i32 (extension op) v) as [x|]; [|reflexivity].
+    cbn [option_map option_bind integer_bits of_word].
+    rewrite Z2Nat.id, Wasm_int.Int32.repr_unsigned; [reflexivity|apply Wasm_int.Int32.unsigned_range].
+  - destruct (cvt_i64 (extension op) v) as [x|]; [|reflexivity].
+    cbn [option_map option_bind integer_bits of_word].
+    rewrite Z2Nat.id, Wasm_int.Int64.repr_unsigned; [reflexivity|apply Wasm_int.Int64.unsigned_range].
+Qed.
+
+Theorem truncation_step op v :
+  is_trunc op -> typeof v = input_type op ->
+  compatible (output_type op) (extension op) v ->
+  instruction op [] (opcode op) /\
+  numeric [BI_const v; opcode op] (computed (converted op v)).
+Proof.
+  intros valid kind ok. split; [now apply parsed|].
+  rewrite <- decode_result by assumption. unfold opcode.
+  apply convert; [|exact ok]. unfold types_agree. rewrite kind.
+  destruct (input_type op); reflexivity.
+Qed.
+
+Print Assumptions raw_range.
+Print Assumptions truncation_step.

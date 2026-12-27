@@ -2,7 +2,7 @@
 From Coq Require Import List Arith ZArith Relations.Relation_Operators.
 From Wasm Require Import datatypes operations opsem interpreter_func.
 From Proof Require Import FunctionBridge SegmentPlacement Instantiation GlobalValues
-  StoreViews LinkedStores GlobalWrites MemoryWrites MemoryLoads MemoryGrowth.
+  StoreViews LinkedStores GlobalWrites MemoryWrites MemoryLoads MemoryGrowth Truncation.
 Import ListNotations interpreter_func.EmptyHost.
 
 (* Global values change during execution. Their types and the functions
@@ -66,7 +66,7 @@ Inductive numeric : list basic_instruction -> option (list basic_instruction) ->
     numeric [BI_const a; BI_const b; BI_relop t op]
       (one (VAL_int32 (wasm_bool (app_relop op a b))))
 | convert a b sign v :
-    types_agree a v = true ->
+    types_agree a v = true -> Truncation.compatible b sign v ->
     numeric [BI_const v; BI_cvtop b CVO_convert a sign] (computed (cvt b sign v))
 | reinterpret a b v :
     types_agree a v = true ->

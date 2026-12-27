@@ -15,8 +15,8 @@ from RattleGenerated.Prelude use
     ◌%◌, ◌/◌, ◌<◌, ◌≤◌, ◌&&◌, ◌||◌
 from RattleIeee.Float use
     Float, Format, binary32, binary64, canonicalize, canonical_nan, fin, inf, nan,
-    is_nan, is_sign_negative, up, down
-from RattleIeee.Bits use of_bits, to_bits, top
+    is_nan, is_sign_negative, up, down, low, prec
+from RattleIeee.Bits use of_bits, to_bits, top, of_fields, hid, ones
 from RattleIeee.Arithmetic use
     add, sub, mul, div, sqrt, Rounding, to_whole, toward_positive, toward_negative, toward_zero, ties_even, closest
 from RattleIeee.Compare use eq, lt
@@ -28,7 +28,7 @@ from native.Bits use bit_and-two-pow-sub-one, bit_and-two-pow, bit_xor-add-bit_a
     test_bit_def, bit_or_comm, mul-two-pow-bit_or
 from std.Bool use Bool, cond, true, false, not
 from std.List use [], ◌∷◌, ◌++◌
-from std.Path use ap, ◌∙◌
+from std.Path use ap, sym, ◌∙◌
 
 from RattleSep.Proofs.Ieee.Bits use of_bits-fits, to_bits-lt, of_bits-to_bits
 from RattleSep.Proofs.Ieee.Nan use Canonical, is_nan-of_int, is_nan-round, to_whole_canonical, sqrt_canonical,
@@ -36,10 +36,12 @@ from RattleSep.Proofs.Ieee.Nan use Canonical, is_nan-of_int, is_nan-round, to_wh
 from RattleSep.Proofs.Ieee.Class use fits, fits→Proper
 from RattleSep.Proofs.Ieee.Fits use fits_widens, down_pos, nan-fits, inf-fits, to_whole-fits, sqrt-fits,
     rounded-fits, of_int-fits, add-fits, sub-fits, mul-fits, div-fits
-from RattleSep.Proofs.Ieee.Exact use HasValue, round_whole
+from RattleSep.Proofs.Ieee.Exact use HasValue, round_whole, odd_sign
+from RattleSep.Proofs.Ieee.Numbers use pow_pos
 from RattleSep.Proofs.Floats use rounded_same
 from RattleTriples.Tests use T
-from native.Nat use div-le_self, mul-div_cancel, mul-lt-mul_of_pos_right, mul-le-mul_right
+from native.Nat use div-le_self, mul-div_cancel, mul-lt-mul_of_pos_right, mul-le-mul_right,
+    mul-div-mul_right, mul_comm
 
 -- Each group uses a zero-based offset k in Core binary opcode order.
 -- The validator encodes f32/f64 as 125/124 and a missing operand as 64.
@@ -355,6 +357,57 @@ trunc_step stack op x h p =
     broader : (f : Format) (n : ℕ) → T (fits binary64 (of_bits f n))
     broader binary32 n = fits_widens _ (of_bits-fits binary32 n)
     broader binary64 n = of_bits-fits binary64 n
+
+-- Normalization can move powers of two between the significand and
+-- exponent. Cancel the common factors before truncating the fraction.
+integer_ratio : (bits : ℕ) (sign s : Bool) (a b : ℕ) (v : Float) → 0 < b → HasValue v s a b →
+    integer bits sign v ≡ checked bits sign s (a / b)
+integer_ratio _ _ _ _ _ (nan _ _ _) _ empty = absurd empty
+integer_ratio _ _ _ _ _ (inf _) _ empty = absurd empty
+integer_ratio bits sign s a b (fin t m e) positive (same, value) =
+    let quotient = sym (mul-div-mul_right (m * up e) (down e) positive)
+          ∙ (λ i. value i / mul_comm (down e) b i)
+          ∙ mul-div-mul_right a b (down_pos e) in
+    λ i. checked bits sign (same i) (quotient i)
+
+-- A common equation for the two bit decoders. Exponent zero omits
+-- the hidden bit. An all-ones exponent always traps.
+abbrev trunc_fields : ℕ → Bool → ℕ → ℕ → ℕ → Bool → ℕ → ℕ → Option ℕ
+trunc_fields bits sign hidden high shift s zero t = checked bits sign s (t / 2 ^ shift)
+trunc_fields bits sign hidden high shift s (suc k) t =
+    cond (eqb (suc k) high) None (checked bits sign s ((hidden + t) * 2 ^ k / 2 ^ shift))
+
+abbrev trunc_word : ℕ → Bool → ℕ → ℕ → ℕ → ℕ → Option ℕ
+trunc_word bits sign hidden high shift x =
+    let weight = hidden * (high + 1) in
+    trunc_fields bits sign hidden high shift (leb weight x) (x % weight / hidden) (x % hidden)
+
+abbrev pub trunc_raw : ℕ → ℕ → Option ℕ
+trunc_raw op x =
+    let fmt = source op in
+    trunc_word (target op) (eqb (op % 2) 0) (2 ^ select fmt 23 52)
+      (select fmt 255 2047) (select fmt 149 1074) x
+
+integer_fields : (bits : ℕ) (sign : Bool) (f : Format) (s : Bool) (e t : ℕ) →
+    integer bits sign (of_fields f s e t) ≡ trunc_fields bits sign (hid f) (ones f) (low f) s e t
+integer_fields bits sign f s zero t =
+    grind (auto, integer_ratio bits sign s _ _ _ (pow_pos _) (odd_sign (prec f) s t 0 (low f)))
+integer_fields bits sign f s (suc k) t =
+    grind (auto, integer_ratio bits sign s _ _ _ (pow_pos _) (odd_sign (prec f) s (hid f + t) k (low f)))
+
+integer_word : (bits : ℕ) (sign : Bool) (f : Format) (x : ℕ) →
+    integer bits sign (of_bits f x) ≡
+      trunc_word bits sign (2 ^ select f 23 52) (select f 255 2047) (select f 149 1074) x
+integer_word bits sign binary32 x = integer_fields bits sign binary32
+    (leb (top binary32) x) (x % top binary32 / hid binary32) (x % hid binary32)
+integer_word bits sign binary64 x = integer_fields bits sign binary64
+    (leb (top binary64) x) (x % top binary64 / hid binary64) (x % hid binary64)
+
+pub trunc_raw_step : (stack : List ℕ) (op x : ℕ) → TruncOp op → x < 2 * top (source op) →
+    execute_step (stack ++ [ x ]) (op, []) ≡ push_result stack (trunc_raw op x)
+trunc_raw_step stack op x h p =
+    (trunc_step stack op x h p).1 ∙
+      ap (push_result stack) (integer_word (target op) (eqb (op % 2) 0) (source op) x)
 
 -- Convert integers directly to the target precision. Going via f64 could
 -- round twice. Promotion is exact and demotion rounds to binary32 once.

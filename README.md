@@ -978,6 +978,8 @@ the proofs compare the runtime's range check with the exact truncated
 integer. For example, `i32.trunc_f64_s(-2147483648.5)` returns the minimum
 signed `i32`. The [pinned reference interpreter](https://github.com/WebAssembly/spec/blob/977f97014c962f7bd1291fcc6d28b41a924882bf/interpreter/exec/i32_convert.ml#L25-L33)
 checks the untruncated input and traps for this case.
+The [Coq comparison](#float-to-integer-truncation) also checks the
+input bits and identifies where WasmCert's signed conversions disagree.
 
 ### Structured control flow
 
@@ -1690,6 +1692,31 @@ remaining fuel for an expected trap. An expected link failure preserves
 the original state. Agreement across an entire linked batch, including
 general start execution and fuel accounting, remains open.
 
+#### Float-to-integer truncation
+
+For all eight truncation opcodes, `CoreFloat.trunc_raw_step` relates
+the AnTT stack transition to an integer formula on the input bits.
+[Coq](tests/TruncationBits.v.in) reads those equations from
+[CoreFloat.antt](proofs/CoreFloat.antt) and proves that splitting the
+word into sign, exponent and fraction agrees with Flocq's decoder.
+The [range proof](tests/Truncation.v.in) checks the result bits or trap
+after truncation toward zero. It covers both zeros, subnormals, negative
+fractions, infinities and NaNs.
+
+`truncation_step` connects the decoded opcode and result to the execution
+rules for all unsigned inputs. For signed conversions, the following
+intervals of the **truncated integer** are excluded from the comparison
+with WasmCert v1.0. The independent range proof still covers them.
+
+| Target | Where the pinned reference differs from Core 1.0 |
+|---|---|
+| Signed i32 | [Unsigned dispatch](https://github.com/WasmCert/WasmCert-Rocq/blob/1fda06ea0d52caae1ece83af109b48a9838b3869/theories/operations.v#L629-L644) traps on [−2³¹, 0) and accepts [2³¹, 2³²). |
+| Signed i64 | [The i32 upper bound](https://github.com/WasmCert/WasmCert-Rocq/blob/1fda06ea0d52caae1ece83af109b48a9838b3869/theories/numerics.v#L1793-L1800) causes a trap on [2³¹, 2⁶³). |
+
+Both discrepancies affect f32 and f64. The native tests check −1 and 2³¹ for
+signed i32 and the first disputed value, the largest representable value
+below 2⁶³ and 2⁶³ itself for signed i64.
+
 #### Memory loads
 
 [MemoryLoads](tests/MemoryLoads.v.in) checks all 14 Core 1.0 loads
@@ -1782,7 +1809,7 @@ discrepancies described above.
 
 #### Shared equations
 
-The Coq proofs use 225 distinct equations from the AnTT sources.
+The Coq proofs use 234 distinct equations from the AnTT sources.
 For example, the loop rule puts an empty label on the label stack even
 when the loop returns a value. Coq checks that equation for arbitrary
 loop bodies, enclosing labels and parent stacks.
@@ -1794,6 +1821,7 @@ loop bodies, enclosing labels and parent stacks.
 | [Import lookup](proofs/Imports.antt) | Given WasmCert provider exports, the translated resolver agrees with first-match lookup and WasmCert's external type checks. |
 | [Placement](proofs/Initialization.antt) and [initialization](proofs/CoreMemory.antt) | For matching global values and resources, the evaluated offsets, bounds checks and ordered writes agree with WasmCert. |
 | [Loads](proofs/CoreMemory.antt) | The opcode selects the right source width, destination width and signedness. The little-endian value and its extension agree with the arithmetic rule. |
+| [Truncation](proofs/CoreFloat.antt) | The input fields, truncation toward zero, range checks and output bits agree with the arithmetic rule for all eight float-to-integer conversions. |
 | [Startup](proofs/Linked.antt) | Given an execution outcome, an expected trap retains the resulting store and fuel. Exhaustion cannot satisfy an expected trap. |
 | [Type tags](specs/Lib.antt) | WasmCert's value and block type parsers agree with the tag rules for all 256 bytes. The accepted lists of value tags are exactly the encodings of lists of WasmCert value types. This assumes the vector length has already been decoded. |
 | [Signatures](proofs/Binary.antt), [type indices](proofs/Declarations.antt) and [code entries](proofs/Instructions.antt) | The three section payloads determine the function signatures, grouped locals and expressions. All vectors consume exactly their declared counts. |
@@ -1848,7 +1876,7 @@ patterns for recursive cases. Python translates the terms, including matches and
 Missing, duplicate or unexpected cases fail the build.
 The script also checks archive digests, builds the required theories,
 copies the signature tables and examples into equalities checked by Coq,
-and rechecks all 31 proof files with `coqchk`.
+and rechecks all 33 proof files with `coqchk`.
 To reproduce it on Debian 12 with `ca-certificates`, `make`, `python3`,
 `coq`, `libcoq-mathcomp-ssreflect`, `libcoq-ext-lib` and `libcoq-flocq`
 installed, run

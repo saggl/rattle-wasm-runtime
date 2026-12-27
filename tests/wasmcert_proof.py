@@ -284,6 +284,20 @@ def store_views():
     return fill("StoreViews", [], definitions, clauses)
 
 
+def truncation():
+    core = Path(__file__).resolve().parents[1] / "proofs/CoreFloat.antt"
+    rules = equations(core, "abbrev checked :", "abbrev pub TruncOp :")
+    return fill("Truncation", [], [], rules)
+
+
+def truncation_bits():
+    core = Path(__file__).resolve().parents[1] / "proofs/CoreFloat.antt"
+    rules = equations(core, "abbrev pub select :", "abbrev pub code :")
+    rules += equations(core, "abbrev pub source :", "pub trunc32 :")
+    rules += equations(core, "abbrev trunc_fields :", "integer_fields :")
+    return fill("TruncationBits", [], [], rules)
+
+
 def local_values():
     specs = Path(__file__).resolve().parents[1] / "specs/Lib.antt"
     rules = equations(specs, "abbrev pub local_position :", "abbrev pub local_access :")
@@ -564,7 +578,9 @@ def prove(work):
         "MemoryWrites": Path(__file__).with_name("MemoryWrites.v").read_text(),
         "MemoryLoads": memory_loads(),
         "MemoryGrowth": Path(__file__).with_name("MemoryGrowth.v").read_text(),
+        "Truncation": truncation(),
         "MemoryExecution": Path(__file__).with_name("MemoryExecution.v").read_text(),
+        "TruncationBits": truncation_bits(),
         "ControlExecution": Path(__file__).with_name("ControlExecution.v").read_text(),
         "LocalValues": local_values(),
         "CallDispatch": Path(__file__).with_name("CallDispatch.v").read_text(),
