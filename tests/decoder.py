@@ -37,12 +37,12 @@ def check_native_code(executable):
     listing = subprocess.check_output(["readelf", "-Wls", executable], text=True)
     rows = [line.split() for line in listing.splitlines() if line.strip()]
 
-    def match(symbol, expected, *, prefix=False):
+    def locate(symbol):
         matches = [row for row in rows if row[-1] == symbol and row[3:5] == ["FUNC", "GLOBAL"]]
         if len(matches) != 1:
             raise SystemExit(f"Missing or duplicate {symbol}")
         size = int(matches[0][2])
-        if size < len(expected) or (not prefix and size != len(expected)):
+        if size <= 0:
             raise SystemExit(f"Unexpected size of {symbol}")
         address = int(matches[0][1], 16)
         segments = []
@@ -51,8 +51,14 @@ def check_native_code(executable):
                 file_offset, base, _, length = (int(field, 16) for field in row[1:5])
                 start = file_offset + address - base
                 if base <= address and address + size <= base + length:
-                    segments.append(image[start:start + len(expected)])
-        if segments != [expected]:
+                    segments.append(image[start:start + size])
+        if len(segments) != 1 or len(segments[0]) != size:
+            raise SystemExit(f"Expected {symbol} in one executable segment")
+        return address, segments[0]
+
+    def match(symbol, expected, *, prefix=False):
+        address, data = locate(symbol)
+        if (data[:len(expected)] if prefix else data) != expected:
             raise SystemExit(f"Executable bytes for {symbol} differ from Lean")
         print(f"Matched {len(expected)} bytes of {symbol} at {address:#x} against Lean")
         return address
@@ -62,6 +68,12 @@ def check_native_code(executable):
     entry = match("wasm::integer::binary", caller, prefix=True)
     if target - entry != int(offset):
         raise SystemExit("Comparison call target differs from Lean")
+    wrapper = (lean / "Wrapper.lean").read_text()
+    offset, = re.findall(r"^def invokeOffset : Nat := ([0-9]+)$", wrapper, re.MULTILINE)
+    entry = match("wasm::command", lean_bytes(wrapper, "code"))
+    target, _ = locate("wasm::execute::invoke")
+    if target - entry != int(offset):
+        raise SystemExit("Invocation call target differs from Lean")
 
 
 def run(data, status, output, *args, stderr=b""):

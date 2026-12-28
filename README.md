@@ -80,9 +80,10 @@ Agreement with the W3C specification on every rejected byte string
 and on general execution remains open.
 
 The comparison excludes file handling, CLI formatting and the behavior
-of the physical processor and operating system. For [integer comparisons
-and signed constants](#native-code-and-trusted-components), Lean checks
-the results from actual instruction bytes under a small x86-64 model.
+of the physical processor and operating system. Lean checks the compiled
+[command wrapper, integer comparisons and signed constants](#native-code-and-trusted-components)
+under a small x86-64 model. The wrapper proof assumes the invocation
+it calls returns a correctly represented report.
 
 ## Build and test
 
@@ -1322,12 +1323,28 @@ text formatting are outside the proofs.
 
 ### Native code and trusted components
 
-The [native tests](tests/decoder.py) locate three symbols with GNU
+The [native tests](tests/decoder.py) locate five symbols with GNU
 `readelf`, translate their virtual addresses through the executable
-ELF load segment and match 599 bytes against Lean. A change to the
-checked bytes or the distance from the comparison caller to its target
+ELF load segment and match 977 bytes against Lean. A change to the
+checked bytes or the distance from either caller to its target
 fails the build. Run [the build](#build-and-test) and the [Lean checks](#lean-4-checks)
 on the same revision to reproduce both checks.
+
+**Command wrapper.** [Wrapper.lean](lean/Wrapper.lean) checks the
+378-byte `wasm::command` symbol. It follows six register and four stack
+arguments into the call to `wasm::execute::invoke`. Given a valid report
+back from that call, `Wrapper.result` proves that the wrapper returns
+exactly the [command result](lean/Command.lean). Success preserves the
+vector contents, step and page counts. The output byte count is zero
+for numbers and the vector length for bytes. Errors return status 1,
+3 or 4. Both paths skip the destructor calls and restore the caller's
+live stack, saved registers and return address.
+
+The proof assumes the calling convention, a stable interpretation of
+the returned vector in memory and a stack pointer below 2⁶³ with 184
+writable bytes above the stack limit. This includes both return addresses.
+The body of `invoke`, its additional stack requirements and the conversion
+of CLI inputs to argument words remain outside the proof.
 
 **Signed constants.** [Constant.lean](lean/Constant.lean) checks all
 108 bytes of `wasm::integer::constant`. For any readable slice,
@@ -1437,12 +1454,13 @@ the same equations from the source. Each kernel checks its own theorem.
 The translations and the interpretation of primitive operations still
 require review. The Lean check treats warnings, including unfinished
 proofs, as errors and requires no additional Lean packages. CI also
-checks the transitive assumptions of the 32 public theorems listed in
+checks the transitive assumptions of the 33 public theorems listed in
 [the script](tests/lean_proof.py). Only `propext`, `Classical.choice`
 and `Quot.sound` are allowed. The
-[native proofs](#native-code-and-trusted-components) cover comparisons
-and the signed constant routine. The remaining arithmetic operations, control flow and command
-boundary still need machine-code proofs.
+[native proofs](#native-code-and-trusted-components) cover comparisons,
+the signed constant routine and the command wrapper. The remaining
+arithmetic operations, control flow and invocation body still need
+machine-code proofs.
 
 ### Independent comparison with WasmCert
 

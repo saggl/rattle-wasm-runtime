@@ -141,6 +141,7 @@ def main():
         "Dispatch": "i32 i64",
         "Constant": "result within signed",
         "Command": "prepared exact_result unique",
+        "Wrapper": "result",
         "Machine": "exact_result",
     }
     with tempfile.TemporaryDirectory() as tmp:
