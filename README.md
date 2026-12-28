@@ -2675,19 +2675,27 @@ the current WasmCert store to show that the slot exists.
 
 [RuntimeOperands.result](tests/RuntimeOperands.v.in) relates the last
 elements of the runtime stack to the typed operands. It covers the four
-constants, `nop`, `drop`, `select` and 77 of the 123 numeric instructions.
-These include all comparisons, integer arithmetic, shifts, rotations,
-bit counts, integer width changes and reinterpretations. The proof checks
-that a failed division or remainder still traps when the dispatcher
-tries the floating-point instructions. `RuntimeInstruction.stack_step`
-also covers `unreachable` with any stack.
+constants, `nop`, `drop`, `select` and all 123 numeric instructions.
+The proof checks that a failed division, remainder or truncation still
+traps when the dispatcher tries another operation. This holds even
+when more operands remain. `RuntimeInstruction.stack_step` also covers
+`unreachable` with any stack.
+
+[RuntimeFloat](tests/RuntimeFloat.v.in) checks the floating-point
+dispatch equations using the same Flocq primitives as `NumericSteps`.
+It proves that canonicalizing NaN inputs preserves the chosen arithmetic
+results and checks how `min` and `max` break ties between signed zeros.
+For float-to-integer conversions the Coq translation interprets
+`truncate` with the existing range rule. It proves that widening an
+`f32` first gives the same result or trap as reading its original fields.
+The primitive interpretation and the translation between proof systems
+remain part of the trust boundary.
 
 For a typed entry, [MixedCalls.raw_entry](tests/MixedCalls.v) compares
 both versions of `run` for every budget, including the final store and
 fuel counter. Host entries need no instruction premise. For a guest,
-`RuntimeInstruction.checked` still requires agreement for control flow,
-memory and the remaining 46 floating-point operations and conversions
-reached before a stop or fuel cut.
+`RuntimeInstruction.checked` still requires agreement for control flow
+and memory instructions reached before a stop or fuel cut.
 
 [FrameExecution.from_bytes](tests/FrameExecution.v) derives execution
 for functions made up of constants, `local.get`, `local.set`, `local.tee`,
@@ -3030,7 +3038,7 @@ discrepancies described above.
 
 #### Shared equations
 
-The Coq proofs use 449 distinct equations from the AnTT sources.
+The Coq proofs use 462 distinct equations from the AnTT sources.
 For example, the loop rule puts an empty label on the label stack even
 when the loop returns a value. Coq checks that equation for arbitrary
 loop bodies, enclosing labels and parent stacks.
@@ -3048,7 +3056,7 @@ loop bodies, enclosing labels and parent stacks.
 | [Truncation](proofs/CoreFloat.antt) | The input fields, truncation toward zero, range checks and output bits agree with the arithmetic rule for all eight float-to-integer conversions. |
 | [Machine](proofs/Machine.antt) | The interpreter charges for calls, host access, traps and returns. Its input and output rules agree with a WasmCert host for supplied byte buffers. |
 | [Runtime frames](specs/Lib.antt) | The last caller resumes first. Calls, returns and the five variable instructions agree with the top-first machine on typed executions. |
-| [Runtime operands](specs/Lib.antt) and [floating-point comparisons](specs/Floating.antt) | The raw stack and typed machine agree on constants, stack operations, integer results and traps, comparisons and reinterpretations. |
+| [Runtime operands](specs/Lib.antt), [floating-point operations](specs/Floating.antt) and [conversions](specs/Conversions.antt) | The raw stack and typed machine agree on constants, stack operations and all 123 numeric instructions, including traps. |
 | [Entry and budgets](specs/Lib.antt) | The entry checks select the decoded body and initialize the frame. The shared counter accounts for each charged step up to a terminal transition or a fuel cut. |
 | [Command contract](specs/Lib.antt) | The input condition matches byte and word ranges. Successful results retain the output byte count. Each failure maps to its own status. |
 | [Invocation and requests](specs/Lib.antt) | A batch can call the main module or an earlier provider. The host receives ordered results, fuel and pages, or the first failure. |

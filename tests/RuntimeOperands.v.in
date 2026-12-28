@@ -2,21 +2,21 @@
 From Coq Require Import List Arith Lia ZArith.
 From Wasm Require Import datatypes operations typing.
 From Proof Require Import IndexDecoding FunctionBridge BodyStream StoreViews.
-From Proof Require IntegerBridge NumericSteps GuestTransitions FrameSteps OffsetEvaluation GlobalValues FrameExecution.
+From Proof Require IntegerBridge NumericSteps GuestTransitions FrameSteps OffsetEvaluation GlobalValues FrameExecution RuntimeFloat.
 Import ListNotations.
 Local Open Scope bool_scope.
 Local Opaque Nat.pow Nat.div Nat.modulo.
 Module B := IntegerBridge.
 Module N := NumericSteps.
 Module G := GuestTransitions.
-Local Notation bit_and := (N.bitwise Z.land).
-Local Notation bit_or := (N.bitwise Z.lor).
-Local Notation bit_xor := (N.bitwise Z.lxor).
+Module F := RuntimeFloat.
+Local Notation float_unary := F.float_unary.
+Local Notation float_binary := F.float_binary.
+Local Notation convert_float := F.convert_float.
+Local Notation width := F.width.
 Local Notation constant_bits := B.constant_bits.
 Local Notation unary_integer := B.unary_integer.
 Local Notation binary_integer := B.binary_integer.
-Local Notation to_f32 := (N.of_bits TruncationBits.binary32).
-Local Notation from_bits := (N.of_bits TruncationBits.binary64).
 
 Fixpoint fixed_bits (raw : list nat) :=
   match raw with
@@ -25,31 +25,6 @@ Fixpoint fixed_bits (raw : list nat) :=
   end.
 Definition numeric_constant op bytes := @numeric_constant op bytes@.
 
-(* As in NumericSteps, retain the input format until comparison. *)
-Definition fp_eq x y := N.fp_eq (N.float_value x) (N.float_value y).
-Definition fp_ne x y := negb (fp_eq x y).
-Definition fp_lt x y := N.fp_lt (N.float_value x) (N.float_value y).
-Definition fp_le x y := fp_lt x y || fp_eq x y.
-Definition float_compare op x y := @float_compare op x y@.
-Definition copy_sign sign x y := @copy_sign sign x y@.
-
-Record floating := {
-  round32 : nat -> N.raw -> nat;
-  round64 : nat -> N.raw -> nat;
-  calc32 : nat -> N.raw -> N.raw -> nat;
-  calc64 : nat -> N.raw -> N.raw -> nat;
-  convert_float : nat -> nat -> option nat
-}.
-
-Section Operations.
-Variable f : floating.
-Local Notation round32 := (round32 f).
-Local Notation round64 := (round64 f).
-Local Notation calc32 := (calc32 f).
-Local Notation calc64 := (calc64 f).
-Local Notation convert_float := (convert_float f).
-Definition float_unary op bits := @float_unary op bits@.
-Definition float_binary op x y := @float_binary op x y@.
 Definition numeric_unary_rule op x := @numeric_unary_rule op x@.
 Definition numeric_unary := @numeric_unary@.
 Definition numeric_binary_rule op x y := @numeric_binary_rule op x y@.
@@ -59,7 +34,6 @@ Definition execute_pop (values : list nat) op top := @execute_pop values op top@
 Definition execute_rule (values : list nat) (item : token) :=
   let '(op,bytes) := item in @execute_rule values (op, bytes)@.
 Definition execute_step := @execute_step@.
-End Operations.
 
 Lemma fixed bs : fixed_bits bs = little bs mod 2^64.
 Proof.
@@ -91,9 +65,9 @@ Proof.
   cbn [firstn nth_error]. now rewrite app_nil_r.
 Qed.
 
-Lemma pop f xs op bs x :
+Lemma pop xs op bs x :
   op <> 1 -> ~ (65 <= op <= 68) ->
-  execute_step f (xs ++ [x]) (op,bs) = execute_pop f xs op x.
+  execute_step (xs ++ [x]) (op,bs) = execute_pop xs op x.
 Proof.
   intros other range.
   assert (leb 65 op && leb op 68 = false) as not_const.
@@ -103,24 +77,24 @@ Proof.
   now rewrite (proj2 (Nat.eqb_neq _ _) other),not_const,top,rest.
 Qed.
 
-Lemma unreachable f xs bs : execute_step f xs (0,bs) = None.
+Lemma unreachable xs bs : execute_step xs (0,bs) = None.
 Proof.
   destruct xs as [|x xs] using rev_ind; [reflexivity|].
   rewrite pop by lia.
   change ((match nth_error xs (length xs-1) with
     | None => None
-    | Some y => execute_binary f (take (length xs-1) xs) 0 y x end) = None).
+    | Some y => execute_binary (take (length xs-1) xs) 0 y x end) = None).
   now destruct (nth_error _ _).
 Qed.
 
-Lemma select f xs bs x y z :
-  execute_step f (xs ++ [x] ++ [y] ++ [z]) (27,bs) =
+Lemma select xs bs x y z :
+  execute_step (xs ++ [x] ++ [y] ++ [z]) (27,bs) =
     Some (xs ++ [cond (eqb z 0) y x]).
 Proof.
   rewrite !app_assoc, pop by lia.
   change ((match nth_error ((xs ++ [x]) ++ [y]) (length ((xs ++ [x]) ++ [y])-1) with
     | None => None
-    | Some v => execute_binary f (take (length ((xs ++ [x]) ++ [y])-1) ((xs ++ [x]) ++ [y])) 27 v z end) = Some (xs ++ [cond (eqb z 0) y x])).
+    | Some v => execute_binary (take (length ((xs ++ [x]) ++ [y])-1) ((xs ++ [x]) ++ [y])) 27 v z end) = Some (xs ++ [cond (eqb z 0) y x])).
   destruct (last_value (xs ++ [x]) y) as [top rest].
   destruct (last_value xs x) as [next below].
   rewrite top,rest. unfold execute_binary. now rewrite next,below.
@@ -128,21 +102,13 @@ Qed.
 
 (* Check the input widths against the decoded WasmCert instructions.
    The type checker supplies a suffix of the live stack in this order. *)
-Definition width op :=
-  if leb op 79 || (leb 91 op && leb op 96) || (leb 103 op && leb op 120) ||
-     eqb op 172 || eqb op 173 then 32 else 64.
-
-Definition supported op :=
-  leb op 138 || eqb op 167 || eqb op 172 || eqb op 173 || leb 188 op.
-
 Definition right_width n tag := eqb n (if eqb tag 127 || eqb tag 125 then 32 else 64).
 
 Definition shape op parsed :=
   let '(top,next,_) := StackTyping.effect parsed in
   let size := width op in
-  negb (supported op) ||
-    ((leb 188 op || right_width size top) &&
-      (if FrameSteps.binary op then negb (eqb next 64) && right_width size next else eqb next 64)).
+  right_width size top &&
+    (if FrameSteps.binary op then negb (eqb next 64) && right_width size next else eqb next 64).
 
 Lemma widths op i : FunctionBridge.numeric op (Some i) -> shape op (Some i) = true.
 Proof.
@@ -170,17 +136,17 @@ Qed.
 Definition inputs op xs :=
   if FrameSteps.binary op then
     exists x y tail, xs = y :: x :: tail /\ x < 2^width op /\ y < 2^width op
-  else exists x tail, xs = x :: tail /\ (188 <= op \/ x < 2^width op).
+  else exists x tail, xs = x :: tail /\ x < 2^width op.
 
 Lemma typed op i C vs ts tail : FunctionBridge.numeric op (Some i) ->
-  be_typing C [i] (Tf (map typeof vs) ts) -> supported op = true ->
+  be_typing C [i] (Tf (map typeof vs) ts) ->
   inputs op (rev (map GlobalValues.word vs) ++ tail).
 Proof.
-  intros row legal valid.
+  intros row legal.
   pose proof (widths _ _ row) as shape_ok.
   destruct (checked_type _ (in_combine_r _ _ _ _ row)) as (j & top & next & out & eq & desc & _ & rule).
   injection eq as <-. apply rule in legal as [prefix [types _]].
-  unfold shape in shape_ok. rewrite desc, valid in shape_ok. cbn [StackTyping.signature negb orb] in shape_ok.
+  unfold shape in shape_ok. rewrite desc in shape_ok. cbn [StackTyping.signature negb orb] in shape_ok.
   apply Bool.andb_true_iff in shape_ok as [first rest].
   unfold inputs. destruct (FrameSteps.binary op) eqn:two.
   - destruct next as [t|]; [|discriminate].
@@ -188,68 +154,34 @@ Proof.
     destruct (FrameExecution.split_types _ _ _ types) as
       (below & [|x [|y [|z zs]]] & -> & _ & args); try discriminate.
     injection args as <- <-.
-    apply Bool.orb_true_iff in first as [bad|first].
-    { apply Nat.leb_le in bad. unfold FrameSteps.binary,leb in two.
-      repeat rewrite Bool.orb_true_iff in two. repeat rewrite Bool.andb_true_iff in two.
-      repeat rewrite Nat.leb_le in two. lia. }
     rewrite map_app,rev_app_distr. cbn [rev map app].
     do 3 eexists. exact (conj eq_refl (conj (within _ _ second) (within _ _ first))).
   - destruct next as [t|]; [destruct t; discriminate|].
     destruct (FrameExecution.split_types _ _ _ types) as
       (below & [|x [|y ys]] & -> & _ & args); try discriminate.
     injection args as <-. rewrite map_app,rev_app_distr. cbn [rev map app].
-    do 2 eexists. split; [reflexivity|].
-    apply Bool.orb_true_iff in first as [raw|bound].
-    + left. now apply Nat.leb_le.
-    + right. now apply within.
-Qed.
-
-Lemma single f op x : 69 <= op < 192 -> supported op = true ->
-  FrameSteps.binary op = false -> (188 <= op \/ x < 2 ^ width op) ->
-  exists v, numeric_unary f op x = Some v /\ N.unary op x = Some v.
-Proof.
-  intros range valid one size.
-  assert (codes : forallb (fun i => negb (supported i) || FrameSteps.binary i ||
-    leb 188 i || existsb (eqb i) (B.unary_codes (width i))) (seq 69 123) = true)
-    by (vm_compute; reflexivity).
-  apply forallb_forall with (x:=op) in codes; [|apply in_seq; lia].
-  rewrite valid,one in codes. cbn [negb orb] in codes.
-  apply Bool.orb_true_iff in codes as [raw|codes].
-  - apply Nat.leb_le in raw.
-    assert (op = 188 \/ op = 189 \/ op = 190 \/ op = 191) as choices by lia.
-    destruct choices as [-> | [-> | [-> | ->]]]; exists x; now split.
-  - apply existsb_exists in codes as [j [code eq]]. apply Nat.eqb_eq in eq. subst j.
-    unfold width in size,code. destruct (_ || _) in code,size.
-    + change (In op [69;103;104;105;172;173]) in code.
-      assert (x < 2^32) as small.
-      { destruct code as [<-|[<-|[<-|[<-|[<-|[<-|[]]]]]]]; lia. }
-      unfold numeric_unary,numeric_unary_rule.
-      rewrite B.unary_dispatch by (left; auto).
-      destruct code as [<-|[<-|[<-|[<-|[<-|[<-|[]]]]]]]; eexists; split; reflexivity.
-    + change (In op [80;121;122;123;167]) in code.
-      assert (x < 2^64) as small.
-      { destruct code as [<-|[<-|[<-|[<-|[<-|[]]]]]]; lia. }
-      unfold numeric_unary,numeric_unary_rule.
-      rewrite B.unary_dispatch by (right; auto).
-      destruct code as [<-|[<-|[<-|[<-|[<-|[]]]]]]; eexists; split; reflexivity.
+    do 2 eexists. exact (conj eq_refl (within _ _ first)).
 Qed.
 
 Lemma pair_range op :
-  supported op = true -> FrameSteps.binary op = true ->
+  FrameSteps.binary op = true ->
   (70 <= op <= 79 \/ 106 <= op <= 120) /\ width op = 32 \/
   (81 <= op <= 90 \/ 124 <= op <= 138) /\ width op = 64 \/
-  91 <= op <= 102.
+  91 <= op <= 102 \/ 146 <= op <= 152 \/ 160 <= op <= 166.
 Proof.
-  unfold supported,FrameSteps.binary,width,leb,eqb.
-  intros valid two. match goal with |- context [if ?b then 32 else 64] => destruct b eqn:bits end;
-    repeat rewrite Bool.orb_true_iff in valid; repeat rewrite Bool.orb_true_iff in two;
-    repeat rewrite Bool.andb_true_iff in two;
-    repeat rewrite Nat.eqb_eq in valid;
-    repeat rewrite Nat.leb_le in valid; repeat rewrite Nat.leb_le in two.
-  - repeat rewrite Bool.orb_true_iff in bits. repeat rewrite Bool.andb_true_iff in bits.
-    repeat rewrite Nat.leb_le in bits. repeat rewrite Nat.eqb_eq in bits. lia.
-  - repeat rewrite Bool.orb_false_iff in bits. repeat rewrite Bool.andb_false_iff in bits.
-    repeat rewrite Nat.leb_gt in bits. lia.
+  intros two. assert (range : 69 <= op < 192).
+  { unfold FrameSteps.binary,leb in two.
+    rewrite !Bool.orb_true_iff,!Bool.andb_true_iff,!Nat.leb_le in two. lia. }
+  assert (table : forallb (fun i => negb (FrameSteps.binary i) ||
+    ((leb 70 i && leb i 79 || leb 106 i && leb i 120) && eqb (width i) 32) ||
+    ((leb 81 i && leb i 90 || leb 124 i && leb i 138) && eqb (width i) 64) ||
+    leb 91 i && leb i 102 || leb 146 i && leb i 152 || leb 160 i && leb i 166)
+    (seq 69 123) = true) by (vm_compute; reflexivity).
+  apply forallb_forall with (x:=op) in table; [|apply in_seq; lia].
+  rewrite two in table. cbn [negb orb] in table. unfold leb,eqb in table.
+  repeat rewrite Bool.orb_true_iff in table; repeat rewrite Bool.andb_true_iff in table;
+    repeat rewrite Bool.orb_true_iff in table; repeat rewrite Bool.andb_true_iff in table.
+  rewrite !Nat.leb_le,!Nat.eqb_eq in table. tauto.
 Qed.
 
 (* Integer division and remainder are the only binary operations
@@ -279,15 +211,16 @@ Local Ltac outside :=
     rewrite guard; clear guard; cbn [cond]
   end.
 
-Lemma no_unary f op y :
-  (70 <= op <= 79 \/ 81 <= op <= 102 \/ 106 <= op <= 120 \/ 124 <= op <= 138) ->
-  numeric_unary f op y = None.
+Lemma no_unary op y :
+  (70 <= op <= 79 \/ 81 <= op <= 102 \/ 106 <= op <= 120 \/ 124 <= op <= 138 \/
+   146 <= op <= 152 \/ 160 <= op <= 166) ->
+  numeric_unary op y = None.
 Proof.
   intros range. unfold numeric_unary,numeric_unary_rule,B.unary_integer.
   repeat outside. unfold float_unary. repeat outside. reflexivity.
 Qed.
 
-Lemma no_float f op x y : division op -> float_binary f op x y = None.
+Lemma no_float op x y : division op -> float_binary op x y = None.
 Proof.
   unfold division,float_binary. intros range. repeat outside. reflexivity.
 Qed.
@@ -310,12 +243,12 @@ Proof.
         repeat rewrite Nat.leb_gt in small; repeat rewrite Nat.leb_gt in large; lia.
 Qed.
 
-Lemma integer_pair f op x y :
+Lemma integer_pair op x y :
   ((70 <= op <= 79 \/ 106 <= op <= 120) /\ width op = 32 \/
    (81 <= op <= 90 \/ 124 <= op <= 138) /\ width op = 64) ->
   x < 2 ^ width op -> y < 2 ^ width op ->
-  numeric_binary f op x y = N.binary_value op x y /\
-  (numeric_binary f op x y = None -> division op).
+  numeric_binary op x y = N.binary_value op x y /\
+  (numeric_binary op x y = None -> division op).
 Proof.
   intros cases X Y.
   assert (G.applies 70 106 32 op x y || G.applies 81 124 64 op x y = true) as used.
@@ -329,10 +262,10 @@ Proof.
     rewrite no_float by exact failed. auto.
 Qed.
 
-Lemma float_test f op x y :
+Lemma float_test op x y :
   91 <= op <= 102 -> x < 2 ^ width op -> y < 2 ^ width op ->
-  numeric_binary f op x y = N.binary_value op x y /\
-  (numeric_binary f op x y = None -> division op).
+  numeric_binary op x y = N.binary_value op x y /\
+  (numeric_binary op x y = None -> division op).
 Proof.
   intros range X Y.
   destruct (Nat.le_gt_cases op 96).
@@ -345,25 +278,74 @@ Proof.
     destruct cases as [-> | [-> | [-> | [-> | [-> | ->]]]]]; (split; [reflexivity|discriminate]).
 Qed.
 
-Definition agrees f op bs xs :=
-  option_map (rev (A:=nat)) (execute_step f xs (op,bs)) =
-    FrameSteps.reduce N.unary N.binary_value (op,bs) (rev xs) /\
-  (execute_step f xs (op,bs) = None -> division op).
-
-Lemma apply_numeric f op xs :
-  69 <= op < 192 -> supported op = true -> inputs op (rev xs) -> agrees f op [] xs.
+Lemma single op x : 69 <= op < 192 -> FrameSteps.binary op = false -> x < 2 ^ width op ->
+  numeric_unary op x = N.unary op x /\
+  (numeric_unary op x = None -> TruncationBits.is_trunc op).
 Proof.
-  intros range valid. unfold inputs,agrees.
+  intros range one size.
+  assert (table : forallb (fun i => FrameSteps.binary i ||
+    existsb (eqb i) (B.unary_codes (width i)) ||
+    (leb 139 i && leb i 145 || leb 153 i && leb i 159) ||
+    (leb 168 i && leb i 171 || leb 174 i && leb i 187) ||
+    leb 188 i) (seq 69 123) = true) by (vm_compute; reflexivity).
+  apply forallb_forall with (x:=op) in table; [|apply in_seq; lia].
+  rewrite one in table. cbn [orb] in table.
+  rewrite !Bool.orb_true_iff,!Bool.andb_true_iff in table.
+  unfold leb in table. rewrite !Nat.leb_le in table.
+  unfold numeric_unary,numeric_unary_rule.
+  destruct table as [[[codes|float]|conversion]|raw].
+  - apply existsb_exists in codes as [j [code eq]]. apply Nat.eqb_eq in eq. subst j.
+    unfold width in size,code. destruct (_ || _) in code,size.
+    + change (In op [69;103;104;105;172;173]) in code.
+      rewrite B.unary_dispatch by (left; auto).
+      destruct code as [<-|[<-|[<-|[<-|[<-|[<-|[]]]]]]]; (split; [reflexivity|discriminate]).
+    + change (In op [80;121;122;123;167]) in code.
+      rewrite B.unary_dispatch by (right; auto).
+      destruct code as [<-|[<-|[<-|[<-|[<-|[]]]]]]; (split; [reflexivity|discriminate]).
+  - unfold B.unary_integer. repeat outside.
+    destruct (F.unary op x float size) as [same success]. split; congruence.
+  - unfold B.unary_integer. repeat outside.
+    assert (leb 168 op && leb op 187 = true) as yes.
+    { unfold leb. rewrite Bool.andb_true_iff,!Nat.leb_le. lia. }
+    rewrite yes. apply F.conversion; [unfold TruncationBits.is_trunc; lia|assumption].
+  - assert (op = 188 \/ op = 189 \/ op = 190 \/ op = 191) as choices by lia.
+    destruct choices as [-> | [-> | [-> | ->]]]; (split; [reflexivity|discriminate]).
+Qed.
+
+(* On a failed unary operation the library tries the binary dispatcher
+   if another operand exists. A failing truncation cannot succeed there. *)
+Lemma fallback op x tail : TruncationBits.is_trunc op ->
+  numeric_unary op x = None -> execute_pop tail op x = None.
+Proof.
+  unfold TruncationBits.is_trunc. intros range failed. unfold execute_pop.
+  repeat outside. rewrite failed. destruct (nth_error _ _) as [y|]; [|reflexivity].
+  unfold execute_binary,numeric_binary,numeric_binary_rule,B.binary_integer.
+  repeat outside. unfold float_binary. repeat outside. reflexivity.
+Qed.
+
+Definition trap op := division op \/ TruncationBits.is_trunc op.
+
+Definition agrees op bs xs :=
+  option_map (rev (A:=nat)) (execute_step xs (op,bs)) =
+    FrameSteps.reduce N.unary N.binary_value (op,bs) (rev xs) /\
+  (execute_step xs (op,bs) = None -> trap op).
+
+Lemma apply_numeric op xs :
+  69 <= op < 192 -> inputs op (rev xs) -> agrees op [] xs.
+Proof.
+  intros range. unfold inputs,agrees.
   destruct (FrameSteps.binary op) eqn:two.
   - intros (x & y & tail & stack & X & Y).
-    assert (operand := pair_range op valid two).
-    assert (numeric_unary f op y = None) as skip by (apply no_unary; lia).
-    assert (numeric_binary f op x y = N.binary_value op x y /\
-      (numeric_binary f op x y = None -> division op)) as pair.
-    { destruct operand as [small|[large|float]].
-      - exact (integer_pair _ _ _ _ (or_introl small) X Y).
-      - exact (integer_pair _ _ _ _ (or_intror large) X Y).
-      - exact (float_test _ _ _ _ float X Y). }
+    assert (operand := pair_range op two).
+    assert (numeric_unary op y = None) as skip by (apply no_unary; lia).
+    assert (numeric_binary op x y = N.binary_value op x y /\
+      (numeric_binary op x y = None -> division op)) as pair.
+    { destruct operand as [small|[large|[test|float]]].
+      - exact (integer_pair _ _ _ (or_introl small) X Y).
+      - exact (integer_pair _ _ _ (or_intror large) X Y).
+      - exact (float_test _ _ _ test X Y).
+      - unfold numeric_binary,numeric_binary_rule,B.binary_integer. repeat outside.
+        destruct (F.binary op x y float X Y) as [same success]. split; congruence. }
     rewrite stack. apply (f_equal (rev (A:=nat))) in stack.
     rewrite rev_involutive in stack. subst xs. cbn [rev].
     rewrite pop by lia.
@@ -371,25 +353,27 @@ Proof.
     rewrite skip. destruct (last_value (rev tail) x) as [top rest].
     rewrite top,rest. unfold execute_binary. repeat outside. rewrite two.
     destruct pair as [equal failed]. rewrite <- equal.
-    destruct (numeric_binary f op x y) as [v|].
+    destruct (numeric_binary op x y) as [v|].
     + cbn [option_map FrameSteps.put]. rewrite rev_app_distr,rev_involutive. split; [reflexivity|discriminate].
-    + split; [reflexivity|auto].
+    + split; [reflexivity|intros; left; auto].
   - intros (x & tail & stack & size).
-    destruct (single f op x range valid two size) as [v [actual model]].
+    destruct (single op x range two size) as [same failure].
     rewrite stack. apply (f_equal (rev (A:=nat))) in stack.
     rewrite rev_involutive in stack. subst xs. cbn [rev].
     rewrite pop by lia.
-    unfold FrameSteps.reduce,FrameSteps.pop,execute_pop. rewrite actual,model.
-    repeat outside. rewrite two.
-    cbn [option_map FrameSteps.put]. rewrite rev_app_distr,rev_involutive. split; [reflexivity|discriminate].
+    unfold FrameSteps.reduce,FrameSteps.pop. repeat outside. rewrite two, <- same.
+    destruct (numeric_unary op x) as [v|] eqn:out.
+    + unfold execute_pop. rewrite out. repeat outside.
+      cbn [option_map FrameSteps.put]. rewrite rev_app_distr,rev_involutive. split; [reflexivity|discriminate].
+    + pose proof (failure eq_refl) as failed.
+      rewrite (fallback _ _ _ failed out). split; [reflexivity|intros; now right].
 Qed.
 
-Definition covered op :=
-  op = 1 \/ op = 26 \/ op = 27 \/ (65 <= op /\ supported op = true).
+Definition covered op := op = 1 \/ op = 26 \/ op = 27 \/ 65 <= op <= 191.
 
-Lemma literal f op raw xs :
+Lemma literal op raw xs :
   65 <= op <= 68 -> length raw <= 8 \/ op <= 66 ->
-  agrees f op (bytes raw) xs.
+  agrees op (bytes raw) xs.
 Proof.
   intros range size. unfold agrees,execute_step,execute_rule,FrameSteps.reduce.
   assert (leb 65 op && leb op 68 = true) as yes.
@@ -398,11 +382,11 @@ Proof.
   rewrite rev_app_distr. split; [reflexivity|discriminate].
 Qed.
 
-Theorem result f op raw i C vs ts tail xs :
+Theorem result op raw i C vs ts tail xs :
   FunctionBridge.instruction op raw i ->
   be_typing C [i] (Tf (map typeof vs) ts) ->
   rev xs = rev (map GlobalValues.word vs) ++ tail ->
-  covered op -> agrees f op (bytes raw) xs.
+  covered op -> agrees op (bytes raw) xs.
 Proof.
   intros ins legal stack kind. unfold covered in kind.
   destruct ins; try lia.
@@ -430,7 +414,6 @@ Proof.
   - apply literal; lia.
   - apply literal; lia.
   - pose proof (proj1 (FrameSteps.arity _ _ H)) as range.
-    assert (supported op = true) as valid by (intuition lia).
-    apply apply_numeric; [assumption|assumption|].
-    rewrite stack. exact (typed _ _ _ _ _ _ H legal valid).
+    apply apply_numeric; [assumption|].
+    rewrite stack. exact (typed _ _ _ _ _ _ H legal).
 Qed.

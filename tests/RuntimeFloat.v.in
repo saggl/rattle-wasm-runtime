@@ -1,0 +1,339 @@
+(* SPDX-License-Identifier: Apache-2.0 *)
+From Coq Require Import List Arith Lia ZArith.
+From Wasm Require Import datatypes operations.
+From Proof Require Import IndexDecoding FunctionBridge BodyStream.
+From Proof Require NumericSteps FloatSteps TruncationBits GlobalValues.
+Local Open Scope bool_scope.
+Local Opaque Nat.pow Nat.div Nat.modulo.
+Module N := NumericSteps.
+Local Notation bit_and := (N.bitwise Z.land).
+Local Notation bit_or := (N.bitwise Z.lor).
+Local Notation bit_xor := (N.bitwise Z.lxor).
+Local Notation binary32 := TruncationBits.binary32.
+Local Notation binary64 := TruncationBits.binary64.
+
+(* Use the same Flocq primitives as NumericSteps. The library
+   canonicalizes inputs before arithmetic and picks an operand for
+   min and max, including when both operands are zero. *)
+Section Arithmetic.
+Local Notation to_f32 := (fun x => N.float_value (N.of_bits binary32 x)).
+Local Notation from_bits := (fun x => N.float_value (N.of_bits binary64 x)).
+Local Notation of_f32 := GlobalValues.word.
+Local Notation to_bits := GlobalValues.word.
+Local Notation canonicalize := N.canonical.
+Local Notation to_whole := N.to_whole.
+Local Notation square_root := N.square_root.
+Local Notation fp_eq := N.fp_eq.
+Local Notation fp_lt := N.fp_lt.
+Local Notation fp_add := N.fp_add.
+Local Notation fp_sub := N.fp_sub.
+Local Notation fp_mul := N.fp_mul.
+Local Notation fp_div := N.fp_div.
+Local Notation is_nan := N.is_nan.
+Local Notation is_sign_negative := N.is_sign_negative.
+Definition fp_ne x y := negb (fp_eq x y).
+Definition fp_le x y := fp_lt x y || fp_eq x y.
+Definition round_op f op x := @round_op f op x@.
+Definition round32 op x := @round32 op x@.
+Definition round64 op x := @round64 op x@.
+Definition extreme op x y := @extreme op x y@.
+Definition calc_op f op x y := @calc_op f op x y@.
+Definition calc32 op x y := @calc32 op x y@.
+Definition calc64 op x y := @calc64 op x y@.
+Definition float_compare op x y := @float_compare op x y@.
+Definition copy_sign sign x y := @copy_sign sign x y@.
+Definition float_unary op bits := @float_unary op bits@.
+Definition float_binary op x y := @float_binary op x y@.
+(* For conversion, keep the value in its actual IEEE format until
+   the final encoding. The range test uses Truncation.checked. *)
+Local Notation of_int := FloatSteps.float_of_int.
+Local Notation signed := N.signed.
+Definition rounded f a :=
+  match f, a with
+  | binary32, VAL_float64 x => VAL_float32 (N.narrow x)
+  | binary64, VAL_float32 x => VAL_float64 (N.widen x)
+  | _, _ => a
+  end.
+Definition narrow bits := @narrow bits@.
+Definition wide bits := @wide bits@.
+Definition convert_int f op bits other := @convert_int f op bits other@.
+Definition convert32 op bits := @convert32 op bits@.
+Definition convert64 op bits := @convert64 op bits@.
+Definition truncate op v :=
+  match v with
+  | VAL_float64 x => Truncation.truncate (Truncation.target op) (TruncationBits.signed op) x
+  | _ => None
+  end.
+Definition convert_float op bits := @convert_float op bits@.
+End Arithmetic.
+
+Local Transparent Floats.Float.of_single.
+
+Lemma widened (x : Floats.float32) :
+  Truncation.truncated (N.widen x) = Truncation.truncated x.
+Proof.
+  rewrite Truncation.source64,Truncation.source32.
+  assert (forall y, Wasm_float.Float64.trunco y = IEEE754_extra.ZofB _ _ y) as double.
+  { intros [s|s|s p h|s m [|e|e] h]; try reflexivity. now destruct s. }
+  assert (forall y, Wasm_float.Float32.trunco y = IEEE754_extra.ZofB _ _ y) as single.
+  { intros [s|s|s p h|s m [|e|e] h]; try reflexivity. now destruct s. }
+  rewrite double,single. unfold N.widen.
+  destruct (Wasm_float.Float32.is_nan x) eqn:nan.
+  - destruct x; try discriminate; reflexivity.
+  - unfold Floats.Float.of_single. destruct (IEEE754_extra.ZofB _ _ x) as [z|] eqn:result.
+    + eapply IEEE754_extra.ZofB_Bconv; [exact eq_refl|lia|lia|exact result].
+    + destruct x as [s|s|s p h|s m [|e|e] h]; try discriminate; reflexivity.
+Qed.
+
+Lemma truncated bits sign (x : Floats.float32) :
+  0 < bits ->
+  Truncation.truncate bits sign (N.widen x) = Truncation.truncate bits sign x.
+Proof.
+  intros positive.
+  assert (option_map Z.of_nat (Truncation.truncate bits sign (N.widen x)) =
+          option_map Z.of_nat (Truncation.truncate bits sign x)) as equal.
+  { now rewrite !Truncation.truncation_range,widened by assumption. }
+  destruct (Truncation.truncate _ _ _), (Truncation.truncate _ _ x);
+    inversion equal; f_equal; lia.
+Qed.
+
+Lemma magnitude k x : bit_and x (2^k - 1) = x mod 2^k.
+Proof.
+  pose proof (Nat.pow_nonzero 2 k ltac:(discriminate)).
+  unfold N.bitwise. rewrite Nat2Z.inj_sub,Nat2Z.inj_pow by lia.
+  change (Z.of_nat 2 ^ Z.of_nat k - Z.of_nat 1)%Z with (Z.pred (2 ^ Z.of_nat k)).
+  rewrite <- Z.ones_equiv,Z.land_ones by lia.
+  change 2%Z with (Z.of_nat 2). now rewrite <- Nat2Z.inj_pow, <- Nat2Z.inj_mod,Nat2Z.id.
+Qed.
+
+Lemma separate k x : x < 2^k -> Z.land (Z.of_nat x) (Z.of_nat (2^k)) = 0%Z.
+Proof.
+  intros small. rewrite Nat2Z.inj_pow. apply Z.bits_inj_0. intros i.
+  rewrite Z.land_spec. destruct (Z.eq_dec (Z.of_nat k) i) as [<-|different].
+  - assert (Z.testbit (Z.of_nat x) (Z.of_nat k) = false) as clear.
+    { apply Z.testbit_false; [lia|].
+      rewrite Z.div_small; [reflexivity|]. change 2%Z with (Z.of_nat 2). rewrite <- Nat2Z.inj_pow. lia. }
+    now rewrite clear.
+  - rewrite Z.pow2_bits_false by assumption. now rewrite Bool.andb_false_r.
+Qed.
+
+Lemma split_sign k x : x < 2^(S k) ->
+  bit_and x (2^k) = cond (leb (2^k) x) (2^k) 0 /\
+  bit_xor x (2^k) = x mod 2^k + cond (ltb x (2^k)) (2^k) 0.
+Proof.
+  rewrite Nat.pow_succ_r by lia. intros size. unfold N.bitwise,leb,ltb,cond.
+  rewrite Nat.leb_antisym. destruct (x <? 2^k) eqn:low.
+  - apply Nat.ltb_lt in low. rewrite Nat.mod_small by assumption.
+    rewrite separate by assumption. rewrite <- Z.add_nocarry_lxor by (apply separate; assumption).
+    now rewrite <- Nat2Z.inj_add,Nat2Z.id.
+  - apply Nat.ltb_ge in low.
+    assert (x mod 2^k = x - 2^k) as part by (symmetry; apply Nat.mod_unique with (q:=1); lia).
+    rewrite part. pose proof (separate k (x-2^k) ltac:(lia)) as disjoint.
+    assert (Z.of_nat x = Z.lxor (Z.of_nat (x-2^k)) (Z.of_nat (2^k))) as bits.
+    { rewrite <- Z.add_nocarry_lxor by assumption. lia. }
+    rewrite bits,Z.lxor_assoc,Z.lxor_nilpotent,Z.lxor_0_r.
+    split; [|rewrite Nat2Z.id; lia].
+    rewrite Z.lxor_lor by assumption.
+    replace (Z.land (Z.lor (Z.of_nat (x-2^k)) (Z.of_nat (2^k))) (Z.of_nat (2^k)))
+      with (Z.of_nat (2^k)); [apply Nat2Z.id|].
+    apply Z.bits_inj. intros i. rewrite Z.land_spec,Z.lor_spec. now destruct (Z.testbit (Z.of_nat (2^k)) i), (Z.testbit (Z.of_nat (x-2^k)) i).
+Qed.
+
+Lemma copy k x y : y < 2^(S k) ->
+  copy_sign (2^k) x y = x mod 2^k + cond (leb (2^k) y) (2^k) 0.
+Proof.
+  intros size. unfold copy_sign. rewrite magnitude,(proj1 (split_sign k y size)).
+  unfold N.bitwise,cond. destruct (leb _ _).
+  - assert (x mod 2^k < 2^k) by (apply Nat.mod_upper_bound,Nat.pow_nonzero; discriminate).
+    rewrite <- Z.lxor_lor, <- Z.add_nocarry_lxor by (apply separate; assumption).
+    now rewrite <- Nat2Z.inj_add,Nat2Z.id.
+  - rewrite Z.lor_0_r,Nat2Z.id. lia.
+Qed.
+
+Lemma round_exact f k x : k < 5 -> FloatSteps.pair f x x ->
+  round_op f (141+k) x = N.whole_value f k x.
+Proof.
+  intros size pair. destruct k as [|[|[|[|[|k]]]]]; try lia; try reflexivity.
+  change (N.square_root f (N.canonical x) = N.square_root f x).
+  inversion pair; subst; match goal with
+    | |- context [VAL_float32 ?v] => destruct v
+    | |- context [VAL_float64 ?v] => destruct v
+  end; reflexivity.
+Qed.
+
+Lemma extreme_exact op x y : typeof x = typeof y ->
+  extreme op x y = N.extreme (eqb op 150) x y.
+Proof.
+  intros same. unfold extreme,N.extreme,N.canonical,cond.
+  destruct (N.is_nan x), (N.is_nan y); try reflexivity; [now rewrite same|].
+  destruct (N.fp_eq x y), (N.is_sign_negative x), (N.fp_lt x y), (eqb op 150); reflexivity.
+Qed.
+
+Lemma calc_exact f k x y : k < 6 -> FloatSteps.pair f x y ->
+  calc_op f (146+k) x y = N.arithmetic_value f k x y.
+Proof.
+  intros size pair. destruct k as [|[|[|[|[|[|k]]]]]]; try lia.
+  5-6: cbn [calc_op N.arithmetic_value eqb Nat.eqb cond Nat.add];
+    rewrite extreme_exact by (destruct pair; reflexivity); reflexivity.
+  all: destruct pair as [a b|a b]; destruct a,b; reflexivity.
+Qed.
+
+Lemma from_single n sign bits : 0 < n -> bits < 2^32 ->
+  (match rounded binary64 (narrow bits) with
+   | VAL_float64 x => Truncation.truncate n sign x
+   | _ => None end) =
+  N.truncate_bits n sign (N.of_bits binary32 bits).
+Proof.
+  intros positive small. unfold narrow. rewrite Nat.mod_small by exact small.
+  set (v := N.float_value (N.of_bits binary32 bits)).
+  assert (GlobalValues.word v = bits) as raw.
+  { unfold v,N.float_value. rewrite MemoryLoads.word_bits. apply Nat.mod_small. exact small. }
+  assert (typeof v = T_f32) as kind by reflexivity.
+  change (N.truncate_bits n sign _) with (TruncationBits.trunc_word n sign (2^23) 255 149 bits).
+  rewrite <- raw. destruct v as [| |x|]; try discriminate.
+  rewrite TruncationBits.word32.
+  replace (rounded binary64 (N.canonical (VAL_float32 x))) with (VAL_float64 (N.widen x))
+    by (destruct x; reflexivity).
+  apply truncated. assumption.
+Qed.
+
+Lemma from_double n sign bits : bits < 2^64 ->
+  (match wide bits with
+   | VAL_float64 x => Truncation.truncate n sign x
+   | _ => None end) =
+  N.truncate_bits n sign (N.of_bits binary64 bits).
+Proof.
+  intros small. unfold wide. set (v := N.float_value (N.of_bits binary64 bits)).
+  assert (GlobalValues.word v = bits) as raw.
+  { unfold v,N.float_value. rewrite MemoryLoads.word_bits. apply Nat.mod_small. exact small. }
+  assert (typeof v = T_f64) as kind by reflexivity.
+  change (N.truncate_bits n sign _) with (TruncationBits.trunc_word n sign (2^52) 2047 1074 bits).
+  rewrite <- raw. destruct v as [| | |x]; try discriminate.
+  rewrite TruncationBits.word64. now destruct x.
+Qed.
+
+Lemma demote bits : convert32 182 bits = N.convert_float binary32 4 bits.
+Proof.
+  change (GlobalValues.word (rounded binary32 (wide bits)) =
+          N.rounded binary32 (N.of_bits binary64 bits)).
+  unfold N.rounded,wide. set (v := N.float_value (N.of_bits binary64 bits)).
+  assert (typeof v = T_f64) as kind by reflexivity.
+  destruct v as [| | |x]; try discriminate. now destruct x.
+Qed.
+
+Lemma promote bits : bits < 2^32 -> convert64 187 bits = N.convert_float binary64 4 bits.
+Proof.
+  intros small.
+  change (GlobalValues.word (rounded binary64 (narrow bits)) =
+          N.rounded binary64 (N.of_bits binary32 bits)).
+  unfold N.rounded,narrow. rewrite Nat.mod_small by exact small.
+  set (v := N.float_value (N.of_bits binary32 bits)).
+  assert (typeof v = T_f32) as kind by reflexivity.
+  destruct v as [| |x|]; try discriminate. now destruct x.
+Qed.
+
+Lemma decoded_pair f x y :
+  FloatSteps.pair f (N.float_value (N.of_bits f x)) (N.float_value (N.of_bits f y)).
+Proof. destruct f; constructor. Qed.
+
+Lemma round32_route k x : k < 5 -> x < 2^32 ->
+  round32 (141+k) (N.float_value (N.of_bits binary32 (x mod 2^32))) =
+  N.whole binary32 k (N.of_bits binary32 x).
+Proof.
+  intros row bits. unfold round32. rewrite Nat.mod_small by exact bits.
+  now rewrite round_exact by (assumption || apply decoded_pair).
+Qed.
+
+Lemma round64_route k x : k < 5 ->
+  round64 (141+k) (N.float_value (N.of_bits binary64 x)) =
+  N.whole binary64 k (N.of_bits binary64 x).
+Proof. intros row. unfold round64. now rewrite round_exact by (assumption || apply decoded_pair). Qed.
+
+Lemma calc32_route k x y : k < 6 -> x < 2^32 -> y < 2^32 ->
+  calc32 (146+k) (N.float_value (N.of_bits binary32 (x mod 2^32)))
+                 (N.float_value (N.of_bits binary32 (y mod 2^32))) =
+  N.calculate_float binary32 k (N.of_bits binary32 x) (N.of_bits binary32 y).
+Proof.
+  intros row X Y. unfold calc32. rewrite (Nat.mod_small _ _ X),(Nat.mod_small _ _ Y).
+  now rewrite calc_exact by (assumption || apply decoded_pair).
+Qed.
+
+Lemma calc64_route k x y : k < 6 ->
+  calc64 (146+k) (N.float_value (N.of_bits binary64 x)) (N.float_value (N.of_bits binary64 y)) =
+  N.calculate_float binary64 k (N.of_bits binary64 x) (N.of_bits binary64 y).
+Proof. intros row. unfold calc64. now rewrite calc_exact by (assumption || apply decoded_pair). Qed.
+
+Definition width op :=
+  let tag := fst (fst (TypingBridge.Operators.numeric_effect op)) in
+  if eqb tag 127 || eqb tag 125 then 32 else 64.
+
+Local Ltac rows op start count :=
+  let codes := fresh "codes" in
+  assert (In op (List.seq start count)) as codes by (apply in_seq; lia);
+  cbn [List.seq In] in codes;
+  repeat (destruct codes as [<-|codes]; [|]); try contradiction.
+
+Theorem unary op x : 139 <= op <= 145 \/ 153 <= op <= 159 -> x < 2^width op ->
+  float_unary op x = N.unary op x /\ float_unary op x <> None.
+Proof.
+  intros [single|double] size.
+  - rows op 139 7; split; try discriminate.
+    + change (Some (bit_and x (2^31-1)) = Some (x mod 2^31+0)). rewrite magnitude,Nat.add_0_r. reflexivity.
+    + exact (f_equal Some (proj2 (split_sign 31 x size))).
+    + exact (f_equal Some (round32_route 0 x ltac:(lia) size)).
+    + exact (f_equal Some (round32_route 1 x ltac:(lia) size)).
+    + exact (f_equal Some (round32_route 2 x ltac:(lia) size)).
+    + exact (f_equal Some (round32_route 3 x ltac:(lia) size)).
+    + exact (f_equal Some (round32_route 4 x ltac:(lia) size)).
+  - rows op 153 7; split; try discriminate.
+    + change (Some (bit_and x (2^63-1)) = Some (x mod 2^63+0)). rewrite magnitude,Nat.add_0_r. reflexivity.
+    + exact (f_equal Some (proj2 (split_sign 63 x size))).
+    + exact (f_equal Some (round64_route 0 x ltac:(lia))).
+    + exact (f_equal Some (round64_route 1 x ltac:(lia))).
+    + exact (f_equal Some (round64_route 2 x ltac:(lia))).
+    + exact (f_equal Some (round64_route 3 x ltac:(lia))).
+    + exact (f_equal Some (round64_route 4 x ltac:(lia))).
+Qed.
+
+Theorem binary op x y : 146 <= op <= 152 \/ 160 <= op <= 166 ->
+  x < 2^width op -> y < 2^width op ->
+  float_binary op x y = N.binary_value op x y /\ float_binary op x y <> None.
+Proof.
+  intros [single|double] X Y.
+  { rows op 146 7; split; try discriminate.
+    all: match goal with |- float_binary ?i _ _ = _ =>
+      let k := eval compute in (i - 146) in
+      first [exact (f_equal Some (calc32_route k x y ltac:(lia) X Y))
+            |exact (f_equal Some (copy 31 x y Y))] end.
+  }
+  - rows op 160 7; split; try discriminate.
+    all: match goal with |- float_binary ?i _ _ = _ =>
+      let k := eval compute in (i - 160) in
+      first [exact (f_equal Some (calc64_route k x y ltac:(lia)))
+            |exact (f_equal Some (copy 63 x y Y))] end.
+Qed.
+
+Local Opaque Truncation.truncate TruncationBits.trunc_word N.float_value.
+Local Opaque Wasm_float.Float32.BofZ Wasm_float.Float64.BofZ.
+
+Local Transparent Nat.modulo.
+
+Theorem conversion op x : TruncationBits.is_trunc op \/ 178 <= op <= 187 ->
+  x < 2^width op ->
+  convert_float op x = N.unary op x /\ (convert_float op x = None -> TruncationBits.is_trunc op).
+Proof.
+  intros [trunc|convert] size.
+  { split; [|auto]. unfold TruncationBits.is_trunc in trunc.
+    destruct trunc as [small|large]; [rows op 168 4|rows op 174 4].
+    all: cbn [convert_float cond eqb Nat.eqb orb];
+      unfold truncate; first [rewrite from_single |rewrite from_double];
+      try reflexivity; try assumption; try (unfold Truncation.target; cbn [cond leb Nat.leb]; lia).
+  }
+  rows op 178 10; split; try discriminate.
+  5: exact (f_equal Some (demote x)).
+  9: exact (f_equal Some (promote x size)).
+  all: cbv beta iota zeta delta [convert_float convert32 convert64 convert_int
+      cond eqb leb Nat.leb Nat.eqb orb andb Nat.sub].
+  1,2,5,6: change (x < 2^32) in size; rewrite (Nat.mod_small x _ size).
+  all: reflexivity.
+Qed.

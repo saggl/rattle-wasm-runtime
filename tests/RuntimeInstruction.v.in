@@ -36,8 +36,7 @@ End Instruction.
 Record primitives := {
   control : list item -> position -> list nat -> item -> bool -> option (position * list nat);
   apply_memory : option ImportResolution.ResourceAddresses.memory_ref ->
-    list nat -> list linear -> nat -> nat -> list nat -> option (list nat * list linear * nat);
-  arithmetic : O.floating
+    list nat -> list linear -> nat -> nat -> list nat -> option (list nat * list linear * nat)
 }.
 
 Definition global_access (refs : list StoreEffects.global_ref) (values globs : list nat) op bytes :=
@@ -127,7 +126,7 @@ Definition implements ops all m code a prev s op bs :=
 
 Definition operand op := op = 0 \/ O.covered op.
 
-(* Only the remaining control, memory and floating-point steps reached
+(* Only the remaining control and memory steps reached
    before a stop or fuel cut need a correspondence premise. *)
 Definition ticks ops all a prev s :=
   forall m body op bs,
@@ -357,9 +356,9 @@ Proof.
   - apply in_combine_l,in_seq in H. lia.
 Qed.
 
-Lemma fault op : O.division op -> failed_step op = Trap.
+Lemma fault op : O.trap op -> failed_step op = Trap.
 Proof.
-  unfold O.division,failed_step,cond,leb. intros which.
+  unfold O.trap,O.division,TruncationBits.is_trunc,failed_step,cond,leb. intros which.
   match goal with |- (if ?b then _ else _) = _ => assert (b = true) as yes end.
   { rewrite !Bool.orb_true_iff,!Bool.andb_true_iff,!Nat.leb_le. lia. }
   now rewrite yes.
@@ -367,7 +366,7 @@ Qed.
 
 Lemma plain ops all m code a prev s op bs :
   O.covered op ->
-  O.agrees (arithmetic ops) op bs (snd (fst a)) ->
+  O.agrees op bs (snd (fst a)) ->
   implements ops all m code a prev s op bs.
 Proof.
   destruct a as [[[[[addr args] ret] [ip labels]] values] env].
@@ -391,7 +390,7 @@ Proof.
   rewrite calls,no_jump,flat,live,vars,shared,mem.
   unfold FrameSteps.variable in vars. unfold global in shared. unfold memory_op in mem.
   rewrite vars,shared,mem. cbn [operands frame view fst snd]. rewrite <- same.
-  destruct (O.execute_step _ _ _) as [xs|] eqn:out.
+  destruct (O.execute_step _ _) as [xs|] eqn:out.
   - reflexivity.
   - rewrite (fault op (fails eq_refl)). reflexivity.
 Qed.

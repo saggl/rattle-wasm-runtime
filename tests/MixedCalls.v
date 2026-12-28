@@ -495,7 +495,7 @@ Proof.
     rewrite entry in decl. injection decl as <-.
     assert ((op = 16 \/ op = 17) \/ (32 <= op <= 36) \/ D.operand op \/
       (op <> 16 /\ op <> 17 /\ ~ (32 <= op <= 36) /\ ~ D.operand op)) as kind.
-    { unfold D.operand,D.O.covered. destruct (D.O.supported op); intuition lia. }
+    { unfold D.operand,D.O.covered. lia. }
     destruct kind as [call|[variable|[operand|[direct [indirect [vars rest]]]]]].
     + eapply D.dispatch; [|exact sync|exact found|exact call].
       intros addr id tf provided. exact (proj1 (registered_at _ _ _ ready provided)).

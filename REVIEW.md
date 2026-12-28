@@ -38,6 +38,11 @@ CLI options, output formatting and process exits outside that contract.
    operand order of `select` and an integer division by zero. Check how
    `typed` obtains both operand widths and how `integer_pair` rules out a
    successful floating-point operation after a failed integer operation.
+   Compare [RuntimeFloat.conversion](tests/RuntimeFloat.v.in) with
+   [CoreFloat.trunc_raw_step](proofs/CoreFloat.antt). Check the widening
+   step, how the Coq translation interprets `truncate` and what
+   `RuntimeOperands.fallback` does with a second operand on a trap.
+   For signed zeros and NaNs, trace both orders through `extreme_exact`.
    Inspect the remaining `ticks` premise in `checked` and how
    [MixedCalls.raw_execution](tests/MixedCalls.v) carries agreement
    through a fuel cut. Check that the host index comes from the
