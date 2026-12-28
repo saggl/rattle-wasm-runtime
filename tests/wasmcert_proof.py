@@ -411,13 +411,23 @@ def lookup_equations():
     return equations(specs, "abbrev pub provider :", "abbrev pub matches_function :")
 
 
+def request_id_equations():
+    specs = Path(__file__).resolve().parents[1] / "specs/Lib.antt"
+    return equations(specs, "abbrev pub request_id :", "pub data Response :")
+
+
+def export_equations():
+    specs = Path(__file__).resolve().parents[1] / "specs/Lib.antt"
+    return equations(specs, "abbrev pub exported :", "abbrev pub accepts :")
+
+
 def requests():
     specs = Path(__file__).resolve().parents[1] / "specs/Lib.antt"
-    rules = equations(specs, "abbrev pub exported :", "abbrev pub accepts :")
+    rules = export_equations()
     rules += equations(specs, "abbrev pub func_addr :", "abbrev pub provider :")
     rules += lookup_equations()
     rules += equations(specs, "abbrev pub read_global :", "abbrev pub const_value :")
-    rules += equations(specs, "abbrev pub request_id :", "pub data Response :")
+    rules += request_id_equations()
     rules += equations(specs, "List ℕ → Requests → Result Report Fault", "-- Element and data writes")
     clauses = []
     for rule in rules:

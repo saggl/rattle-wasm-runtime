@@ -1352,11 +1352,11 @@ text formatting are outside the proofs.
 
 ### Native code and trusted components
 
-The [native tests](tests/decoder.py) locate 36 symbols with GNU
-`readelf`. They compare 6,344 bytes with Lean across 18 complete
-symbol bodies and the relocation loop in `_start`. The build checks
-27 relative target offsets. Matching every byte in a symbol does
-not establish its behavior on every path. Run
+The [native tests](tests/decoder.py) locate 37 symbols with GNU
+`readelf`. They compare 7,034 bytes with Lean across 19 complete
+symbol bodies, ten blocks of `requests` and the relocation loop in
+`_start`. The build checks 30 relative target offsets. The proofs below
+specify which paths and behaviors the byte checks cover. Run
 [the build](#build-and-test) and the [Lean checks](#lean-4-checks)
 on the same revision to reproduce both checks.
 
@@ -1403,7 +1403,9 @@ under the following conditions.
 * [Transfer.initialized](lean/Transfer.lean) assumes sufficient stack
   space and a successful allocation. It checks which arguments survive
   the call and how the seven vector stores initialize the 112-byte
-  store, including the page quota.
+  store, including the page quota. [Invocation.initialized](lean/Invocation.lean)
+  proves that all 14 words read back correctly and every byte outside
+  the allocation stays unchanged.
 * [Invoke.Visit.result](lean/Invoke.lean) follows the initial loop test,
   the 48-byte provider records, the compiled name lookup and the back
   edge. Given readable records at every reached index and the specified
@@ -1431,18 +1433,39 @@ memory. It passes the selected name and payload to the installer and
 uses the returned instance vector, store and budget on the next visit.
 The proof derives the exit and live result fields for each path. The
 wrapper restores the caller and returns a reply that decodes to exactly
-the AnTT invocation report.
+the AnTT invocation report. The same byte image supplies little-endian
+words and byte slices. `Invocation.prepared` recovers the AnTT input
+precondition and the bounds on request count, page quota and sink
+capacities used in the Coq proof.
 
 This result assumes `Invocation.Contracts`. The allocator must succeed,
 the initialized store and input slices must represent the supplied
 values, and installers must implement their typed operations and preserve
 the remaining inputs. The request handler must return a correctly
 represented report. These callees and the destructors still need their
-own proofs. The model assumes the calling convention, disjoint storage,
-a preserved caller frame, consistent word and byte views, and stable
+own proofs. The model assumes the calling convention, disjoint mapped
+storage, a preserved caller frame and stable
 result vectors across cleanup. It omits the address of the zero-length
 name. The checks of the overflow and allocation failure branches identify
 their targets only.
+
+**Request selection.** [Request.entered](lean/Request.lean) checks the
+frame at the first loop test given the arguments assembled by
+`Transfer.main` and 448 more bytes of stack. `Request.item` checks each
+reached 56-byte request against both [`request_id` rules](specs/Lib.antt),
+also used by [Coq](tests/Requests.v.in). A named request must select a
+provider before the main instance. An unnamed request cannot use a main
+module that failed to start. The proof checks the selected instance's
+export slice, name and kind passed to the lookup. A null argument pointer
+selects a global. A non-null empty vector calls a function with no arguments.
+[Export.item](lean/Export.lean) follows that selection through the
+148-byte `wasm::linking::exported` routine. Given readable 24-byte export
+records, it finds the first matching name and kind, checks the low
+32-bit tag and extracts the index from the high 32 bits. Missing
+providers and exports skip address lookup. Given successful resolution
+and preserved inputs, the later argument loads yield the original
+vector of 64-bit words. Address lookup, execution, preserving inputs
+between iterations and constructing the final report remain open.
 
 [Coq](tests/RuntimeCorrectness.v) and Lean share the three
 [`ReportFits` equations](specs/Lib.antt). When the request count,
@@ -1679,14 +1702,14 @@ the same equations from the source. Each kernel checks its own theorem.
 The translations and the interpretation of primitive operations still
 require review. The Lean check treats warnings, including unfinished
 proofs, as errors and requires no additional Lean packages. CI also
-checks the transitive assumptions of the 69 public theorems listed in
+checks the transitive assumptions of the 82 public theorems listed in
 [the script](tests/lean_proof.py). Only `propext`, `Classical.choice`
 and `Quot.sound` are allowed. The
 [native proofs](#native-code-and-trusted-components) cover startup
 relocations, integer operations, signed constants, memory loads and
-writes, host writes, provider lookup, argument checks, invocation
-blocks and the command wrapper. Floating point, guest control flow
-and the composition of the invocation blocks still need machine-code
+writes, host writes, provider and export lookup, argument checks,
+request selection, invocation and the command wrapper. Floating point,
+guest control flow and the full request loop still need machine-code
 proofs.
 
 ### Independent comparison with WasmCert

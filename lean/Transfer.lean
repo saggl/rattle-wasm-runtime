@@ -463,7 +463,7 @@ theorem main (s : State) (f : Call → Regs) :
 
 -- PC-relative displacements are measured from the end of the
 -- instruction. These targets are all within signed 32-bit range.
-private def rel (next : Nat) (dst : Int) := word ((dst - next) % 2^32).toNat
+def rel (next : Nat) (dst : Int) := word ((dst - next) % 2^32).toNat
 
 private def preserve :=
   [store 24 2,store 32 1,store 40 8,store 48 9,

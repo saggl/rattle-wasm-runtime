@@ -112,11 +112,26 @@ def check_native_code(executable):
         if target - entry != relative_offset(source, name):
             raise SystemExit(f"{name} call target differs from Lean")
 
+    def check_blocks(symbol, address, body, blocks, *, complete):
+        cursor = total = 0
+        for name, source in blocks:
+            start = relative_offset(source, name)
+            expected = lean_bytes(source, name + "Code")
+            if start < cursor or (complete and start != cursor):
+                raise SystemExit(f"Unexpected offset for {symbol}'s {name} block")
+            if body[start:start + len(expected)] != expected:
+                raise SystemExit(f"Executable bytes for {symbol}'s {name} block differ from Lean")
+            cursor = start + len(expected)
+            total += len(expected)
+        if complete and cursor != len(body):
+            raise SystemExit(f"Unmatched bytes at end of {symbol}")
+        print(f"Matched {total} bytes of {symbol} at {address:#x} against Lean")
+
     check_relocations(image, segments, locate("_start"), (lean / "Relocate.lean").read_text())
     lookup = (lean / "Lookup.lean").read_text()
     provider = match("wasm::linking::provider", lookup)
-    compare = match("rattle_compare", (lean / "Compare.lean").read_text())
-    check_target(lookup, "compare", provider, compare)
+    compare_bytes = match("rattle_compare", (lean / "Compare.lean").read_text())
+    check_target(lookup, "compare", provider, compare_bytes)
     match("wasm::integer::constant", (lean / "Constant.lean").read_text())
     match("wasm::integer::unary", (lean / "Unary.lean").read_text())
     match("wasm::memory::load", (lean / "Load.lean").read_text())
@@ -155,19 +170,13 @@ def check_native_code(executable):
     invoke = (lean / "Invoke.lean").read_text()
 
     transfer = (lean / "Transfer.lean").read_text()
-    cursor = 0
-    for name in ("setup", "head", "cleanup", "duplicate", "kind", "module", "host", "buffer",
-                 "sink", "provider", "reload", "back", "start", "main", "args", "requests", "abort"):
-        source = invoke if name in ("head", "kind", "host", "back", "duplicate",
-                                    "provider", "main", "requests") else transfer
-        start = relative_offset(source, name)
-        expected = lean_bytes(source, name + "Code")
-        if start != cursor or body[start:start + len(expected)] != expected:
-            raise SystemExit(f"Executable bytes for invoke's {name} block differ from Lean")
-        cursor += len(expected)
-    if cursor != len(body):
-        raise SystemExit("Unmatched bytes at end of invoke")
-    print(f"Matched {cursor} bytes of wasm::execute::invoke at {target:#x} against Lean")
+    check_blocks("wasm::execute::invoke", target, body, [
+        ("setup", transfer), ("head", invoke), ("cleanup", transfer), ("duplicate", invoke),
+        ("kind", invoke), ("module", transfer), ("host", invoke), ("buffer", transfer),
+        ("sink", transfer), ("provider", invoke), ("reload", transfer), ("back", invoke),
+        ("start", transfer), ("main", invoke), ("args", transfer), ("requests", invoke),
+        ("abort", transfer),
+    ], complete=True)
 
     allocator = "heap::alloc::impl-Allocator-for-Heap::"
     check_target(transfer, "overflow", target, locate("_overflow")[0])
@@ -178,7 +187,16 @@ def check_native_code(executable):
     check_target(transfer, "input", target, locate("wasm::execute::input_provider")[0])
     check_target(transfer, "output", target, locate("wasm::execute::output_provider")[0])
     check_target(invoke, "lookup", target, provider)
-    check_target(invoke, "batch", target, locate("wasm::execute::requests")[0])
+    batch, body = locate("wasm::execute::requests")
+    check_target(invoke, "batch", target, batch)
+    request = (lean / "Request.lean").read_text()
+    parts = ("setup", "head", "index", "selector", "bounds", "function", "arguments", "resume", "global", "again")
+    check_blocks("wasm::execute::requests", batch, body, [(part, request) for part in parts], complete=False)
+    check_target(request, "lookup", batch, provider)
+    exports = (lean / "Export.lean").read_text()
+    exported = match("wasm::linking::exported", exports)
+    check_target(request, "export", batch, exported)
+    check_target(exports, "compare", exported, compare_bytes)
     destructor = "alloc::vec::impl-Drop-for-Vec-T-A::drop"
     check_target(invoke, "drop", target, locate(destructor, 74)[0])
     # Several monomorphizations share the same name and size.

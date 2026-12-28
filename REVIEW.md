@@ -43,7 +43,11 @@ CLI options, output formatting and process exits outside that contract.
    [`Invocation.reached`](lean/Invocation.lean) through
    [`Wrapper.result`](lean/Wrapper.lean). Inspect `Invocation.Contracts`,
    especially the store representation, preservation of unread inputs
-   and the request handler's result. Check the stack words assumed
+   and the request handler's result. Compare the 56-byte request layout
+   and [`Request.item`](lean/Request.lean) with both `request_id` rules.
+   Trace a zero-argument call and a global read through
+   [`Export.item`](lean/Export.lean). Check the kind byte, the packed
+   index and the first matching name. Check the stack words assumed
    preserved by `Invocation.leave` against each call and store.
 3. Review the [trusted components](README.md#native-code-and-trusted-components)
    and [Rattle's verdict recheck](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/bootstrap/recheck/README.md).

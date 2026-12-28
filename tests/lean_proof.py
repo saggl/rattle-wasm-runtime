@@ -6,10 +6,10 @@ import re
 import subprocess
 import tempfile
 
-from wasmcert_proof import (argument_equations, command_equations, constant_equations, equations,
+from wasmcert_proof import (argument_equations, command_equations, constant_equations, equations, export_equations,
                             integer_equations, invoke_equations, load_equations, lookup_equations,
-                            prepared_equations, provider_equations, read_equations, store_equations,
-                            trace_equations, write_equations)
+                            prepared_equations, provider_equations, read_equations, request_id_equations,
+                            store_equations, trace_equations, write_equations)
 
 
 root = Path(__file__).resolve().parents[1]
@@ -134,6 +134,30 @@ def lookup_cases():
     return "\n".join(clauses)
 
 
+def request_ids():
+    clauses = ["def request_id : List I → Nat → Bool → Option (List Nat) → Option Nat"]
+    for rule in request_id_equations():
+        lhs, rhs = rule.split(" =", 1)
+        args = lhs.removeprefix("request_id ").split(" ", 3)
+        rhs = rhs.replace("elim (provider ", "match (Lookup.provider keyOf ").replace("name.now", "name")
+        rhs = rhs.replace(") [\n", ") with\n").removesuffix("\n    ]")
+        rhs = rhs.replace("↦", "=>").replace("(ltb ", "(Integer.ltb ")
+        clause = f"  | {', '.join(args)} =>{rhs}"
+        clauses.append(clause.replace("Some", "some").replace("None", "none"))
+    return "\n".join(clauses)
+
+
+def exports():
+    clauses = ["def exported : List Item → List Nat → Nat → Option Nat"]
+    for rule in export_equations():
+        lhs, rhs = rule.split(" =", 1)
+        items, name, kind = lhs.removeprefix("exported ").rsplit(" ", 2)
+        rhs = rhs.replace("item.2", "item.2.2").replace("item.1", "item.2.1").replace("item.0", "item.1")
+        rhs = rhs.replace("Some", "some").replace("None", "none")
+        clauses.append(f"  | {items.replace('∷', '::')}, {name}, {kind} =>{rhs}")
+    return "\n".join(clauses)
+
+
 def invocation():
     # Keep the abstract calls as parameters. Project RefValue names to
     # their bytes as in the Coq translation of the same three equations.
@@ -239,11 +263,13 @@ def main():
     check("Command.lean", command_cases(), "specs/Lib.antt")
     check("Lookup.lean", lookup_cases(), "specs/Lib.antt")
     check("Invoke.lean", invocation(), "specs/Lib.antt")
+    check("Request.lean", request_ids(), "specs/Lib.antt")
+    check("Export.lean", exports(), "specs/Lib.antt")
     check("Machine.lean", machine_definitions(), "proofs/Machine.antt")
     modules = {
         "Integer": "add sub mul divU remU divS remS bitAnd bitOr bitXor shl shrU shrS rotR rotL "
                    "i32 i64 compared relation32 relation64",
-        "Relocate": "result",
+        "Relocate": "dwordFits wordFits written result",
         "Native": "deterministic i32 i64",
         "Division": "result",
         "Unary": "result",
@@ -261,7 +287,9 @@ def main():
         "Invoke": "report Visit.dispatch Visit.finished Visit.result returned result",
         "Transfer": "initialized result main disposed",
         "ProviderCall": "result",
-        "Invocation": "reached result",
+        "Invocation": "prepared initialized reached result",
+        "Request": "entered finished result arguments decoded item",
+        "Export": "result item",
         "Machine": "exact_result",
     }
     with tempfile.TemporaryDirectory() as tmp:

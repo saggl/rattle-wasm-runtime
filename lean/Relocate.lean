@@ -55,10 +55,81 @@ private def little (m : Memory) (p : Nat) : Nat → Nat
   | 0 => 0
   | n+1 => (m p).toNat + 256 * little m (p+1) n
 
+def dword (m : Memory) (p : Nat) := little m p 4
 def word (m : Memory) (p : Nat) := little m p 8
+
+private theorem below (m : Memory) (p n : Nat) : little m p n < 256^n := by
+  induction n generalizing p with
+  | zero => simp [little]
+  | succ n ih =>
+    rw [little, Nat.pow_succ]
+    have byte : (m p).toNat < 256 := (m p).isLt
+    have := ih (p+1)
+    omega
+
+theorem dwordFits (m : Memory) (p : Nat) : dword m p < 2^32 := below m p 4
+theorem wordFits (m : Memory) (p : Nat) : word m p < 2^64 := below m p 8
 
 private def store (m : Memory) (p value : Nat) : Memory :=
   fun i => if p ≤ i ∧ i < p + 8 then BitVec.ofNat 8 (value / 256^(i-p)) else m i
+
+private theorem read_same {m original : Memory} {bound : Nat}
+    (same : ∀ i, i < bound → m i = original i) (p n : Nat) (room : p + n ≤ bound) :
+    little m p n = little original p n := by
+  induction n generalizing p with
+  | zero => rfl
+  | succ n ih => rw [little, little, same _ (by omega), ih _ (by omega)]
+
+def unchanged (m original : Memory) (base lo hi : Nat) :=
+  ∀ i, i < base+lo ∨ base+hi ≤ i → m i = original i
+
+-- Contiguous machine words use the same little-endian writes as
+-- the startup relocations. The word at p is the first in the list.
+def writeWords (m : Memory) (p : Nat) : List Nat → Memory
+  | [] => m
+  | x :: xs => writeWords (store m p x) (p+8) xs
+
+def contains (m : Memory) (p : Nat) : List Nat → Prop
+  | [] => True
+  | x :: xs => word m p = x ∧ contains m (p+8) xs
+
+private theorem readBytes (m : Memory) (p x n : Nat)
+    (bound : x < 256^n)
+    (bytes : ∀ i, i < n → (m (p+i)).toNat = x / 256^i % 256) :
+    little m p n = x := by
+  induction n generalizing p x with
+  | zero => simp [little] at *; omega
+  | succ n ih =>
+    have head := bytes 0 (by omega)
+    simp only [Nat.add_zero, Nat.pow_zero, Nat.div_one] at head
+    have tail : x/256 < 256^n := by
+      rw [Nat.div_lt_iff_lt_mul (by decide : 0 < 256)]
+      exact Nat.pow_succ 256 n ▸ bound
+    rw [little, head, ih (p+1) (x/256) tail, Nat.mod_add_div]
+    intro i hi
+    rw [show p+1+i = p+(i+1) by omega, bytes _ (by omega), Nat.div_div_eq_div_mul, Nat.pow_succ']
+
+private theorem stored (m : Memory) (p x : Nat) (fits : x < 2^64) :
+    word (store m p x) p = x := by
+  apply readBytes _ _ _ _ fits
+  intro i hi
+  simp [store, show p+i < p+8 by omega, BitVec.toNat_ofNat, Nat.add_sub_cancel_left]
+
+theorem written (m : Memory) (p : Nat) (xs : List Nat) (fits : ∀ x ∈ xs, x < 2^64) :
+    contains (writeWords m p xs) p xs ∧
+    unchanged (writeWords m p xs) m p 0 (8*xs.length) := by
+  induction xs generalizing m p with
+  | nil => exact ⟨True.intro,fun _ _ => rfl⟩
+  | cons x xs ih =>
+    obtain ⟨bound,rest⟩ := List.forall_mem_cons.mp fits
+    obtain ⟨tail,outside⟩ := ih (store m p x) (p+8) rest
+    refine ⟨⟨?_,tail⟩,?_⟩
+    · have kept : ∀ i, i < p+8 → writeWords (store m p x) (p+8) xs i = store m p x i :=
+        fun i h => outside i (.inl h)
+      exact (read_same kept p 8 (by omega)).trans (stored m p x bound)
+    · intro i h
+      rw [List.length_cons] at h
+      rw [writeWords, outside i (by omega), store, if_neg (by omega)]
 
 -- The branch is controlled by the live pointer. The bound only
 -- limits the number of back edges, it cannot force a successful exit.
@@ -85,16 +156,6 @@ def table (m : Memory) (lo hi : Nat) : Nat → List (Nat × Nat) → Prop
 
 def applyRows (base : Nat) (m : Memory) (rows : List (Nat × Nat)) :=
   rows.foldl (fun mem row => store mem (base + row.1) (base + row.2)) m
-
-private theorem read_same {m original : Memory} {bound : Nat}
-    (same : ∀ i, i < bound → m i = original i) (p n : Nat) (room : p + n ≤ bound) :
-    little m p n = little original p n := by
-  induction n generalizing p with
-  | zero => rfl
-  | succ n ih => rw [little, little, same _ (by omega), ih _ (by omega)]
-
-def unchanged (m original : Memory) (base lo hi : Nat) :=
-  ∀ i, i < base+lo ∨ base+hi ≤ i → m i = original i
 
 private theorem execute (original m : Memory) (base pos endAt lo hi : Nat)
     (rows : List (Nat × Nat)) (valid : table original lo hi pos rows)

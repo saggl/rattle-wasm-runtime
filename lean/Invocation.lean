@@ -1,18 +1,22 @@
 -- SPDX-License-Identifier: Apache-2.0
 import ProviderCall
+import Relocate
+import Arguments
 
 namespace Invocation
 open Wrapper Command Command.Result Invoke
 
--- The two views of the readable heap are parameters. An installation
--- can replace the instance vector and mutate the store.
+-- A single heap supplies the byte slices and little-endian word
+-- loads. The model assumes the accessed regions are mapped.
 structure Memory where
-  word : Nat → Nat
-  byte : Constant.Memory
+  raw : Relocate.Memory
+
+def Memory.word (m : Memory) := Relocate.word m.raw
+def Memory.byte (m : Memory) : Constant.Memory := some ∘ m.raw
 
 structure Helpers where
   alloc : Regs
-  createStore : Nat → List Nat → Memory
+  allocated : Memory
   install : Memory → Transfer.Call → Regs × Memory
   batch : Memory → Transfer.Batch → Regs
   dispose : Memory → Transfer.Released → Regs
@@ -82,11 +86,14 @@ def loop (h : Helpers) (k : Caller) : Nat → Live → Memory → Option Invoke.
       guard (pc = backOffset)
       loop h k rest ⟨l.rsp,base,count,i,world,saved⟩ (h.install m args).2
 
+def createStore (h : Helpers) (values : List Nat) : Memory :=
+  ⟨Relocate.writeWords h.allocated.raw h.alloc.rdx values⟩
+
 def arrive (h : Helpers) (k : Caller) (limit : Nat)
     (args : Wrapper.Arguments) : Option Invoke.State := do
   let t ← Transfer.setup h.old limit k.stack.rsp args h.alloc
   let f := t.providers
-  loop h k f.count ⟨t.rsp,f.rbp,f.count,f.index,t.world,t.saved⟩ (h.createStore h.alloc.rdx t.store)
+  loop h k f.count ⟨t.rsp,f.rbp,f.count,f.index,t.world,t.saved⟩ (createStore h t.store)
 
 def exits (k : Caller) (heap : Heap) (out : Option Invoke.State) (o : Origin) :=
   ∃ s, out = some s ∧ frame s k.live 78 k.stack ∧ reaches heap s o
@@ -130,14 +137,12 @@ variable {I S : Type} (c : Calls I S) (j : Input)
 
 -- The installer owns the representation of closures and store contents.
 -- Its invariant includes any disjointness and capacity requirements.
-structure Representation (I S : Type) where
-  owned : Memory → Regs → World I S → Prop
-  itemsAt : Memory → Nat → List Request → Prop
+abbrev Representation (I S : Type) := Memory → Regs → World I S → Prop
 
 variable (rep : Representation I S)
 
 def represents (m : Memory) (r : Regs) (w : World I S) :=
-  rep.owned m r w ∧ r.rcx = w.1.length ∧ r.rsi+112 < 2^64 ∧
+  rep m r w ∧ r.rcx = w.1.length ∧ r.rsi+112 < 2^64 ∧
   r.rdi = w.2.2.1.isSome.toNat ∧ (∀ n, w.2.2.1 = some n → r.r8 = n) ∧ r.r9 = w.2.2.2
 
 -- Payloads are read at byte offsets 24 and 40. The capacity at 32
@@ -153,12 +158,98 @@ def descriptors (m : Memory) : Nat → Providers → Prop
     Visit.record ⟨some ∘ m.word,m.byte⟩ j.base i name p ∧
     payload m (j.base+i*48) p ∧ descriptors m (i+1) rest
 
+-- Seven words per request: export name, optional argument vector
+-- and optional provider name. A null pointer distinguishes absence
+-- from an empty slice, including a call with zero arguments.
+def argsAt (m : Memory) (pos : Nat) : Option (List Nat) → Prop
+  | none => m.word (pos+16) = 0
+  | some xs =>
+    let ptr := m.word (pos+16)
+    ptr ≠ 0 ∧ ptr + 8*xs.length < 2^64 ∧ m.word (pos+32) = xs.length ∧
+    ∃ vs, Arguments.words ⟨some ∘ m.word,m.byte⟩ ptr vs ∧ vs.map BitVec.toNat = xs
+
+def targetAt (m : Memory) (pos : Nat) : Option (List Nat) → Prop
+  | none => m.word (pos+40) = 0
+  | some key => m.word (pos+40) ≠ 0 ∧ m.word (pos+48) = key.length ∧
+    Compare.bytes m.byte (m.word (pos+40)) key
+
+def itemsAt (m : Memory) : Nat → List Request → Prop
+  | _, [] => True
+  | pos, (name,args,target) :: rest =>
+    pos+56 < 2^64 ∧ m.word (pos+8) = name.length ∧ Compare.bytes m.byte (m.word pos) name ∧
+    argsAt m pos args ∧ targetAt m pos target ∧ itemsAt m (pos+56) rest
+
+private theorem octets {m : Constant.Memory} {ptr : Nat} {xs : List Nat}
+    (bytes : Compare.bytes m ptr xs) : Octets xs := by
+  obtain ⟨_,bs,_,eq⟩ := bytes
+  exact (bounded 8 xs).mpr ⟨bs,eq⟩
+
+private theorem sources (m : Memory) (i : Nat) (xs : Providers) (ok : descriptors j m i xs) :
+    Sources xs ∧ ∀ key cap, (key,Provider.Sink cap) ∈ xs → cap < 2^64 := by
+  induction xs generalizing i with
+  | nil => simp [Sources, All]
+  | cons item rest ih =>
+    obtain ⟨name,p⟩ := item
+    obtain ⟨_,data,tail⟩ := ok
+    obtain ⟨valid,small⟩ := ih (i+1) tail
+    simp only [Sources, All]
+    refine ⟨⟨?_,valid⟩,?_⟩
+    · cases p with
+      | WasmModule _ | Bytes _ => exact octets data.1
+      | Sink _ => exact True.intro
+    · intro key cap found
+      rcases List.mem_cons.mp found with eq | later
+      · cases eq
+        change m.word (j.base+i*48+24) = cap at data
+        rw [← data]
+        apply Relocate.wordFits
+      · exact small key cap later
+
+private theorem requests (m : Memory) (pos : Nat) (xs : List Request) (ok : itemsAt m pos xs) :
+    Inputs xs ∧ xs.length < 2^64 := by
+  suffices Inputs xs ∧ (xs ≠ [] → pos + 56*xs.length < 2^64) by
+    refine ⟨this.1,?_⟩
+    by_cases nil : xs = []
+    · simp [nil]
+    · have := this.2 nil; omega
+  induction xs generalizing pos with
+  | nil => simp [Inputs, All]
+  | cons item rest ih =>
+    obtain ⟨name,args,target⟩ := item
+    obtain ⟨room,_,_,data,_,tail⟩ := ok
+    obtain ⟨valid,size⟩ := ih (pos+56) tail
+    simp only [Inputs, All]
+    refine ⟨⟨?_,valid⟩,?_⟩
+    · cases args with
+      | none => exact True.intro
+      | some xs =>
+        obtain ⟨_,_,_,vs,_,eq⟩ := data
+        exact (bounded 64 xs).mpr ⟨vs,eq⟩
+    · intro _
+      rw [List.length_cons]
+      by_cases empty : rest = []
+      · simpa [empty] using room
+      · have := size empty; omega
+
+-- Recover both the AnTT input precondition and the additional length
+-- and capacity bounds used by RuntimeCorrectness.report_fits in Coq.
+def Input.conditions (j : Input) :=
+  Prepared j.sources j.input j.items ∧ j.items.length < 2^64 ∧ j.pages < 2^64 ∧
+  ∀ key cap, (key,Provider.Sink cap) ∈ j.sources → cap < 2^64
+
+theorem prepared (m : Memory) (records : descriptors j m 0 j.sources)
+    (bytes : Compare.bytes m.byte j.bytes j.input) (batch : itemsAt m j.requests j.items)
+    (pages : j.pages < 2^64) : j.conditions := by
+  obtain ⟨good,sinks⟩ := sources j m 0 _ records
+  obtain ⟨args,size⟩ := requests m j.requests _ batch
+  exact ⟨⟨good,octets bytes,args⟩,size,pages,sinks⟩
+
 structure Ready (i : Nat) (rest : Providers) (m : Memory) (r : Regs) (w : World I S) : Prop where
   world : represents rep m r w
   lookup : r.rax + 208*r.rcx < 2^64 ∧ Lookup.layout c.keyOf ⟨some ∘ m.word,m.byte⟩ r.rax w.1
   providers : descriptors j m i rest
   input : Compare.bytes m.byte j.bytes j.input
-  items : rep.itemsAt m j.requests j.items
+  items : itemsAt m j.requests j.items
 
 -- Check the actual argument vector against typed slices. In particular
 -- no installer is allowed to supply the name in place of its payload.
@@ -196,8 +287,16 @@ def returnedWorld (out : Regs × Memory) (expected : Result (World I S) Fault)
 def initial (h : Helpers) (j : Input) : Regs :=
   ⟨16,0,0,h.alloc.rdx,j.budget.isSome.toNat,j.budget.getD j.extra,0⟩
 
-def empty (h : Helpers) (pages : Nat) :=
-  h.createStore h.alloc.rdx [16,0,0,pages,16,0,0,16,0,0,0,0,0,0]
+def fields (pages : Nat) : List Nat := [16,0,0,pages,16,0,0,16,0,0,0,0,0,0]
+
+def outside (h : Helpers) (m : Memory) :=
+  Relocate.unchanged m.raw h.allocated.raw h.alloc.rdx 0 112
+
+theorem initialized (pages : Nat) (fits : pages < 2^64) :
+    let m := createStore h (fields pages)
+    Relocate.contains m.raw h.alloc.rdx (fields pages) ∧ outside h m := by
+  apply Relocate.written
+  simp [fields, fits]
 
 def failed (e : Expect) := match e with | .Success => false | _ => true
 
@@ -206,8 +305,14 @@ def failed (e : Expect) := match e with | .Success => false | _ => true
 -- overall invocation result. Failure needs no readable successor.
 structure Contracts : Prop where
   allocated : h.alloc.rax % 2^32 = 0
-  fresh : Ready c j rep 0 j.sources (empty h j.pages) (initial h j)
-    ([], c.empty_store j.pages, (j.budget,0))
+  room : h.alloc.rdx + 112 < 2^64
+  pages : j.pages < 2^64
+  -- Input regions are readable and independent of the allocated box.
+  supplied : ∀ m, outside h m → descriptors j m 0 j.sources ∧
+    Compare.bytes m.byte j.bytes j.input ∧ itemsAt m j.requests j.items
+  -- Interpret the empty vectors and page quota at the allocated address.
+  fresh : ∀ m, outside h m → Relocate.contains m.raw h.alloc.rdx (fields j.pages) →
+    rep m (initial h j) ([], c.empty_store j.pages, (j.budget,0))
   provider : ∀ i name p rest m r w (a : Transfer.Call),
     Ready c j rep i ((name,p)::rest) m r w →
     w.1.findIdx? (fun x => Lookup.text_eq (c.keyOf x) name) = none →
@@ -217,13 +322,23 @@ structure Contracts : Prop where
     Ready c j rep j.sources.length [] m r w →
     returnedWorld (h.install m ⟨Transfer.instantiateOffset,sp+248,words r,
       [0,j.bytes,j.input.length,j.mode]⟩) (c.instantiate w [] j.input j.expect)
-      (fun after out next => represents rep after out next ∧ rep.itemsAt after j.requests j.items)
+      (fun after out next => represents rep after out next ∧ itemsAt after j.requests j.items)
   requests : ∀ m r w id,
-    represents rep m r w → rep.itemsAt m j.requests j.items →
+    represents rep m r w → itemsAt m j.requests j.items →
     reportAt heap (h.batch m ⟨requestsOffset,
       (r.rax,r.rcx,id,(failed j.expect).toNat,r.rsi,j.requests),
       (j.items.length,sp+272,j.pages),(r.rdi,r.r8,r.r9)⟩)
       (c.requests w.1 id (failed j.expect) w.2.1 w.2.2 j.pages [] j.items)
+
+private theorem first (spec : Contracts c j rep h heap sp) :
+    Ready c j rep 0 j.sources (createStore h (fields j.pages)) (initial h j)
+      ([], c.empty_store j.pages, (j.budget,0)) := by
+  obtain ⟨store,kept⟩ := initialized h j.pages spec.pages
+  obtain ⟨descs,bytes,items⟩ := spec.supplied _ kept
+  refine ⟨⟨spec.fresh _ kept store,rfl,spec.room,rfl,?_,rfl⟩,⟨by simp [initial],True.intro⟩,descs,bytes,items⟩
+  intro n someBudget
+  change j.budget = some n at someBudget
+  simp [initial, someBudget]
 
 private theorem mode (e : Expect) (n : Nat) (ok : n % 256 = modeByte e) :
     decide (n % 256 ≠ 0) = failed e := by
@@ -255,7 +370,7 @@ private theorem last (m : Memory) (r : Regs) (w : World I S)
     unfold b out a words call
     rw [ready.world.2.1]
   have contract : returnedWorld out (c.instantiate w [] j.input j.expect)
-      (fun after result next => represents rep after result next ∧ rep.itemsAt after j.requests j.items) :=
+      (fun after result next => represents rep after result next ∧ itemsAt after j.requests j.items) :=
     spec.main m r w ready
   simp only [loop, show (j.live sp j.sources.length r).index = j.sources.length from rfl,
     stop, Option.bind_eq_bind, Option.some_bind, guard, show 1451 = Transfer.startOffset from rfl,
@@ -325,7 +440,7 @@ theorem reached (limit : Nat) (space : limit+352 ≤ k.stack.rsp) (user : k.stac
   have setup := Transfer.initialized h.old limit k.stack.rsp j.args h.alloc space user spec.allocated
   simp only [arrive, setup, Option.bind_eq_bind, Option.some_bind]
   exact visits c j rep h heap _ k 0 j.sources _ _ _ (by omega) user tag bound spec
-    (by simp) spec.fresh
+    (by simp) (first c j rep h heap _ spec)
 
 -- The wrapper loads the last three stack arguments into RBX, RBP
 -- and R12 before calling invoke. Its R13 still holds the caller's word.
@@ -339,10 +454,14 @@ theorem result (limit ret rsp : Nat) (tail : List Nat) (v : Saved)
     (spec : Contracts c j rep h heap (rsp-528)) :
     let k := caller j rsp ret tail v
     let s := before rsp j.args tail
+    j.conditions ∧
     ∃ regs, Wrapper.run code (complete (arrive h k limit)) limit ret s v j.args.1 =
       some ⟨regs,v,ret,s⟩ ∧
       ∀ reply, readReply heap regs = some reply ↔
         recover reply = some (invoke c j.sources j.input j.expect j.items j.budget j.pages) := by
+  constructor
+  · obtain ⟨records,bytes,items⟩ := spec.supplied h.allocated (fun _ _ => rfl)
+    exact prepared j h.allocated records bytes items spec.pages
   let k := caller j rsp ret tail v
   have stack : k.stack.rsp = rsp-176 := rfl
   obtain ⟨s,entered,valid,exit⟩ := reached c j rep h heap k limit (by omega) (by omega) tag bound
