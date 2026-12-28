@@ -335,11 +335,11 @@ def stepCode : List Nat :=
    0x24, 0x10, 0x01, 0x00, 0x00, 0xe8, 0xf9, 0x08, 0x00, 0x00, 0x48, 0x81,
    0xc4, 0x58, 0x02, 0x00, 0x00, 0x41, 0x5d, 0x41, 0x5c, 0x5d, 0x5b, 0xc3]
 
-private def origin := Evaluate.origin + Evaluate.cycleOffset
-private def words := Transfer.globalsOffset - origin
+def origin := Evaluate.origin + Evaluate.cycleOffset
+def words := Transfer.globalsOffset - origin
 private def labels := Evaluate.labelsOffset - Evaluate.cycleOffset
 private def locals := Evaluate.localsOffset - Evaluate.cycleOffset
-private def frames := Evaluate.framesOffset - Evaluate.cycleOffset
+def frames := Evaluate.framesOffset - Evaluate.cycleOffset
 
 private def leave :=
   [0x48,0x81,0xc4,0x58,2,0,0,0x41,0x5d,0x41,0x5c,0x5d,0x5b,0xc3]
@@ -380,9 +380,9 @@ private def output :=
   [0x83,0xf9,2,0x0f,0x85] ++ rel 493 inputOffset ++ host 505 ++
   [0x48,0x8b,0x44,0x24,80,0x48,0x89,0x44,0x24,32] ++ argument 779
 
-private def field (op reg d : Nat) := [if reg < 8 then 0x48 else 0x4c,op] ++ slot (8*(reg%8)) d
-private def load := field 0x8b
-private def save := field 0x89
+def field (op reg d : Nat) := [if reg < 8 then 0x48 else 0x4c,op] ++ slot (8*(reg%8)) d
+def load := field 0x8b
+def save := field 0x89
 private def imm (d value : Nat) := [0x48,0xc7] ++ slot 0 d ++ disp value
 
 -- R11 receives the transition. RDI and RSI point to two consecutive

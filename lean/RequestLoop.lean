@@ -31,7 +31,7 @@ def finish (k : Context) (t : State) : Exit :=
   (Results.finish t.mem t.ptr k.pages t.fuel.2.2 t.buf,Results.heap t.mem)
 
 def push (h : Helpers) (k : Context) (t : State) (x : Nat) : State :=
-  let out := Results.append h.resize k.rsp t.mem t.buf x
+  let out := Results.append h.resize (k.rsp+296) t.mem t.buf x
   {t with mem := out.1, buf := out.2}
 
 -- Return registers at +1374. On failure RDX holds the fault.
@@ -109,7 +109,7 @@ def result (p : Plan I S) (k : Context) (t : State) (xs : List Nat)
 -- the order of requests, which path is taken or the final report.
 structure Contracts (p : Plan I S) (k : Context) (h : Helpers) : Prop where
   resize : ∀ t s budget xs, valid p k t s budget xs → xs.length < p.items.length →
-    Results.growth h.resize k.rsp (Live p k t.ptr s) t.mem t.buf xs
+    Results.growth h.resize (k.rsp+296) (Live p k t.ptr s) t.mem t.buf xs
   execute : ∀ t s budget xs addr args c,
     valid p k t s budget xs → xs.length < p.items.length →
     Resolution.ready t.mem k.frame k.rsp t.ptr t.fuel addr args c →

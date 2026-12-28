@@ -73,6 +73,12 @@ CLI options, output formatting and process exits outside that contract.
    [`Cycle.dispatch`](lean/Cycle.lean). Check an out-of-range input
    offset, an empty body and a final instruction. Check the width of
    the opcode independently of the two words holding the immediate slice.
+   Follow [`Step.result`](lean/Step.lean) into [`Resume.result`](lean/Resume.lean)
+   for both an empty and a nonempty caller stack. Compare `Resume.caller`
+   with the memory preserved by a resize. In the output path, check
+   [`OutputMemory.effect`](lean/OutputMemory.lean) against the buffer
+   and descriptor addresses before and after the write. Inspect
+   `Step.Contracts.instruction` for the remaining guest execution premise.
 3. Review the [trusted components](README.md#native-code-and-trusted-components)
    and [Rattle's verdict recheck](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/bootstrap/recheck/README.md).
    The standard build uses the distributed compiler. A separate two-kernel

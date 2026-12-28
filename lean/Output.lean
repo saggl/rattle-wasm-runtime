@@ -240,7 +240,7 @@ def effects (base fresh rsp x : Nat) (b : Buffer) : List Event :=
    else []) ++
   [.byte (b.dest fresh + b.size) x, .word (base+104) (b.size+1)]
 
-private def tag : Fault → Nat
+def tag : Fault → Nat
   | Exhausted => 0
   | Trap => 1
   | Unsupported => 2
@@ -315,7 +315,7 @@ def applyEvent (grown : Heap) (h : Heap) : Event → Heap
   | .word addr v => { h with word := fun a => if a = addr then some v else h.word a }
   | .byte addr v => { h with byte := fun a => if a = addr then some (BitVec.ofNat 8 v) else h.byte a }
 
-private theorem appended (mem : Nat → Option (BitVec 8)) (ptr x : Nat) (xs : List Nat)
+theorem appended (mem : Nat → Option (BitVec 8)) (ptr x : Nat) (xs : List Nat)
     (before : contents mem ptr xs) (byte : x < 256) :
     contents (fun a => if a = ptr + xs.length then some (BitVec.ofNat 8 x) else mem a)
       ptr (xs ++ [x]) := by

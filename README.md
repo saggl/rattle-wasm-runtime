@@ -96,11 +96,11 @@ of the physical processor and operating system. Lean checks the compiled
 operations, signed constants and memory helpers](#native-code-and-trusted-components)
 under a small x86-64 model. [Execution.command](lean/Execution.lean)
 follows the wrapper through installation calls, request selection,
-function entry and the evaluation loop to the returned data or first
-error. It assumes correct installation, memory layouts, allocation,
-cleanup and one interpreter step (`cycle`). The
-model uses handwritten instruction and block semantics. Verifying
-the entire executable remains open.
+function entry, dispatch, host calls and returns to the returned data
+or first error. It assumes correct installation, memory layouts,
+allocation, cleanup and execution of the selected guest instruction.
+The model uses handwritten instruction and block semantics.
+Verifying the entire executable remains open.
 
 ## Build and test
 
@@ -1357,7 +1357,7 @@ text formatting are outside the proofs.
 ### Native code and trusted components
 
 The [native tests](tests/decoder.py) locate 48 symbols with GNU
-`readelf`. They compare 15,269 bytes with Lean across 25 complete
+`readelf`. They compare 17,303 bytes with Lean across 26 complete
 symbol bodies and the relocation loop in `_start`. The build checks
 44 relative target offsets. The proofs below
 specify which paths and behaviors the byte checks cover. Run
@@ -1536,17 +1536,31 @@ and checks all 894 bytes of `run` and 673 bytes of `evaluate`.
   Host reads check the full 64-bit offset before loading a byte.
   Missing arguments and invalid function indices return `Unsupported`.
 
-The five frames require 1,616 bytes before further calls.
+* [Resume.result](lean/Resume.lean) checks the 2,034-byte
+  [return routine](lean/ResumeCode.lean). A top-level call returns
+  zero or one word and rejects extra values. A nested return pops
+  one 128-byte caller and appends the last result, if present, to
+  its operand stack. The proof uses the same vector growth and word
+  write as the request loop.
+* [Step.result](lean/Step.lean) connects dispatch to the evaluation
+  loop. A successful read supplies one zero-extended byte. A successful
+  write resumes with an empty vector. Host faults return immediately.
+  For a guest instruction the proof checks the selected record, code
+  slice, instance address and advanced machine passed to the callee.
+
+The seven frames through `resume` require 2,816 bytes before further calls.
 `Execution.installed` assumes readable layouts, representable budgets
 and a correctly represented initial frame given the copied vector.
 `Clone.fresh` requires a successful resize that preserves the source
 and the caller's live data. The copy and slot helpers together use
 208 bytes of stack inside the allowance for `evaluate`. Allocation
 needs additional space.
-`Evaluate.contract` requires each `cycle` to implement one transition
-and preserve the live data needed by its callers. These obligations
-and the earlier assumptions about installers, allocation, cleanup and
-the calling convention remain open.
+`Step.Contracts` assumes that the selected guest instruction implements
+`call_instruction`. It also assumes the input and output buffers are
+separate from live data and that saved frames satisfy `Resume.ready`.
+The latter requires the layout of the restored caller to remain valid
+when the operand vector changes. These assumptions and those about
+installers, allocation, cleanup and the calling convention remain open.
 
 [Coq](tests/RuntimeCorrectness.v) and Lean share the three
 [`ReportFits` equations](specs/Lib.antt). When the request count,
@@ -1608,9 +1622,13 @@ byte, including when a full vector grows. Lean checks the call target,
 arguments and use of the returned pointer. It assumes the allocator
 returns a valid buffer with the old bytes intact and preserves the
 limit and stack spills. Allocation failure can abort the process.
-The model uses separate descriptor words and buffer bytes, a capacity
-below 2⁶³ and a stack disjoint from both. The caller needs 56 bytes
-above the stack limit plus the allocator's own stack space.
+[OutputMemory.effect](lean/OutputMemory.lean) replays the writes in
+one byte image. It proves that the descriptor and appended byte read
+back correctly and that every byte outside those regions is unchanged
+from the original heap, or from the heap returned by the allocator
+after a resize. The model assumes a capacity below 2⁶³ and a disjoint
+stack. The caller needs 56 bytes above the stack limit plus the
+allocator's own stack space.
 
 **Signed constants.** [Constant.lean](lean/Constant.lean) checks all
 108 bytes of `wasm::integer::constant`. For any readable slice,
@@ -1782,13 +1800,13 @@ the same equations from the source. Each kernel checks its own theorem.
 The translations and the interpretation of primitive operations still
 require review. The Lean check treats warnings, including unfinished
 proofs, as errors and requires no additional Lean packages. CI also
-checks the transitive assumptions of the 112 public theorems listed in
+checks the transitive assumptions of the 117 public theorems listed in
 [the script](tests/lean_proof.py). Only `propext`, `Classical.choice`
 and `Quot.sound` are allowed. The
 [native proofs](#native-code-and-trusted-components) cover startup
 relocations, integer operations, signed constants, memory loads and
 writes, host writes, provider and export lookup, argument checks and
-copying, function entry, evaluation, request batches, invocation and
+copying, function entry, evaluation, dispatch, returns, request batches, invocation and
 the command wrapper. Floating point, guest control flow and module
 installation still need machine-code proofs.
 

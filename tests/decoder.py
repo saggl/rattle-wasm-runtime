@@ -220,8 +220,13 @@ def check_native_code(executable):
         (name, cycle_code) for name in ("start", "output", "write", "input", "read", "wasm", "step")
     ])
     check_target(cycle_code, "writer", cycle, writer)
-    for name in ("resume", "instruction"):
-        check_target(cycle_code, name, cycle, locate("wasm::execute::" + name)[0])
+    resume, body = locate("wasm::execute::resume")
+    check_target(cycle_code, "resume", cycle, resume)
+    resume_code = (lean / "ResumeCode.lean").read_text()
+    check_blocks("wasm::execute::resume", resume, body, [
+        (name, resume_code) for name in ("start", "finish", "restore")
+    ])
+    check_target(cycle_code, "instruction", cycle, locate("wasm::execute::instruction")[0])
     check_target(report, "resize", batch, resize)
     check_target(request, "lookup", batch, provider)
     exports = (lean / "Export.lean").read_text()

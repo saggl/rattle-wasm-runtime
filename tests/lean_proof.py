@@ -412,10 +412,14 @@ def main():
         "Evaluate": "tag steps result",
         "Clone": "effect result",
         "Run": "checkedEntry entry limit saturation fits started",
-        "Execution": "result command",
         "Cycle": "dispatch",
         "CycleCode": "matched",
         "CycleDispatch": "selected",
+        "ResumeCode": "matched",
+        "Resume": "terminal result",
+        "OutputMemory": "effect",
+        "Step": "result",
+        "Execution": "result command",
     }
     with tempfile.TemporaryDirectory() as tmp:
         env = {**os.environ, "LEAN_PATH": tmp}

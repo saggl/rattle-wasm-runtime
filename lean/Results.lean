@@ -132,28 +132,28 @@ theorem written (P : Memory → Prop) (m : Memory) (b : Buffer) (xs : List Nat) 
 -- previous contents and the disjoint regions, before the word write.
 abbrev Resize := Memory → Int → Wrapper.Registers → Nat × Memory
 
-def allocate (resize : Resize) (rsp : Nat) (m : Memory) (b : Buffer) (cap : Nat) :=
-  resize m RequestCode.resizeOffset (rsp+296,b.ptr,b.len,cap,8,8)
+def allocate (resize : Resize) (slot : Nat) (m : Memory) (b : Buffer) (cap : Nat) :=
+  resize m RequestCode.resizeOffset (slot,b.ptr,b.len,cap,8,8)
 
-def growth (resize : Resize) (rsp : Nat) (P : Memory → Prop) (m : Memory) (b : Buffer)
+def growth (resize : Resize) (slot : Nat) (P : Memory → Prop) (m : Memory) (b : Buffer)
     (xs : List Nat) :=
   b.len = b.cap →
     let cap := max 4 (2*b.len)
-    let (ptr,next) := allocate resize rsp m b cap
+    let (ptr,next) := allocate resize slot m b cap
     valid P next ⟨ptr,cap,b.len⟩ xs
 
-def append (resize : Resize) (rsp : Nat) (m : Memory) (b : Buffer) (x : Nat) :=
+def append (resize : Resize) (slot : Nat) (m : Memory) (b : Buffer) (x : Nat) :=
   if b.len = b.cap then
     let twice := (b.len * 2) % 2^64
     let cap := if twice ≥ 4 then twice else 4
-    let (ptr,next) := allocate resize rsp m b cap
+    let (ptr,next) := allocate resize slot m b cap
     write next ⟨ptr,cap,b.len⟩ x
   else write m b x
 
-theorem appended (resize : Resize) (rsp : Nat) (P : Memory → Prop) (m : Memory)
+theorem appended (resize : Resize) (slot : Nat) (P : Memory → Prop) (m : Memory)
     (b : Buffer) (xs : List Nat) (x : Nat)
-    (ok : valid P m b xs) (canGrow : growth resize rsp P m b xs) (fits : x < 2^64) :
-    let out := append resize rsp m b x
+    (ok : valid P m b xs) (canGrow : growth resize slot P m b xs) (fits : x < 2^64) :
+    let out := append resize slot m b x
     valid P out.1 out.2 (xs ++ [x]) := by
   have count := ok.1.2.1
   have room := ok.1.2.2.1

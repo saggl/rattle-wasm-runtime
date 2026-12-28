@@ -26,7 +26,7 @@ def write_byte (s : Store) (x : Nat) : Command.Result Store (Command.Fault × St
   | Ok t => Ok (pack t)
   | Err (fault,t) => Err (fault,pack t)
 
-private def get_elem? (xs : List α) (i : Nat) := xs[i]?
+def get_elem? (xs : List α) (i : Nat) := xs[i]?
 
 -- Begin AnTT equations
 def finish_values (values : List Nat) (store : Store) : Transition :=
