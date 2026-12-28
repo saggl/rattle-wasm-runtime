@@ -258,7 +258,8 @@ def main():
         "Wrapper": "representable result",
         "Compare": "result",
         "Lookup": "first result",
-        "Invoke": "report returned result",
+        "Invoke": "report Visit.dispatch Visit.finished Visit.result returned result",
+        "Transfer": "initialized result main disposed",
         "Machine": "exact_result",
     }
     with tempfile.TemporaryDirectory() as tmp:

@@ -88,10 +88,12 @@ and on general execution remains open.
 
 The comparison excludes file handling, CLI formatting and the behavior
 of the physical processor and operating system. Lean checks the compiled
-[command wrapper, provider lookup, argument checks, host writes, integer operations, signed constants and memory helpers](#native-code-and-trusted-components)
-under a small x86-64 model. Lean checks the four return blocks of
-`invoke` given the corresponding live values and stack. Reaching those
-blocks with the right values is still a proof obligation.
+[command wrapper, provider lookup, argument checks, host writes, integer
+operations, signed constants and memory helpers](#native-code-and-trusted-components)
+under a small x86-64 model. The build compares all 1,867 bytes of
+`invoke` with that model. The proofs cover its dispatch, argument
+transfers and returns separately. A proof connecting the entire call
+chain to the runtime contracts remains open.
 
 ## Build and test
 
@@ -1338,11 +1340,11 @@ text formatting are outside the proofs.
 
 ### Native code and trusted components
 
-The [native tests](tests/decoder.py) locate 25 symbols with GNU
-`readelf`. They compare 4,664 bytes with Lean, covering 17 complete
-routines, four return blocks in `invoke` and the relocation loop in
-`_start`. A change to the checked bytes or any of 15 call distances
-fails the build. Run
+The [native tests](tests/decoder.py) locate 36 symbols with GNU
+`readelf`. They compare 6,344 bytes with Lean across 18 complete
+symbol bodies and the relocation loop in `_start`. The build checks
+27 relative target offsets. Matching every byte in a symbol does
+not establish its behavior on every path. Run
 [the build](#build-and-test) and the [Lean checks](#lean-4-checks)
 on the same revision to reproduce both checks.
 
@@ -1374,7 +1376,7 @@ the returned vector in memory and a stack pointer below 2⁶³ with 184
 writable bytes above the stack limit. This includes both return addresses.
 The conversion of CLI inputs to argument words remains outside the proof.
 
-**Invocation returns.** [Invoke.report](lean/Invoke.lean) distinguishes
+**Invocation.** [Invoke.report](lean/Invoke.lean) distinguishes
 a duplicate name, a failed provider, a failed main module and the result
 of processing requests. It proves that these four cases yield exactly
 the [AnTT invocation result](specs/Lib.antt) for any list of providers.
@@ -1382,18 +1384,40 @@ Lean and Coq read the same two `load_providers` equations and the same
 `invoke` equation. Lean treats instance names, installation, the
 initial store and request processing as parameters.
 
-`Invoke.returned` checks 187 of the 1,867 bytes in the compiled
-`wasm::execute::invoke`. These blocks return a fixed error for duplicate
-names, recover a fault from the stack or a register, or save six report
-fields across the call that drops the instances. `Invoke.result` follows
-the return into the command wrapper and restores the original caller's
-stack and saved registers. The two frames occupy 528 bytes, including
-the two return addresses. Calls inside `invoke` need additional space.
+The executable check requires all 17 blocks in `wasm::execute::invoke`
+to be contiguous and cover the symbol exactly. Lean checks the blocks
+under the following conditions.
 
-The theorem assumes the earlier instructions reach the corresponding
-block with a valid frame and the correct live values. On the request
-path, `requests` must produce a correctly represented report. Cleanup
-must preserve its vector, live slots and callee-saved registers.
+* [Transfer.initialized](lean/Transfer.lean) assumes sufficient stack
+  space and a successful allocation. It checks which arguments survive
+  the call and how the seven vector stores initialize the 112-byte
+  store, including the page quota.
+* [Invoke.Visit.result](lean/Invoke.lean) follows the initial loop test,
+  the 48-byte provider records, the compiled name lookup and the back
+  edge. Given readable records at every reached index and the specified
+  installer behavior, it chooses the same exit and report as the AnTT
+  equations. A duplicate skips installation.
+* `Transfer.result` checks the arguments sent to all three installers.
+  It follows the seven returned words through the register moves and
+  stack slots to a fault or the next iteration. `Transfer.main` checks
+  the main module's empty name, the original instance count, the flag
+  for an expected failure and the arguments passed to `requests`.
+  `Transfer.disposed` checks the destructor arguments and order on
+  duplicate names, including the optional output vector.
+* `Invoke.returned` handles four exits. The compiled code returns a
+  fixed error for a duplicate, recovers a fault from the stack or a
+  register, or saves six report fields across cleanup. `Invoke.result`
+  follows the return into the command wrapper and restores the
+  original caller's stack and saved registers. The two frames occupy
+  528 bytes, including both return addresses. Nested calls need more.
+
+These are separate block proofs. They assume the calling convention,
+readable descriptors, a writable stack and disjoint storage. The
+wrapper proof still needs a valid frame and the right live values at
+the chosen exit. The allocator, installers, request processing and
+destructors need their own correctness and preservation proofs. The
+checks of the overflow and allocation failure branches identify their
+targets only. The model omits the address of the zero-length name.
 
 [Coq](tests/RuntimeCorrectness.v) and Lean share the three
 [`ReportFits` equations](specs/Lib.antt). When the request count,
@@ -1630,14 +1654,15 @@ the same equations from the source. Each kernel checks its own theorem.
 The translations and the interpretation of primitive operations still
 require review. The Lean check treats warnings, including unfinished
 proofs, as errors and requires no additional Lean packages. CI also
-checks the transitive assumptions of the 59 public theorems listed in
+checks the transitive assumptions of the 66 public theorems listed in
 [the script](tests/lean_proof.py). Only `propext`, `Classical.choice`
 and `Quot.sound` are allowed. The
 [native proofs](#native-code-and-trusted-components) cover startup
 relocations, integer operations, signed constants, memory loads and
 writes, host writes, provider lookup, argument checks, invocation
-returns and the command wrapper. Floating point, guest control flow
-and the rest of the invocation body still need machine-code proofs.
+blocks and the command wrapper. Floating point, guest control flow
+and the composition of the invocation blocks still need machine-code
+proofs.
 
 ### Independent comparison with WasmCert
 

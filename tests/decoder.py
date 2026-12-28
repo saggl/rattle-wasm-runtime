@@ -80,10 +80,12 @@ def check_native_code(executable):
     segments = load_segments(image, rows)
     text, data, _ = segments
 
-    def locate(symbol, size=None):
+    def locate(symbol, size=None, address=None):
         matches = [row for row in rows if row[-1] == symbol and row[3:5] == ["FUNC", "GLOBAL"]]
         if size is not None:
             matches = [row for row in matches if int(row[2]) == size]
+        if address is not None:
+            matches = [row for row in matches if int(row[1], 16) == address]
         if len(matches) != 1:
             raise SystemExit(f"Missing or duplicate {symbol}")
         size = int(matches[0][2])
@@ -151,15 +153,37 @@ def check_native_code(executable):
     target, body = locate("wasm::execute::invoke")
     check_target(wrapper, "invoke", entry, target)
     invoke = (lean / "Invoke.lean").read_text()
-    for name in ("duplicate", "provider", "main", "requests"):
-        start = relative_offset(invoke, name)
-        expected = lean_bytes(invoke, name + "Code")
-        if start < 0 or body[start:start + len(expected)] != expected:
-            raise SystemExit(f"Executable bytes for invoke's {name} return differ from Lean")
-        print(f"Matched {len(expected)} bytes of invoke's {name} return at {target + start:#x}")
+
+    transfer = (lean / "Transfer.lean").read_text()
+    cursor = 0
+    for name in ("setup", "head", "cleanup", "duplicate", "kind", "module", "host", "buffer",
+                 "sink", "provider", "reload", "back", "start", "main", "args", "requests", "abort"):
+        source = invoke if name in ("head", "kind", "host", "back", "duplicate",
+                                    "provider", "main", "requests") else transfer
+        start = relative_offset(source, name)
+        expected = lean_bytes(source, name + "Code")
+        if start != cursor or body[start:start + len(expected)] != expected:
+            raise SystemExit(f"Executable bytes for invoke's {name} block differ from Lean")
+        cursor += len(expected)
+    if cursor != len(body):
+        raise SystemExit("Unmatched bytes at end of invoke")
+    print(f"Matched {cursor} bytes of wasm::execute::invoke at {target:#x} against Lean")
+
+    allocator = "heap::alloc::impl-Allocator-for-Heap::"
+    check_target(transfer, "overflow", target, locate("_overflow")[0])
+    check_target(transfer, "allocate", target, locate(allocator + "allocate")[0])
+    check_target(transfer, "free", target, locate(allocator + "deallocate")[0])
+    check_target(transfer, "oom", target, locate("alloc::alloc::out_of_memory")[0])
+    check_target(transfer, "instantiate", target, locate("wasm::execute::instantiate")[0])
+    check_target(transfer, "input", target, locate("wasm::execute::input_provider")[0])
+    check_target(transfer, "output", target, locate("wasm::execute::output_provider")[0])
+    check_target(invoke, "lookup", target, provider)
     check_target(invoke, "batch", target, locate("wasm::execute::requests")[0])
-    drop, _ = locate("alloc::vec::impl-Drop-for-Vec-T-A::drop", 74)
-    check_target(invoke, "drop", target, drop)
+    destructor = "alloc::vec::impl-Drop-for-Vec-T-A::drop"
+    check_target(invoke, "drop", target, locate(destructor, 74)[0])
+    # Several monomorphizations share the same name and size.
+    for name, size in (("memories", 75), ("globals", 63), ("entries", 84), ("channel", 57)):
+        locate(destructor, size, target + relative_offset(transfer, name))
 
 
 def run(data, status, output, *args, stderr=b""):

@@ -62,17 +62,18 @@ def Origin.report : Origin → Report
   | .providerFailed fault | .mainFailed fault => Err fault
   | .requested r => r
 
+private def install (world : World I S) (key : List Nat) : Provider → Result (World I S) Fault
+  | WasmModule bytes => c.instantiate world key bytes Success
+  | Bytes bytes => c.input_provider world key bytes
+  | Sink limit => c.output_provider world key limit
+
 def providers (done : World I S → Origin) (world : World I S) : Providers → Origin
   | [] => done world
   | (key, source) :: rest =>
     match world.1.findIdx? (fun m => Lookup.text_eq (c.keyOf m) key) with
     | some _ => .duplicate
     | none =>
-      let loaded := match source with
-        | WasmModule bytes => c.instantiate world key bytes Success
-        | Bytes bytes => c.input_provider world key bytes
-        | Sink limit => c.output_provider world key limit
-      match loaded with
+      match install c world key source with
       | Err fault => .providerFailed fault
       | Ok next => providers done next rest
 
@@ -88,27 +89,275 @@ private theorem providers_report (done : World I S → Origin) (world : World I 
     cases world.1.findIdx? (fun m => Lookup.text_eq (c.keyOf m) key) with
     | some _ => rfl
     | none =>
-      cases source <;> simp only
+      cases source <;> simp only [install]
       all_goals split <;> first | rfl | apply ih
+
+def finish (input : List Nat) (expect : Expect) (items : List Request)
+    (pages : Nat) (world : World I S) : Origin :=
+  match c.instantiate world [] input expect with
+  | Err fault => Origin.mainFailed fault
+  | Ok (instances, store, remaining) =>
+    let failed := match expect with | Success => false | _ => true
+    .requested (c.requests instances world.1.length failed store remaining pages [] items)
 
 def route (xs : Providers) (input : List Nat) (expect : Expect)
     (items : List Request) (budget : Option Nat) (pages : Nat) :=
-  let finish := fun world : World I S =>
-    match c.instantiate world [] input expect with
-    | Err fault => Origin.mainFailed fault
-    | Ok (instances, store, remaining) =>
-      let failed := match expect with | Success => false | _ => true
-      .requested (c.requests instances world.1.length failed store remaining pages [] items)
-  providers c finish ([], c.empty_store pages, (budget, 0)) xs
+  providers c (finish c input expect items pages) ([], c.empty_store pages, (budget, 0)) xs
 
 theorem report (xs : Providers) (input : List Nat) (expect : Expect)
     (items : List Request) (budget : Option Nat) (pages : Nat) :
     (route c xs input expect items budget pages).report = invoke c xs input expect items budget pages := by
   unfold route invoke
   rw [providers_report]
+  unfold finish
   split
   · rfl
   · split <;> rfl
+
+-- Dispatch in wasm::execute::invoke. Both the initial JAE and
+-- the loop's JB compare the provider index and count on the stack.
+def lookupOffset : Nat := 1872
+def headOffset : Nat := 384
+def headCode : List Nat :=
+  [0x48, 0x8b, 0x4c, 0x24, 0x50, 0x48, 0x3b, 0x4c, 0x24, 0x48, 0x0f, 0x83,
+   0x1b, 0x04, 0x00, 0x00, 0x48, 0x8d, 0x41, 0x01, 0x48, 0x89, 0x44, 0x24,
+   0x50, 0x4c, 0x6b, 0xe1, 0x06, 0x48, 0x8b, 0xbc, 0x24, 0xc0, 0x00, 0x00,
+   0x00, 0x48, 0x8b, 0xb4, 0x24, 0xd0, 0x00, 0x00, 0x00, 0x4a, 0x8b, 0x54,
+   0xe5, 0x00, 0x4a, 0x8b, 0x4c, 0xe5, 0x08, 0xe8, 0x94, 0x05, 0x00, 0x00,
+   0x48, 0x8b, 0xc8, 0x83, 0xf9, 0x01, 0x75, 0x72]
+
+def kindOffset : Nat := 566
+def kindCode : List Nat :=
+  [0x4a, 0x8b, 0x44, 0xe5, 0x10, 0x48, 0x89, 0x44, 0x24, 0x58, 0x83, 0x7c,
+   0x24, 0x58, 0x00, 0x0f, 0x85, 0xfa, 0x00, 0x00, 0x00]
+
+def hostOffset : Nat := 837
+def hostCode : List Nat :=
+  [0x83, 0x7c, 0x24, 0x58, 0x01, 0x0f, 0x85, 0xf1, 0x00, 0x00, 0x00]
+
+def backOffset : Nat := 1435
+def backCode : List Nat :=
+  [0x48, 0x8b, 0x4c, 0x24, 0x50, 0x48, 0x3b, 0x4c, 0x24, 0x48, 0x0f, 0x82,
+   0xe5, 0xfb, 0xff, 0xff]
+
+namespace Visit
+
+private def test := [0x48,0x8b,0x4c,0x24,80,0x48,0x3b,0x4c,0x24,72]
+
+-- The first comparison skips the loop on an empty list. The back
+-- edge instead jumps into its body for each subsequent descriptor.
+private def edges (again : Bool) : Option (Nat × Nat) := do
+  let code := if again then backCode else headCode
+  guard (code.take 10 = test)
+  match code.drop 10 with
+  | [0x0f,0x82,a,b,255,255] =>
+    guard again
+    let next := backOffset + 16
+    guard (b ≥ 128 ∧ 65536 ≤ next + a + 256*b)
+    return (next+a+256*b-65536,next)
+  | 0x0f :: 0x83 :: a :: b :: 0 :: 0 :: _ =>
+    guard (!again)
+    let next := headOffset + 16
+    return (next,next+a+256*b)
+  | _ => none
+
+private theorem tested (again : Bool) : edges again = some (400,1451) := by
+  cases again <;> decide
+
+private structure Probe where
+  stride : Nat
+  target : Nat
+  tag : Nat
+  duplicate : Nat
+  inspect : Nat
+  deriving DecidableEq
+
+private def probe (pc : Nat) : Option Probe := do
+  guard (pc = headOffset + 16)
+  -- LEA RAX,[RCX+1]; MOV [RSP+80],RAX; IMUL R12,RCX,k.
+  -- Load the instance slice at +192/+208 and the two name words
+  -- through [RBP+8*R12]. Compare the returned tag in ECX.
+  let 0x48 :: 0x8d :: 0x41 :: 1 :: 0x48 :: 0x89 :: 0x44 :: 0x24 :: 80 :: 0x4c :: 0x6b :: 0xe1 :: k ::
+      0x48 :: 0x8b :: 0xbc :: 0x24 :: 192 :: 0 :: 0 :: 0 :: 0x48 :: 0x8b :: 0xb4 :: 0x24 :: 208 :: 0 :: 0 :: 0 ::
+      0x4a :: 0x8b :: 0x54 :: 0xe5 :: 0 :: 0x4a :: 0x8b :: 0x4c :: 0xe5 :: 8 :: 0xe8 :: a :: b :: 0 :: 0 ::
+      0x48 :: 0x8b :: 0xc8 :: 0x83 :: 0xf9 :: tag :: 0x75 :: d :: [] := headCode.drop 16 | none
+  guard (k < 128 ∧ tag < 128 ∧ d < 128)
+  return ⟨k,pc+44+a+256*b,tag,pc+52,pc+52+d⟩
+
+private theorem probed : probe 400 = some ⟨6,lookupOffset,1,452,566⟩ := by decide
+
+private def handler (pc tag : Nat) : Option Nat := do
+  guard (pc = kindOffset)
+  -- MOV [RSP+88],[record+16] via RAX, then two 32-bit tests.
+  let [0x4a,0x8b,0x44,0xe5,16,0x48,0x89,0x44,0x24,88,
+       0x83,0x7c,0x24,88,m,0x0f,0x85,d,0,0,0] := kindCode | none
+  guard (m < 128)
+  if tag % 2^32 = m then return pc+21
+  guard (pc+21+d = hostOffset)
+  let [0x83,0x7c,0x24,88,b,0x0f,0x85,e,0,0,0] := hostCode | none
+  guard (b < 128)
+  return if tag % 2^32 = b then hostOffset+11 else hostOffset+11+e
+
+def tag : Provider → Nat
+  | .WasmModule _ => 0
+  | .Bytes _ => 1
+  | .Sink _ => 2
+
+def entry : Provider → Nat
+  | .WasmModule _ => 587
+  | .Bytes _ => 848
+  | .Sink _ => 1089
+
+private theorem selected (p : Provider) (n : Nat) (valid : n % 2^32 = tag p) :
+    handler 566 n = some (entry p) := by
+  cases p <;> simp [handler, guard, kindOffset, hostOffset, kindCode, hostCode, valid, tag, entry]
+
+-- Project the live words of the frame. RBP points to the host's
+-- array, while the instance slice changes after each installation.
+structure Frame where
+  rbp : Nat
+  count : Nat
+  index : Nat
+  instances : Nat
+  size : Nat
+
+def run (h : Load.Heap) (again : Bool) (f : Frame) : Option (Nat × Nat) := do
+  let (more,finish) ← edges again
+  if f.index ≥ f.count then return (finish,f.index)
+  let b ← probe more
+  guard (b.target = lookupOffset)
+  let next := (f.index + 1) % 2^64
+  let r12 := (f.index * b.stride) % 2^64
+  let pos := f.rbp + r12*8
+  let name ← h.word (pos % 2^64)
+  let len ← h.word ((pos+8) % 2^64)
+  let (rax,_) ← Lookup.run Lookup.code h f.instances f.size name len
+  if rax % 2^32 = b.tag then return (b.duplicate,next)
+  let source ← h.word ((pos+16) % 2^64)
+  let pc ← handler b.inspect source
+  return (pc,next)
+
+theorem finished (h : Load.Heap) (again : Bool) (f : Frame) (endOfList : f.index = f.count) :
+    run h again f = some (1451,f.index) := by
+  simp [run, tested, endOfList]
+
+-- Six words per input provider, including a two-word name and a
+-- variant tag. No payload reads are needed to select the handler.
+def record (h : Load.Heap) (base index : Nat) (name : List Nat) (source : Provider) :=
+  let pos := base + index * 48
+  ∃ ptr n, h.word pos = some ptr ∧ h.word (pos+8) = some name.length ∧
+    Compare.bytes h.byte ptr name ∧ h.word (pos+16) = some n ∧ n % 2^32 = tag source
+
+def ready (h : Load.Heap) (f : Frame) (instances : List I) :=
+  f.size = instances.length ∧ f.instances + 208*f.size < 2^64 ∧
+  Lookup.layout c.keyOf h f.instances instances
+
+def destination (instances : List I) (name : List Nat) (source : Provider) :=
+  match instances.findIdx? (fun m => Lookup.text_eq (c.keyOf m) name) with
+  | some _ => 452
+  | none => entry source
+
+theorem dispatch (h : Load.Heap) (again : Bool) (f : Frame) (instances : List I)
+    (name : List Nat) (source : Provider) (available : f.index < f.count)
+    (bound : f.rbp + f.count*48 < 2^64) (view : ready c h f instances)
+    (item : record h f.rbp f.index name source) :
+    run h again f = some (destination c instances name source, f.index+1) := by
+  obtain ⟨len, fits, layout⟩ := view
+  obtain ⟨ptr, n, key, size, bytes, kind, low⟩ := item
+  rw [len] at fits
+  have lookup := Lookup.result c.keyOf h f.instances ptr instances name bytes fits layout
+  rw [Lookup.first] at lookup
+  have index : (f.index + 1) % 2^64 = f.index + 1 := Nat.mod_eq_of_lt (by omega)
+  have stride : f.index * 6 % 2^64 * 8 = f.index * 48 := by
+    rw [Nat.mod_eq_of_lt (show f.index*6 < 2^64 by omega)]; omega
+  have at0 : (f.rbp + f.index*48) % 2^64 = f.rbp + f.index*48 := Nat.mod_eq_of_lt (by omega)
+  have at8 : (f.rbp + f.index*48 + 8) % 2^64 = f.rbp + f.index*48 + 8 := Nat.mod_eq_of_lt (by omega)
+  have at16 : (f.rbp + f.index*48 + 16) % 2^64 = f.rbp + f.index*48 + 16 := Nat.mod_eq_of_lt (by omega)
+  simp only [run, tested, Option.bind_eq_bind, Option.some_bind, if_neg (Nat.not_le.mpr available),
+    probed, guard, if_true, pure_bind, index, stride, at0, at8, key, size, len, lookup, destination]
+  cases instances.findIdx? (fun m => Lookup.text_eq (c.keyOf m) name) with
+  | some i => rfl
+  | none => simp [Lookup.answer, at16, kind, selected source n low]
+
+-- Between visits we assume the installer returns the specified
+-- world and makes its instance descriptors readable. Require a view
+-- only at indices actually reached, including a duplicate or failed installation.
+structure Image where
+  heap : Load.Heap
+  base : Nat
+
+variable (image : Nat → World I S → Image) (base : Nat)
+
+def readable : Nat → World I S → Providers → Prop
+  | _, _, [] => True
+  | i, w, (key, source) :: rest =>
+    let v := image i w
+    let f : Frame := ⟨base, i+rest.length+1, i, v.base, w.1.length⟩
+    ready c v.heap f w.1 ∧ record v.heap base i key source ∧
+    ∀ next, load_providers c w [(key, source)] = Ok next → readable (i+1) next rest
+
+-- Only a taken handler can install its payload. The helper bodies
+-- and the transfers between handlers and the back edge are abstract.
+def visit (done : World I S → Origin) (count : Nat) :
+    Nat → World I S → Providers → Option Origin
+  | i, w, [] => do
+    let v := image i w
+    let (pc, _) ← run v.heap (decide (i ≠ 0)) ⟨base,count,i,v.base,w.1.length⟩
+    guard (pc = 1451)
+    return done w
+  | i, w, (key, source) :: rest => do
+    let v := image i w
+    let (pc, next) ← run v.heap (decide (i ≠ 0)) ⟨base,count,i,v.base,w.1.length⟩
+    if pc = 452 then return .duplicate
+    guard (pc = entry source)
+    match install c w key source with
+    | Err fault => return .providerFailed fault
+    | Ok world => visit done count next world rest
+
+private theorem visits (done : World I S → Origin) (count i : Nat)
+    (w : World I S) (xs : Providers) (remaining : i + xs.length = count)
+    (bound : base + count*48 < 2^64) (valid : readable c image base i w xs) :
+    visit c image base done count i w xs = some (providers c done w xs) := by
+  induction xs generalizing i w with
+  | nil =>
+    simp only [length_nil, Nat.add_zero] at remaining
+    let f : Frame := ⟨base,count,i,(image i w).base,w.1.length⟩
+    simp [visit, finished _ _ f remaining, guard, providers]
+  | cons item rest ih =>
+    obtain ⟨key, source⟩ := item
+    obtain ⟨view, desc, more⟩ := valid
+    simp only [length_cons] at remaining
+    let v := image i w
+    let f : Frame := ⟨base,count,i,v.base,w.1.length⟩
+    have branch := dispatch c v.heap (decide (i ≠ 0)) f w.1 key source
+      (show i < count by omega) bound view desc
+    simp only [visit, branch, destination, providers, Option.bind_eq_bind, Option.some_bind]
+    cases hit : w.1.findIdx? (fun m => Lookup.text_eq (c.keyOf m) key) with
+    | some idx => rfl
+    | none =>
+      have fresh : entry source ≠ 452 := by cases source <;> simp [entry]
+      simp only [if_neg fresh, guard, if_true, pure_bind]
+      cases ok : install c w key source with
+      | Err fault => rfl
+      | Ok world =>
+        apply ih _ _ (by omega) _
+        apply more
+        simp only [load_providers, Lookup.first, hit]
+        cases source <;> simp only [install] at ok <;> simp only [ok, load_providers]
+
+theorem result (xs : Providers) (input : List Nat) (expect : Expect)
+    (items : List Request) (budget : Option Nat) (pages : Nat)
+    (bound : base + xs.length*48 < 2^64)
+    (valid : readable c image base 0 ([], c.empty_store pages, (budget, 0)) xs) :
+    let done := finish c input expect items pages
+    let initial := ([], c.empty_store pages, (budget, 0))
+    let chosen := route c xs input expect items budget pages
+    visit c image base done xs.length 0 initial xs = some chosen ∧
+      chosen.report = invoke c xs input expect items budget pages := by
+  exact ⟨visits c image base _ _ _ _ xs (by simp) bound valid,
+    report c xs input expect items budget pages⟩
+
+end Visit
 
 -- The four return blocks of wasm::execute::invoke. Offsets are relative
 -- to the symbol. The success branches of the two tag tests continue
