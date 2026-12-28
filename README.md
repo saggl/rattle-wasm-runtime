@@ -82,7 +82,7 @@ and on general execution remains open.
 
 The comparison excludes file handling, CLI formatting and the behavior
 of the physical processor and operating system. Lean checks the compiled
-[command wrapper, binary integer operations and signed constants](#native-code-and-trusted-components)
+[command wrapper, integer operations and signed constants](#native-code-and-trusted-components)
 under a small x86-64 model. The wrapper proof assumes the invocation
 it calls returns a correctly represented report.
 
@@ -1324,9 +1324,9 @@ text formatting are outside the proofs.
 
 ### Native code and trusted components
 
-The [native tests](tests/decoder.py) locate nine symbols with GNU
+The [native tests](tests/decoder.py) locate ten symbols with GNU
 `readelf`, translate their virtual addresses through the executable
-ELF load segment and match all 2,380 bytes of eight routines against
+ELF load segment and match all 2,658 bytes of nine routines against
 Lean. A change to the checked bytes or any of six call distances
 fails the build. Run [the build](#build-and-test) and the [Lean checks](#lean-4-checks)
 on the same revision to reproduce both checks.
@@ -1373,6 +1373,15 @@ writable stack. The stack pointer starts below 2⁶³. Each call needs
 valid `i32` immediate 160 bytes suffice, and for `i64` 320 bytes suffice.
 The function receives a slice after decoding. It does not check the
 encoding or the caller's choice of slice.
+
+**Unary integers.** [Unary.result](lean/Unary.lean) checks the
+278-byte `wasm::integer::unary` for all opcode bytes and every 64-bit
+input register. It covers both zero tests, six bit counts, wrapping
+and signed and unsigned extension. Other codes return the failure tag.
+The model counts bits for `LZCNT` and `POPCNT` and checks the
+32-bit moves used to return the counts. The processor must support
+these instructions. The caller must pass a zero-extended i32 for
+`i32.eqz` and both extensions.
 
 **Binary integers.** [Dispatch.result](lean/Dispatch.lean) covers all
 256 opcode bytes in the 338-byte `wasm::integer::binary`. The 50
@@ -1462,14 +1471,21 @@ With Python 3 and [Elan](https://github.com/leanprover/elan) or the
 python3 -B tests/lean_proof.py
 ```
 
-[IntegerBridge](tests/IntegerBridge.v.in) checks the same eight
+[IntegerBridge](tests/IntegerBridge.v.in) checks the same ten
 [AnTT equations](specs/Integer.antt) in Coq. Two define the signed
 constant decoder. Coq proves agreement with the [signed LEB128
 grammar](tests/IntegerFields.v) and the words pushed by `i32.const`
-and `i64.const`. For each of the 50 binary integer opcodes the other
-six equations connect the result or trap to the operand stack and one
-charged step. Coq uses the WasmCert operators with the Core shift count.
-Both proofs use the rotation formulas from the pinned
+and `i64.const`. Six equations connect the result or trap for each of
+the 50 binary integer opcodes to the operand stack and one charged
+step. Coq uses the WasmCert operators with the Core shift count.
+
+The two remaining equations cover the 11 unary integer operations.
+Coq proves that the implementation agrees with the corresponding
+[execution rules](tests/NumericSteps.v.in) on bounded operands. For
+trailing zeros, it proves that isolating the lowest set bit, subtracting
+one and counting the set bits gives exactly the number of zeros before
+the first one. A zero input yields the word width. Both kernels use
+the rotation and population count formulas from the pinned
 [Rattle library](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/library/core/specs/Numbers/Bits.antt).
 
 Both [Lean](tests/lean_proof.py) and [Coq](tests/wasmcert_proof.py) read
@@ -1477,13 +1493,12 @@ the same equations from the source. Each kernel checks its own theorem.
 The translations and the interpretation of primitive operations still
 require review. The Lean check treats warnings, including unfinished
 proofs, as errors and requires no additional Lean packages. CI also
-checks the transitive assumptions of the 40 public theorems listed in
+checks the transitive assumptions of the 41 public theorems listed in
 [the script](tests/lean_proof.py). Only `propext`, `Classical.choice`
 and `Quot.sound` are allowed. The
-[native proofs](#native-code-and-trusted-components) cover binary integer
-operations, the signed constant routine and the command wrapper. Unary
-operations, floating point, control flow and the invocation body still
-need machine-code proofs.
+[native proofs](#native-code-and-trusted-components) cover integer
+operations, the signed constant routine and the command wrapper. Floating
+point, control flow and the invocation body still need machine-code proofs.
 
 ### Independent comparison with WasmCert
 
@@ -2062,7 +2077,7 @@ execution succeeds.
 [GuestTransitions](tests/GuestTransitions.v) checks call dispatch,
 including indirect calls through the final table after all segment
 writes. It uses the [shared integer rules](#lean-4-checks) for
-bounded binary integer operands. The mixed proof still shares control,
+bounded unary and binary integer operands. The mixed proof still shares control,
 state, other numeric and allocation primitives with the translated model.
 
 [CombinedStore](tests/CombinedStore.v) preserves guest function addresses
@@ -2513,7 +2528,7 @@ discrepancies described above.
 
 #### Shared equations
 
-The Coq proofs use 404 distinct equations from the AnTT sources.
+The Coq proofs use 406 distinct equations from the AnTT sources.
 For example, the loop rule puts an empty label on the label stack even
 when the loop returns a value. Coq checks that equation for arbitrary
 loop bodies, enclosing labels and parent stacks.

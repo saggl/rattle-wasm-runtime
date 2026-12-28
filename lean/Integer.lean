@@ -16,6 +16,12 @@ private def rotate_right (width n amount : Nat) :=
 private def rotate_left (width n amount : Nat) :=
   rotate_right width n (width - amount % width)
 
+def count_ones : Nat → Nat → Nat
+  | 0, _ => 0
+  | k+1, x => x / 2^k % 2 + count_ones k x
+
+private def log2 := Nat.log2
+
 -- Begin AnTT equations
 def constant_bits : List Nat → Nat
   | [] => 0
@@ -61,6 +67,11 @@ def shift (bits sign op x y : Nat) : Nat :=
         (cond (eqb op 120) (rotate_right bits x count)
           (cond (eqb op 117 && leb sign x) (mask - (mask - x) / power) (x / power))))
 
+def count_bits (bits op x : Nat) : Nat :=
+    cond (eqb op 103) (cond (eqb x 0) bits (bits - (log2 x + 1)))
+      (cond (eqb op 104) (count_ones bits ((bit_and x (negate bits x) + 2 ^ bits - 1) % 2 ^ bits))
+        (count_ones bits x))
+
 def arithmetic (bits sign op x y : Nat) : Option Nat :=
     cond (eqb op 106) (some ((x + y) % 2 ^ bits))
     (cond (eqb op 107) (some ((x + 2 ^ bits - y) % 2 ^ bits))
@@ -70,6 +81,14 @@ def arithmetic (bits sign op x y : Nat) : Option Nat :=
     (cond (eqb op 114) (some (bit_or x y))
     (cond (eqb op 115) (some (bit_xor x y))
       (some (shift bits sign op x y))))))))
+
+def unary_integer (op x : Nat) : Option Nat :=
+    cond (eqb op 69 || eqb op 80) (some (cond (eqb x 0) 1 0))
+    (cond (leb 103 op && leb op 105) (some (count_bits 32 op (x % 2 ^ 32)))
+    (cond (leb 121 op && leb op 123) (some (count_bits 64 (op - 18) x))
+    (cond (eqb op 167) (some (x % 2 ^ 32))
+    (cond (eqb op 172 && leb (2 ^ 31) x) (some ((x + (2 ^ 64 - 2 ^ 32)) % 2 ^ 64))
+    (cond (eqb op 172 || eqb op 173) (some x) none)))))
 
 def binary_integer (op x y : Nat) : Option Nat :=
     cond (leb 70 op && leb op 79) (some (cond (compare op x y (2 ^ 31)) 1 0))

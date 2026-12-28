@@ -7,10 +7,17 @@ Import ListNotations.
 Local Open Scope bool_scope.
 Local Opaque Nat.pow Nat.div Nat.modulo.
 
-(* Rotation primitives from Rattle core/specs/Numbers/Bits.antt. *)
+(* Rotation and population count primitives from Rattle core/specs/Numbers/Bits.antt. *)
 Definition rotate_right width n amount :=
   (n * 2 ^ (width - amount mod width) + n / 2 ^ (amount mod width)) mod 2 ^ width.
 Definition rotate_left width n amount := rotate_right width n (width - amount mod width).
+
+Fixpoint count_ones width (x : nat) :=
+  match width with
+  | O => 0
+  | S k => x / 2 ^ k mod 2 + count_ones k x
+  end.
+Local Notation log2 := Nat.log2.
 
 (* Exactly the implementation equations read by lean_proof.py. *)
 Local Notation bit_and := (bitwise Z.land).
@@ -81,6 +88,8 @@ Definition compare op x y sign := @compare op x y sign@.
 Definition negate bits x := @negate bits x@.
 Definition divide bits sign op x y := @divide bits sign op x y@.
 Definition shift bits sign op x y := @shift bits sign op x y@.
+Definition count_bits bits op x := @count_bits bits op x@.
+Definition unary_integer op x := @unary_integer op x@.
 Definition arithmetic bits sign op x y := @arithmetic bits sign op x y@.
 Definition binary_integer op x y := @binary_integer op x y@.
 
@@ -391,5 +400,193 @@ Proof.
     (relation_tag _ _ _ _ _ _ typed row) input step).
 Qed.
 
+(* Compare the population count in Rattle's library with the list of
+   positions used by the Core model, one high bit at a time. *)
+Lemma position_test x i : bit_at x i = Nat.testbit x i.
+Proof.
+  unfold bit_at. apply Bool.eq_true_iff_eq.
+  rewrite Z.testbit_true, Nat.testbit_true by lia.
+  change (((Z.of_nat x / Z.of_nat 2 ^ Z.of_nat i) mod Z.of_nat 2 = Z.of_nat 1)%Z <-> x / 2^i mod 2 = 1).
+  now rewrite <- Nat2Z.inj_pow, <- Nat2Z.inj_div, <- Nat2Z.inj_mod, Nat2Z.inj_iff.
+Qed.
+
+Lemma bit_and_nat x y : bit_and x y = Nat.land x y.
+Proof.
+  apply Nat.bits_inj. intro i. rewrite Nat.land_spec, <- !position_test.
+  unfold bit_at,bitwise. rewrite Z2Nat.id by (apply Z.land_nonneg; lia).
+  now rewrite Z.land_spec.
+Qed.
+
+Lemma next_position n : seq.iota 0 (S n) = seq.cat (seq.iota 0 n) [n].
+Proof.
+  rewrite <- ssrnat.addn1,seq.iotaD,ssrnat.add0n. reflexivity.
+Qed.
+
+Lemma pop_count n x : count_ones n x = count_places n (bit_at x).
+Proof.
+  unfold count_places. induction n as [|n ih]; [reflexivity|].
+  cbn [count_ones]. rewrite next_position,seq.count_cat,ih.
+  cbn [seq.count]. rewrite position_test.
+  destruct (Nat.testbit x n) eqn:bit.
+  - apply Nat.testbit_true in bit. rewrite bit. exact (eq_sym (ssrnat.addn1 _)).
+  - apply Nat.testbit_false in bit. rewrite bit. exact (eq_sym (ssrnat.addn0 _)).
+Qed.
+
+Lemma clz_count n x : x < 2 ^ n ->
+  leading_zeros n x = if Nat.eqb x 0 then n else n - (Nat.log2 x + 1).
+Proof.
+  unfold leading_zeros,bits_low. induction n as [|n ih]; intro bound.
+  - destruct (Nat.eqb x 0); reflexivity.
+  - rewrite next_position,seq.cats1,seq.map_rcons,seq.rev_rcons,position_test.
+    cbn [seq.find]. destruct (lt_dec x (2^n)) as [small|large].
+    + rewrite (proj2 (Nat.testbit_false x n) ltac:(rewrite Nat.div_small by assumption; reflexivity)).
+      rewrite (ih small). destruct (Nat.eqb x 0) eqn:zero; [reflexivity|].
+      apply Nat.eqb_neq in zero. apply Nat.log2_lt_pow2 in small; lia.
+    + assert (top : Nat.log2 x = n) by (apply Nat.log2_unique; lia).
+      assert (pos : 2^n <> 0) by (apply Nat.pow_nonzero; discriminate).
+      replace (Nat.testbit x n) with true by (rewrite <- top at 1; symmetry; apply Nat.bit_log2; lia).
+      rewrite (proj2 (Nat.eqb_neq x 0) ltac:(lia)),top. lia.
+Qed.
+
+(* In an odd word the high bits of -x complement those of x. In an
+   even word the isolated bit shifts down with both operands. *)
+Lemma isolated n x : 0 < x -> x < 2 ^ n ->
+  Nat.land x (2^n - x) = 2 ^ trailing n x.
+Proof.
+  revert x. induction n as [|n ih]; intros x pos small.
+  - change (x < 1) in small. lia.
+  - rewrite Nat.pow_succ_r in small |- * by lia.
+    cbn [trailing]. unfold cond,eqb.
+    pose proof (Nat.div_mod x 2 ltac:(lia)) as div.
+    pose proof (Nat.mod_upper_bound x 2 ltac:(lia)) as rem.
+    destruct (Nat.eqb (x mod 2) 0) eqn:even.
+    + apply Nat.eqb_eq in even.
+      specialize (ih (x/2) ltac:(lia) ltac:(lia)).
+      rewrite Nat.add_1_r. apply Nat.bits_inj. intros [|i].
+      * rewrite Nat.land_spec, (proj2 (Nat.testbit_false _ 0) ltac:(rewrite Nat.pow_0_r,Nat.div_1_r; exact even)).
+        symmetry. apply Nat.pow2_bits_false. lia.
+      * rewrite Nat.land_spec, <- !Nat.div2_bits.
+        replace ((2 * 2^n - x) / 2) with (2^n - x/2) by (apply Nat.div_unique with 0; lia).
+        rewrite <- Nat.land_spec,ih,Nat.pow_succ_r by lia.
+        replace (2 * 2 ^ trailing n (x / 2) / 2) with (2 ^ trailing n (x / 2)) by
+          (apply Nat.div_unique with 0; lia). reflexivity.
+    + apply Nat.eqb_neq in even.
+      assert (limit : Nat.log2 (x-1) < S n).
+      { destruct (Nat.eq_dec (x-1) 0) as [->|nz]; [change (0 < S n); lia|].
+        apply Nat.log2_lt_pow2; [lia|]. rewrite Nat.pow_succ_r by lia. lia. }
+      assert (inv : 2 * 2^n - x = Nat.lnot (x-1) (S n)).
+      { rewrite Nat.lnot_sub_low, Nat.ones_equiv, Nat.pow_succ_r by lia. lia. }
+      apply Nat.bits_inj. intro i. rewrite Nat.land_spec.
+      destruct i as [|i].
+      * rewrite Nat.pow2_bits_true. apply Bool.andb_true_iff. split;
+          apply Nat.testbit_true; rewrite Nat.pow_0_r,Nat.div_1_r; [lia|symmetry; apply Nat.mod_unique with (2^n - x/2 - 1); lia].
+      * rewrite Nat.pow2_bits_false by lia.
+        destruct (lt_dec i n).
+        -- rewrite inv,Nat.lnot_spec_low by lia. rewrite <- !Nat.div2_bits.
+           replace ((x-1)/2) with (x/2) by (apply Nat.div_unique with 0; lia).
+           now destruct (Nat.testbit _ _).
+        -- rewrite Nat.bits_above_log2; [reflexivity|].
+           apply Nat.log2_lt_pow2; [lia|].
+           enough (2^(S n) <= 2^(S i)) by (rewrite Nat.pow_succ_r in H by lia; lia).
+           apply Nat.pow_le_mono_r; lia.
+Qed.
+
+Lemma low_mask n k : k <= n -> count_ones n (2^k - 1) = k.
+Proof.
+  replace (2^k - 1) with (Nat.ones k) by (rewrite Nat.ones_equiv; lia).
+  enough (general : forall i, count_ones i (Nat.ones k) = Nat.min i k) by
+    (intro bound; now rewrite general,Nat.min_r).
+  induction i as [|i ih]; [reflexivity|]. cbn [count_ones]. rewrite ih.
+  destruct (lt_dec i k) as [lt|ge].
+  - rewrite (proj1 (Nat.testbit_true _ _) (Nat.ones_spec_low _ _ lt)). lia.
+  - rewrite (proj1 (Nat.testbit_false _ _) (Nat.ones_spec_high k i ltac:(lia))). lia.
+Qed.
+
+Lemma trailing_size n x : trailing n x <= n /\ (x = 0 -> trailing n x = n).
+Proof.
+  revert x. induction n as [|n ih]; intros x; [split; reflexivity|].
+  specialize (ih (x/2)). cbn [trailing]. unfold cond,eqb.
+  destruct (Nat.eqb (x mod 2) 0) eqn:even.
+  - split; [lia|]. intro. rewrite (proj2 ih) by (subst; reflexivity). lia.
+  - split; [lia|]. intros ->. discriminate.
+Qed.
+
+Lemma ctz_count n x : x < 2 ^ n -> count_bits n 104 x = trailing n x.
+Proof.
+  intro bound. destruct (trailing_size n x) as [size zero].
+  change (count_ones n ((bit_and x (negate n x) + 2^n - 1) mod 2^n) = trailing n x).
+  rewrite bit_and_nat. unfold negate.
+  assert (pos : 2^n <> 0) by (apply Nat.pow_nonzero; discriminate).
+  destruct (Nat.eq_dec x 0) as [->|nz].
+  - rewrite Nat.land_0_l,Nat.add_0_l,Nat.mod_small,zero by lia.
+    now apply low_mask.
+  - rewrite (Nat.mod_small (2^n-x)) by lia.
+    rewrite isolated by lia.
+    assert (fit : 2 ^ trailing n x <= 2 ^ n) by (apply Nat.pow_le_mono_r; lia).
+    assert (one : 2 ^ trailing n x <> 0) by (apply Nat.pow_nonzero; discriminate).
+    replace (2 ^ trailing n x + 2^n - 1) with (2 ^ trailing n x - 1 + 1 * 2^n) by lia.
+    rewrite Nat.mod_add,Nat.mod_small by lia. now apply low_mask.
+Qed.
+
+Lemma count_exact n x k : x < 2^n -> k < 3 -> count_bits n (103+k) x = count_int n k x.
+Proof.
+  intros bound row. destruct k as [|[|[|k]]]; [| | |lia].
+  - symmetry. exact (clz_count n x bound).
+  - exact (ctz_count n x bound).
+  - exact (pop_count n x).
+Qed.
+
+Lemma extend_formula x sign : x < 2 ^ 32 ->
+  cond (leb sign x) (Some ((x + (2^64 - 2^32)) mod 2^64)) (Some x) =
+  Some (unsigned 64 (if Nat.ltb x sign then Z.of_nat x else (Z.of_nat x - 2 ^ Z.of_nat 32)%Z)).
+Proof.
+  intro X.
+  unfold cond,leb.
+  assert (wide : 2^32 < 2^64) by (apply Nat.pow_lt_mono_r; lia).
+  rewrite Nat.leb_antisym. destruct (Nat.ltb _ _) eqn:lt; cbn [negb].
+  - f_equal. exact (eq_sym (encode 64 false x ltac:(lia))).
+  - replace (x + (2^64 - 2^32)) with (x + 2^64 - 2^32) by lia.
+    change (2 ^ Z.of_nat 32)%Z with (Z.of_nat 2 ^ Z.of_nat 32)%Z.
+    rewrite <- Nat2Z.inj_pow. f_equal. apply subtract. exact wide.
+Qed.
+
+(* Keep the opcode symbolic until the comparison is abstract. Otherwise
+   the kernel tries to normalize 2^31 as a unary numeral. *)
+Lemma extend32 op x : x < 2 ^ 32 -> op = 172 -> unary_integer op x = unary op x.
+Proof.
+  intros X.
+  assert (reduce : op = 172 -> unary_integer op x =
+    cond (leb (2^31) x) (Some ((x + (2^64 - 2^32)) mod 2^64)) (Some x)).
+  { unfold unary_integer. generalize (leb (2^31) x). intros b ->. reflexivity. }
+  intros eq. transitivity (cond (leb (2^31) x) (Some ((x + (2^64 - 2^32)) mod 2^64)) (Some x)).
+  - apply reduce. assumption.
+  - subst. exact (extend_formula x (2^31) X).
+Qed.
+
+Definition unary_codes n :=
+  if Nat.eqb n 32 then [69;103;104;105;172;173] else [80;121;122;123;167].
+
+Theorem unary_dispatch op x :
+  (In op (unary_codes 32) /\ x < 2^32) \/ (In op (unary_codes 64) /\ x < 2^64) ->
+  unary_integer op x = unary op x.
+Proof.
+  intros [[ops X]|[ops X]].
+  - change (In op [69;103;104;105;172;173]) in ops.
+    assert (narrow : forall k, k < 3 ->
+        Some (count_bits 32 (103+k) (x mod 2^32)) = Some (count_int 32 k x)).
+    { intros k row. rewrite Nat.mod_small by assumption. f_equal. now apply count_exact. }
+    destruct ops as [<-|[<-|[<-|[<-|[<-|[<-|[]]]]]]]; [reflexivity| | | | |reflexivity].
+    + exact (narrow 0 ltac:(lia)).
+    + exact (narrow 1 ltac:(lia)).
+    + exact (narrow 2 ltac:(lia)).
+    + now apply extend32.
+  - change (In op [80;121;122;123;167]) in ops.
+    destruct ops as [<-|[<-|[<-|[<-|[<-|[]]]]]]; [reflexivity| | | |reflexivity].
+    + exact (f_equal (fun v : nat => Some v) (count_exact 64 x 0 X ltac:(lia))).
+    + exact (f_equal (fun v : nat => Some v) (count_exact 64 x 1 X ltac:(lia))).
+    + exact (f_equal (fun v : nat => Some v) (count_exact 64 x 2 X ltac:(lia))).
+Qed.
+
+Print Assumptions unary_dispatch.
 Print Assumptions metered.
 Print Assumptions metered_comparison.

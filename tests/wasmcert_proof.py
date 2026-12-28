@@ -590,10 +590,7 @@ def integer_equations():
     """The implementation equations checked in both Lean and Coq."""
     root = Path(__file__).resolve().parents[1]
     integer = root / "specs/Integer.antt"
-    rules = equations(integer, "abbrev pub compare :", "abbrev pub count_bits :")
-    rules += equations(integer, "abbrev pub arithmetic :", "abbrev pub unary_integer :")
-    rules += equations(integer, "abbrev pub binary_integer :")
-    return rules
+    return equations(integer, "abbrev pub compare :")
 
 
 def integer_bridge():

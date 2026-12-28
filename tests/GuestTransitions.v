@@ -12,7 +12,7 @@ Module N := NumericSteps.
 Module B := IntegerBridge.
 Local Notation word := GlobalValues.word.
 
-(* The binary implementation checked in Lean applies to bounded words.
+(* The integer implementation checked in Lean applies to bounded words.
    Other operations and malformed stacks retain the flat frame rules. *)
 Definition applies b a n op x y :=
   ((Nat.leb b op && Nat.ltb op (b+10)) || (Nat.leb a op && Nat.ltb op (a+15))) &&
@@ -62,12 +62,29 @@ Proof.
     exact (typed _ _ _ _ _ (N.integers64 _ _) rows).
 Qed.
 
+Definition unary op x :=
+  if (existsb (Nat.eqb op) (B.unary_codes 32) && Nat.ltb x (2^32)) ||
+     (existsb (Nat.eqb op) (B.unary_codes 64) && Nat.ltb x (2^64))
+  then B.unary_integer op x
+  else N.unary op x.
+
+Lemma unary_exact : unary = N.unary.
+Proof.
+  apply functional_extensionality. intro op.
+  apply functional_extensionality. intro x. unfold unary.
+  destruct (_ || _) eqn:active; [|reflexivity].
+  apply B.unary_dispatch.
+  rewrite Bool.orb_true_iff,!Bool.andb_true_iff,!Nat.ltb_lt,!existsb_exists in active.
+  destruct active as [[(v & hit & eq) X]|[(v & hit & eq) X]];
+    apply Nat.eqb_eq in eq; subst; auto.
+Qed.
+
 (* Rattle computes a 64-bit bit pattern even for an i32 immediate. *)
 Definition numeric (ins : item) stack env :=
   let '(op,raw) := ins in
   if Nat.eqb op 65 then Some (B.constant_bits raw mod 2 ^ 32 :: stack,env)
   else if Nat.eqb op 66 then Some (B.constant_bits raw :: stack,env)
-  else FrameSteps.move N.unary binary ins stack env.
+  else FrameSteps.move unary binary ins stack env.
 
 Lemma numeric_exact ins stack env : numeric ins stack env = N.step ins stack env.
 Proof.
@@ -76,7 +93,7 @@ Proof.
   - apply Nat.eqb_eq in narrow. subst. rewrite B.literal32. reflexivity.
   - destruct (Nat.eqb op 66) eqn:wide.
     + apply Nat.eqb_eq in wide. subst. rewrite B.literal64. reflexivity.
-    + now rewrite binary_exact.
+    + now rewrite unary_exact,binary_exact.
 Qed.
 
 (* In an indirect call, read the final table after applying segments

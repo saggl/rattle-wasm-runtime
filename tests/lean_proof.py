@@ -25,7 +25,7 @@ def definitions():
         name, args = lhs.split(" ", 1)
         rhs = re.sub(r"let (\w+) =", r"let \1 :=", rhs).replace(" in\n", "\n")
         rhs = rhs.replace("Some", "some").replace("None", "none")
-        ty = {"negate": "Nat", "shift": "Nat", "compare": "Bool"}.get(name, "Option Nat")
+        ty = {"negate": "Nat", "shift": "Nat", "count_bits": "Nat", "compare": "Bool"}.get(name, "Option Nat")
         result.append(f"def {name} ({args} : Nat) : {ty} :={rhs}")
     return "\n\n".join(result)
 
@@ -140,6 +140,7 @@ def main():
                    "i32 i64 compared relation32 relation64",
         "Native": "deterministic i32 i64",
         "Division": "result",
+        "Unary": "result",
         "Arithmetic": "result",
         "Dispatch": "i32 i64 arithmetic32 arithmetic64 result",
         "Constant": "result within signed",
