@@ -12,7 +12,7 @@ from wasmcert_proof import (address_equations, argument_equations, batch_equatio
                             invoke_equations, load_equations, lookup_equations,
                             prepared_equations, provider_equations, read_equations, request_id_equations,
                             result_type_equations, run_equations, size_equations, store_equations,
-                            trace_equations, write_equations)
+                            tick_equations, trace_equations, write_equations)
 
 
 root = Path(__file__).resolve().parents[1]
@@ -283,7 +283,7 @@ def frame_rules(groups, rules):
                      lambda m: m[1] + fields[int(m[2])] + (f".{int(m[3])+1}" if m[3] else ""), rhs)
         rhs = rhs.replace("m.funcs", "m.other.funcs").replace("m.types", "m.other.types")
         rhs = rhs.replace("store.entries", "store.other.2")
-        rhs = re.sub(r"\b(state|part)\.(\d)", lambda m: m[1] + [".1", ".2.1", ".2.2"][int(m[2])], rhs)
+        rhs = re.sub(r"\b(state|part|frame)\.(\d)", lambda m: m[1] + [".1", ".2.1", ".2.2"][int(m[2])], rhs)
         rhs = re.sub(r"\b(index|sig|addr|item|tab)\.(\d)", lambda m: m[1] + f".{int(m[2])+1}", rhs)
         rhs = rhs.replace("f.1.0", "f.2.1").replace("f.1.1", "f.2.2")
         rhs = rhs.replace("list_eq eqb", "list_eq").replace("lookup m.other.types", "get_elem? m.other.types")
@@ -321,6 +321,17 @@ def guest_rules():
     rules = equations(specs, "abbrev pub matches_function :", "abbrev pub within_limits :")
     rules += equations(specs, "abbrev pub table_lookup :", "abbrev pub indirect :")
     return frame_rules(groups, rules + instruction_equations()).replace("\n\n  | part", "\n  | part")
+
+
+def tick_rules():
+    groups = [
+        ("tick_rule refs code next frame args item returns",
+         "def tick_rule (rules : Rules) (refs : Batch.Bindings) (code : List Item) (next : Control)\n"
+         "    (frame : Activation) (args : List Nat) (item : Item) (returns : Bool) :="),
+        ("tick", "def tick :="),
+    ]
+    rules = frame_rules(groups, tick_equations())
+    return rules.replace("(control code", "(rules.control code").replace("(advance refs", "(rules.advance refs")
 
 
 def invocation():
@@ -435,6 +446,7 @@ def main():
     check("Cycle.lean", cycle_rules(), "specs/Lib.antt")
     check("Leb128.lean", leb_rules(), "specs/Lib.antt")
     check("Guest.lean", guest_rules(), "specs/Lib.antt")
+    check("Tick.lean", tick_rules(), "specs/Lib.antt")
     check("Machine.lean", machine_definitions(), "proofs/Machine.antt")
     modules = {
         "Integer": "add sub mul divU remU divS remS bitAnd bitOr bitXor shl shrU shrS rotR rotL "
@@ -483,6 +495,8 @@ def main():
         "Indirect": "found matched result",
         "EnterCode": "matched",
         "Enter": "pushed reloaded initialized result",
+        "TickCode": "matched",
+        "Tick": "packed result",
         "Execute": "fault result",
         "OutputMemory": "effect",
         "Step": "result",

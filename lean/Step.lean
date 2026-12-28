@@ -122,7 +122,7 @@ private theorem output (limit : Nat) (space : limit+560 ≤ rsp) (user : rsp < 2
       Option.bind_eq_bind,Option.some_bind,tag,if_neg bad,List.foldl_nil]
     exact fault l m _ s f live
 
-variable (tick : Guest.Tick) (all : List Instance) (h : Helpers) (base : Nat)
+variable (rules : Tick.Rules) (all : List Instance) (h : Helpers) (base : Nat)
 
 -- The instruction path receives the selected instance, borrowed
 -- slices and pending frame at their native offsets.
@@ -140,18 +140,18 @@ structure Contracts : Prop where
     all[f.1.1]? = some inst →
     CycleDispatch.stream m ptr n code → CycleDispatch.itemAt m r item →
     Active m (CycleDispatch.advance b) (Cycle.pending f) →
-    Execute.Ready l tick all h (rsp-880) base (base+208*f.1.1) ptr n m
+    Execute.Ready l rules all h (rsp-880) base (base+208*f.1.1) ptr n m
       (CycleDispatch.advance b) r inst code (Cycle.pending f) prev s item
 
 set_option maxRecDepth 4096
 private theorem action (limit : Nat) (space : limit+1456 ≤ rsp) (user : rsp < 2^63)
-    (spec : Contracts l rsp tick all h base)
+    (spec : Contracts l rsp rules all h base)
     (m : Memory) (b : Block) (f : Frame) (prev : List Frame) (s : Store)
     (live : l.active m b (f,prev,s)) (work : Work) (task : Task)
     (selected : Cycle.select all f = task)
     (same : CycleDispatch.agrees m base b f all work task) :
     returned l (perform h limit (Evaluate.call (rsp+640) base all.length) rsp m b work)
-      (Cycle.perform (Guest.call_instruction tick) all f prev s task) := by
+      (Cycle.perform (Guest.call_instruction (Tick.tick rules)) all f prev s task) := by
   have state : l.store m (b 19) s := l.current _ _ _ live
   cases work <;> cases task <;> simp only [CycleDispatch.agrees] at same <;> try contradiction
   · rw [same]
@@ -165,17 +165,17 @@ private theorem action (limit : Nat) (space : limit+1456 ≤ rsp) (user : rsp < 
       (spec.view _ _ _ _ _ live).2.stack (spec.leave _ _ _ _ _ live selected)
   · obtain ⟨hit,rfl,data,item,rfl,active⟩ := same
     have ready := spec.instruction _ _ _ _ _ _ _ _ _ _ _ live selected hit data item active
-    exact Execute.result l tick all h base _ _ _ _ _ _ _ _ _ _ _ _ rsp limit
+    exact Execute.result l rules all h base _ _ _ _ _ _ _ _ _ _ _ _ rsp limit
       space user state active ready item
 
 theorem result (limit sp : Nat) (space : limit+2096 ≤ sp) (user : sp+160 < 2^63)
-    (spec : Contracts l (sp-640) tick all h base) :
-    Evaluate.contract l (Cycle.cycle (Guest.call_instruction tick)) all (run h limit) (Evaluate.call sp base all.length) := by
+    (spec : Contracts l (sp-640) rules all h base) :
+    Evaluate.contract l (Cycle.cycle (Guest.call_instruction (Tick.tick rules))) all (run h limit) (Evaluate.call sp base all.length) := by
   intro m b s live
   obtain ⟨f,prev,t⟩ := s
   obtain ⟨data,active⟩ := spec.view _ _ _ _ _ live
   have same := CycleDispatch.selected m base b f all data active
-  have done := action l (sp-640) tick all h base limit (by omega) (by omega) spec
+  have done := action l (sp-640) rules all h base limit (by omega) (by omega) spec
     m b f prev t live _ _ rfl same
   rw [show sp-640+640 = sp by omega] at done
   rw [Cycle.dispatch]

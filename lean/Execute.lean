@@ -1,11 +1,13 @@
 -- SPDX-License-Identifier: Apache-2.0
 import Enter
+import Tick
 
 namespace Execute
 open Invocation (Memory)
 open Entry (Frame Instance)
 open Cycle (Store Item)
-open CycleDispatch (Record operands callers Active)
+open CycleDispatch (Record operands Active)
+open Tick (Reply resumed)
 open Evaluate (Block)
 open Resume (Layout Exit returned)
 open Command.Fault
@@ -24,38 +26,10 @@ structure Call where
 def call (c : Evaluate.Call) (rsp pos ptr n : Nat) (r : Record) (next : Block) : Call :=
   ⟨CycleCode.instructionOffset,c.result,(c.instances,c.count,pos,ptr,n,rsp+272),rsp+224,next,r⟩
 
-structure Tick where
-  target : Nat
-  result : Nat
-  regs : Wrapper.Registers
-  args : Nat × Nat × Nat
-  control : Fin 4 → Nat
-  values : Results.Buffer
-  store : Nat
-  locals : Results.Buffer
-  item : Record
-
-abbrev Reply := Fin 11 → Nat
 structure Helpers where
   resize : Results.Resize
   vectors : Enter.Vectors
-  tick : Memory → Tick → Option (Memory × Reply)
-
-def tick (sp pos ptr n : Nat) (b : Block) (r : Record) : Tick :=
-  ⟨InstructionCode.actionOffset,sp+512,((pos+120)%2^64,ptr,n,sp+400,sp+432,b 2),
-    (b 4,sp+488,b 5%256),fun i => b ⟨i.val+6, by omega⟩,
-    operands b,b 19,⟨b 13,b 14,b 15⟩,r⟩
-
--- After tick the nonzero labels pointer at RSP + 520 indicates
--- success. The store is word 7 on success and word 0 on failure.
-def resumed (b : Block) (r : Reply) : Block :=
-  fun i => match i.val with
-    | 5 => b 5 % 256
-    | 6 => r 0 | 7 => r 1 | 8 => r 2 | 9 => r 3
-    | 10 => r 4 | 11 => r 5 | 12 => r 6
-    | 13 => r 8 | 14 => r 9 | 15 => r 10
-    | 19 => r 7
-    | _ => b i
+  tick : Tick.Helpers
 
 def classify (op : Nat) : Nat :=
   if op = 0 then 1 else
@@ -86,9 +60,10 @@ def invoke (h : Helpers) (limit sp base count pos ptr n : Nat) (m : Memory)
         | return (m,Resume.failed 1 (b 19))
       Enter.run h.vectors h.resize limit sp m (Enter.call sp base count b (b 12-1) a)
     else
-      Enter.run h.vectors h.resize limit sp m (Enter.call sp base count b (b 12) (Resolution.address m pos (b 0) j))
+      Enter.run h.vectors h.resize limit sp m
+        (Enter.call sp base count b (b 12) (Resolution.address m pos (b 0) j))
   else
-    return finish op b (← h.tick m (tick sp pos ptr n b r))
+    return finish op b (← Tick.run h.tick limit sp m (Tick.call sp pos ptr n b r))
 
 def run (h : Helpers) (limit : Nat) (m : Memory) (c : Call) : Option Exit := do
   let (base,count,pos,ptr,n,pending) := c.regs
@@ -97,15 +72,9 @@ def run (h : Helpers) (limit : Nat) (m : Memory) (c : Call) : Option Exit := do
     c.result = rsp+800 ∧ pending = rsp + 272 ∧ c.stack = rsp+224 ∧ limit+880 ≤ rsp ∧ rsp < 2^63)
   invoke h limit (rsp-880) base count pos ptr n m c.machine c.item
 
-variable (l : Layout) (action : Guest.Tick) (all : List Instance) (h : Helpers)
+variable (l : Layout) (rules : Tick.Rules) (all : List Instance) (h : Helpers)
   (sp base pos ptr n : Nat) (m : Memory) (b : Block) (r : Record)
   (inst : Instance) (code : List Item) (f : Frame) (prev : List Frame) (s : Store) (item : Item)
-
-def advanced :=
-  action inst.refs code f.2.2.2.1 (f.2.2.2.2.1,s,f.2.2.2.2.2) f.2.1 item f.2.2.1
-
-def updated (dest : Cycle.Control) (state : Guest.Activation) : Cycle.State :=
-  ((f.1,f.2.1,f.2.2.1,dest,state.1,state.2.2),prev,state.2.1)
 
 def shorter := Resume.withStack f (f.2.2.2.2.1.take (f.2.2.2.2.1.length-1))
 
@@ -126,24 +95,21 @@ structure Ready : Prop where
       Enter.Ready l h.vectors h.resize (sp-576) base m (Enter.call sp base all.length b (b 12-1) a)
         (b 19) all (shorter f) prev s
   step : item.1 ≠ 16 → item.1 ≠ 17 →
-    ∃ after v, h.tick m (tick sp pos ptr n b r) = some (after,v) ∧
-      match advanced action inst code f s item with
-      | none => v 1 = 0 ∧ l.store after (v 0) s
-      | some (dest,state) => v 1 ≠ 0 ∧
-        l.active after (resumed b v) (updated f prev dest state)
+    Tick.Ready l rules h.tick sp pos ptr n m b r inst code f prev s item
 
-private theorem ordinary (limit : Nat)
-    (data : Ready l action all h sp base pos ptr n m b r inst code f prev s item)
+private theorem ordinary (limit : Nat) (space : limit+384 ≤ sp) (user : sp < 2^63)
+    (data : Ready l rules all h sp base pos ptr n m b r inst code f prev s item)
     (opcode : r.op%256 = item.1) (a : item.1 ≠ 16) (d : item.1 ≠ 17) :
     returned l (invoke h limit sp base all.length pos ptr n m b r)
-      (Guest.call_instruction action all inst code (f,prev,s) item) := by
-  obtain ⟨after,v,ran,valid⟩ := data.step a d
+      (Guest.call_instruction (Tick.tick rules) all inst code (f,prev,s) item) := by
+  obtain ⟨after,v,ran,valid⟩ :=
+    Tick.result l rules h.tick sp pos ptr n m b r inst code f prev s item
+      limit space user (data.step a d) opcode
   simp only [invoke,opcode,if_neg (show ¬ (item.1 = 16 ∨ item.1 = 17) by simp [a,d]),
     ran,Option.bind_eq_bind,Option.some_bind,Guest.call_instruction,Integer.eqb,
     show (item.1 == 16) = false by simpa using a,
     show (item.1 == 17) = false by simpa using d,Bool.or_self,cond_false]
-  unfold advanced at valid
-  cases out : action inst.refs code f.2.2.2.1 (f.2.2.2.2.1,s,f.2.2.2.2.2) f.2.1 item f.2.2.1 with
+  cases out : Tick.tick rules inst.refs code f.2.2.2.1 (f.2.2.2.2.1,s,f.2.2.2.2.2) f.2.1 item f.2.2.1 with
   | none =>
     rw [out] at valid
     obtain ⟨zero,store⟩ := valid
@@ -172,10 +138,10 @@ private theorem popped (xs : List Nat) (data : Results.stored m (operands b) xs)
 
 private theorem calls (limit : Nat) (space : limit+576 ≤ sp) (user : sp < 2^63)
     (live : l.store m (b 19) s) (active : Active m b f)
-    (data : Ready l action all h sp base pos ptr n m b r inst code f prev s item)
+    (data : Ready l rules all h sp base pos ptr n m b r inst code f prev s item)
     (bytes : CycleDispatch.itemAt m r item) (op : item.1 = 16 ∨ item.1 = 17) :
     returned l (invoke h limit sp base all.length pos ptr n m b r)
-      (Guest.call_instruction action all inst code (f,prev,s) item) := by
+      (Guest.call_instruction (Tick.tick rules) all inst code (f,prev,s) item) := by
   obtain ⟨opcode,len,bs⟩ := bytes
   obtain ⟨decoded,small⟩ := Leb128.result m limit sp r.data item.2 bs (by omega) user
   have yes : (Integer.eqb item.1 16 || Integer.eqb item.1 17) = true := by
@@ -211,17 +177,17 @@ private theorem calls (limit : Nat) (space : limit+576 ≤ sp) (user : sp < 2^63
 set_option maxRecDepth 4096 in
 theorem result (rsp limit : Nat) (space : limit+1456 ≤ rsp) (user : rsp < 2^63)
     (live : l.store m (b 19) s) (active : Active m b f)
-    (data : Ready l action all h (rsp-880) base pos ptr n m b r inst code f prev s item)
+    (data : Ready l rules all h (rsp-880) base pos ptr n m b r inst code f prev s item)
     (bytes : CycleDispatch.itemAt m r item) :
     returned l (run h limit m (call (Evaluate.call (rsp+640) base all.length) rsp pos ptr n r b))
-      (Guest.call_instruction action all inst code (f,prev,s) item) := by
+      (Guest.call_instruction (Tick.tick rules) all inst code (f,prev,s) item) := by
   simp only [run,call,Evaluate.call,guard,InstructionCode.matched,Nat.add_sub_cancel,
     show rsp+640+160 = rsp+800 by omega,show limit+880 ≤ rsp by omega,
     user,and_self,if_true,pure_bind]
   by_cases op : item.1 = 16 ∨ item.1 = 17
-  · exact calls l action all h _ _ _ _ _ _ _ _ _ _ _ _ _ _ limit (by omega) (by omega)
+  · exact calls l rules all h _ _ _ _ _ _ _ _ _ _ _ _ _ _ limit (by omega) (by omega)
       live active data bytes op
-  · exact ordinary l action all h _ _ _ _ _ _ _ _ _ _ _ _ _ _ limit data bytes.1
+  · exact ordinary l rules all h _ _ _ _ _ _ _ _ _ _ _ _ _ _ limit (by omega) (by omega) data bytes.1
       (fun a => op (.inl a)) (fun d => op (.inr d))
 
 end Execute

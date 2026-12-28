@@ -9,9 +9,9 @@ open Entry (Program)
 open Cycle (Resources)
 
 variable (p : RequestLoop.Plan Program Resources) (k : Context)
-  (tick : Guest.Tick) (h : Step.Helpers)
+  (rules : Tick.Rules) (h : Step.Helpers)
 
-abbrev run (tick : Guest.Tick) := Entry.run (Cycle.cycle (Guest.call_instruction tick))
+abbrev run (rules : Tick.Rules) := Entry.run (Cycle.cycle (Guest.call_instruction (Tick.tick rules)))
 
 def engine (limit : Nat) : Run.Helpers := ⟨h.resize,Step.run h limit⟩
 
@@ -65,17 +65,17 @@ def prepared :=
       l.active m (Run.machine i j b ret t.ptr)
         (Run.initial (i,j) (vs.map BitVec.toNat) ret,[],s) ∧
       restored p k t xs l ∧
-      Step.Contracts l (rsp-352-640) tick p.instances h k.frame.instances
+      Step.Contracts l (rsp-352-640) rules p.instances h k.frame.instances
 
 set_option maxRecDepth 4096
 theorem result (limit : Nat) (room : limit+2736 ≤ k.rsp) (user : k.rsp < 2^63)
-    (spec : prepared p k tick h)
+    (spec : prepared p k rules h)
     (t : State) (s : Batch.Store Resources) (budget : Invoke.Fuel) (xs : List Nat)
     (addr : Batch.Address) (args : List Nat) (call : Resolution.Call)
     (ok : valid p k t s budget xs) (pending : xs.length < p.items.length)
     (ready : Resolution.ready t.mem k.frame k.rsp t.ptr t.fuel addr args call) :
     ∃ out, Run.run (engine h limit) limit k.rsp t.mem call = some out ∧
-      RequestLoop.result p k t xs out (run tick p.instances addr args s budget) := by
+      RequestLoop.result p k t xs out (run rules p.instances addr args s budget) := by
   unfold run
   obtain ⟨i,j⟩ := addr
   obtain ⟨arg,vs,rfl,nz,bound,words,rfl⟩ := ready
@@ -92,9 +92,9 @@ theorem result (limit : Nat) (room : limit+2736 ≤ k.rsp) (user : k.rsp < 2^63)
     obtain ⟨b,m,cloned,ptr,stored,kept⟩ := Clone.result h.resize limit (k.rsp-288)
       t.mem arg vs _ ok.2 (by omega) (by omega) bound words fresh
     obtain ⟨l,active,stable,contracts⟩ := init b m ptr stored kept
-    have one := Step.result l tick p.instances h k.frame.instances limit (k.rsp-288-352)
+    have one := Step.result l rules p.instances h k.frame.instances limit (k.rsp-288-352)
       (by omega) (by omega) contracts
-    obtain ⟨e,executed,correct⟩ := Evaluate.result l (Cycle.cycle (Guest.call_instruction tick)) p.instances
+    obtain ⟨e,executed,correct⟩ := Evaluate.result l (Cycle.cycle (Guest.call_instruction (Tick.tick rules))) p.instances
       (Step.run h limit) limit (k.rsp-288)
       k.frame.instances (Run.allowance budget n) (by omega) (by omega) one _ _ _ active
     simp only [engine,cloned,executed,Option.bind_eq_bind,Option.some_bind]
@@ -108,16 +108,16 @@ def helpers (limit sp : Nat) : RequestLoop.Helpers :=
   ⟨Run.run (engine h limit) limit (sp-448),h.resize⟩
 
 def ready :=
-  prepared p k tick h ∧
+  prepared p k rules h ∧
   ∀ t s budget xs, valid p k t s budget xs → xs.length < p.items.length →
     Results.growth h.resize (k.rsp+296) (Live p k t.ptr s) t.mem t.buf xs
 
 def installed (j : Input) (rep : RequestLoop.Rep Program Resources) (sp : Nat) :=
   ∀ m r w id, represents rep m r w → itemsAt m j.requests j.items →
     RequestLoop.bounded w.2.2 ∧ ∃ owns,
-      let plan := RequestLoop.plan j (run tick) w.1 owns
+      let plan := RequestLoop.plan j (run rules) w.1 owns
       let ctx := RequestLoop.context j sp r id
-      Live plan ctx r.rsi w.2.1 m ∧ ready plan ctx tick h
+      Live plan ctx r.rsi w.2.1 m ∧ ready plan ctx rules h
 
 -- Through instruction and nested entry we need 3712 bytes,
 -- including return addresses. Nested helpers need additional space.
@@ -126,9 +126,9 @@ theorem command (j : Input) (c : RequestLoop.Calls Program Resources) (rep : Req
     (limit ret rsp : Nat) (tail : List Nat) (v : Wrapper.Saved)
     (user : rsp < 2^63) (space : limit + 3712 ≤ rsp)
     (tag : j.mode % 256 = modeByte j.expect) (bound : j.base + j.sources.length*48 < 2^64)
-    (load : Installers (RequestLoop.calls c (run tick)) j rep
+    (load : Installers (RequestLoop.calls c (run rules)) j rep
       (RequestLoop.helpers a (helpers h limit (rsp-528)) limit (rsp-528)) (rsp-528))
-    (start : installed tick h j rep (rsp-528)) :
+    (start : installed rules h j rep (rsp-528)) :
     let k := caller j rsp ret tail v
     let s := Wrapper.before rsp j.args tail
     let rh := helpers h limit (rsp-528)
@@ -138,15 +138,15 @@ theorem command (j : Input) (c : RequestLoop.Calls Program Resources) (rep : Req
       Wrapper.run Wrapper.code (Invoke.complete (fun args => (enter args).map Prod.fst))
         limit ret s v j.args.1 = some ⟨regs,v,ret,s⟩ ∧
       ∀ reply, Wrapper.readReply heap regs = some reply ↔
-        Command.recover reply = some (Invoke.invoke (RequestLoop.calls c (run tick))
+        Command.recover reply = some (Invoke.invoke (RequestLoop.calls c (run rules))
           j.sources j.input j.expect j.items j.budget j.pages) := by
-  apply RequestLoop.command (helpers h limit (rsp-528)) j c (run tick) rep a
+  apply RequestLoop.command (helpers h limit (rsp-528)) j c (run rules) rep a
     limit ret rsp tail v user (by omega) tag bound load
   intro m r w id ok items
   obtain ⟨fits,owns,live,spec,growth⟩ := start _ _ _ id ok items
   refine ⟨fits,owns,live,growth,?_⟩
   intro t s budget xs addr args call valid pending passed
-  exact result _ (RequestLoop.context j (rsp-528) r id) tick h limit
+  exact result _ (RequestLoop.context j (rsp-528) r id) rules h limit
     (by simp [RequestLoop.context]; omega) (by simp [RequestLoop.context]; omega)
     spec t s budget xs addr args call valid pending passed
 

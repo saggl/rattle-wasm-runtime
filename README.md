@@ -100,8 +100,8 @@ under a small x86-64 model. [Execution.command](lean/Execution.lean)
 follows the wrapper through installation calls, request selection,
 function entry, dispatch, host calls and returns to the returned data
 or first error. It assumes correct installation, memory layouts,
-allocation, vector splitting, cleanup and the helper that executes
-non-call instructions.
+allocation, vector splitting, cleanup and the two helpers that execute
+control and operand instructions.
 The model uses handwritten instruction and block semantics.
 Verifying the entire executable remains open.
 
@@ -1359,10 +1359,10 @@ text formatting are outside the proofs.
 
 ### Native code and trusted components
 
-The [native tests](tests/decoder.py) locate 59 symbols with GNU
-`readelf`. They compare 24,072 bytes with Lean across 34 complete
+The [native tests](tests/decoder.py) locate 61 symbols with GNU
+`readelf`. They compare 25,407 bytes with Lean across 35 complete
 symbol bodies and the relocation loop in `_start`. The build checks
-55 relative target offsets. The proofs below
+57 relative target offsets. The proofs below
 specify which paths and behaviors the byte checks cover. Run
 [the build](#build-and-test) and the [Lean checks](#lean-4-checks)
 on the same revision to reproduce both checks.
@@ -1577,6 +1577,14 @@ and checks all 894 bytes of `run` and 673 bytes of `evaluate`.
   every earlier frame. `Enter.reloaded` proves that the address used
   by `resume` reads back all 16 saved words, including the shortened
   operand vector, even if the caller buffer moved.
+* [Tick.result](lean/Tick.lean) checks the 1,335-byte
+  [non-call dispatcher](lean/TickCode.lean) against the same
+  `tick_rule` that [Coq](tests/RuntimeInstruction.v.in) uses.
+  Opcodes 2 through 15 go to `branch`. The remaining non-call
+  instructions go to `advance`. On success, `Tick.packed` checks
+  how each helper's registers become the next machine state.
+  On failure, a zero RDX from `branch` keeps the original store.
+  A zero RAX from `advance` selects the store returned in RDX.
 * [Step.result](lean/Step.lean) connects dispatch to the evaluation
   loop. A successful read supplies one zero-extended byte. A successful
   write resumes with an empty vector. Host faults return immediately.
@@ -1597,7 +1605,9 @@ It assumes the library splits the operands at the requested index,
 preserves the store and signatures, and supplies enough space on growth.
 The layout must represent the fresh callee and the saved caller after
 the write. `Execute.Ready` also requires the type and segment layouts
-for indirect calls and the result of `tick` for non-call instructions.
+for indirect calls. For other instructions, `Tick.Ready` assumes that
+the selected helper implements its rule and preserves the required
+memory layout. A successful `advance` needs a nonzero label pointer.
 `Step.Contracts` assumes the input and output buffers are
 separate from live data and that saved frames satisfy `Resume.ready`.
 The latter requires the layout of the restored caller to remain valid

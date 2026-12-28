@@ -497,12 +497,17 @@ def runtime_control():
     return fill("RuntimeControl", [], [], clauses)
 
 
+def tick_equations():
+    specs = Path(__file__).resolve().parents[1] / "specs/Lib.antt"
+    return (equations(specs, "abbrev pub tick_rule :\n", "unfoldable pub tick :")
+            + equations(specs, "unfoldable pub tick :\n", "abbrev pub Invocation :"))
+
+
 def runtime_instruction():
     specs = Path(__file__).resolve().parents[1] / "specs/Lib.antt"
     rules = equations(specs, "abbrev pub global_access :", "abbrev pub Activation :")
     rules += equations(specs, "abbrev pub advance :", "abbrev pub failed_step :")
-    rules += equations(specs, "abbrev pub tick_rule :\n", "unfoldable pub tick :")
-    rules += equations(specs, "unfoldable pub tick :\n", "abbrev pub Invocation :")
+    rules += tick_equations()
     clauses = []
     for rule in rules + instruction_equations():
         lhs, rhs = rule.split(" =", 1)
