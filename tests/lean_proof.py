@@ -7,9 +7,9 @@ import subprocess
 import tempfile
 
 from wasmcert_proof import (argument_equations, command_equations, constant_equations, equations,
-                            integer_equations, invoke_equations, load_equations, prepared_equations,
-                            provider_equations, read_equations,
-                            store_equations, trace_equations, write_equations)
+                            integer_equations, invoke_equations, load_equations, lookup_equations,
+                            prepared_equations, provider_equations, read_equations, store_equations,
+                            trace_equations, write_equations)
 
 
 root = Path(__file__).resolve().parents[1]
@@ -123,6 +123,17 @@ def command_cases():
     return "\n".join(result)
 
 
+def lookup_cases():
+    clauses = ["def provider : List I → List Nat → List I → Option Nat"]
+    for rule in lookup_equations():
+        lhs, rhs = rule.split(" =", 1)
+        args = lhs.removeprefix("provider ").split(" ", 2)
+        args[2] = args[2].replace("(m ∷ rest)", "m :: rest")
+        rhs = rhs.replace("None", "none").replace("Some", "some").replace("∷", "::")
+        clauses.append(f"  | {', '.join(args)} =>{rhs.replace('m.name', '(keyOf m)')}")
+    return "\n".join(clauses)
+
+
 def invocation():
     # Keep the abstract calls as parameters. Project RefValue names to
     # their bytes as in the Coq translation of the same three equations.
@@ -140,13 +151,14 @@ def invocation():
         rhs = rhs.replace("let loaded : Result World Fault =", "let loaded : Result (World I S) Fault :=")
         rhs = rhs.replace("↦ let id =", "↦\n          let id :=").replace(" in\n", "\n")
         rhs = rhs.replace("(load_providers ", "(load_providers c ")
+        rhs = rhs.replace("(provider ", "(Lookup.provider c.keyOf ")
         rhs = rhs.replace("item.1", "item.2").replace("item.0.now", "item.1").replace("world.0", "world.1")
         rhs = rhs.replace("elim expect [ Success ↦ false | _ ↦ true ]",
                           "match expect with | Success => false | _ => true")
         rhs = rhs.replace("elim ", "match ").replace(" [\n", " with\n")
         rhs = rhs.replace("Some _", "some _").replace("None", "none").replace("↦", "=>")
         rhs = re.sub(r"^ +\]\n?", "", rhs, flags=re.M).rstrip()
-        rhs = re.sub(r"\b(provider|instantiate|input_provider|output_provider|requests|empty_store)\b",
+        rhs = re.sub(r"\b(instantiate|input_provider|output_provider|requests|empty_store)\b",
                      r"c.\1", rhs)
         clauses[-1] += rhs
     return "\n".join(clauses)
@@ -225,6 +237,7 @@ def main():
     check("Arguments.lean", argument_cases(), "specs/Lib.antt")
     check("Output.lean", output_definition(), "specs/Lib.antt")
     check("Command.lean", command_cases(), "specs/Lib.antt")
+    check("Lookup.lean", lookup_cases(), "specs/Lib.antt")
     check("Invoke.lean", invocation(), "specs/Lib.antt")
     check("Machine.lean", machine_definitions(), "proofs/Machine.antt")
     modules = {
@@ -243,6 +256,7 @@ def main():
         "Command": "bounded prepared exact_result unique",
         "Output": "result within stored",
         "Wrapper": "representable result",
+        "Lookup": "first result",
         "Invoke": "report returned result",
         "Machine": "exact_result",
     }

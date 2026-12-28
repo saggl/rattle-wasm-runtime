@@ -111,6 +111,9 @@ def check_native_code(executable):
             raise SystemExit(f"{name} call target differs from Lean")
 
     check_relocations(image, segments, locate("_start"), (lean / "Relocate.lean").read_text())
+    lookup = (lean / "Lookup.lean").read_text()
+    provider = match("wasm::linking::provider", lookup)
+    check_target(lookup, "compare", provider, locate("rattle_compare")[0])
     match("wasm::integer::constant", (lean / "Constant.lean").read_text())
     match("wasm::integer::unary", (lean / "Unary.lean").read_text())
     match("wasm::memory::load", (lean / "Load.lean").read_text())
@@ -1435,9 +1438,18 @@ run(mem, 1, b"", "--invoke", "current")
 run(mem, 2, b"", "--get", "current", "1")
 run(mem, 2, b"", "--get")
 run(mem, 2, b"", "--instantiate", "extra")
-provider = ["--link", "counter", str(output / "linear.0.wasm")]
+counter_path = str(output / "linear.0.wasm")
+provider = ["--link", "counter", counter_path]
 run(mem, 0, b"1\n0\n1\n1\n", *provider, "--invoke-from", "counter", "count", "--get", "current",
     "--invoke", "count", "--get-from", "counter", "current")
+# Different names must select independent state, even when only the last
+# byte differs across a word or vector boundary in rattle_compare.
+for size in (1, 7, 8, 9, 31, 32, 33, 159, 160, 161):
+    a, b = ("x" * (size - 1) + last for last in ("a", "b"))
+    pair = ["--link", a, counter_path, "--link", b, counter_path]
+    run(mem, 0, b"1\n0\n1\n", *pair, "--invoke-from", b, "count",
+        "--get-from", a, "current", "--get-from", b, "current")
+    run(mem, 1, b"", *pair, "--link", b, counter_path, "--instantiate")
 # The consumer installs a callback in its provider's table. Each suspended
 # frame resumes in its own module after the innermost callback grows memory.
 callback_wat = """(module

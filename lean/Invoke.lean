@@ -1,5 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
 import Wrapper
+import Lookup
 namespace Invoke
 open Command Command.Result Command.Provider Command.Fault List
 
@@ -16,7 +17,7 @@ abbrev World (I S : Type) := List I × S × Fuel
 -- and budget. The helpers' own behavior is a parameter of this proof.
 structure Calls (I S : Type) where
   empty_store : Nat → S
-  provider : List I → List Nat → List I → Option Nat
+  keyOf : I → List Nat
   instantiate : World I S → List Nat → List Nat → Expect → Result (World I S) Fault
   input_provider : World I S → List Nat → List Nat → Result (World I S) Fault
   output_provider : World I S → List Nat → Nat → Result (World I S) Fault
@@ -32,7 +33,7 @@ def load_providers : World I S → Providers → Result (World I S) Fault
       | WasmModule bytes => c.instantiate world item.1 bytes Success
       | Bytes bytes => c.input_provider world item.1 bytes
       | Sink limit => c.output_provider world item.1 limit
-    match (c.provider world.1 item.1 world.1) with
+    match (Lookup.provider c.keyOf world.1 item.1 world.1) with
       | some _ => Err Unsupported
       | none => match loaded with
           | Err fault => Err fault
@@ -64,7 +65,7 @@ def Origin.report : Origin → Report
 def providers (done : World I S → Origin) (world : World I S) : Providers → Origin
   | [] => done world
   | (key, source) :: rest =>
-    match c.provider world.1 key world.1 with
+    match world.1.findIdx? (fun m => Lookup.text_eq (c.keyOf m) key) with
     | some _ => .duplicate
     | none =>
       let loaded := match source with
@@ -83,8 +84,8 @@ private theorem providers_report (done : World I S → Origin) (world : World I 
   | nil => rfl
   | cons item rest ih =>
     obtain ⟨key, source⟩ := item
-    simp only [providers, load_providers]
-    cases c.provider world.1 key world.1 with
+    simp only [providers, load_providers, Lookup.first]
+    cases world.1.findIdx? (fun m => Lookup.text_eq (c.keyOf m) key) with
     | some _ => rfl
     | none =>
       cases source <;> simp only

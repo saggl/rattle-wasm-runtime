@@ -1338,10 +1338,10 @@ text formatting are outside the proofs.
 
 ### Native code and trusted components
 
-The [native tests](tests/decoder.py) locate 23 symbols with GNU
-`readelf`. They compare 4,027 bytes with Lean, covering 15 complete
+The [native tests](tests/decoder.py) locate 25 symbols with GNU
+`readelf`. They compare 4,178 bytes with Lean, covering 16 complete
 routines, four return blocks in `invoke` and the relocation loop in
-`_start`. A change to the checked bytes or any of 14 call distances
+`_start`. A change to the checked bytes or any of 15 call distances
 fails the build. Run
 [the build](#build-and-test) and the [Lean checks](#lean-4-checks)
 on the same revision to reproduce both checks.
@@ -1379,8 +1379,8 @@ a duplicate name, a failed provider, a failed main module and the result
 of processing requests. It proves that these four cases yield exactly
 the [AnTT invocation result](specs/Lib.antt) for any list of providers.
 Lean and Coq read the same two `load_providers` equations and the same
-`invoke` equation. Lean treats lookup, installation, the initial store
-and request processing as parameters.
+`invoke` equation. Lean treats instance names, installation, the
+initial store and request processing as parameters.
 
 `Invoke.returned` checks 187 of the 1,867 bytes in the compiled
 `wasm::execute::invoke`. These blocks return a fixed error for duplicate
@@ -1405,6 +1405,21 @@ at most one word per request. Output bytes come from the bounded sink.
 and sufficient to represent the report with 64-bit registers and an
 abstract vector of 8-bit bytes or 64-bit words. Whether the compiled
 callee constructs that representation remains open.
+
+**Provider lookup.** [Lookup.result](lean/Lookup.lean) checks the
+151-byte `wasm::linking::provider` loop on readable, nonwrapping
+slices. It follows 208-byte instance records, compares name lengths
+and calls `rattle_compare` only for equal lengths. The result is absent
+or the index of the first matching name, even if several instances
+have that name. `Lookup.first` proves agreement with Lean's list search,
+which the invocation proof uses to detect duplicates. Coq and Lean read
+the same [two provider equations](specs/Lib.antt).
+
+This proof assumes the low 32 bits returned by `rattle_compare` are zero
+exactly for equal byte sequences. The native tests check names differing
+only in their last byte around the 8-, 32- and 160-byte boundaries.
+Each test updates one provider, observes both and tries to register a
+duplicate.
 
 **Argument checking.** [Arguments.result](lean/Arguments.lean) checks
 the 93-byte `wasm::execute::accepts` loop on readable, nonwrapping
@@ -1609,14 +1624,14 @@ the same equations from the source. Each kernel checks its own theorem.
 The translations and the interpretation of primitive operations still
 require review. The Lean check treats warnings, including unfinished
 proofs, as errors and requires no additional Lean packages. CI also
-checks the transitive assumptions of the 56 public theorems listed in
+checks the transitive assumptions of the 58 public theorems listed in
 [the script](tests/lean_proof.py). Only `propext`, `Classical.choice`
 and `Quot.sound` are allowed. The
 [native proofs](#native-code-and-trusted-components) cover startup
 relocations, integer operations, signed constants, memory loads and
-writes, host writes, argument checks, invocation returns and the
-command wrapper. Floating point, guest control flow and the rest of
-the invocation body still need machine-code proofs.
+writes, host writes, provider lookup, argument checks, invocation
+returns and the command wrapper. Floating point, guest control flow
+and the rest of the invocation body still need machine-code proofs.
 
 ### Independent comparison with WasmCert
 
