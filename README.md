@@ -88,7 +88,7 @@ and on general execution remains open.
 
 The comparison excludes file handling, CLI formatting and the behavior
 of the physical processor and operating system. Lean checks the compiled
-[command wrapper, argument checks, host writes, integer operations, signed constants and memory loads](#native-code-and-trusted-components)
+[command wrapper, argument checks, host writes, integer operations, signed constants and memory helpers](#native-code-and-trusted-components)
 under a small x86-64 model. The wrapper proof assumes the invocation
 it calls returns a correctly represented report.
 
@@ -1330,10 +1330,10 @@ text formatting are outside the proofs.
 
 ### Native code and trusted components
 
-The [native tests](tests/decoder.py) locate fourteen symbols with GNU
+The [native tests](tests/decoder.py) locate twenty symbols with GNU
 `readelf`, translate their virtual addresses through the executable
-ELF load segment and match all 3,197 bytes of twelve routines against
-Lean. A change to the checked bytes or any of seven call distances
+ELF load segment and match all 3,785 bytes of fifteen routines against
+Lean. A change to the checked bytes or any of twelve call distances
 fails the build. Run [the build](#build-and-test) and the [Lean checks](#lean-4-checks)
 on the same revision to reproduce both checks.
 
@@ -1428,6 +1428,25 @@ writable bytes above the stack limit, so 384 suffice for a Core load.
 range exceeds the 32-bit address space. The caller must first check the
 logical memory size. Coq checks that [caller rule](#memory-loads).
 The compiled caller remains outside this native proof.
+
+**Memory writes.** [Write.lean](lean/Write.lean) checks three routines
+against the same six AnTT equations as [StoreViews](tests/StoreViews.v.in).
+`Write.put_result` covers the 255-byte single-page helper, including
+extension of the page table and zero padding of short pages.
+`Write.result` covers the 201-byte loop that splits a source slice into
+page-sized chunks. `Write.effect` proves what a subsequent read returns
+at every address. Only the supplied range below 2³² changes. The loop
+stops at that boundary, so a long slice cannot wrap around to byte zero.
+`Write.commit_result` covers the 132-byte loop that applies data segments
+in order, including empty and overlapping segments.
+
+The model reads source bytes and segment descriptors from nonwrapping
+slices. It treats destination vectors as separate typed storage. It
+assumes a valid vector layout, enough stack, successful allocation,
+and the library contracts for resizing and copying. The native checks
+distinguish the two identically named resize targets by their symbol
+sizes. Their bodies, the copy implementation, and the callers that
+check logical memory bounds remain outside these proofs.
 
 **Unary integers.** [Unary.result](lean/Unary.lean) checks the
 278-byte `wasm::integer::unary` for all opcode bytes and every 64-bit
@@ -1548,11 +1567,11 @@ the same equations from the source. Each kernel checks its own theorem.
 The translations and the interpretation of primitive operations still
 require review. The Lean check treats warnings, including unfinished
 proofs, as errors and requires no additional Lean packages. CI also
-checks the transitive assumptions of the 48 public theorems listed in
+checks the transitive assumptions of the 52 public theorems listed in
 [the script](tests/lean_proof.py). Only `propext`, `Classical.choice`
 and `Quot.sound` are allowed. The
 [native proofs](#native-code-and-trusted-components) cover integer
-operations, signed constants, memory loads, host writes, argument checks and the
+operations, signed constants, memory loads and writes, host writes, argument checks and the
 command wrapper. Floating point, control flow and the invocation body
 still need machine-code proofs.
 

@@ -329,17 +329,21 @@ def load_bytes():
     return fill("LoadBytes", [], definitions, [*load_equations(), load])
 
 
-def store_views():
+def store_equations():
     root = Path(__file__).resolve().parents[1]
     memory = root / "specs/Linear.antt"
+    return (equations(memory, "abbrev pub pad :", "abbrev pub load_bytes :") +
+            equations(root / "specs/Lib.antt", "abbrev pub commit :", "abbrev pub store_bytes :"))
+
+
+def store_views():
+    root = Path(__file__).resolve().parents[1]
     lib = root / "specs/Lib.antt"
     init = root / "proofs/Initialization.antt"
-    definitions = read_equations()
-    definitions += equations(memory, "abbrev pub put :", "abbrev pub write_bytes :")
-    clauses = equations(memory, "abbrev pub write_bytes :", "abbrev pub load_bytes :")
-    clauses += equations(memory, "abbrev pub pad :", "abbrev pub put :")
-    for rule in equations(lib, "abbrev pub commit :", "abbrev pub store_bytes :"):
-        clauses.append(rule.replace("item.0", "(fst item)").replace("item.1", "(snd item)"))
+    pad, put, *writes = store_equations()
+    definitions = [*read_equations(), put]
+    clauses = [pad] + [rule.replace("item.0", "(fst item)").replace("item.1", "(snd item)")
+                       for rule in writes]
     segment, = equations(init, "abbrev segment :", "pub functions :")
     clauses.append(segment.replace("part.0", "(fst part)").replace(
         "part.1", "(snd part)").replace("I.address", "FunctionAddresses.address"))

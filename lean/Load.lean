@@ -4,7 +4,7 @@ import Dispatch
 namespace Load
 open Integer (eqb leb)
 
-private def get_or (xs : List α) (n : Nat) (fallback : α) := xs[n]?.getD fallback
+def get_or (xs : List α) (n : Nat) (fallback : α) := xs[n]?.getD fallback
 
 -- Begin AnTT equations
 def read_byte (pages : List (List Nat)) (addr : Nat) : Nat := get_or (get_or pages (addr / 65536) []) (addr % 65536) 0

@@ -8,7 +8,7 @@ import tempfile
 
 from wasmcert_proof import (argument_equations, command_equations, constant_equations, equations,
                             integer_equations, load_equations, prepared_equations, read_equations,
-                            trace_equations, write_equations)
+                            store_equations, trace_equations, write_equations)
 
 
 root = Path(__file__).resolve().parents[1]
@@ -45,6 +45,26 @@ def load_definitions():
         rhs = rhs.replace("Some", "some").replace("None", "none").replace("↦", "=>")
         rhs = rhs.replace("elim (", "match (").replace(") [\n", ") with\n").replace("]))", "))")
         result.append(f"  | {args.replace(' ', ', ')} =>{rhs}")
+    return "\n".join(result)
+
+
+def store_definitions():
+    pad, put, *writes = store_equations()
+    if not pad.startswith("pad xs n d =") or not put.startswith("put pages addr byte ="):
+        raise ValueError("Unexpected page update equations")
+    pad = pad.replace("pad xs n d =", "def pad (xs : List α) (n : Nat) (d : α) : List α :=")
+    put = put.replace("put pages addr byte =", "def put (pages : Pages) (addr byte : Nat) : Pages :=")
+    put = re.sub(r"let (\w+) =", r"let \1 :=", put).replace(" in\n", "\n")
+    result = [pad, "", put]
+    signatures = {"write_bytes": "Pages → Nat → List Nat → Pages", "commit": "Pages → List (Nat × List Nat) → Pages"}
+    for rule in writes:
+        lhs, rhs = rule.split(" =", 1)
+        name, args = lhs.split(" ", 1)
+        if args.endswith("[]"):
+            result.extend(["", f"def {name} : {signatures[name]}"])
+        args = args.replace("pages ", "pages, ").replace("addr ", "addr, ").replace("_ ", "_, ").replace("∷", "::")
+        rhs = rhs.replace("item.1", "item.2").replace("item.0", "item.1")
+        result.append(f"  | {args} =>{rhs}")
     return "\n".join(result)
 
 
@@ -171,6 +191,7 @@ def check_assumptions(theorems, report):
 def main():
     check("Integer.lean", definitions(), "specs/Integer.antt")
     check("Load.lean", load_definitions(), "specs/Linear.antt")
+    check("Write.lean", store_definitions(), "specs/Linear.antt and specs/Lib.antt")
     check("Arguments.lean", argument_cases(), "specs/Lib.antt")
     check("Output.lean", output_definition(), "specs/Lib.antt")
     check("Command.lean", command_cases(), "specs/Lib.antt")
@@ -185,6 +206,7 @@ def main():
         "Dispatch": "i32 i64 arithmetic32 arithmetic64 result",
         "Constant": "result within signed",
         "Load": "result within",
+        "Write": "put_result result commit_result effect",
         "Arguments": "result within",
         "Command": "bounded prepared exact_result unique",
         "Output": "result within stored",

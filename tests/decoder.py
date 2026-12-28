@@ -33,8 +33,10 @@ def check_native_code(executable):
     listing = subprocess.check_output(["readelf", "-Wls", executable], text=True)
     rows = [line.split() for line in listing.splitlines() if line.strip()]
 
-    def locate(symbol):
+    def locate(symbol, size=None):
         matches = [row for row in rows if row[-1] == symbol and row[3:5] == ["FUNC", "GLOBAL"]]
+        if size is not None:
+            matches = [row for row in matches if int(row[2]) == size]
         if len(matches) != 1:
             raise SystemExit(f"Missing or duplicate {symbol}")
         size = int(matches[0][2])
@@ -68,6 +70,17 @@ def check_native_code(executable):
     match("wasm::integer::constant", (lean / "Constant.lean").read_text())
     match("wasm::integer::unary", (lean / "Unary.lean").read_text())
     match("wasm::memory::load", (lean / "Load.lean").read_text())
+    store = (lean / "Write.lean").read_text()
+    commit = match("wasm::memory::commit", store, "commitCode")
+    write = match("wasm::memory::write", store)
+    put = match("wasm::memory::put", store, "putCode")
+    check_target(store, "write", commit, write)
+    check_target(store, "put", write, put)
+    # The two Vec::resize specializations share a symbol name in this ELF.
+    resize = "alloc::vec::editing::impl-Vec-T-A::resize"
+    check_target(store, "slots", put, locate(resize, 292)[0])
+    check_target(store, "bytes", put, locate(resize, 242)[0])
+    check_target(store, "copy", put, locate("rattle_copy")[0])
     match("wasm::execute::accepts", (lean / "Arguments.lean").read_text())
     output = (lean / "Output.lean").read_text()
     writer = match("wasm::execute::write_byte", output)
@@ -2185,6 +2198,9 @@ blocks = "".join(c * 65536 for c in "abcdefghijklmnop")
 bulk = linear.replace('(memory (export "mem") 1 65536)',
                       f'(memory (export "mem") 17 65536) (data (i32.const 4) "{blocks}")')
 bulk_bytes = helper_module("bulk", bulk).read_bytes()
+for i in range(1, 16):
+    boundary = blocks[i * 65536 - 4:i * 65536 + 4].encode()
+    run(bulk_bytes, 0, b"%d\n" % int.from_bytes(boundary, "little"), "--invoke", "load", str(i * 65536))
 expected = b"".join(b"%d\n" % int.from_bytes(chunk, "little")
                     for chunk in (b"\x01\xff\x03\x04aaaa", b"aaaabbbb", b"pppp\0\0\0\0"))
 benchmark("Load a 1 MiB data segment", bulk_bytes, expected,
