@@ -1,0 +1,146 @@
+(* SPDX-License-Identifier: Apache-2.0 *)
+From Coq Require Import List Arith Lia.
+From Wasm Require Import datatypes operations instantiation_func.
+From Proof Require Import IndexDecoding FunctionBridge BodyStream CodeSection ContextDecoding
+  ModuleContext ModuleValidation.
+From Proof Require LinkedStores SectionPayloads UnicodeNames ModuleEncoding ModuleExecution ModuleUniqueness
+  LinkedStartup CoreModule ControlTargets.
+Import ListNotations.
+Local Open Scope bool_scope.
+Local Opaque Nat.pow Nat.div Nat.modulo.
+Module P := SectionPayloads.
+Module S := LinkedStartup.
+
+(* Recover the expression consumed by the scanner. Nested end and else
+   tokens are already in the flat stream. Only the final end is absent. *)
+Fixpoint raw (code : list token) :=
+  match code with
+  | [] => []
+  | (op,imm)::rest => op :: imm ++ raw rest
+  end.
+
+Lemma roundtrip limit tree k input :
+  layout limit tree k input ->
+  forall tail, raw (emit tree ((k,[])::tail)) = bytes input ++ raw tail.
+Proof.
+  induction 1; intro tail; cbn [emit raw bytes map app]; try reflexivity.
+  all: rewrite ?IHlayout,?IHlayout1,?IHlayout2,?IHlayout3;
+    unfold bytes; rewrite !map_app, !app_assoc; reflexivity.
+Qed.
+
+Definition tree_of (params : list nat) groups code :=
+  decode_body (length params + length (I.expand groups))
+    (unpack (raw (code ++ [(11,[])]))).
+
+Lemma recover ps xs tree input :
+  layout (length ps + CodeSection.count xs) tree 11 input ->
+  tree_of ps (map I.group_tags xs) (emit tree []) = Some tree.
+Proof.
+  intros shape.
+  unfold tree_of. rewrite I.expanded,map_length,<- ControlTargets.emit_append,(roundtrip _ _ _ _ shape).
+  cbn [raw]. rewrite app_nil_r,unpack_bytes. now apply exact_body.
+Qed.
+
+Definition present (x : option desc) :=
+  match x with None => @present None@ | Some _ => @present (Some _)@ end.
+
+Definition tags (g : global) := fst (fst g).
+Definition context types items funcs globals has_table has_memory :=
+  I.Decoded types items funcs (map tags globals) has_table has_memory.
+Definition env := list nat -> list (nat * nat) -> nat -> I.decoded_function.
+Definition accepts (ctx : env) ps rs groups body := @accepts ctx ps rs groups body@.
+
+(* ScopedTyping.agrees uses the tree witness of the decoded expression.
+   Here the witness is computed from the actual groups and flat tokens. *)
+Definition valid_body ctx (signature : I.tags) groups code :=
+  let '(ps,rs) := signature in
+  match tree_of ps groups code with
+  | Some tree => accepts ctx ps rs groups tree
+  | None => false
+  end.
+
+Fixpoint valid_bodies (ctx : env) (ds : list I.declaration) (bs : list entry) :=
+  match ds, bs with
+  | funcs, [] => @valid_bodies _ funcs []@
+  | [], _::_ => @valid_bodies _ [] (_ ∷ _)@
+  | func::funcs, body::rest => @valid_bodies ctx (func ∷ funcs) (body ∷ rest)@
+  end.
+Definition checked_module input : S.payload := @checked_module input@.
+
+Lemma bodies_exact (ctx : env) ts fs gs items tab mem all types ds input defs :
+  (forall ps xs rs, ctx (seq.map StackTyping.tag ps) (map I.group_tags xs) (StackTyping.result_tag rs) =
+    I.decoded ts fs gs items tab mem all ps xs rs) ->
+  entries ds input defs -> Forall2 (resolved ts) ds types ->
+  valid_bodies ctx ds (map flatten defs) =
+  seq.all (validate ts fs gs items tab mem all) defs.
+Proof.
+  intros project shape. revert types.
+  induction shape as [|i ps rs ds bs tail xs tree defs frame rest ih];
+    intros moretypes decl; inversion decl as [|d ty more types hit remaining]; subst.
+  - reflexivity.
+  - destruct frame as [payload local_bytes input size field locals parsed].
+    destruct hit as [found sigs]. destruct ty as [args results]. cbn [fst snd I.tags_of] in found,sigs.
+    injection sigs as -> ->.
+    cbn [valid_bodies flatten render fst snd map seq.all validate type_index local_groups instructions_tree].
+    rewrite (ih _ remaining). f_equal. unfold validate.
+    cbn [type_index local_groups instructions_tree]. rewrite found. unfold valid_body. rewrite (recover _ _ _ _ parsed).
+    unfold accepts. cbn beta iota zeta.
+    replace (TypingBridge.FrameRules.result_type (seq.map StackTyping.tag results))
+      with (StackTyping.result_tag results) by (destruct results; reflexivity).
+    rewrite (project args xs results). unfold I.decoded.
+    now destruct (I.import_counts (0,0,0,0) items) as [[[f t] m] g].
+Qed.
+
+Lemma global_tags ins raw gs :
+  Forall2 (ModuleContext.corresponds ins) raw gs ->
+  map tags raw = map I.global_info (gather_m_g_types gs).
+Proof.
+  induction 1 as [|[[[t w] op] imm] g rest more [_ [_ [types _]]] _ ih];
+    [reflexivity|]. unfold gather_m_g_types in *. cbn [map]. now rewrite types,ih.
+Qed.
+
+Lemma present_size {X} (d : option desc) (xs : list X) :
+  resource d = length xs -> present d = ssrnat.leq 1 (seq.size xs).
+Proof. destruct d, xs; cbn [resource length]; congruence || reflexivity. Qed.
+
+Theorem matches name input item :
+  S.validates (name,input) item -> checked_module (bytes input) = S.checked item.
+Proof.
+  intros [_ valid]. unfold checked_module. destruct item as [key|d wasm accepted]; cbn [snd] in valid.
+  - now rewrite (proj1 valid).
+  - destruct valid as [_ (ts & fs & gs & es & ds & fts & defs & ins & outs &
+      [[xs layout] paired glob _ _] & _ & -> & _)].
+    assert (ModuleValidation.decode UnicodeNames.utf8 (bytes input) =
+      Some (LinkedStores.source d,LinkedStores.sections d)) as read.
+    { apply ModuleEncoding.encoding_exact. now exists xs,ts,fts,defs,ins. }
+    rewrite read.
+    destruct (P.section_acceptance _ _ _ _ _ _ _ _ _ layout) as
+      (parts & tys & types & funcs & _ & _ & _ & _ & _ & _ & _ & context_ok & _).
+    destruct (defined_sizes _ _ _ context_ok) as [tab mem].
+    pose proof (P.function_types _ _ _ _ _ _ _ _ _ layout) as signatures_ok.
+    assert (exists bs, entries (declarations (LinkedStores.source d)) bs defs) as [bs rows]
+      by (destruct (P.code_bytes _ _ _ _ _ _ _ _ _ layout); eauto).
+    destruct (entries_functions _ _ _ _ _ rows signatures_ok)
+      as (other & related & declared & _).
+    rewrite <- (ModuleUniqueness.same_functions _ _ _ paired related) in declared.
+    rewrite (P.rendered _ _ _ _ _ _ _ _ _ layout).
+    erewrite bodies_exact with (fs:=fs) (gs:=gs) (items:=imported (LinkedStores.source d))
+      (tab:=tabs (LinkedStores.source d)) (mem:=mems (LinkedStores.source d)) (all:=fts)
+      (ts:=ts) (types:=fts) (input:=bs); [now destruct (seq.all _ _)| |assumption|assumption].
+    intros ps locals results. unfold I.decoded, context.
+    rewrite <- declared, (P.type_tags _ _ _ _ _ _ _ _ _ layout),
+      (global_tags _ _ _ glob), (present_size _ _ tab), (present_size _ _ mem).
+    destruct (I.import_counts _ _) as [[[f nt] nm] g].
+    now destruct nt,nm.
+Qed.
+
+(* This decision takes only bytes, with no supplied validation plan,
+   function trees, typing witnesses or acceptance flag. *)
+Theorem decision input :
+  checked_module (bytes input) <> None <-> exists wasm, CoreModule.valid input wasm.
+Proof.
+  destruct (S.submit [] input) as [item ok].
+  rewrite (matches [] input item ok). exact (proj1 (CoreModule.decision _ _ ok)).
+Qed.
+
+Print Assumptions decision.

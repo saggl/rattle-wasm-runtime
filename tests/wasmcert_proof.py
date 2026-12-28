@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 
 import context_cases
-from wasmcert import REV, SHA256, function_examples, proof_table, signatures, source
+from wasmcert import REV, SHA256, function_examples, proof_table, signatures, single_function, source
 
 
 def equations(path, first, last=None):
@@ -190,7 +190,7 @@ def framing_proof():
     clauses = equations(proofs / "Imports.antt", "abbrev pub equal :", "pub equality :")
     clauses += equations(binary, "abbrev pub parse :", "abbrev collect :")
     clauses += equations(binary, "abbrev index :", "abbrev scan :")
-    return fill("ModuleFraming", [], definitions, clauses) + shared_functions()
+    return fill("ModuleFraming", [], definitions, clauses)
 
 
 def unicode_names():
@@ -243,6 +243,34 @@ def module_validation():
     clauses += equations(sections, "Option (List Definition) → Option W.Module", "pub assembled :")
     definitions += equations(sections, "abbrev pub decode :", "pub decoded :")
     return fill("ModuleValidation", [], definitions, clauses) + shared_sections()
+
+
+def checked_module():
+    root = Path(__file__).resolve().parents[1]
+    specs = root / "specs/Lib.antt"
+    rules = equations(specs, "abbrev present :", "abbrev pub checked_definition :")
+    rules += equations(root / "proofs/ScopedTyping.antt", "abbrev pub accepts :", "pub agrees : (code")
+    rules += equations(specs, "abbrev pub valid_bodies :", "abbrev pub exported :")
+    clauses = []
+    for rule in rules:
+        lhs, rhs = rule.split(" =", 1)
+        # A context takes the remaining fields of ScopedTyping's function
+        # record. A decoded module is split into its two decoder records.
+        for field, term in (
+            ("let f : D.Function = record { ctx = ctx; params = ps; groups = groups; ret = W.result_type rs; }",
+             "let f = ctx ps groups (TypingBridge.FrameRules.result_type rs)"),
+            ("project f", "I.project f"), ("f.ret", "(I.result f)"),
+            ("func.1", "(snd func)"), ("body.0", "(fst body)"), ("body.1", "(snd body)"),
+            ("decode_module input", "ModuleValidation.decode UnicodeNames.utf8 input"),
+            ("Some m ↦", "Some (m, extra) ↦"), ("(Some m) None", "(Some (m, extra)) None"),
+            ("import_counts ", "I.import_counts "), ("m.imports", "(imported m)"),
+            ("m.types", "(signatures m)"), ("m.functions", "(declarations m)"),
+            ("m.globals", "(variables m)"), ("m.table", "(table m)"),
+            ("m.memory", "(memory m)"), ("m.code", "(bodies m)"),
+        ):
+            rhs = rhs.replace(field, term)
+        clauses.append(lhs + " =" + rhs)
+    return fill("CheckedModule", [], [], clauses) + shared_functions()
 
 
 def import_resolution():
@@ -798,16 +826,26 @@ def shared_functions():
     # Keep the translated checks lazy. vm_compute expands 2^64 in unary.
     cases = function_examples()
     expressions = ";\n    ".join(byte_list(code) for _, code in cases)
+    binaries = ";\n    ".join(byte_list(single_function(127, code)) for _, code in cases)
     expected = "; ".join("Some true" if valid else "Some false" for valid, _ in cases)
     return f"""
+From Coq Require Import Strings.Byte.
+From Proof Require ModuleFraming.
+Definition checked_example input :=
+  match checked_module (bytes input) with
+  | Some _ => Some true
+  | None => option_map (fun _ => false) (ModuleValidation.decode UnicodeNames.utf8 (bytes input))
+  end.
 Example shared_functions :
   let inputs := [{expressions}] in
+  let binaries := [{binaries}] in
   let expected := [{expected}] in
   let check := validate_expression FunctionTyping.example_context nil nil [T_i32] in
   List.map FunctionTyping.example inputs = expected /\\
   List.map check inputs = expected /\\
-  List.map example_module inputs = List.map expected_sections inputs.
-Proof. split; [vm_compute; reflexivity | split; reflexivity]. Qed.
+  List.map ModuleFraming.example_module inputs = List.map ModuleFraming.expected_sections inputs /\\
+  List.map checked_example binaries = expected.
+Proof. split; [vm_compute; reflexivity | repeat split]. Qed.
 """
 
 
@@ -1075,6 +1113,7 @@ def prove(work):
         "CoreInitializers": Path(__file__).with_name("CoreInitializers.v").read_text(),
         "CoreSections": Path(__file__).with_name("CoreSections.v").read_text(),
         "CoreModule": Path(__file__).with_name("CoreModule.v").read_text(),
+        "CheckedModule": checked_module(),
         "BindingSafety": Path(__file__).with_name("BindingSafety.v").read_text(),
         "CapabilitySafety": Path(__file__).with_name("CapabilitySafety.v").read_text(),
         "GuestTransitions": Path(__file__).with_name("GuestTransitions.v").read_text(),

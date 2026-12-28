@@ -1,7 +1,7 @@
 (* SPDX-License-Identifier: Apache-2.0 *)
 From Coq Require Import List.
 From Proof Require CoreModule LinkedStartup LinkedRequests Requests CapabilitySafety MixedBatch ReadIsolation
-  HostHistory Command MixedExecution MachineTrace MixedCalls MixedLinking.
+  HostHistory Command MixedExecution MachineTrace MixedCalls MixedLinking CheckedModule.
 Import ListNotations.
 Module S := LinkedStartup.
 Module R := LinkedRequests.
@@ -165,6 +165,31 @@ Proof.
   - intros result (other & path & received). rewrite (only _ path). now apply Command.exact.
 Qed.
 
+(* Compute both provider and main payloads from the actual input lists.
+   The plan in from_bytes is a witness for this computation. *)
+Definition prepare (source : list nat * Command.provider) :=
+  let '(key,item) := source in
+  (key,match item with
+       | Command.WasmModule raw => S.WasmModule (CheckedModule.checked_module raw)
+       | Command.Bytes raw => S.Bytes raw
+       | Command.Sink cap => S.Sink cap
+       end).
+
+Definition invoke sources raw :=
+  R.invoke (map prepare sources) (CheckedModule.checked_module raw).
+
+Lemma computed_plan inputs plan :
+  Forall2 supplied inputs plan -> map prepare (map Command.encode inputs) = plan.
+Proof.
+  induction 1 as [|[key item] provider inputs plan grant _ ih]; [reflexivity|].
+  cbn [map]. rewrite ih. f_equal.
+  destruct item as [raw|raw|cap]; cbn [supplied] in grant; try now subst.
+  destruct grant as (m & [ok _] & ->).
+  unfold S.guest_input. cbn [Command.encode prepare].
+  rewrite (CheckedModule.matches key raw m ok).
+  f_equal. exact (proj1 ok).
+Qed.
+
 (* Apply the execution theorem directly to the natural-number vectors
    in the Rattle contract. Neither bytes nor arguments are truncated. *)
 Theorem from_prepared sources raw items :
@@ -172,10 +197,11 @@ Theorem from_prepared sources raw items :
   exists inputs input plan main,
     sources = map Command.encode inputs /\ raw = IndexDecoding.bytes input /\
     Forall Q.supplied items /\ Forall2 supplied inputs plan /\ admission ([],input) main /\
+    map prepare sources = plan /\ CheckedModule.checked_module raw = S.checked main /\
     guest_comparison inputs plan main /\
     forall limit pages, protections plan pages limit /\
       forall mode,
-        let actual := R.invoke plan (S.checked main) mode items limit pages in
+        let actual := invoke sources raw mode items limit pages in
         MixedBatch.batch plan (S.checked main) mode items limit pages actual /\
         (forall result, command_result inputs input mode items limit pages result <->
           Command.command actual = result) /\
@@ -185,9 +211,14 @@ Proof.
   set (inputs := map Command.decode sources) in *.
   set (input := ContextDecoding.unpack raw) in *.
   destruct (from_bytes inputs input) as (plan & main & paired & decision & guests & run).
-  exists inputs,input,plan,main. do 6 (split; [assumption|]).
+  assert (map prepare sources = plan) as providers_ok by
+    (rewrite providers; now apply computed_plan).
+  assert (CheckedModule.checked_module raw = S.checked main) as main_ok by
+    (rewrite bytes; exact (CheckedModule.matches _ _ _ (proj1 decision))).
+  exists inputs,input,plan,main. do 8 (split; [assumption|]).
+  unfold invoke. rewrite providers_ok,main_ok.
   intros limit pages. destruct (run limit pages) as [safe reports]. split; [assumption|].
-  intros mode actual. destruct (reports mode items) as [_ result]. split; [|exact result].
+  intro mode. destruct (reports mode items) as [_ result]. split; [|exact result].
   destruct (C.supplied_plan inputs) as (other & submitted & valid).
   rewrite <- (unique_plan _ _ _ paired (proj1 (exact_plan _ _) submitted)) in valid.
   apply (MixedBatch.batch_exact _ _ _ _ _ _ _ valid (C.checked _ _ _ (proj1 decision))).

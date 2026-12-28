@@ -49,8 +49,9 @@ ordered results or output bytes and usage counts, or the first failure.
 sides of the Rattle command contract. Its input condition requires
 byte-sized module and buffer contents and 64-bit request arguments.
 `RuntimeCorrectness.from_prepared` applies the execution proof directly
-to those inputs. The command turns the report into a success value or
-a status code.
+to those inputs. Its `invoke` function computes the validation decisions
+for every binary provider and the main module from their bytes. The
+command turns the report into a success value or a status code.
 
 Every guest step preserves memories and globals outside the executing
 module's bindings. Changing data outside the bindings of the modules
@@ -1632,9 +1633,10 @@ Sixteen must pass and sixteen must fail type checking. They include the
 examples above, omitted `else` arms, recursion and unreachable code.
 Coq checks all 32 expressions through WasmCert's parser and the scanner
 below. It also wraps each in a module with type, function and code
-sections and checks the decoded declarations and instructions. AnTT
-and the CLI decode a module containing the expression. A parse failure
-fails the comparison even when the expected typing result is rejection.
+sections and checks the decoded declarations and instructions. Coq
+also runs the full validator on the same exported functions as the CLI.
+A parse failure fails the comparison even when the expected typing
+result is rejection.
 
 #### From module bytes to module typing
 
@@ -1643,6 +1645,16 @@ together. For **every byte string**, the loader gets a module if and only
 if the bytes have a valid encoding in the separate Core 1.0 grammar.
 When the encoding describes a particular module, the proof identifies
 that same module at the loader. No parse success is assumed.
+
+[CheckedModule.decision](tests/CheckedModule.v.in) gives the same
+equivalence for a function taking just the bytes. It uses the
+[`checked_module` and `valid_bodies` equations](specs/Lib.antt) and the
+[scoped function checker](proofs/ScopedTyping.antt). Coq recovers each
+expression tree from the flat tokens and grouped locals. It proves
+that nested delimiters and immediate bytes survive this round trip,
+and that validation uses the declared signatures, imported resources
+and global types of the decoded module. This reconstruction is part
+of the comparison. The runtime validates the flat tokens directly.
 
 * [CoreInstructions](tests/CoreInstructions.v) specifies the opcodes,
   immediate fields, nested arms and delimiters. A local index is just an
@@ -2479,7 +2491,7 @@ discrepancies described above.
 
 #### Shared equations
 
-The Coq proofs use 394 distinct equations from the AnTT sources.
+The Coq proofs use 401 distinct equations from the AnTT sources.
 For example, the loop rule puts an empty label on the label stack even
 when the loop returns a value. Coq checks that equation for arbitrary
 loop bodies, enclosing labels and parent stacks.
