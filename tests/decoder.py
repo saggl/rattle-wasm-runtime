@@ -416,7 +416,13 @@ def check_headers(source):
     print(f"Passed {sum(counts)} header cases from binary.wast")
 
 
-check_native_code(Path(sys.argv[1]))
+try:
+    check_native_code(Path(sys.argv[1]))
+except SystemExit as mismatch:
+    # Only the second compiler run is exploratory. Its behavior must still match.
+    if sys.argv[5:] != ["--compare-native"]:
+        raise
+    print(f"Native comparison stopped at the first difference: {mismatch}")
 fixtures = Path(sys.argv[2])
 leb128 = (fixtures / "binary-leb128.wast").read_text()
 check_u32_suite(leb128)

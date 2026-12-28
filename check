@@ -3,6 +3,10 @@
 set -euo pipefail
 
 build=${1:?pass a build directory with 6 GiB free}
+if (( $# > 2 )) || [[ $# == 2 && $2 != --compare-foundation ]]; then
+    echo "Usage: ./check BUILD_DIR [--compare-foundation]" >&2
+    exit 2
+fi
 mkdir -p "$build"
 build=$(realpath "$build")
 cd "$(dirname "$0")"
@@ -63,19 +67,61 @@ tar -xzf "$build/$suite" -C "$work/fixtures" --no-same-owner --no-same-permissio
 tar -xf "$build/$archive" -C "$work" --no-same-owner --no-same-permissions
 [[ $(cat "$toolchain/UPSTREAM_COMMIT") == "$rattle" ]]
 
+sandbox=(
+    bwrap --die-with-parent --unshare-all --new-session --clearenv
+    --setenv HOME /out --setenv TMPDIR /out --setenv PATH /rattle/bin:/usr/bin:/bin
+    --ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib64 /lib64
+    --dev /dev --proc /proc
+)
+inputs=(
+    --ro-bind "$PWD/lean" /lean
+    --ro-bind "$PWD/src" /project/src --ro-bind "$PWD/specs" /project/specs
+    --ro-bind "$PWD/proofs" /project/proofs --ro-bind "$PWD/tests" /tests
+    --ro-bind "$work/wabt-$wabt/bin/wast2json" /wast2json
+    --ro-bind "$work/wabt-$wabt/bin/wasm-objdump" /wasm-objdump
+    --ro-bind "$work/fixtures" /fixtures --chdir /project --
+)
+
 mkdir "$work/out"
-bwrap --die-with-parent --unshare-all --new-session --clearenv \
-    --setenv HOME /out --setenv TMPDIR /out --setenv PATH /rattle/bin:/usr/bin:/bin \
-    --ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib64 /lib64 \
-    --dev /dev --proc /proc --ro-bind "$toolchain" /rattle --bind "$work/out" /out \
-    --ro-bind "$PWD/lean" /lean \
-    --ro-bind "$PWD/src" /project/src --ro-bind "$PWD/specs" /project/specs \
-    --ro-bind "$PWD/proofs" /project/proofs --ro-bind "$PWD/tests" /tests \
-    --ro-bind "$work/wabt-$wabt/bin/wast2json" /wast2json \
-    --ro-bind "$work/wabt-$wabt/bin/wasm-objdump" /wasm-objdump \
-    --ro-bind "$work/fixtures" /fixtures --chdir /project -- bash -ec '
-        rattle-run --name wasm --proved --threads 2 --build-only -o /out/leb128 /project
-        python3 /tests/decoder.py /out/leb128 /fixtures /wast2json /wasm-objdump
-    '
+"${sandbox[@]}" --ro-bind "$toolchain" /rattle --bind "$work/out" /out "${inputs[@]}" bash -ec '
+    rattle-run --name wasm --proved --threads 2 --build-only -o /out/leb128 /project
+    python3 /tests/decoder.py /out/leb128 /fixtures /wast2json /wasm-objdump
+'
 (cd "$work/out" && sha256sum leb128)
+
+if [[ ${2:-} == --compare-foundation ]]; then
+    # Free the extracted compiler before unpacking the second one.
+    rm -rf "$toolchain"
+    version=v0.1.0-preview.4
+    echo "Comparing Rattle Foundation $version with the pinned build"
+    kit=rattle-$version.tar.xz
+    fetch "$kit" "https://github.com/rattle-foundation/rattle/releases/download/$version/rattle-x86_64-linux.tar.xz" \
+        28c8ecdd1abdf68c17d87b962b176458b3c00cf6e19b6eb7bab692b1baa77ef8
+    read -r rev sha < tests/wasmcert-version
+    fetch "wasmcert-$rev.tar.gz" "https://codeload.github.com/WasmCert/WasmCert-Rocq/tar.gz/$rev" "$sha"
+    mkdir "$work/foundation" "$work/project" "$work/comparison"
+    tar -xf "$build/$kit" -C "$work/foundation" --no-same-owner --no-same-permissions
+    echo '{"name":"wasm","version":"0.1.0","crates":{"wasm":{"path":".","deps":["std"]}}}' > "$work/project/Rattle.json"
+    "${sandbox[@]}" --ro-bind "$work/foundation/rattle-x86_64-linux" /rattle \
+        --setenv PATH /rattle:/usr/bin:/bin \
+        --bind "$work/project" /project --bind "$work/comparison" /out \
+        --ro-bind "$build/wasmcert-$rev.tar.gz" /wasmcert.tar.gz --ro-bind "$PWD/proofs" /proofs \
+        "${inputs[@]}" bash -ec '
+        cargo-rattle prove --offline --no-cache -j 2
+        candidate=/project/target/prove/bin/wasm
+        python3 /tests/decoder.py "$candidate" /fixtures /wast2json /wasm-objdump --compare-native
+        python3 /tests/wasmcert.py "$candidate" --archive /wasmcert.tar.gz
+    '
+    candidate="$work/project/target/prove/bin/wasm"
+    sha256sum "$candidate"
+    if cmp -s "$work/out/leb128" "$candidate"; then
+        echo "Both toolchains produced the same executable."
+    elif [[ $? == 1 ]]; then
+        echo "The executables differ. The review covers only the pinned build."
+    else
+        echo "Could not compare executables" >&2
+        exit 1
+    fi
+fi
+
 mv -T "$work/out/leb128" "$build/leb128"

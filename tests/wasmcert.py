@@ -14,21 +14,23 @@ import tempfile
 import urllib.request
 
 
-REV = "1fda06ea0d52caae1ece83af109b48a9838b3869"
-SHA256 = "8295e054ab54879001731ba9223adf9965b22a090b013ac5539a88a705eba595"
+REV, SHA256 = Path(__file__).with_name("wasmcert-version").read_text().split()
 
 
-def source(repo, rev, digest):
-    url = f"https://codeload.github.com/{repo}/tar.gz/{rev}"
-    with urllib.request.urlopen(url, timeout=60) as response:
-        data = response.read()
+def source(repo, rev, digest, archive=None):
+    if archive is None:
+        url = f"https://codeload.github.com/{repo}/tar.gz/{rev}"
+        with urllib.request.urlopen(url, timeout=60) as response:
+            data = response.read()
+    else:
+        data = archive.read_bytes()
     if hashlib.sha256(data).hexdigest() != digest:
         raise SystemExit(f"Unexpected {repo} source archive digest")
     return tarfile.open(fileobj=io.BytesIO(data))
 
 
-def fixtures():
-    with source("WasmCert/WasmCert-Rocq", REV, SHA256) as archive:
+def fixtures(path=None):
+    with source("WasmCert/WasmCert-Rocq", REV, SHA256, path) as archive:
         for member in archive:
             if member.name.endswith(".md") and "/tests/" in member.name:
                 doc = archive.extractfile(member).read().decode()
@@ -200,6 +202,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("runtime", type=Path)
     parser.add_argument("--reference", type=Path)
+    parser.add_argument("--archive", type=Path, help="use a local copy of the pinned WasmCert source archive")
     args = parser.parse_args()
     args.runtime = args.runtime.resolve()
     if args.reference:
@@ -208,7 +211,7 @@ def main():
         path = Path(tmp) / "case.wasm"
         seen = set()
         add = b""
-        for name, export, result, binary in fixtures():
+        for name, export, result, binary in fixtures(args.archive):
             if name == "add.wasm":
                 add = binary
             label = f"{name} {export}"

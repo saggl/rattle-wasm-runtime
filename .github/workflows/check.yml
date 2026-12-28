@@ -12,36 +12,9 @@ jobs:
         with:
           persist-credentials: false
       - run: sudo apt-get update && sudo apt-get install -y binutils bubblewrap zstd
-      - run: ./check "$RUNNER_TEMP/rattle-wasm-runtime"
+      - run: ./check "$RUNNER_TEMP/rattle-wasm-runtime" ${{ github.event_name == 'workflow_dispatch' && '--compare-foundation' || '' }}
       - name: Compare WasmCert Core 1.0 examples
         run: python3 tests/wasmcert.py "$RUNNER_TEMP/rattle-wasm-runtime/leb128"
-      - name: Compare the Foundation proof build with the pinned executable
-        if: github.event_name == 'workflow_dispatch'
-        shell: bash
-        run: |
-          work=$(mktemp -d "$RUNNER_TEMP/foundation.XXXXXXXX")
-          archive="$work/rattle-x86_64-linux.tar.xz"
-          curl -fsSL --retry 3 https://github.com/rattle-foundation/rattle/releases/download/v0.1.0-preview.4/rattle-x86_64-linux.tar.xz -o "$archive"
-          echo "28c8ecdd1abdf68c17d87b962b176458b3c00cf6e19b6eb7bab692b1baa77ef8  $archive" | sha256sum --check
-          tar -xf "$archive" -C "$work" --no-same-owner --no-same-permissions
-          mkdir "$work/project"
-          echo '{"name":"wasm","version":"0.1.0","crates":{"wasm":{"path":".","deps":["std"]}}}' > "$work/project/Rattle.json"
-          bwrap --die-with-parent --unshare-all --new-session --clearenv \
-            --setenv HOME /project --setenv TMPDIR /project --setenv PATH /rattle:/usr/bin:/bin \
-            --ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib64 /lib64 \
-            --dev /dev --proc /proc --ro-bind "$work/rattle-x86_64-linux" /rattle \
-            --bind "$work/project" /project --ro-bind "$PWD/src" /project/src \
-            --ro-bind "$PWD/specs" /project/specs --ro-bind "$PWD/proofs" /project/proofs \
-            --chdir /project -- cargo-rattle prove --offline --no-cache -j 2
-          candidate="$work/project/target/prove/bin/wasm"
-          pinned="$RUNNER_TEMP/rattle-wasm-runtime/leb128"
-          sha256sum "$pinned" "$candidate"
-          if cmp -s "$pinned" "$candidate"; then
-            echo "Both toolchains produced the same executable."
-          else
-            echo "::notice::Executable changed. The pinned native proof checks do not transfer automatically."
-          fi
-          python3 tests/wasmcert.py "$candidate"
 
   wasmcert:
     runs-on: ubuntu-26.04

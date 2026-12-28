@@ -1806,12 +1806,25 @@ exhaustion.
 
 **Comparing compilers.** [Rattle Foundation](https://github.com/rattle-foundation/rattle)
 is a volunteer continuation with its own [threat model](https://github.com/rattle-foundation/rattle/blob/9e57822798fe1ee3dd8db771fc9cd88ac631c053/rattle/docs/THREAT_MODEL.md).
-Manually running [Check WebAssembly runtime](.github/workflows/check.yml)
-also builds the same source, specs and proofs with
-[Preview 4](https://github.com/rattle-foundation/rattle/releases/tag/v0.1.0-preview.4).
-It runs `cargo-rattle prove` offline, compares the executables and runs
-the WasmCert examples on the candidate. A different binary needs its
-own native checks. Pushes and pull requests keep the pinned build.
+In the [first comparison](https://github.com/saggl/rattle-wasm-runtime/actions/runs/52276782910/job/161666900787),
+[Preview 4](https://github.com/rattle-foundation/rattle/releases/tag/v0.1.0-preview.4)
+proved the unchanged program and passed the WasmCert examples. It produced
+a different executable. The [Phase 3 review](REVIEW.md#phase-3-review)
+and the native Lean checks apply to the pinned build.
+
+To compare both compilers, run [the workflow manually](https://github.com/saggl/rattle-wasm-runtime/actions/workflows/check.yml)
+or use Python 3.11 or newer and xz on the build host and run
+
+```sh
+./check "$HOME/tmp/rattle-wasm-runtime" --compare-foundation
+```
+
+The second sandbox runs `cargo-rattle prove --offline --no-cache`, the
+same Core tests and the WasmCert examples. It trusts the standard library
+proofs in the downloaded kit. A native mismatch stops the pinned build.
+For Preview 4 the comparison reports the first mismatch and continues
+testing behavior. A failed proof or behavioral test stops either build.
+Only the pinned executable is installed.
 
 ### Lean 4 checks
 
