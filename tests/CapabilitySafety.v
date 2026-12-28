@@ -244,7 +244,9 @@ Proof.
   - unfold step_once. fold i. rewrite hit,impl.
     destruct grant as (limit & buf & source & out).
     exists limit,buf. split; [assumption|]. split; [assumption|].
-    unfold write,write_result,cond,ltb. rewrite out. unfold argument in x. fold x.
+    assert (present : output s <> None) by congruence.
+    rewrite (proj2 (write_agrees s _) (or_introl present)).
+    unfold write_byte,write_result,cond,ltb. rewrite out. unfold argument in x. fold x.
     destruct (255 <? x) eqn:big, (x <? 256) eqn:fits; try reflexivity;
       apply Nat.ltb_lt in big || apply Nat.ltb_ge in big;
       apply Nat.ltb_lt in fits || apply Nat.ltb_ge in fits; lia.

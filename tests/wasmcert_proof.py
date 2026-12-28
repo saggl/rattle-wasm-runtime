@@ -357,9 +357,17 @@ def truncation_bits():
     return fill("TruncationBits", [], [], rules)
 
 
+def write_equations():
+    specs = Path(__file__).resolve().parents[1] / "specs/Lib.antt"
+    return equations(specs, "abbrev pub write_byte :", "abbrev pub cycle :")
+
+
 def host_execution():
     machine = Path(__file__).resolve().parents[1] / "proofs/Machine.antt"
     rules = equations(machine, "abbrev read :", "abbrev slot :")
+    for rule in write_equations():
+        rule = re.sub(r"\bstore\.(\w+)", r"store.(\1)", rule)
+        rules.append(rule.replace("[ value ]", "(value :: nil)"))
     return fill("HostExecution", [], [], rules)
 
 

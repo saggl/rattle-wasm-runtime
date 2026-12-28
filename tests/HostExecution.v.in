@@ -22,6 +22,22 @@ Inductive outcome :=
 Definition read (s : store) (bytes : list nat) i := @read s bytes i@.
 Definition write (s : store) x := @write s x@.
 
+(* The library checks the byte before looking for the channel. The
+   machine checks the channel first. Successful writes return no word. *)
+Definition write_byte (store : store) value :=
+  let Ok := fun t => Ok (t,None) in
+  @write_byte store value@.
+
+Lemma write_agrees s x :
+  write s x = write_byte s x <-> output s <> None \/ x <= 255.
+Proof.
+  unfold write,write_byte,cond,ltb.
+  destruct (output s) as [[cap data]|]; [split; [now left|reflexivity]|].
+  destruct (Nat.ltb 255 x) eqn:big.
+  - apply Nat.ltb_lt in big. split; [discriminate|intros [bad|small]; [contradiction|lia]].
+  - apply Nat.ltb_ge in big. split; [now right|reflexivity].
+Qed.
+
 (* A function address carries the immutable bytes it may read, or
    authorizes the single bounded output channel. The Wasm store stays
    separate from the host state in the reference semantics. *)

@@ -8,7 +8,7 @@ import tempfile
 
 from wasmcert_proof import (argument_equations, command_equations, constant_equations, equations,
                             integer_equations, load_equations, prepared_equations, read_equations,
-                            trace_equations)
+                            trace_equations, write_equations)
 
 
 root = Path(__file__).resolve().parents[1]
@@ -55,6 +55,16 @@ def argument_cases():
         params, args = re.fullmatch(r"accepts (\[\]|\(.*?\)) (.+)", lhs).groups()
         result.append(f"  | {params}, {args} =>{rhs}".replace("∷", "::"))
     return "\n".join(result)
+
+
+def output_definition():
+    rule, = write_equations()
+    lhs, rhs = rule.split(" =", 1)
+    if lhs != "write_byte store value":
+        raise ValueError(f"Unknown byte write: {lhs}")
+    rhs = rhs.replace("elim store.output [", "match store.output with").replace("\n      ])", "\n      )")
+    rhs = rhs.replace("None", "none").replace("Some", "some").replace("↦", "=>")
+    return "def write_byte (store : Store) (value : Nat) : Result Store (Fault × Store) :=" + rhs
 
 
 def command_cases():
@@ -162,6 +172,7 @@ def main():
     check("Integer.lean", definitions(), "specs/Integer.antt")
     check("Load.lean", load_definitions(), "specs/Linear.antt")
     check("Arguments.lean", argument_cases(), "specs/Lib.antt")
+    check("Output.lean", output_definition(), "specs/Lib.antt")
     check("Command.lean", command_cases(), "specs/Lib.antt")
     check("Machine.lean", machine_definitions(), "proofs/Machine.antt")
     modules = {
@@ -176,6 +187,7 @@ def main():
         "Load": "result within",
         "Arguments": "result within",
         "Command": "bounded prepared exact_result unique",
+        "Output": "result within stored",
         "Wrapper": "representable result",
         "Machine": "exact_result",
     }

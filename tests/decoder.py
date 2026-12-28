@@ -61,7 +61,7 @@ def check_native_code(executable):
         return address
 
     def check_target(source, name, entry, target):
-        offset, = re.findall(rf"^def {name}Offset : Nat := ([0-9]+)$", source, re.MULTILINE)
+        offset, = re.findall(rf"^def {name}Offset : (?:Nat|Int) := (-?[0-9]+)$", source, re.MULTILINE)
         if target - entry != int(offset):
             raise SystemExit(f"{name} call target differs from Lean")
 
@@ -69,6 +69,10 @@ def check_native_code(executable):
     match("wasm::integer::unary", (lean / "Unary.lean").read_text())
     match("wasm::memory::load", (lean / "Load.lean").read_text())
     match("wasm::execute::accepts", (lean / "Arguments.lean").read_text())
+    output = (lean / "Output.lean").read_text()
+    writer = match("wasm::execute::write_byte", output)
+    resize, _ = locate("alloc::vec::buffer::resize_or_abort")
+    check_target(output, "resize", writer, resize)
     dispatch = (lean / "Dispatch.lean").read_text()
     entry = match("wasm::integer::binary", dispatch, "caller")
     compare = match("wasm::integer::compare", (lean / "Native.lean").read_text())
@@ -1790,6 +1794,10 @@ for value in ("256", "4294967295"):
     run(binary, 3, b"", *supplied, "--output", "sink", "1", "--invoke", "put", value)
 linked = ["--link", "writer", str(writer)]
 send = ["--invoke-from", "sink", "write", "10"]
+# Cross the initial allocation and two doublings, then exhaust the quota.
+sequence = [arg for x in range(17) for arg in (*send[:3], str(x))]
+check_fuel(header, 17, bytes(range(17)), "--output", "sink", "17", *sequence)
+run(header, 4, b"", "--output", "sink", "17", *sequence, *send)
 run(header, 0, b"\x00\n\xff", *supplied, *sink, *linked, *send, "--invoke-from", "writer", "put", "255")
 # Seven steps per start, eight for copy (including both host calls), one for put.
 check_fuel(binary, 7, b"\x00", *supplied, *sink, "--instantiate")

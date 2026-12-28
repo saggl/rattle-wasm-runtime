@@ -87,7 +87,7 @@ and on general execution remains open.
 
 The comparison excludes file handling, CLI formatting and the behavior
 of the physical processor and operating system. Lean checks the compiled
-[command wrapper, argument checks, integer operations, signed constants and memory loads](#native-code-and-trusted-components)
+[command wrapper, argument checks, host writes, integer operations, signed constants and memory loads](#native-code-and-trusted-components)
 under a small x86-64 model. The wrapper proof assumes the invocation
 it calls returns a correctly represented report.
 
@@ -1329,10 +1329,10 @@ text formatting are outside the proofs.
 
 ### Native code and trusted components
 
-The [native tests](tests/decoder.py) locate twelve symbols with GNU
+The [native tests](tests/decoder.py) locate fourteen symbols with GNU
 `readelf`, translate their virtual addresses through the executable
-ELF load segment and match all 2,981 bytes of eleven routines against
-Lean. A change to the checked bytes or any of six call distances
+ELF load segment and match all 3,197 bytes of twelve routines against
+Lean. A change to the checked bytes or any of seven call distances
 fails the build. Run [the build](#build-and-test) and the [Lean checks](#lean-4-checks)
 on the same revision to reproduce both checks.
 
@@ -1377,6 +1377,24 @@ For linked guest and host functions,
 passes this check at its resolved address exactly when a registered
 function accepts WasmCert values with those bit patterns. A missing
 target or invalid argument list leaves the store and budget unchanged.
+
+**Host output.** [Output.result](lean/Output.lean) checks the 216-byte
+`wasm::execute::write_byte` routine against the [AnTT write
+rule](specs/Lib.antt). For every 64-bit argument it checks the return
+tag, store pointer, live stack, return address and writes. Invalid
+bytes trap before the quota check. An absent channel and a full channel
+have different failure tags. On any failure the routine emits no writes
+to the store or buffer.
+
+`Output.within` bounds the new byte by both the allocation and the
+host limit. `Output.stored` checks the resulting descriptor and every
+byte, including when a full vector grows. Lean checks the call target,
+arguments and use of the returned pointer. It assumes the allocator
+returns a valid buffer with the old bytes intact and preserves the
+limit and stack spills. Allocation failure can abort the process.
+The model uses separate descriptor words and buffer bytes, a capacity
+below 2⁶³ and a stack disjoint from both. The caller needs 56 bytes
+above the stack limit plus the allocator's own stack space.
 
 **Signed constants.** [Constant.lean](lean/Constant.lean) checks all
 108 bytes of `wasm::integer::constant`. For any readable slice,
@@ -1529,11 +1547,11 @@ the same equations from the source. Each kernel checks its own theorem.
 The translations and the interpretation of primitive operations still
 require review. The Lean check treats warnings, including unfinished
 proofs, as errors and requires no additional Lean packages. CI also
-checks the transitive assumptions of the 45 public theorems listed in
+checks the transitive assumptions of the 48 public theorems listed in
 [the script](tests/lean_proof.py). Only `propext`, `Classical.choice`
 and `Quot.sound` are allowed. The
 [native proofs](#native-code-and-trusted-components) cover integer
-operations, signed constants, memory loads, argument checks and the
+operations, signed constants, memory loads, host writes, argument checks and the
 command wrapper. Floating point, control flow and the invocation body
 still need machine-code proofs.
 
@@ -2066,6 +2084,12 @@ It also checks the WasmCert invocation step. Neither operation changes
 the Wasm store. A failed operation preserves the output prefix.
 An invalid byte traps even if the channel is full. A valid byte at the
 limit causes resource exhaustion, which has no Core trap step.
+
+[HostExecution.write_agrees](tests/HostExecution.v.in) checks the order
+of these tests. The library checks the value first and the machine
+model looks for the channel first. They disagree only when the value
+exceeds 255 and there is no channel. [CapabilitySafety.authorize](tests/CapabilitySafety.v)
+proves that every dispatched writer has its channel installed.
 
 [CapabilitySafety.from_bytes](tests/CapabilitySafety.v) starts with
 an arbitrary ordered list of named WebAssembly binaries, input buffers
@@ -2630,7 +2654,7 @@ discrepancies described above.
 
 #### Shared equations
 
-The Coq proofs use 410 distinct equations from the AnTT sources.
+The Coq proofs use 411 distinct equations from the AnTT sources.
 For example, the loop rule puts an empty label on the label stack even
 when the loop returns a value. Coq checks that equation for arbitrary
 loop bodies, enclosing labels and parent stacks.
