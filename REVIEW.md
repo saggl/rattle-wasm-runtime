@@ -33,8 +33,10 @@ CLI options, output formatting and process exits outside that contract.
    and the records read by the loop in `_start` with the hypotheses of
    [`Relocate.result`](lean/Relocate.lean). Inspect register widths, flags,
    stack and heap assumptions, and the contracts for calls out of each
-   routine. [`Wrapper.result`](lean/Wrapper.lean) assumes that
-   `wasm::execute::invoke` returns the correct report representation.
+   routine. Trace the four cases of [`Invoke.reaches`](lean/Invoke.lean)
+   through [`Wrapper.result`](lean/Wrapper.lean). Check the assumption
+   that the prefix reaches the right return block with the correct
+   fault or request result and a valid frame.
 3. Review the [trusted components](README.md#native-code-and-trusted-components)
    and [Rattle's verdict recheck](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/bootstrap/recheck/README.md).
    The standard build uses the distributed compiler. A separate two-kernel

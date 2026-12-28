@@ -89,8 +89,9 @@ and on general execution remains open.
 The comparison excludes file handling, CLI formatting and the behavior
 of the physical processor and operating system. Lean checks the compiled
 [command wrapper, argument checks, host writes, integer operations, signed constants and memory helpers](#native-code-and-trusted-components)
-under a small x86-64 model. The wrapper proof assumes the invocation
-it calls returns a correctly represented report.
+under a small x86-64 model. Lean checks the four return blocks of
+`invoke` given the corresponding live values and stack. Reaching those
+blocks with the right values is still a proof obligation.
 
 ## Build and test
 
@@ -1337,10 +1338,11 @@ text formatting are outside the proofs.
 
 ### Native code and trusted components
 
-The [native tests](tests/decoder.py) locate 21 symbols with GNU
-`readelf`. They compare 3,840 bytes with Lean, covering 15 complete
-routines and the relocation loop in `_start`. A change to the checked
-bytes or any of twelve call distances fails the build. Run
+The [native tests](tests/decoder.py) locate 23 symbols with GNU
+`readelf`. They compare 4,027 bytes with Lean, covering 15 complete
+routines, four return blocks in `invoke` and the relocation loop in
+`_start`. A change to the checked bytes or any of 14 call distances
+fails the build. Run
 [the build](#build-and-test) and the [Lean checks](#lean-4-checks)
 on the same revision to reproduce both checks.
 
@@ -1370,8 +1372,28 @@ live stack, saved registers and return address.
 The proof assumes the calling convention, a stable interpretation of
 the returned vector in memory and a stack pointer below 2⁶³ with 184
 writable bytes above the stack limit. This includes both return addresses.
-The body of `invoke`, its additional stack requirements and the conversion
-of CLI inputs to argument words remain outside the proof.
+The conversion of CLI inputs to argument words remains outside the proof.
+
+**Invocation returns.** [Invoke.report](lean/Invoke.lean) distinguishes
+a duplicate name, a failed provider, a failed main module and the result
+of processing requests. It proves that these four cases yield exactly
+the [AnTT invocation result](specs/Lib.antt) for any list of providers.
+Lean and Coq read the same two `load_providers` equations and the same
+`invoke` equation. Lean treats lookup, installation, the initial store
+and request processing as parameters.
+
+`Invoke.returned` checks 187 of the 1,867 bytes in the compiled
+`wasm::execute::invoke`. These blocks return a fixed error for duplicate
+names, recover a fault from the stack or a register, or save six report
+fields across the call that drops the instances. `Invoke.result` follows
+the return into the command wrapper and restores the original caller's
+stack and saved registers. The two frames occupy 528 bytes, including
+the two return addresses. Calls inside `invoke` need additional space.
+
+The theorem assumes the earlier instructions reach the corresponding
+block with a valid frame and the correct live values. On the request
+path, `requests` must produce a correctly represented report. Cleanup
+must preserve its vector, live slots and callee-saved registers.
 
 [Coq](tests/RuntimeCorrectness.v) and Lean share the three
 [`ReportFits` equations](specs/Lib.antt). When the request count,
@@ -1587,14 +1609,14 @@ the same equations from the source. Each kernel checks its own theorem.
 The translations and the interpretation of primitive operations still
 require review. The Lean check treats warnings, including unfinished
 proofs, as errors and requires no additional Lean packages. CI also
-checks the transitive assumptions of the 53 public theorems listed in
+checks the transitive assumptions of the 56 public theorems listed in
 [the script](tests/lean_proof.py). Only `propext`, `Classical.choice`
 and `Quot.sound` are allowed. The
 [native proofs](#native-code-and-trusted-components) cover startup
 relocations, integer operations, signed constants, memory loads and
-writes, host writes, argument checks and the command wrapper. Floating
-point, control flow and the invocation body still need machine-code
-proofs.
+writes, host writes, argument checks, invocation returns and the
+command wrapper. Floating point, guest control flow and the rest of
+the invocation body still need machine-code proofs.
 
 ### Independent comparison with WasmCert
 

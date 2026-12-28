@@ -496,7 +496,7 @@ def linked_startup():
     # The world is a left-associated triple. As in Requests, RefValue
     # projects to the bytes supplied by the caller.
     rules = equations(specs, "abbrev pub input_instance :", "abbrev pub Providers :")
-    rules += equations(specs, "abbrev pub load_providers :", "abbrev pub Octets :")
+    rules += provider_equations()
     for rule in rules:
         lhs, rhs = rule.split(" =", 1)
         for field, term in (
@@ -519,9 +519,18 @@ def linked_startup():
     return fill("LinkedStartup", [], [], clauses)
 
 
-def linked_requests():
+def provider_equations():
     specs = Path(__file__).resolve().parents[1] / "specs/Lib.antt"
-    rule, = equations(specs, "abbrev pub invoke :")
+    return equations(specs, "abbrev pub load_providers :", "abbrev pub Octets :")
+
+
+def invoke_equations():
+    specs = Path(__file__).resolve().parents[1] / "specs/Lib.antt"
+    return equations(specs, "abbrev pub invoke :")
+
+
+def linked_requests():
+    rule, = invoke_equations()
     lhs, rhs = rule.split(" =", 1)
     for field, term in (
         ("load_providers ([], empty_store pages, (budget, 0))", "S.load_providers ([], Initialization.empty pages, (budget, 0))"),

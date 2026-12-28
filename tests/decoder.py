@@ -102,9 +102,12 @@ def check_native_code(executable):
         print(f"Matched {len(expected)} bytes of {symbol} at {address:#x} against Lean")
         return address
 
-    def check_target(source, name, entry, target):
+    def relative_offset(source, name):
         offset, = re.findall(rf"^def {name}Offset : (?:Nat|Int) := (-?[0-9]+)$", source, re.MULTILINE)
-        if target - entry != int(offset):
+        return int(offset)
+
+    def check_target(source, name, entry, target):
+        if target - entry != relative_offset(source, name):
             raise SystemExit(f"{name} call target differs from Lean")
 
     check_relocations(image, segments, locate("_start"), (lean / "Relocate.lean").read_text())
@@ -141,8 +144,18 @@ def check_native_code(executable):
 
     wrapper = (lean / "Wrapper.lean").read_text()
     entry = match("wasm::command", wrapper)
-    target, _ = locate("wasm::execute::invoke")
+    target, body = locate("wasm::execute::invoke")
     check_target(wrapper, "invoke", entry, target)
+    invoke = (lean / "Invoke.lean").read_text()
+    for name in ("duplicate", "provider", "main", "requests"):
+        start = relative_offset(invoke, name)
+        expected = lean_bytes(invoke, name + "Code")
+        if start < 0 or body[start:start + len(expected)] != expected:
+            raise SystemExit(f"Executable bytes for invoke's {name} return differ from Lean")
+        print(f"Matched {len(expected)} bytes of invoke's {name} return at {target + start:#x}")
+    check_target(invoke, "batch", target, locate("wasm::execute::requests")[0])
+    drop, _ = locate("alloc::vec::impl-Drop-for-Vec-T-A::drop", 74)
+    check_target(invoke, "drop", target, drop)
 
 
 def run(data, status, output, *args, stderr=b""):

@@ -245,7 +245,7 @@ def run (bs : List Nat) (invoke : Arguments → Option Returned)
   let result ← invoke (regs, a, b, c, d)
   resume bs next ⟨call.rsp + 8, call.words.drop 1⟩ result
 
-private def frame (s : Stack) (ret : Nat) (v : Saved) (slots : Slots) : Stack :=
+def callFrame (s : Stack) (ret : Nat) (v : Saved) (slots : Slots) : Stack :=
   let (a,b,c,d) := slots
   ⟨s.rsp - 176, a :: b :: c :: d :: (List.replicate 13 0 ++
     v.r13 :: v.r12 :: v.rbp :: v.rbx :: ret :: s.words)⟩
@@ -254,12 +254,12 @@ private theorem forwarded (invoke : Arguments → Option Returned) (args : Argum
     (limit ret rsp : Nat) (tail : List Nat) (v : Saved) (user : rsp < 2^63) (space : limit + 184 ≤ rsp) :
     let s := before rsp args tail
     run code invoke limit ret s v args.1 =
-      (invoke args).bind (resume code 78 (frame s ret v args.2)) := by
+      (invoke args).bind (resume code 78 (callFrame s ret v args.2)) := by
   rcases args with ⟨regs,a,b,c,d⟩
   have guardOK : limit ≤ rsp - 176 := by omega
   have reset : rsp - 176 - 8 + 8 = rsp - 176 := by omega
   simp only [run, entry, before, push, guard, user, guardOK, and_self, and_true, if_true, pure_bind]
-  simp [setup, frame, reset, List.replicate_succ]
+  simp [setup, callFrame, reset, List.replicate_succ]
 
 -- A heap view interprets the two opaque descriptor words and length.
 -- The wrapper has no loads or stores through the returned descriptor.
@@ -292,7 +292,7 @@ def readReply (heap : Heap) (r : Regs) : Option Reply := do
 private theorem resumed (heap : Heap) (s : Stack) (ret : Nat) (v : Saved) (slots : Slots)
     (out : Returned) (report : Report) (ok : reportAt heap out.regs report)
     (room : 176 ≤ s.rsp) :
-    ∃ regs, resume code 78 (frame s ret v slots) out = some ⟨regs,v,ret,s⟩ ∧
+    ∃ regs, resume code 78 (callFrame s ret v slots) out = some ⟨regs,v,ret,s⟩ ∧
       readReply heap regs = some (command report) := by
   rcases slots with ⟨a,b,c,d⟩
   rcases report with ⟨⟨(_|_),steps,pages⟩⟩ | ⟨(_|_|_)⟩
@@ -301,7 +301,7 @@ private theorem resumed (heap : Heap) (s : Stack) (ret : Nat) (v : Saved) (slots
     | obtain ⟨tag, rfl, rfl, xs, data, rfl⟩ := ok
     | obtain ⟨tag, low⟩ := ok
   all_goals
-    simp [resume, spill, tag, frame, saveReport, List.replicate_succ, List.set,
+    simp [resume, spill, tag, callFrame, saveReport, List.replicate_succ, List.set,
       errorPC, first, second, *, one, three, four, success, finish, test, reload, leave,
       pop, Nat.sub_add_cancel room, readReply, command]
   exact xs.property.symm

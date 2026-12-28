@@ -7,7 +7,8 @@ import subprocess
 import tempfile
 
 from wasmcert_proof import (argument_equations, command_equations, constant_equations, equations,
-                            integer_equations, load_equations, prepared_equations, read_equations,
+                            integer_equations, invoke_equations, load_equations, prepared_equations,
+                            provider_equations, read_equations,
                             store_equations, trace_equations, write_equations)
 
 
@@ -122,6 +123,35 @@ def command_cases():
     return "\n".join(result)
 
 
+def invocation():
+    # Keep the abstract calls as parameters. Project RefValue names to
+    # their bytes as in the Coq translation of the same three equations.
+    clauses = ["def load_providers : World I S → Providers → Result (World I S) Fault"]
+    for rule in provider_equations() + invoke_equations():
+        lhs, rhs = rule.split(" =", 1)
+        if lhs.startswith("load_providers "):
+            args = lhs.removeprefix("load_providers world ").replace("(item ∷ rest)", "item :: rest")
+            clauses.append(f"  | world, {args} =>")
+        else:
+            if lhs != "invoke providers input expect items budget pages":
+                raise ValueError(f"Unknown invocation: {lhs}")
+            clauses.extend(["", "def invoke (providers : Providers) (input : List Nat) (expect : Expect)",
+                            "    (items : List Request) (budget : Option Nat) (pages : Nat) : Report :="])
+        rhs = rhs.replace("let loaded : Result World Fault =", "let loaded : Result (World I S) Fault :=")
+        rhs = rhs.replace("↦ let id =", "↦\n          let id :=").replace(" in\n", "\n")
+        rhs = rhs.replace("(load_providers ", "(load_providers c ")
+        rhs = rhs.replace("item.1", "item.2").replace("item.0.now", "item.1").replace("world.0", "world.1")
+        rhs = rhs.replace("elim expect [ Success ↦ false | _ ↦ true ]",
+                          "match expect with | Success => false | _ => true")
+        rhs = rhs.replace("elim ", "match ").replace(" [\n", " with\n")
+        rhs = rhs.replace("Some _", "some _").replace("None", "none").replace("↦", "=>")
+        rhs = re.sub(r"^ +\]\n?", "", rhs, flags=re.M).rstrip()
+        rhs = re.sub(r"\b(provider|instantiate|input_provider|output_provider|requests|empty_store)\b",
+                     r"c.\1", rhs)
+        clauses[-1] += rhs
+    return "\n".join(clauses)
+
+
 def machine_definitions():
     rules = equations(root / "proofs/Machine.antt", "abbrev pub evaluate :", "abbrev pub Derives :")
     rules += trace_equations()
@@ -195,6 +225,7 @@ def main():
     check("Arguments.lean", argument_cases(), "specs/Lib.antt")
     check("Output.lean", output_definition(), "specs/Lib.antt")
     check("Command.lean", command_cases(), "specs/Lib.antt")
+    check("Invoke.lean", invocation(), "specs/Lib.antt")
     check("Machine.lean", machine_definitions(), "proofs/Machine.antt")
     modules = {
         "Integer": "add sub mul divU remU divS remS bitAnd bitOr bitXor shl shrU shrS rotR rotL "
@@ -212,6 +243,7 @@ def main():
         "Command": "bounded prepared exact_result unique",
         "Output": "result within stored",
         "Wrapper": "representable result",
+        "Invoke": "report returned result",
         "Machine": "exact_result",
     }
     with tempfile.TemporaryDirectory() as tmp:
