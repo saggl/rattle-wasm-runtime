@@ -304,12 +304,31 @@ def segment_placement():
     return fill("SegmentPlacement", [], [], clauses)
 
 
+def read_equations():
+    root = Path(__file__).resolve().parents[1]
+    return equations(root / "specs/Linear.antt", "abbrev pub read_byte :", "abbrev pub pad :")
+
+
+def load_equations():
+    root = Path(__file__).resolve().parents[1]
+    return equations(root / "specs/Linear.antt", "abbrev pub load_bytes :", "abbrev pub grow :")
+
+
+def load_bytes():
+    root = Path(__file__).resolve().parents[1]
+    definitions = equations(root / "specs/Linear.antt", "abbrev pub address :", "abbrev pub read_byte :")
+    load, = equations(root / "specs/Lib.antt", "abbrev memory_load :", "abbrev pub memory_access :")
+    load = load.replace("m.0", "(count m)").replace("m.2", "(snd m)")
+    load = load.replace("[ cond narrow (x % 2 ^ 32) x ]", "(cond narrow (x % 2 ^ 32) x :: nil)")
+    return fill("LoadBytes", [], definitions, [*load_equations(), load])
+
+
 def store_views():
     root = Path(__file__).resolve().parents[1]
     memory = root / "specs/Linear.antt"
     lib = root / "specs/Lib.antt"
     init = root / "proofs/Initialization.antt"
-    definitions = equations(memory, "abbrev pub read_byte :", "abbrev pub pad :")
+    definitions = read_equations()
     definitions += equations(memory, "abbrev pub put :", "abbrev pub write_bytes :")
     clauses = equations(memory, "abbrev pub write_bytes :", "abbrev pub load_bytes :")
     clauses += equations(memory, "abbrev pub pad :", "abbrev pub put :")
@@ -1079,6 +1098,7 @@ def prove(work):
         "FloatArithmetic": Path(__file__).with_name("FloatArithmetic.v").read_text(),
         "MeteredCalls": metered_calls(),
         "StateAccess": Path(__file__).with_name("StateAccess.v").read_text(),
+        "LoadBytes": load_bytes(),
         "EntryExecution": entry_execution(),
         "IntegerBridge": integer_bridge(),
         "CallDispatch": Path(__file__).with_name("CallDispatch.v").read_text(),

@@ -1,0 +1,142 @@
+(* SPDX-License-Identifier: Apache-2.0 *)
+From Coq Require Import List Arith ZArith Lia.
+From Wasm Require Import datatypes operations interpreter_func.
+From Proof Require Import IndexDecoding FunctionBridge BodyStream StoreViews MemoryLoads
+  HostExecution StoreEffects StateAccess.
+From Proof Require LinkedStores MemoryWrites SegmentPlacement.
+Import ListNotations interpreter_func.EmptyHost.
+Local Open Scope bool_scope.
+Local Opaque Nat.pow Nat.div Nat.modulo.
+
+Definition @address pages base offset width@.
+Fixpoint load_bytes n (pages : pages_type) addr (signed : bool) : option nat :=
+  match n with
+  | O => @load_bytes zero pages addr signed@
+  | S n => @load_bytes (suc n) pages addr signed@
+  end.
+Definition memory_load (stack : list nat) (m : linear) op offset size base :
+    option (list nat * option linear) := @memory_load stack m op offset size base@.
+
+(* A low byte cannot change the high word's sign bit. The high word
+   is already extended to 64 bits before the shift and addition. *)
+Lemma join_bytes n b x signed :
+  0 < n -> S n <= 8 -> b < 256 -> x < 256 ^ n ->
+  ((extend n 64 signed x * 256) mod 2^64 + b) mod 2^64 =
+  extend (S n) 64 signed (b + 256*x).
+Proof.
+  intros positive fits byte small.
+  assert (wide : 256 ^ S n <= 2^64).
+  { replace (256 ^ S n) with (2 ^ (8 * S n)) by (rewrite Nat.pow_mul_r; reflexivity). apply Nat.pow_le_mono_r; lia. }
+  assert (twice : 256 ^ n = 2 * (128 * 256^(n-1))).
+  { replace n with (S (n-1)) at 1 by lia. rewrite Nat.pow_succ_r by lia. lia. }
+  unfold extend,cond,leb. rewrite (Nat.pow_succ_r 256 n) in wide |- * by lia.
+  assert (high : (256 * 256 ^ n <=? 2 * (b + 256*x)) = (256 ^ n <=? 2*x)).
+  { apply Bool.eq_true_iff_eq. rewrite !Nat.leb_le. lia. }
+  rewrite high, Nat.add_mod_idemp_l by (apply Nat.pow_nonzero; discriminate).
+  destruct (signed && _).
+  - symmetry. apply Nat.mod_unique with (q:=255); lia.
+  - rewrite Nat.mod_small; lia.
+Qed.
+
+Lemma load_value n pages xs start signed :
+  same_bytes pages xs -> (forall i, i < length xs -> nth i xs 0 < 256) ->
+  length xs <= 2^32 -> 0 < n <= 8 -> start+n <= length xs ->
+  word n xs start < 256^n /\
+  load_bytes n pages start signed = Some (extend n 64 signed (word n xs start)).
+Proof.
+  intros same bounded size. revert start.
+  induction n as [|n ih]; intros start fits inside; [lia|].
+  pose proof (bounded start ltac:(lia)) as byte.
+  cbn [word load_bytes]. unfold get_or. rewrite same by lia.
+  destruct (Nat.eq_dec n 0) as [->|more].
+  - change (nth start xs 0 + 0 < 256 /\
+      Some (cond (signed && leb 128 (nth start xs 0))
+        ((nth start xs 0 + 2^64 - 256) mod 2^64) (nth start xs 0)) =
+      Some (extend 1 64 signed (nth start xs 0 + 0))).
+    rewrite Nat.add_0_r. split; [assumption|].
+    unfold extend,cond,leb. change (256 ^ 1) with 256.
+    assert (flag : (256 <=? 2*nth start xs 0) = (128 <=? nth start xs 0)).
+    { apply Bool.eq_true_iff_eq. rewrite !Nat.leb_le. lia. }
+    assert (2^64 <> 0) by (apply Nat.pow_nonzero; discriminate).
+    rewrite flag. destruct (signed && _); [now rewrite Nat.mod_small by lia|reflexivity].
+  - destruct (ih (start+1) ltac:(lia) ltac:(lia)) as [small value].
+    split; [rewrite Nat.pow_succ_r by lia; lia|].
+    unfold eqb,cond. rewrite (proj2 (Nat.eqb_neq n 0) more),
+      (proj2 (Nat.eqb_neq start (2^32 - 1)) ltac:(lia)), value.
+    rewrite same by lia. f_equal. apply join_bytes; lia.
+Qed.
+
+Lemma narrow n signed x :
+  n <= 4 -> x < 256^n ->
+  extend n 64 signed x mod 2^32 = extend n 32 signed x.
+Proof.
+  intros fits bound.
+  assert (wide : 256^n <= 2^32).
+  { replace (256 ^ n) with (2 ^ (8 * n)) by (rewrite Nat.pow_mul_r; reflexivity).
+    apply Nat.pow_le_mono_r; lia. }
+  unfold extend,cond. destruct (signed && _); [|apply Nat.mod_small; lia].
+  replace (2^64) with (2^32 * 2^32) by (rewrite <- Nat.pow_add_r; reflexivity).
+  symmetry. apply Nat.mod_unique with (q:=2^32 - 1); [lia|].
+  rewrite Nat.mul_sub_distr_l. nia.
+Qed.
+
+Lemma flags op : 40 <= op <= 53 ->
+  (eqb op 44 || eqb op 46 || eqb op 48 || eqb op 50 || eqb op 52) = signed_load op /\
+  0 < width op <= 8 /\
+  if eqb op 40 || (leb 44 op && leb op 47)
+  then width op <= 4 /\ result_bits op = 32
+  else result_bits op = 64 \/ (signed_load op = false /\ result_bits op = 32).
+Proof.
+  intros range. replace op with (40 + (op - 40)) in * by lia.
+  remember (op-40) as k.
+  do 14 (destruct k as [|k]; [vm_compute; intuition lia|]). lia.
+Qed.
+
+Lemma image_bytes s w i m :
+  StateAccess.agrees s w -> nth_error (memories s) i = Some m ->
+  same_bytes (snd m) (flat m) /\
+  (forall j, j < length (flat m) -> nth j (flat m) 0 < 256) /\
+  length (flat m) <= 2^32.
+Proof.
+  intros (bases & tables & same) slot.
+  pose proof (projected s tables i m slot) as hit.
+  unfold image in hit.
+  destruct (MemoryWrites.selected _ _ _ _ _ _ same hit) as (mem & found).
+  pose proof (MemoryWrites.memory_at _ _ _ _ _ _ (proj1 (proj2 same)) hit found) as agree.
+  rewrite (flat_agrees m _ agree).
+  destruct agree as [len [size [reads _]]].
+  split; [exact reads|]. split; [|now rewrite <- len].
+  intros j inside. apply (nth_In _ 0) in inside. apply in_map_iff in inside.
+  destruct inside as (b & <- & _). unfold SegmentPlacement.octet.
+  apply Nat2Z.inj_lt. rewrite Z2Nat.id.
+  - exact (proj2 (Integers.Byte.unsigned_range b)).
+  - apply Integers.Byte.unsigned_range.
+Qed.
+
+(* The implementation keeps the top of the stack last. The machine
+   used in StateAccess.read keeps it first. A load never replaces memory. *)
+Theorem exact_load s w i m op offset base stack :
+  StateAccess.agrees s w -> nth_error (memories s) i = Some m ->
+  40 <= op <= 53 ->
+  memory_load stack m op offset (width op) base =
+  option_map (fun p => (rev (snd p), None))
+    (StoreEffects.load s m op (base mod 2^32 + offset) (rev stack)).
+Proof.
+  intros agrees selected range.
+  destruct (image_bytes s w i m agrees selected) as (same & bounded & size).
+  destruct (flags op range) as (sign & fits & bits).
+  unfold memory_load,address,StoreEffects.load. rewrite sign.
+  set (start := base mod 2^32 + offset).
+  rewrite <- flat_length. unfold cond,leb,ltb.
+  destruct (start + width op <=? length (flat m)) eqn:bound.
+  2: { now rewrite Bool.andb_false_r. }
+  apply Nat.leb_le in bound.
+  rewrite (proj2 (Nat.ltb_lt start (2^32)) ltac:(lia)),Bool.andb_true_l.
+  destruct (load_value _ _ _ _ (signed_load op) same bounded size fits bound) as [small value].
+  rewrite value. cbn [option_map snd rev]. rewrite rev_involutive.
+  unfold leb in bits. destruct (eqb op 40 || (_ && _)).
+  - destruct bits as [short ->]. now rewrite narrow by assumption.
+  - destruct bits as [->|[-> ->]]; reflexivity.
+Qed.
+
+Print Assumptions exact_load.

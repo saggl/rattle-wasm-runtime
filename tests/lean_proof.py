@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 
 from wasmcert_proof import (command_equations, constant_equations, equations, integer_equations,
-                            prepared_equations, trace_equations)
+                            load_equations, prepared_equations, read_equations, trace_equations)
 
 
 root = Path(__file__).resolve().parents[1]
@@ -28,6 +28,23 @@ def definitions():
         ty = {"negate": "Nat", "shift": "Nat", "count_bits": "Nat", "compare": "Bool"}.get(name, "Option Nat")
         result.append(f"def {name} ({args} : Nat) : {ty} :={rhs}")
     return "\n\n".join(result)
+
+
+def load_definitions():
+    read, = read_equations()
+    lhs, rhs = read.split(" =", 1)
+    if lhs != "read_byte pages addr":
+        raise ValueError(f"Unknown byte read: {lhs}")
+    result = [f"def read_byte (pages : List (List Nat)) (addr : Nat) : Nat :={rhs}",
+              "", "def load_bytes : Nat → List (List Nat) → Nat → Bool → Option Nat"]
+    for rule in load_equations():
+        lhs, rhs = rule.split(" =", 1)
+        args = lhs.removeprefix("load_bytes ").replace("zero", "0").replace("(suc n)", "n+1")
+        rhs = rhs.replace("let b =", "let b :=").replace(" in\n", "\n")
+        rhs = rhs.replace("Some", "some").replace("None", "none").replace("↦", "=>")
+        rhs = rhs.replace("elim (", "match (").replace(") [\n", ") with\n").replace("]))", "))")
+        result.append(f"  | {args.replace(' ', ', ')} =>{rhs}")
+    return "\n".join(result)
 
 
 def command_cases():
@@ -133,6 +150,7 @@ def check_assumptions(theorems, report):
 
 def main():
     check("Integer.lean", definitions(), "specs/Integer.antt")
+    check("Load.lean", load_definitions(), "specs/Linear.antt")
     check("Command.lean", command_cases(), "specs/Lib.antt")
     check("Machine.lean", machine_definitions(), "proofs/Machine.antt")
     modules = {
@@ -144,6 +162,7 @@ def main():
         "Arithmetic": "result",
         "Dispatch": "i32 i64 arithmetic32 arithmetic64 result",
         "Constant": "result within signed",
+        "Load": "result within",
         "Command": "bounded prepared exact_result unique",
         "Wrapper": "representable result",
         "Machine": "exact_result",

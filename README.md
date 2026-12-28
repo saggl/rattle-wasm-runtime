@@ -85,7 +85,7 @@ and on general execution remains open.
 
 The comparison excludes file handling, CLI formatting and the behavior
 of the physical processor and operating system. Lean checks the compiled
-[command wrapper, integer operations and signed constants](#native-code-and-trusted-components)
+[command wrapper, integer operations, signed constants and memory loads](#native-code-and-trusted-components)
 under a small x86-64 model. The wrapper proof assumes the invocation
 it calls returns a correctly represented report.
 
@@ -1327,9 +1327,9 @@ text formatting are outside the proofs.
 
 ### Native code and trusted components
 
-The [native tests](tests/decoder.py) locate ten symbols with GNU
+The [native tests](tests/decoder.py) locate eleven symbols with GNU
 `readelf`, translate their virtual addresses through the executable
-ELF load segment and match all 2,658 bytes of nine routines against
+ELF load segment and match all 2,888 bytes of ten routines against
 Lean. A change to the checked bytes or any of six call distances
 fails the build. Run [the build](#build-and-test) and the [Lean checks](#lean-4-checks)
 on the same revision to reproduce both checks.
@@ -1376,6 +1376,22 @@ writable stack. The stack pointer starts below 2⁶³. Each call needs
 valid `i32` immediate 160 bytes suffice, and for `i64` 320 bytes suffice.
 The function receives a slice after decoding. It does not check the
 encoding or the caller's choice of slice.
+
+**Memory loads.** [Load.result](lean/Load.lean) checks all 230 bytes of
+`wasm::memory::load`. For every 32-bit address and width, the helper
+returns the [AnTT result](specs/Linear.antt) and restores the saved
+registers, stack and return address. Each heap read lies inside the
+descriptor table or a backing page. Missing pages and bytes read as
+zero. The proof covers reads across page boundaries and sign extension
+of the most significant byte.
+
+The model assumes readable, nonwrapping descriptors and byte slices
+separate from the stack. RSP starts below 2⁶³. Each call needs 48
+writable bytes above the stack limit, so 384 suffice for a Core load.
+`Load.within` proves that the helper signals failure exactly when the
+range exceeds the 32-bit address space. The caller must first check the
+logical memory size. Coq checks that [caller rule](#memory-loads).
+The compiled caller remains outside this native proof.
 
 **Unary integers.** [Unary.result](lean/Unary.lean) checks the
 278-byte `wasm::integer::unary` for all opcode bytes and every 64-bit
@@ -2446,6 +2462,15 @@ changing the store. A successful read gets the same little-endian bits
 from the sparse pages and WasmCert's byte list. Full-width and unsigned
 loads also agree on the result bits, including floating-point NaN payloads.
 
+[LoadBytes.exact_load](tests/LoadBytes.v.in) compares the Rattle
+`memory_load` contract with the step used in [StateAccess.read](tests/StateAccess.v).
+It checks the full effective address before reading any bytes. The
+proof follows the recursive [byte reader](specs/Linear.antt) through
+64-bit sign extension and narrowing to the destination width. It
+accounts for the opposite stack orders and proves the same result
+or failure for all 14 opcodes. Lean reads the same `read_byte` and
+`load_bytes` equations for the [compiled helper](#native-code-and-trusted-components).
+
 The [pinned WasmCert version](https://github.com/WasmCert/WasmCert-Rocq/blob/1fda06ea0d52caae1ece83af109b48a9838b3869/theories/operations.v#L348-L363)
 leaves `sign_extend` unimplemented. For example, `i32.load8_s` on
 `0xff` gives 255 there. Core requires −1, represented as `0xffffffff`.
@@ -2545,7 +2570,7 @@ discrepancies described above.
 
 #### Shared equations
 
-The Coq proofs use 406 distinct equations from the AnTT sources.
+The Coq proofs use 410 distinct equations from the AnTT sources.
 For example, the loop rule puts an empty label on the label stack even
 when the loop returns a value. Coq checks that equation for arbitrary
 loop bodies, enclosing labels and parent stacks.

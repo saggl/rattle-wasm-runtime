@@ -67,6 +67,7 @@ def check_native_code(executable):
 
     match("wasm::integer::constant", (lean / "Constant.lean").read_text())
     match("wasm::integer::unary", (lean / "Unary.lean").read_text())
+    match("wasm::memory::load", (lean / "Load.lean").read_text())
     dispatch = (lean / "Dispatch.lean").read_text()
     entry = match("wasm::integer::binary", dispatch, "caller")
     compare = match("wasm::integer::compare", (lean / "Native.lean").read_text())
