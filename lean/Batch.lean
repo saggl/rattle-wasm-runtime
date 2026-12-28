@@ -14,6 +14,8 @@ abbrev GlobalRef := Nat × Nat × Bool
 structure Bindings where
   functions : List Address
   globals : List GlobalRef
+  table : Option (Nat × Nat × Option Nat)
+  memory : Option (Nat × Option Nat)
 
 -- Keep all other instance and store data available to run.
 structure Instance (I : Type) where

@@ -78,22 +78,22 @@ private def wordsOffset := Transfer.globalsOffset - origin
 
 def disp (d : Nat) := [d%256,d/256,0,0]
 
-private def slot (reg d : Nat) :=
+def slot (reg d : Nat) :=
   if d = 0 then [reg+4,0x24] else
   if d < 128 then [reg+0x44,0x24,d] else [reg+0x84,0x24] ++ disp d
 
 -- Ten 16-byte moves cover the complete 160-byte machine. The two
 -- stack ranges are adjacent and disjoint. R11 and RDX point to the
 -- same temporary for the result and argument of cycle.
-private def copies (move : Nat → List Nat) := (List.range 10).flatMap (fun i => move (16*i))
-private def initial (d : Nat) :=
+def copies (move : Nat → List Nat) := (List.range 10).flatMap (fun i => move (16*i))
+def initial (base d : Nat) :=
   [0x44,0x0f,0x10] ++ (if d = 0 then [0x3a] else
     if d < 128 then [0x7a,d] else [0xba] ++ disp d) ++
-  [0x44,0x0f,0x11] ++ slot 56 d
-private def copy (src dst d : Nat) :=
+  [0x44,0x0f,0x11] ++ slot 56 (base+d)
+def copy (src dst d : Nat) :=
   [0x0f,0x10] ++ slot 0 (src+d) ++ [0x0f,0x11] ++ slot 0 (dst+d)
 
-private def dropAt (pc d : Nat) (dst : Int) :=
+def dropAt (pc d : Nat) (dst : Int) :=
   [0x48,0x8d] ++ slot 56 d ++ [0xe8] ++ rel pc dst
 
 private def leave := [0x48,0x81,0xc4,64,1,0,0,0x41,0x5c,0x5d,0x5b,0xc3]
@@ -101,7 +101,7 @@ private def leave := [0x48,0x81,0xc4,64,1,0,0,0x41,0x5c,0x5d,0x5b,0xc3]
 private def block :=
   [0x53,0x55,0x41,0x54,0x48,0x81,0xec,64,1,0,0,0x4c,0x39,0xfc,0x0f,0x8c] ++
   rel 20 (Transfer.overflowOffset - origin) ++ [0x4c,0x8b,0xe7,0x48,0x8b,0xee] ++
-  copies initial ++ [0x48,0x8b,0xd9,0x48,0x85,0xdb,0x0f,0x84] ++ rel 158 588 ++
+  copies (initial 0) ++ [0x48,0x8b,0xd9,0x48,0x85,0xdb,0x0f,0x84] ++ rel 158 588 ++
   [0x48,0x8d,0x5b,255] ++ copies (copy 0 160) ++
   [0x4c,0x8d,0x9c,0x24,160,0,0,0,0x49,0x8b,0xfc,0x48,0x8b,0xf5,
    0x48,0x8d,0x94,0x24,160,0,0,0,0xe8] ++ rel 324 cycleOffset ++
@@ -130,7 +130,7 @@ structure Call where
   arg : Nat
   result : Nat
 
-abbrev Helper := Call → Memory → Block → Memory × Block
+abbrev Helper := Call → Memory → Block → Option (Memory × Block)
 def call (rsp base count : Nat) : Call :=
   ⟨cycleOffset,base,count,rsp+160,rsp+160⟩
 
@@ -150,20 +150,22 @@ theorem tag (word : Nat) :
   · simp [a]
     split <;> (try split) <;> omega
 
-def loop (cycle : Helper) (c : Call) : Nat → Memory → Block → Exit
-  | 0, m, b => (⟨1,0,b 19,0,0,0,0⟩,m)
+def loop (cycle : Helper) (c : Call) : Nat → Memory → Block → Option Exit
+  | 0, m, b => some (⟨1,0,b 19,0,0,0,0⟩,m)
   | fuel+1, m, b =>
-    let (after,out) := cycle c m b
-    let kind := classify (out 5)
-    if kind = 0 then loop cycle c fuel after out
-    else if kind = 1 then (⟨0,out 0,out 1,out 2,fuel,0,0⟩,after)
-    else (⟨1,out 0 % 256,out 1,0,fuel,0,0⟩,after)
+    match cycle c m b with
+    | none => none
+    | some (after,out) =>
+      let kind := classify (out 5)
+      if kind = 0 then loop cycle c fuel after out
+      else if kind = 1 then some (⟨0,out 0,out 1,out 2,fuel,0,0⟩,after)
+      else some (⟨1,out 0 % 256,out 1,0,fuel,0,0⟩,after)
 
 def run (helper : Helper) (limit sp base count fuel : Nat) (m : Memory) (b : Block) :
     Option Exit := do
   guard (block = code)
   guard (limit+352 ≤ sp ∧ sp < 2^63)
-  return loop helper (call (sp-352) base count) fuel m b
+  loop helper (call (sp-352) base count) fuel m b
 
 variable {S : Type}
 
@@ -184,8 +186,7 @@ def transition (l : Layout S) (m : Memory) (out : Block) : Transition S → Prop
 
 def contract (l : Layout S) (cycle : Cycle S) (all : List Instance) (helper : Helper) (c : Call) :=
   ∀ m b s, l.active m b s →
-    let out := helper c m b
-    transition l out.1 out.2 (cycle all s)
+    ∃ after out, helper c m b = some (after,out) ∧ transition l after out (cycle all s)
 
 def agrees (l : Layout S) (e : Exit) (result : Outcome S × Nat) :=
   let r := e.1
@@ -197,14 +198,13 @@ def agrees (l : Layout S) (e : Exit) (result : Outcome S × Nat) :=
 theorem steps (l : Layout S) (cycle : Cycle S) (all : List Instance) (helper : Helper)
     (c : Call) (spec : contract l cycle all helper c) (fuel : Nat)
     (m : Memory) (b : Block) (s : State S) (live : l.active m b s) :
-    agrees l (loop helper c fuel m b) (execution cycle fuel all s) := by
+    ∃ e, loop helper c fuel m b = some e ∧ agrees l e (execution cycle fuel all s) := by
   induction fuel generalizing m b s with
-  | zero => exact ⟨rfl,rfl,rfl,l.current _ _ _ live⟩
+  | zero => exact ⟨(⟨1,0,b 19,0,0,0,0⟩,m),rfl,rfl,rfl,rfl,l.current _ _ _ live⟩
   | succ fuel ih =>
-    have step := spec m b s live
-    rw [loop,execution]
-    rcases eq : helper c m b with ⟨after,out⟩
-    rw [eq] at step
+    obtain ⟨after,out,eq,step⟩ := spec m b s live
+    rw [loop,execution,eq]
+    simp only
     cases t : cycle all s with
     | Next next =>
       rw [t] at step
@@ -216,13 +216,13 @@ theorem steps (l : Layout S) (cycle : Cycle S) (all : List Instance) (helper : H
       rw [t] at step
       obtain ⟨kind,stored,value⟩ := step
       simp only [tag,kind,if_true,if_false,show (1:Nat) ≠ 0 by decide]
-      exact ⟨rfl,rfl,stored,value⟩
+      exact ⟨(⟨0,out 0,out 1,out 2,fuel,0,0⟩,after),rfl,rfl,rfl,stored,value⟩
     | Failed f state =>
       rw [t] at step
       obtain ⟨kind,fault,stored⟩ := step
       simp only [tag,kind,if_true,if_false,show (3:Nat) ≠ 2 by decide,
         show (2:Nat) ≠ 0 by decide,show (2:Nat) ≠ 1 by decide]
-      exact ⟨rfl,rfl,(Nat.mod_mod _ _).trans fault,stored⟩
+      exact ⟨(⟨1,out 0 % 256,out 1,0,fuel,0,0⟩,after),rfl,rfl,rfl,(Nat.mod_mod _ _).trans fault,stored⟩
 
 theorem result (l : Layout S) (cycle : Cycle S) (all : List Instance) (helper : Helper)
     (limit sp base fuel : Nat) (room : limit+352 ≤ sp) (user : sp < 2^63)
@@ -231,6 +231,6 @@ theorem result (l : Layout S) (cycle : Cycle S) (all : List Instance) (helper : 
     ∃ e, run helper limit sp base all.length fuel m b = some e ∧
       agrees l e (execution cycle fuel all s) := by
   simp only [run,guard,matched,room,user,and_self,if_true,pure_bind]
-  exact ⟨_,rfl,steps _ _ _ _ _ spec _ _ _ _ live⟩
+  exact steps _ _ _ _ _ spec _ _ _ _ live
 
 end Evaluate

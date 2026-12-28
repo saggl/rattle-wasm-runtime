@@ -1356,10 +1356,10 @@ text formatting are outside the proofs.
 
 ### Native code and trusted components
 
-The [native tests](tests/decoder.py) locate 46 symbols with GNU
-`readelf`. They compare 11,648 bytes with Lean across 24 complete
+The [native tests](tests/decoder.py) locate 48 symbols with GNU
+`readelf`. They compare 15,269 bytes with Lean across 25 complete
 symbol bodies and the relocation loop in `_start`. The build checks
-41 relative target offsets. The proofs below
+44 relative target offsets. The proofs below
 specify which paths and behaviors the byte checks cover. Run
 [the build](#build-and-test) and the [Lean checks](#lean-4-checks)
 on the same revision to reproduce both checks.
@@ -1527,6 +1527,14 @@ and checks all 894 bytes of `run` and 673 bytes of `evaluate`.
   exhaustion with the current store. [Entry.trace](lean/Entry.lean)
   relates the result and unused fuel in both directions to a finite
   execution or a live cut for any deterministic cycle.
+* [CycleDispatch.selected](lean/CycleDispatch.lean) checks the choices
+  in the [seven blocks of `cycle`](lean/CycleCode.lean) against
+  [the AnTT dispatch rule](lean/Cycle.lean). It follows the 208-byte
+  instance, 48-byte body and 24-byte instruction records. A guest step
+  selects the opcode and immediate slice and advances the program
+  counter once. At the end of the body the frame returns instead.
+  Host reads check the full 64-bit offset before loading a byte.
+  Missing arguments and invalid function indices return `Unsupported`.
 
 The five frames require 1,616 bytes before further calls.
 `Execution.installed` assumes readable layouts, representable budgets
@@ -1774,7 +1782,7 @@ the same equations from the source. Each kernel checks its own theorem.
 The translations and the interpretation of primitive operations still
 require review. The Lean check treats warnings, including unfinished
 proofs, as errors and requires no additional Lean packages. CI also
-checks the transitive assumptions of the 109 public theorems listed in
+checks the transitive assumptions of the 112 public theorems listed in
 [the script](tests/lean_proof.py). Only `propext`, `Classical.choice`
 and `Quot.sound` are allowed. The
 [native proofs](#native-code-and-trusted-components) cover startup

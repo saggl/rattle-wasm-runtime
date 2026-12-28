@@ -234,6 +234,39 @@ def entries():
     return "\n\n".join(parts)
 
 
+def cycle_rules():
+    specs = root / "specs/Lib.antt"
+    groups = [
+        ("finish_values values store", "call_enter",
+         "def finish_values (values : List Nat) (store : Store) : Transition :="),
+        ("resume values callers store", "addresses",
+         "def resume (values : List Nat) (callers : List Frame) (store : Store) : Transition :="),
+        ("cycle instances (active, callers, store)", "execution",
+         "def cycle (call_instruction : Instruction) (instances : List Instance) : State → Transition\n"
+         "  | (active, callers, store) =>"),
+    ]
+    # A six-field invocation is a right-nested tuple in Lean.
+    fields = [".1", ".2.1", ".2.2.1", ".2.2.2.1", ".2.2.2.2.1", ".2.2.2.2.2"]
+    result = []
+    for expected, stop, signature in groups:
+        name = expected.split()[0]
+        rule, = equations(specs, f"abbrev pub {name} :", f"abbrev pub {stop} :")
+        lhs, rhs = rule.split(" =", 1)
+        if lhs != expected:
+            raise ValueError(f"Unknown {name} equation: {lhs}")
+        rhs = re.sub(r"\b(active|caller)\.(\d)(?:\.(\d))?",
+                     lambda m: m[1] + fields[int(m[2])] + (f".{int(m[3])+1}" if m[3] else ""), rhs)
+        rhs = rhs.replace("body.1", "body.2").replace("m.code", "m.other.code")
+        rhs = rhs.replace(" : Invocation", " : Frame").replace("ℕ", "Nat")
+        rhs = rhs.replace("elim ", "match ").replace(" [\n", " with\n").replace("↦", "=>")
+        rhs = rhs.replace("Some", "some").replace("None", "none")
+        rhs = re.sub(r"let (.*?) =", r"let \1 :=", rhs).replace(" in\n", "\n")
+        rhs = re.sub(r"^( +)\]\)", r"\1)", rhs, flags=re.M)
+        rhs = re.sub(r"^ +\]\n?", "", rhs, flags=re.M).rstrip()
+        result.append(signature + rhs)
+    return "\n\n".join(result)
+
+
 def invocation():
     # Keep the abstract calls as parameters. Project RefValue names to
     # their bytes as in the Coq translation of the same three equations.
@@ -343,6 +376,7 @@ def main():
     check("Export.lean", exports(), "specs/Lib.antt")
     check("Batch.lean", batch(), "specs/Lib.antt")
     check("Entry.lean", entries(), "specs/Lib.antt")
+    check("Cycle.lean", cycle_rules(), "specs/Lib.antt")
     check("Machine.lean", machine_definitions(), "proofs/Machine.antt")
     modules = {
         "Integer": "add sub mul divU remU divS remS bitAnd bitOr bitXor shl shrU shrS rotR rotL "
@@ -379,6 +413,9 @@ def main():
         "Clone": "effect result",
         "Run": "checkedEntry entry limit saturation fits started",
         "Execution": "result command",
+        "Cycle": "dispatch",
+        "CycleCode": "matched",
+        "CycleDispatch": "selected",
     }
     with tempfile.TemporaryDirectory() as tmp:
         env = {**os.environ, "LEAN_PATH": tmp}

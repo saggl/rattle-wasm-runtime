@@ -213,7 +213,15 @@ def check_native_code(executable):
           address=clone + relative_offset(clone_code, "slots"))
     check_target(clone_code, "spare", clone, locate("alloc::vec::impl-Vec-T-A::clone_into_spare", 461)[0])
     check_target(run_code, "evaluate", run, evaluate)
-    check_target(evaluate_code, "cycle", evaluate, locate("wasm::execute::cycle")[0])
+    cycle, body = locate("wasm::execute::cycle")
+    check_target(evaluate_code, "cycle", evaluate, cycle)
+    cycle_code = (lean / "CycleCode.lean").read_text()
+    check_blocks("wasm::execute::cycle", cycle, body, [
+        (name, cycle_code) for name in ("start", "output", "write", "input", "read", "wasm", "step")
+    ])
+    check_target(cycle_code, "writer", cycle, writer)
+    for name in ("resume", "instruction"):
+        check_target(cycle_code, name, cycle, locate("wasm::execute::" + name)[0])
     check_target(report, "resize", batch, resize)
     check_target(request, "lookup", batch, provider)
     exports = (lean / "Export.lean").read_text()

@@ -68,6 +68,11 @@ CLI options, output formatting and process exits outside that contract.
    to distinguish zero fuel from a terminal step spending the last unit.
    Inspect the initial frame and preservation assumptions in
    `Execution.prepared` and the single-step premise in `Evaluate.contract`.
+   Compare the [seven blocks of `cycle`](lean/CycleCode.lean) with
+   [`CycleDispatch.selected`](lean/CycleDispatch.lean) and
+   [`Cycle.dispatch`](lean/Cycle.lean). Check an out-of-range input
+   offset, an empty body and a final instruction. Check the width of
+   the opcode independently of the two words holding the immediate slice.
 3. Review the [trusted components](README.md#native-code-and-trusted-components)
    and [Rattle's verdict recheck](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/bootstrap/recheck/README.md).
    The standard build uses the distributed compiler. A separate two-kernel
