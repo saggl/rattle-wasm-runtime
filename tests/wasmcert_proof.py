@@ -1029,7 +1029,7 @@ def check_context(summary):
         raise ValueError(f"Unexpected Coq axioms: {set(names) - allowed}")
 
 
-def check_command_assumptions(report):
+def check_command_assumptions(theorem, report):
     # Print Assumptions reports only the transitive dependencies of this theorem.
     allowed = {
         "Classical_Prop.classic",
@@ -1040,7 +1040,20 @@ def check_command_assumptions(report):
     header, *entries = report.strip().splitlines()
     if header != "Axioms:" or not entries or any(
             line.partition(" : ")[0] not in allowed for line in entries):
-        raise ValueError(f"Unexpected assumptions for RuntimeCorrectness.from_prepared:\n{report}")
+        raise ValueError(f"Unexpected assumptions for {theorem}:\n{report}")
+
+
+def audit_commands(work, paths):
+    # Keep these reports separate from the parallel build, one axiom per line.
+    for theorem in ("RuntimeCorrectness.from_prepared", "FuelReplay.minimum"):
+        (work / "Assumptions.v").write_text(
+            f"From Proof Require {theorem.split('.')[0]}.\n"
+            "Set Printing Width 10000.\n"
+            f"Print Assumptions {theorem}.\n")
+        report = subprocess.check_output(["coqtop", "-q", "-batch", *paths, "-l", "Assumptions.v"],
+                                         cwd=work, text=True)
+        print(theorem, report, sep="\n")
+        check_command_assumptions(theorem, report)
 
 
 def prove(work):
@@ -1172,6 +1185,7 @@ def prove(work):
         "ReadIsolation": Path(__file__).with_name("ReadIsolation.v").read_text(),
         "Command": command_proof(),
         "RuntimeCorrectness": Path(__file__).with_name("RuntimeCorrectness.v").read_text(),
+        "FuelReplay": Path(__file__).with_name("FuelReplay.v").read_text(),
         "CallExample": call_example(),
     }
     for name, text in proofs.items():
@@ -1187,15 +1201,7 @@ def prove(work):
     print(audit.stdout)
     audit.check_returncode()
     check_context(audit.stdout)
-    # Keep the report separate from the parallel build and print one axiom per line.
-    (work / "Assumptions.v").write_text(
-        "From Proof Require RuntimeCorrectness.\n"
-        "Set Printing Width 10000.\n"
-        "Print Assumptions RuntimeCorrectness.from_prepared.\n")
-    report = subprocess.check_output(["coqtop", "-q", "-batch", *paths, "-l", "Assumptions.v"],
-                                     cwd=work, text=True)
-    print("RuntimeCorrectness.from_prepared", report, sep="\n")
-    check_command_assumptions(report)
+    audit_commands(work, paths)
     print("Checked 159 non-control and 11 control instruction typing rules and whole-function typing")
     print("Checked AnTT module framing, imports, tables, memories, globals and function validation")
     print("Checked exports, start, element and data sections against WasmCert module validation")

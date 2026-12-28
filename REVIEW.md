@@ -1,0 +1,73 @@
+# Reviewing the runtime proofs
+
+The central question is whether a WebAssembly Core 1.0 binary, its
+providers and a batch of requests produce the specified result or first
+failure. Start with [`command`](src/main.rt) and its
+[AnTT contract](specs/Lib.antt). The contract begins with bytes and
+parsed requests in memory. The unconfined `main` handles files, parsing
+CLI options, output formatting and process exits outside that contract.
+
+## Trace a claim
+
+| Question | Where to start | What to check |
+|---|---|---|
+| Which bytes pass validation? | [`CheckedModule.decision`](tests/CheckedModule.v.in), [`CoreModule.valid`](tests/CoreModule.v) | Compare the grammar, index bounds and extra typing conditions with the [Core 1.0 recommendation](https://www.w3.org/TR/2019/REC-wasm-core-1-20191205/). Check both directions, including rejected encodings. |
+| Which report can the program return? | [`RuntimeCorrectness.from_prepared`](tests/RuntimeCorrectness.v), [`MixedBatch.batch`](tests/MixedBatch.v) | Follow the same provider plan from bytes through startup and all requests. Inspect the hypotheses on argument words, capacities and budgets. |
+| Which executions does that cover? | [`MixedCalls.observed` and `path_of`](tests/MixedCalls.v), [`Reference.action`](tests/Reference.v) | Trace a return, a trap and a live fuel cut through suspended callers. The iff concerns the metered relation. It does not quantify over all unmetered WasmCert paths. |
+| What differs from WasmCert v1.0? | [`CoreNumbers.calculation`](tests/CoreNumbers.v), [`MemoryLoads`](tests/MemoryLoads.v.in) | Check the explicit rules for 36 numeric operations and five signed loads against Core, especially NaNs, signed zero, shifts and sign extension. |
+| What can a guest observe or change? | [`CapabilitySafety.guards`](tests/CapabilitySafety.v), [`ReadIsolation`](tests/ReadIsolation.v), [`MixedAllocation`](tests/MixedAllocation.v) | Check permission changes during linking, imported memory aliases, overlapping segments and what survives a startup trap. |
+| How much fuel suffices? | [`FuelReplay.minimum`](tests/FuelReplay.v), [AnTT fuel proof](proofs/Fuel.antt) | Distinguish shared limits from default per-call allowances. Check where a saturated step count stops guaranteeing success. |
+
+## Check the connections
+
+1. Follow one equation through [the Coq translation](tests/wasmcert_proof.py)
+   and [the Lean comparison](tests/lean_proof.py). For example, trace
+   `write_bytes` from [Linear.antt](specs/Linear.antt) to
+   [`StoreViews.write_read`](tests/StoreViews.v.in) and
+   [`Write.effect`](lean/Write.lean). Check indexing, subtraction, default
+   values and the representation of vectors. Each kernel checks its own
+   statements. The translation and shared primitives still need review.
+2. Compare the disassembly of the tested executable with the block
+   semantics in Lean. [`check_native_code`](tests/decoder.py) checks ELF
+   symbol bytes and relative call targets. Inspect register widths, flags,
+   stack and heap assumptions, and the contracts for calls out of each
+   routine. [`Wrapper.result`](lean/Wrapper.lean) assumes that
+   `wasm::execute::invoke` returns the correct report representation.
+3. Review the [trusted components](README.md#native-code-and-trusted-components)
+   and [Rattle's verdict recheck](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/bootstrap/recheck/README.md).
+   The standard build uses the distributed compiler. A separate two-kernel
+   recheck needs the claim, verdict and dependency caches in isolation.
+   Upstream reports about 41 GB for rechecking its compiler with
+   `KERNEL=both`. That figure covers the compiler example. A recheck
+   would still leave the source-to-MIR correspondence, executable loading
+   and process I/O to justify.
+
+## Reproduce the evidence
+
+Use one clean Git revision for all checks. Record its full commit ID,
+the executable SHA-256 printed by `check`, the tool versions and the
+assumption reports. The [workflow](.github/workflows/check.yml) specifies
+the dependencies for each job.
+
+On x86-64-v3 Linux with [the build prerequisites](README.md#build-and-test)
+and 6 GiB free, run
+
+```sh
+git rev-parse HEAD
+./check "$HOME/tmp/rattle-wasm-runtime"
+python3 -B tests/wasmcert.py "$HOME/tmp/rattle-wasm-runtime/leb128"
+```
+
+On Debian 12 with the [Coq packages](README.md#shared-equations), run
+`python3 -B tests/wasmcert_proof.py`. Check the full `coqchk` context
+separately from the dependencies of the two command theorems. Those
+theorems use classical logic, functional extensionality, `sig_forall_dec`
+and `sig_not_dec`.
+
+With [the pinned Lean toolchain](lean/lean-toolchain), run
+`python3 -B tests/lean_proof.py`. The transitive axiom check permits
+`propext`, `Classical.choice` and `Quot.sound`.
+
+Record findings against a specific theorem and revision. Identify any
+missing premise, give the smallest example that distinguishes the
+behaviors if applicable, and state which downstream claims it affects.

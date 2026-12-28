@@ -18,7 +18,7 @@ gets an error and no partial results.
 [Run an example](#build-and-test) · [Run a Rust guest](#run-a-rust-guest) ·
 [CLI reference](#cli-reference) · [Proofs and tests](#proofs-and-tests) ·
 [WasmCert comparison](#independent-comparison-with-wasmcert) ·
-[Lean 4 checks](#lean-4-checks)
+[Lean 4 checks](#lean-4-checks) · [Review the proofs](REVIEW.md)
 
 ## What the proofs cover
 
@@ -861,8 +861,15 @@ with any limit of at least `n` produces the same response, step count
 and page usage. Every smaller limit yields `Exhausted`. This includes
 linked modules, expected link failures or startup traps, host reads
 and writes, and batches of requests. The theorem concerns the shared
-limit supplied to `execute::invoke`. The default per-call budget uses
-a different rule.
+limit supplied to `execute::invoke`.
+
+[FuelReplay.minimum](tests/FuelReplay.v) proves the same threshold for
+the Coq batch relation starting from provider and module bytes. It also
+covers successful runs with the default per-call budget. If the reported
+count is below 2⁶⁴ − 1, that count suffices as a shared limit for the
+entire replay. At 2⁶⁴ − 1 a default run may have saturated the counter.
+Every smaller limit still exhausts, but the count alone can no longer
+guarantee that a replay will succeed.
 
 ### Exact results for startup and request batches
 
@@ -2761,7 +2768,8 @@ copies the signature tables and examples into equalities checked by Coq,
 and rechecks every proof file with `coqchk`. CI checks the full context
 for new axioms, including admitted proofs, and for disabled universe,
 recursion or positivity checks. It separately checks the assumptions
-of [`RuntimeCorrectness.from_prepared`](tests/RuntimeCorrectness.v).
+of [`RuntimeCorrectness.from_prepared`](tests/RuntimeCorrectness.v) and
+[`FuelReplay.minimum`](tests/FuelReplay.v).
 For example, WasmCert assumes that a host application exists in its
 progress proof. The combined theorem does not depend on that assumption.
 To reproduce it on Debian 12 with `ca-certificates`, `make`, `python3`,
