@@ -120,6 +120,11 @@ opam exec --switch=coq-8.16.1 -- python3.14 -B tests/wasmcert_proof.py --archive
 
 The default invocation used by Linux CI is unchanged.
 
+[`macos/coq.export`](macos/coq.export) records the working switch, including
+package metadata and source checksums. To restore it into an empty switch,
+use `opam switch create coq-8.16.1 --empty --yes`, then
+`opam switch import macos/coq.export --switch=coq-8.16.1 --jobs=8 --yes`.
+
 ## Sail and the memory budget
 
 The pinned [processor note's Sail instructions](https://github.com/anthropics/crypto-notes/blob/a9d52cd52f439085d5bcb306a8c318cd258878e9/notes/000015-processor-model/lean/sail/README.md)
@@ -137,6 +142,78 @@ lean-sail `e4745c82fe329f162700020dcd31da6b342473b9`, sail-x86
 and Dune 3.23, in a switch separate from Coq. Preserve the upstream patches
 and compare generated Lean against `generated.txt` before using its
 theorems. A successful build alone does not establish those checks.
+
+### Native x86 correspondence checks
+
+The x86 model can be generated and checked without generating the Arm
+model. The shared [Sail runner](tests/sail_proof.py) requires a clean pinned
+processor note, checks both generated-file digests, builds unchanged
+Compose and SailX86 sources in a separate Lake project, and compares the
+statement and axiom report byte for byte with the upstream record. Its
+optional replay checks every Compose and SailX86 module with `leanchecker`.
+That replay uses Lean's kernel; it is distinct from con-leche and nanoda.
+
+Use the isolated opam root from the Coq instructions. OCaml 5.3.0's
+configuration detects `pipe2` and `dup3` in this Mac's SDK even though they
+are unavailable on the running OS. Disable those two feature probes while
+building the host compiler. The [frozen switch](macos/sail.export) includes
+the complete working dependency versions, metadata and source checksums.
+
+```sh
+HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install z3
+opam switch create sail-5.3.0 --empty --yes
+ac_cv_func_pipe2=no ac_cv_func_dup3=no \
+  opam switch import macos/sail.export --switch=sail-5.3.0 --jobs=8 --yes
+
+gh repo clone rems-project/sail "$cache/sources/sail"
+git -C "$cache/sources/sail" checkout --detach 9bd2f40e655dbd8bbc6f717bf0eef466be04acde
+(
+  cd "$cache/sources/sail"
+  opam exec --switch=sail-5.3.0 -- dune build --release
+  opam exec --switch=sail-5.3.0 -- dune install --prefix "$cache/sail-0.20.3"
+)
+
+mkdir -p "$cache/sail-work"
+gh repo clone rems-project/lean-sail "$cache/sail-work/lean-sail"
+git -C "$cache/sail-work/lean-sail" checkout --detach e4745c82fe329f162700020dcd31da6b342473b9
+gh repo clone shina-lab/sail-x86 "$cache/sail-work/sail-x86"
+git -C "$cache/sail-work/sail-x86" checkout --detach 1829cb6ecc5f924b0fd920582953a2402357a12a
+model="$cache/sources/processor-model/notes/000015-processor-model/lean"
+python3.14 "$model/sail/patch.py" lean-sail "$cache/sail-work/lean-sail"
+python3.14 "$model/sail/patch.py" x86-sail "$cache/sail-work/sail-x86/model" "$cache/sail-work/X86Ext.lean"
+(
+  cd "$cache/sail-work/sail-x86/model"
+  ulimit -s hard
+  "$cache/sail-0.20.3/bin/sail" --lean --lean-force-output \
+    --lean-output-dir "$cache/sail-work" -o x86 --lean-noncomputable \
+    --lean-line-width 100000 --lean-import-file "$cache/sail-work/X86Ext.lean" \
+    --memo-z3 --all-modules x86.sail_project
+)
+python3.14 "$model/sail/patch.py" x86-lean "$cache/sail-work/x86/X86"
+PATH="$LEAN434/bin:$PATH" python3.14 -B tests/sail_proof.py \
+  --model "$model" --models "$cache/sail-work" --work "$cache/sail-check" --replay
+```
+
+Apply the patches once to fresh checkouts. The commands above used Z3
+5.4.1 on this Mac. The generated x86 digest was
+`f5d072484d6dcbce61b5fc11b5cb8e1a340b59dd95d922fb9b435c15bdcc42ec`;
+the patched lean-sail digest was
+`c69deee020ffa17586b9174d2f5fa079974045cd86abba6299724818ee8ca0b9`.
+Both match the pinned upstream records.
+
+Generation took 247 seconds; `/usr/bin/time -l` reported 2.8 GB maximum
+resident memory. The initial correspondence build took 520 seconds and
+reported 16.2 GB maximum resident memory. With two workers and a 65,520 KiB
+Lean stack, all 11 reported theorems matched the upstream statements and
+standard-axiom reports, and all 138 Compose and SailX86 modules passed
+Lean-checker replay. These measurements cover x86 only. They are evidence
+that 128 GB is sufficient for this checked configuration, not a bound for
+the Arm model or a larger worker count.
+
+The runner does not run hardware comparisons or mutation tests, and does
+not connect these theorems to a particular runtime routine. Those remain
+separate obligations. No Linux CI platform, pin or existing job changes
+are required for this local Sail check.
 
 Keep these obligations separate:
 
