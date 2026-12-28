@@ -92,13 +92,13 @@ The comparison excludes file handling, CLI formatting and the behavior
 of the physical processor and operating system. Lean checks the compiled
 [command wrapper, provider lookup, argument checks, host writes, integer
 operations, signed constants and memory helpers](#native-code-and-trusted-components)
-under a small x86-64 model. The build compares all 1,867 bytes of
-`invoke` and 2,894 bytes of `requests` with that model.
-[Lean](lean/RequestLoop.lean) connects the wrapper, provider loop,
-main module call and request loop through to the returned data or
-first error. It assumes contracts for installation, individual calls,
-allocation and cleanup. The model uses handwritten instruction and
-block semantics. Verifying the entire executable remains open.
+under a small x86-64 model. [Execution.command](lean/Execution.lean)
+follows the wrapper through installation calls, request selection,
+function entry and the evaluation loop to the returned data or first
+error. It assumes correct installation, memory layouts, allocation,
+argument copying, cleanup and one interpreter step (`cycle`). The
+model uses handwritten instruction and block semantics. Verifying
+the entire executable remains open.
 
 ## Build and test
 
@@ -1354,10 +1354,10 @@ text formatting are outside the proofs.
 
 ### Native code and trusted components
 
-The [native tests](tests/decoder.py) locate 38 symbols with GNU
-`readelf`. They compare 9,386 bytes with Lean across 20 complete
+The [native tests](tests/decoder.py) locate 44 symbols with GNU
+`readelf`. They compare 10,953 bytes with Lean across 22 complete
 symbol bodies and the relocation loop in `_start`. The build checks
-32 relative target offsets. The proofs below
+39 relative target offsets. The proofs below
 specify which paths and behaviors the byte checks cover. Run
 [the build](#build-and-test) and the [Lean checks](#lean-4-checks)
 on the same revision to reproduce both checks.
@@ -1495,6 +1495,36 @@ the old words and preserve disjoint storage. The checks of cleanup
 code cover block encodings and call targets. Destructors, allocation
 and the full semantics of the instruction encodings still need
 independent verification.
+
+**Function entry and evaluation.** [Execution.command](lean/Execution.lean)
+discharges the single-call obligation in `RequestLoop.command`. It uses
+the [entry equations](lean/Entry.lean) from [Lib.antt](specs/Lib.antt)
+and checks all 894 bytes of `run` and 673 bytes of `evaluate`.
+
+* [Run.checkedEntry](lean/Run.lean) follows the instance, function and
+  body indices and the argument check. A missing entry or mismatched
+  arguments returns `Unsupported` without charging fuel. A host function
+  has code size zero.
+* `Run.limit` gives a shared call the unspent part of its limit, or zero
+  if already spent. Without a shared limit it gives the call the larger
+  of 1,500,001 and the code size plus one. `Run.saturation` caps the
+  cumulative charge at 2⁶⁴ − 1. `Entry.remaining` proves that the unused
+  allowance cannot exceed the supplied allowance.
+* [Evaluate.result](lean/Evaluate.lean) follows the 160-byte machine
+  through the loop. The byte at offset 40 distinguishes a live frame
+  (0 or 1), a return (2) and a failure (3). Each cycle consumes one
+  step, including the terminal cycle. At zero fuel the loop reports
+  exhaustion with the current store. [Entry.trace](lean/Entry.lean)
+  relates the result and unused fuel in both directions to a finite
+  execution or a live cut for any deterministic cycle.
+
+The five frames require 1,616 bytes before further calls.
+`Execution.installed` assumes readable layouts, representable budgets,
+successful argument cloning and a correctly represented initial frame.
+`Evaluate.contract` requires each `cycle` to implement one transition
+and preserve the live data needed by its callers. These obligations
+and the earlier assumptions about installers, allocation, cleanup and
+the calling convention remain open.
 
 [Coq](tests/RuntimeCorrectness.v) and Lean share the three
 [`ReportFits` equations](specs/Lib.antt). When the request count,
@@ -1730,13 +1760,14 @@ the same equations from the source. Each kernel checks its own theorem.
 The translations and the interpretation of primitive operations still
 require review. The Lean check treats warnings, including unfinished
 proofs, as errors and requires no additional Lean packages. CI also
-checks the transitive assumptions of the 93 public theorems listed in
+checks the transitive assumptions of the 106 public theorems listed in
 [the script](tests/lean_proof.py). Only `propext`, `Classical.choice`
 and `Quot.sound` are allowed. The
 [native proofs](#native-code-and-trusted-components) cover startup
 relocations, integer operations, signed constants, memory loads and
 writes, host writes, provider and export lookup, argument checks,
-request batches, invocation and the command wrapper. Floating point,
+function entry, evaluation, request batches, invocation and the
+command wrapper. Floating point,
 guest control flow and module installation still need machine-code
 proofs.
 

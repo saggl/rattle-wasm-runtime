@@ -145,7 +145,7 @@ def check_native_code(executable):
     check_target(store, "slots", put, locate(resize, 292)[0])
     check_target(store, "bytes", put, locate(resize, 242)[0])
     check_target(store, "copy", put, locate("rattle_copy")[0])
-    match("wasm::execute::accepts", (lean / "Arguments.lean").read_text())
+    accepts = match("wasm::execute::accepts", (lean / "Arguments.lean").read_text())
     output = (lean / "Output.lean").read_text()
     writer = match("wasm::execute::write_byte", output)
     resize, _ = locate("alloc::vec::buffer::resize_or_abort")
@@ -199,7 +199,15 @@ def check_native_code(executable):
         ("resume", request), ("global", request), ("noGlobal", report), ("read", resolution),
         ("noValue", report), ("push", report), ("again", request), ("finish", report),
     ])
-    check_target(resolution, "run", batch, locate("wasm::execute::run")[0])
+    run_code = (lean / "Run.lean").read_text()
+    run = match("wasm::execute::run", run_code)
+    evaluate_code = (lean / "Evaluate.lean").read_text()
+    evaluate = match("wasm::execute::evaluate", evaluate_code)
+    check_target(resolution, "run", batch, run)
+    check_target(run_code, "accepts", run, accepts)
+    check_target(run_code, "clone", run, locate("alloc::vec::editing::with_clones", 518)[0])
+    check_target(run_code, "evaluate", run, evaluate)
+    check_target(evaluate_code, "cycle", evaluate, locate("wasm::execute::cycle")[0])
     check_target(report, "resize", batch, resize)
     check_target(request, "lookup", batch, provider)
     exports = (lean / "Export.lean").read_text()
@@ -211,6 +219,8 @@ def check_native_code(executable):
     # Several monomorphizations share the same name and size.
     for name, size in (("memories", 75), ("globals", 63), ("entries", 84), ("channel", 57)):
         locate(destructor, size, target + relative_offset(transfer, name))
+    for name, size in (("labels", 63), ("locals", 63), ("frames", 75)):
+        locate(destructor, size, evaluate + relative_offset(evaluate_code, name))
 
 
 def run(data, status, output, *args, stderr=b""):

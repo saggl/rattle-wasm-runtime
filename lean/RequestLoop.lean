@@ -19,7 +19,7 @@ structure State where
   buf : Results.Buffer
 
 structure Helpers where
-  execute : Memory → Resolution.Call → Wrapper.Regs × Memory
+  execute : Memory → Resolution.Call → Option (Wrapper.Regs × Memory)
   resize : Results.Resize
 
 abbrev Exit := Wrapper.Regs × Wrapper.Heap
@@ -48,7 +48,7 @@ def act (h : Helpers) (k : Context) (t : State) (cont : State → Option Exit) :
   | none => none
   | some .reject => some (fail 2)
   | some (.push x) => cont (push h k t x)
-  | some (.execute args) => resumed h k t cont (h.execute t.mem args)
+  | some (.execute args) => (h.execute t.mem args).bind (resumed h k t cont)
 
 -- The count bounds the recursion. Request.run performs the initial
 -- test and both back edges have identical operands and body target.
@@ -83,8 +83,12 @@ structure Live (p : Plan I S) (k : Context) (ptr : Nat) (s : Store S) (m : Memor
   output : Results.channel m ptr s.output
   other : p.owns m ptr s
 
+def bounded (b : Invoke.Fuel) :=
+  b.2 < 2^64 ∧ ∀ n, b.1 = some n → n < 2^64
+
 def metered (r : Triple) (budget : Invoke.Fuel) :=
-  r.1 = budget.1.isSome.toNat ∧ (∀ n, budget.1 = some n → r.2.1 = n) ∧ r.2.2 = budget.2
+  r.1 = budget.1.isSome.toNat ∧ (∀ n, budget.1 = some n → r.2.1 = n) ∧
+  r.2.2 = budget.2 ∧ bounded budget
 
 def valid (p : Plan I S) (k : Context) (t : State) (s : Store S)
     (budget : Invoke.Fuel) (xs : List Nat) :=
@@ -109,7 +113,8 @@ structure Contracts (p : Plan I S) (k : Context) (h : Helpers) : Prop where
   execute : ∀ t s budget xs addr args c,
     valid p k t s budget xs → xs.length < p.items.length →
     Resolution.ready t.mem k.frame k.rsp t.ptr t.fuel addr args c →
-    result p k t xs (h.execute t.mem c) (p.execute p.instances addr args s budget)
+    ∃ out, h.execute t.mem c = some out ∧
+      result p k t xs out (p.execute p.instances addr args s budget)
 
 def returned (out : Option Exit) (report : Command.Report) :=
   ∃ regs heap, out = some (regs,heap) ∧ Wrapper.reportAt heap regs report
@@ -143,8 +148,8 @@ private theorem step (spec : Contracts p k h) (t : State) (s : Store S)
   · exact error Unsupported 2 rfl
   · obtain ⟨rfl,fits⟩ := same
     exact more _ _ _ _ (pushed p k h spec t s b xs x ok (by omega) fits) (by simp; omega)
-  · have resultOk := spec.execute _ _ _ _ addr args c ok (by omega) same
-    simp only [act,resumed,perform]
+  · obtain ⟨out,ran,resultOk⟩ := spec.execute _ _ _ _ addr args c ok (by omega) same
+    simp only [act,ran,Option.some_bind,resumed,perform]
     rcases eq : p.execute p.instances addr args s b with ⟨(⟨after,value⟩|⟨fault,_⟩),left⟩
     · rw [eq] at resultOk
       obtain ⟨tag,live,payload⟩ := resultOk
@@ -196,7 +201,7 @@ theorem batch (spec : Contracts p k h) (bound : p.items.length < 2^64)
       (show i = k.frame.count by rw [live.layout.count]; exact size)
     simp only [List.length_nil,loop,stop,Option.bind_eq_bind,Option.some_bind]
     refine ⟨_,_,rfl,?_⟩
-    rw [ok.1.2.2]
+    rw [ok.1.2.2.1]
     exact Results.report _ _ _ _ _ _ _ _ _ _ _ live.layout.box live.remaining live.output ok.2.1
   | cons q rest ih =>
     intro t s b xs ok count
@@ -265,7 +270,7 @@ def plan (j : Input) (exec : Run I S) (all : List (Instance I))
 
 def installed (j : Input) (exec : Run I S) (rep : Rep I S) (h : Helpers) (sp : Nat) :=
   ∀ m r w id, represents rep m r w → itemsAt m j.requests j.items →
-    ∃ owns, Live (plan j exec w.1 owns) (context j sp r id) r.rsi w.2.1 m ∧
+    bounded w.2.2 ∧ ∃ owns, Live (plan j exec w.1 owns) (context j sp r id) r.rsi w.2.1 m ∧
       Contracts (plan j exec w.1 owns) (context j sp r id) h
 
 theorem command (j : Input) (c : Calls I S) (exec : Run I S) (rep : Rep I S)
@@ -287,10 +292,11 @@ theorem command (j : Input) (c : Calls I S) (exec : Run I S) (rep : Rep I S)
   apply Invocation.result _ _ _ _ _ _ _ _ _ user (by omega) tag bound
   refine ⟨load,?_⟩
   intro m r w id ok items
-  obtain ⟨owns,live,spec⟩ := start _ _ _ id ok items
+  obtain ⟨fits,owns,live,spec⟩ := start _ _ _ id ok items
   obtain ⟨sources,input,requests⟩ := load.supplied a.allocated (fun _ _ => rfl)
   have size := (prepared j _ sources input requests load.pages).2.1
   exact entered (plan j exec w.1 owns) h j limit (rsp-528) m r id w.2.1 w.2.2
-    (by omega) (by omega) rfl rfl size live ok.2.2.2 spec
+    (by omega) (by omega) rfl rfl size live
+    ⟨ok.2.2.2.1,ok.2.2.2.2.1,ok.2.2.2.2.2,fits⟩ spec
 
 end RequestLoop

@@ -104,7 +104,7 @@ def bridge_proof():
     validation = root / "proofs/Validation.antt"
     declarations = root / "proofs/Declarations.antt"
     rules = equations(specs, "abbrev pub value_type :", "abbrev pub vector :")
-    rules += equations(specs, "abbrev pub result_type :", "abbrev pub arguments :")
+    rules += result_type_equations()
     rules += equations(root / "proofs/FrameRules.antt", "Active = Option (Bool × List ℕ)")
     rules += equations(scoped, "abbrev fresh : Active", "abbrev Agrees :")
     definitions = equations(root / "specs/Operators.antt", "abbrev pub conversion :")
@@ -772,14 +772,28 @@ def argument_equations():
     return equations(specs, "abbrev pub accepts :", "abbrev pub fixed_bits :")
 
 
+def result_type_equations():
+    specs = Path(__file__).resolve().parents[1] / "specs/Lib.antt"
+    return equations(specs, "abbrev pub result_type :", "abbrev pub arguments :")
+
+
+def size_equations():
+    specs = Path(__file__).resolve().parents[1] / "specs/Lib.antt"
+    return equations(specs, "abbrev pub code_size :", "-- Shared limit")
+
+
+def run_equations():
+    specs = Path(__file__).resolve().parents[1] / "specs/Lib.antt"
+    return equations(specs, "abbrev pub run :", "abbrev pub Request :")
+
+
 def entry_execution():
     root = Path(__file__).resolve().parents[1]
-    specs = root / "specs/Lib.antt"
     machine = root / "proofs/Machine.antt"
     rules = argument_equations()
     rules += index_equations()
-    rules += equations(specs, "abbrev pub code_size :", "-- Shared limit")
-    rules += equations(specs, "abbrev pub run :", "abbrev pub Request :")
+    rules += size_equations()
+    rules += run_equations()
     rules += equations(machine, "abbrev pub size_of :", "pub linked :")
     rules += equations(machine, "abbrev pub frame :", "abbrev pub project :")
     rules += equations(root / "proofs/Continuations.antt", "abbrev pub view :", "-- Distance to")

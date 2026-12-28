@@ -10,7 +10,8 @@ from wasmcert_proof import (address_equations, argument_equations, batch_equatio
                             constant_equations, equations, export_equations, index_equations,
                             integer_equations, invoke_equations, load_equations, lookup_equations,
                             prepared_equations, provider_equations, read_equations, request_id_equations,
-                            store_equations, trace_equations, write_equations)
+                            result_type_equations, run_equations, size_equations, store_equations,
+                            trace_equations, write_equations)
 
 
 root = Path(__file__).resolve().parents[1]
@@ -194,6 +195,45 @@ def batch():
     return "\n".join(result)
 
 
+def entries():
+    parts = []
+    groups = [
+        ("result_type", "def result_type : List Nat → Nat", result_type_equations()),
+        ("execution", "def execution : Nat → List Instance → State S → Outcome S × Nat",
+         equations(root / "specs/Lib.antt", "abbrev pub execution :", "abbrev pub code_size :")),
+        ("code_size", "def code_size : Implementation → Nat → Option Nat", size_equations()),
+        ("run", "def run (instances : List Instance) (index : Address) (args : List Nat)\n"
+                "    (store : Batch.Store S) (budget : Invoke.Fuel) : Outcome S × Invoke.Fuel :=", run_equations()),
+    ]
+    for name, signature, rules in groups:
+        clauses = [signature]
+        for rule in rules:
+            lhs, rhs = rule.split(" =", 1)
+            if name != "run":
+                args = lhs.removeprefix(name + " ").replace("∷", "::").replace("(t :: ts)", "(t :: _)")
+                if name == "execution":
+                    args = args.replace("zero _ machine", "0, _, machine").replace(
+                        "(suc fuel) instances machine", "fuel+1, instances, machine")
+                elif name == "code_size":
+                    args = ", ".join(args.rsplit(" ", 1))
+                clauses.append(f"  | {args} =>")
+            elif lhs != "run instances index args store budget":
+                raise ValueError(f"Unknown run equation: {lhs}")
+            rhs = rhs.replace("machine.2", "machine.2.2").replace("body.1", "body.2")
+            for var in ("budget", "index", "step"):
+                rhs = rhs.replace(var + ".1", var + ".2").replace(var + ".0", var + ".1")
+            rhs = rhs.replace("m.funcs", "m.other.funcs").replace("m.code", "m.other.code")
+            rhs = rhs.replace("execution limit", "execution cycle limit").replace("Some", "some").replace("None", "none")
+            rhs = rhs.replace("elim ", "match ").replace(" [\n", " with\n").replace("↦", "=>")
+            rhs = rhs.replace("Outcome × Fuel", "Outcome S × Invoke.Fuel").replace(" : Invocation", " : Frame")
+            rhs = rhs.replace(" : Machine", " : State S").replace(" : ℕ", " : Nat")
+            rhs = re.sub(r"let (.*?) =", r"let \1 :=", rhs).replace(" in\n", "\n")
+            rhs = re.sub(r"^ +\]\n?", "", rhs, flags=re.M).rstrip()
+            clauses[-1] += rhs
+        parts.append("\n".join(clauses))
+    return "\n\n".join(parts)
+
+
 def invocation():
     # Keep the abstract calls as parameters. Project RefValue names to
     # their bytes as in the Coq translation of the same three equations.
@@ -302,6 +342,7 @@ def main():
     check("Request.lean", request_ids(), "specs/Lib.antt")
     check("Export.lean", exports(), "specs/Lib.antt")
     check("Batch.lean", batch(), "specs/Lib.antt")
+    check("Entry.lean", entries(), "specs/Lib.antt")
     check("Machine.lean", machine_definitions(), "proofs/Machine.antt")
     modules = {
         "Integer": "add sub mul divU remU divS remS bitAnd bitOr bitXor shl shrU shrS rotR rotL "
@@ -333,6 +374,10 @@ def main():
         "Results": "report written appended",
         "RequestLoop": "batch entered command",
         "Machine": "exact_result",
+        "Entry": "trace remaining",
+        "Evaluate": "tag steps result",
+        "Run": "checkedEntry entry limit saturation fits started",
+        "Execution": "result command",
     }
     with tempfile.TemporaryDirectory() as tmp:
         env = {**os.environ, "LEAN_PATH": tmp}
