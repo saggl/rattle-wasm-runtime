@@ -6,12 +6,7 @@ from pathlib import Path
 import subprocess
 
 
-def replay(exporter, env, modules, theorems):
-    work = Path(env["LEAN_PATH"])
-    export = work / "claims.ndjson"
-    with export.open("wb") as stream:
-        subprocess.run([exporter, *modules, "--", *theorems], stdout=stream, env=env, check=True)
-
+def check_exported(export, theorems):
     # Export format 3.1 interns names by component. Check that the exporter
     # actually included every requested theorem before replay.
     names = {0: ""}
@@ -27,6 +22,14 @@ def replay(exporter, env, modules, theorems):
     if missing:
         raise ValueError(f"Missing exported theorems: {sorted(missing)}")
     print(f"Exported all {len(theorems)} Lean theorems", flush=True)
+
+
+def replay(exporter, env, modules, theorems):
+    work = Path(env["LEAN_PATH"])
+    export = work / "claims.ndjson"
+    with export.open("wb") as stream:
+        subprocess.run([exporter, *modules, "--", *theorems], stdout=stream, env=env, check=True)
+    check_exported(export, theorems)
 
     config = work / "nanoda.json"
     config.write_text(json.dumps({

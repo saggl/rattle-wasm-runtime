@@ -107,6 +107,9 @@ Verifying the entire executable remains open.
 
 ## Build and test
 
+For native proof checking on Apple Silicon, see [the macOS development
+environment](MACOS.md). The runtime target and Linux CI remain x86-64-v3.
+
 On x86-64-v3 Linux, install Bash, curl, GNU tar and coreutils, gzip,
 GNU binutils (including `readelf` under `/usr/bin`), bubblewrap with
 user namespaces enabled, and Python 3. Choose a build

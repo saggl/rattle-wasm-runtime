@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Check typing, instantiation and execution against a fresh WasmCert-Coq v1.0 build."""
 
+import argparse
 from pathlib import Path
 import re
 import subprocess
@@ -1174,9 +1175,13 @@ def instruction_index(grammar, index):
     return sorted(names), forms, memory, numeric
 
 
-def core_instructions():
+def archive_file(directory, repo, rev):
+    return directory / f"{repo.split('/')[-1]}-{rev}.tar.gz" if directory is not None else None
+
+
+def core_instructions(archives=None):
     rev, digest = Path(__file__).with_name("core-version").read_text().split()
-    with source("WebAssembly/spec", rev, digest) as archive:
+    with source("WebAssembly/spec", rev, digest, archive_file(archives, "WebAssembly/spec", rev)) as archive:
         root = f"spec-{rev}/document/core"
         grammar = archive.extractfile(f"{root}/binary/instructions.rst").read().decode()
         index = archive.extractfile(f"{root}/appendix/index-instructions.rst").read().decode()
@@ -1418,7 +1423,7 @@ def audit_commands(work, paths):
         check_command_assumptions(theorem, report)
 
 
-def prove(work):
+def prove(work, archives=None):
     # Load only regular .v files from the required theory directories.
     theories = {
         f"WasmCert-Rocq-{REV}/theories": "Wasm",
@@ -1440,7 +1445,7 @@ def prove(work):
         ("AbsInt/CompCert", "v3.12",
          "ebd1d1f281995ed874736b20f178361120fe1df59dda9bf4be431fab864cf7d4"),
     ]:
-        with source(repo, rev, digest) as archive:
+        with source(repo, rev, digest, archive_file(archives, repo, rev)) as archive:
             for member in archive:
                 path = Path(member.name)
                 if not member.isfile() or path.suffix != ".v" or str(path.parent) not in theories:
@@ -1523,7 +1528,7 @@ def prove(work):
         "LinkedPlacement": Path(__file__).with_name("LinkedPlacement.v").read_text(),
         "LinkedStartup": linked_startup(),
         "LinkedRequests": linked_requests(),
-        "CoreInstructions": core_instructions(),
+        "CoreInstructions": core_instructions(archives),
         "CoreFunctions": Path(__file__).with_name("CoreFunctions.v").read_text(),
         "CoreInitializers": Path(__file__).with_name("CoreInitializers.v").read_text(),
         "CoreSections": Path(__file__).with_name("CoreSections.v").read_text(),
@@ -1585,5 +1590,9 @@ def prove(work):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--archives", type=Path,
+                        help="read all pinned REPOSITORY-REVISION.tar.gz archives locally; never download")
+    args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
-        prove(Path(tmp))
+        prove(Path(tmp), args.archives)

@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+# Install the existing Lean versions as native Apple Silicon tools.
+set -euo pipefail
+
+if [[ $(uname -s) != Darwin || $(uname -m) != arm64 ]]; then
+    echo "This setup requires an Apple Silicon Mac." >&2
+    exit 1
+fi
+if (( $# != 1 )); then
+    echo "Usage: ./setup-macos CACHE_DIR" >&2
+    exit 2
+fi
+for tool in gh shasum tar zstd; do command -v "$tool" >/dev/null; done
+mkdir -p "$1"
+cache=$(cd "$1" && pwd)
+mkdir -p "$cache/downloads"
+work=$(mktemp -d "$cache/setup.XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
+
+install_lean() {
+    local version=$1 sha=$2 name archive
+    name="lean-$version-darwin_aarch64"
+    archive="$name.tar.zst"
+    if [[ ! -f $cache/downloads/$archive ]]; then
+        gh release download "v$version" --repo leanprover/lean4 \
+            --pattern "$archive" --dir "$work"
+        echo "$sha  $work/$archive" | shasum -a 256 --check
+        mv "$work/$archive" "$cache/downloads/$archive"
+    else
+        echo "$sha  $cache/downloads/$archive" | shasum -a 256 --check
+    fi
+    # Re-extract the checked archive, including on subsequent runs.
+    tar --zstd -xf "$cache/downloads/$archive" -C "$work"
+    if [[ -e $cache/$name ]]; then
+        mv "$cache/$name" "$work/previous-$name"
+    fi
+    mv "$work/$name" "$cache/$name"
+    "$cache/$name/bin/lean" --version
+}
+
+# 4.15 predates release-asset digests: its checksum was recorded from the
+# official release. The other two also match GitHub's published asset digests.
+install_lean 4.15.0 615a98fa32237cfe1ced289af3d31947e852131947ae1841c9480c2ebddb6713
+install_lean 4.34.1 65f22a4f047738ec742667b3247e836a86ebf06eabc12655c3dee00637e37866
+install_lean 4.35.0 c0c6f34f35ba1dcc5c4a5fd106fefab9eb5e8469712624dd2c868d51b63177c2
+
+{
+    printf 'export LEAN415=%q\n' "$cache/lean-4.15.0-darwin_aarch64"
+    printf 'export LEAN434=%q\n' "$cache/lean-4.34.1-darwin_aarch64"
+    printf 'export LEAN435=%q\n' "$cache/lean-4.35.0-darwin_aarch64"
+    # Expand these variables when the generated environment is sourced.
+    # shellcheck disable=SC2016
+    printf 'export PATH="$LEAN415/bin:$LEAN435/bin:$PATH"\n'
+} > "$cache/lean-env"
+printf 'Load the tools with: source %q\n' "$cache/lean-env"

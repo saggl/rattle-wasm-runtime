@@ -39,16 +39,10 @@ jobs:
           echo "47bf4bbd78f70c2e9670598ab7124d92b6efb7330ff33e5fbb4030f6fd72e4e4  $archive" | sha256sum --check
           tar --zstd -xf "$archive"
           export PATH="$PWD/lean-4.34.1-linux/bin:$PATH"
-          sed -n '/^def code : List Nat :=/,/\]/p' lean/Arguments.lean | sed 's/def code/def arguments/' > inputs
-          sed -n '/^def code : List Nat :=/,/\]/p' lean/Relocate.lean | sed 's/def code/def relocation/' >> inputs
-          sed '/^-- INPUTS$/r inputs' tests/Processor.lean > "$RUNNER_TEMP/Processor.lean"
           (cd exporter && lake build lean4export)
-          model="$PWD/notes/notes/000015-processor-model/lean"
-          (cd "$model" && lake build +Isa.X86.Decode:olean +Isa.Sem:olean)
-          export LEAN_PATH="$RUNNER_TEMP:$model/.lake/build/lib/lean"
-          lean -DwarningAsError=true --root="$RUNNER_TEMP" -o "$RUNNER_TEMP/Processor.olean" "$RUNNER_TEMP/Processor.lean"
-          exporter/.lake/build/bin/lean4export Processor -- argumentsDecoded relocationDecoded > processor.ndjson
-          con-leche --verified --jobs=2 processor.ndjson
+          python3 -B tests/processor_proof.py \
+            --model notes/notes/000015-processor-model/lean \
+            --replay exporter/.lake/build/bin/lean4export
 
   replay:
     runs-on: ubuntu-26.04

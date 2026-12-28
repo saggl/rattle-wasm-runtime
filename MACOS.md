@@ -1,0 +1,177 @@
+# Developing on Apple Silicon
+
+The proof checkers run natively on ARM64. The runtime still targets
+x86-64-v3 Linux. Keep the pinned compiler, executable byte checks and
+Linux CI as the evidence for that target. An ARM64 proof-checker build
+does not turn the runtime into an ARM64 executable.
+
+## Lean and independent kernels
+
+Install the Xcode command-line tools, GitHub CLI, Python 3.11 or newer
+and zstd. With Homebrew already installed:
+
+```sh
+HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install gh python@3.14 zstd
+cache="$HOME/Library/Caches/rattle-wasm-runtime"
+./setup-macos "$cache"
+source "$cache/lean-env"
+python3.14 -B tests/lean_proof.py
+```
+
+`setup-macos` checks SHA-256 before extracting each official ARM64 release.
+It installs Lean 4.15.0 for the existing runtime proofs, 4.34.1 for the
+processor model, and 4.35.0 for con-leche and nanoda. It changes no shell
+startup files or project toolchain pins. Allow about 12 GiB for these
+archives and extracted tools. The 4.15 archive predates GitHub's published
+asset digests; its checksum records the archive obtained from the official
+release. This pins subsequent downloads, not the authenticity of that
+first acquisition.
+
+Fetch the same exporter revisions as Linux CI into a separate directory:
+
+```sh
+mkdir -p "$cache/sources"
+gh repo clone leanprover/lean4export "$cache/sources/exporter-4.15"
+git -C "$cache/sources/exporter-4.15" checkout --detach 20c4a64aa1b76f7c79a6db15d089084359f8c3dc
+gh repo clone leanprover/lean4export "$cache/sources/exporter-4.34"
+git -C "$cache/sources/exporter-4.34" checkout --detach 076e8e57707e813375e8f9da8bf989799ace9680
+```
+
+On macOS 26, the old bundled linker can produce an exporter rejected by
+dyld with `__DATA_CONST segment missing SG_READ_ONLY flag`. Use Apple
+Clang to build that exporter, with GMP from the pinned Lean distribution.
+Clean a previous build first because changing `LEAN_CC` alone does not
+invalidate Lake's existing executable.
+
+```sh
+(
+  cd "$cache/sources/exporter-4.15"
+  PATH="$LEAN415/bin:$PATH" lake clean
+  LEAN_CC=/usr/bin/clang MACOSX_DEPLOYMENT_TARGET=14.0 \
+    LIBRARY_PATH="$LEAN415/lib" PATH="$LEAN415/bin:$PATH" lake build lean4export
+)
+python3.14 -B tests/lean_proof.py \
+  --replay "$cache/sources/exporter-4.15/.lake/build/bin/lean4export"
+```
+
+This changes the host build of the exporter, not the Lean kernel or the
+proof statements. Nanoda checks the exported terms independently.
+
+For the processor checks:
+
+```sh
+gh repo clone anthropics/crypto-notes "$cache/sources/processor-model" -- --filter=blob:none --no-checkout
+git -C "$cache/sources/processor-model" sparse-checkout set notes/000015-processor-model tools/lean
+git -C "$cache/sources/processor-model" checkout --detach a9d52cd52f439085d5bcb306a8c318cd258878e9
+(
+  cd "$cache/sources/exporter-4.34"
+  PATH="$LEAN434/bin:$PATH" lake build lean4export
+)
+PATH="$LEAN434/bin:$PATH" python3.14 -B tests/processor_proof.py \
+  --model "$cache/sources/processor-model/notes/000015-processor-model/lean" \
+  --replay "$cache/sources/exporter-4.34/.lake/build/bin/lean4export"
+```
+
+The shared runner extracts the exact literal byte lists also used by the
+ELF tests, checks the Lean version and theorem assumptions, verifies that
+every requested theorem was exported, and invokes con-leche in verified
+mode. It does not execute x86 instructions on the Mac.
+
+## Coq
+
+Use a separate opam root and switch. The proof versions match Debian
+bookworm CI: Coq 8.16.1, MathComp ssreflect 1.15.0, ExtLib 0.11.7 and
+Flocq 4.1.0. The host OCaml compiler is independent of the modeled
+CompCert target, which remains x86-64.
+
+```sh
+HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install opam gmp pkgconf
+export OPAMROOT="$cache/opam"
+opam init --bare --no-setup --yes
+opam switch create coq-8.16.1 ocaml-base-compiler.4.14.5 --jobs=8 --yes
+gh repo clone coq/opam-coq-archive "$cache/sources/coq-packages"
+git -C "$cache/sources/coq-packages" checkout --detach 39ff49be3a18fbb4e1b482004f793b3d7c026a0d
+opam repository add coq-released "$cache/sources/coq-packages/released" --switch=coq-8.16.1 --yes
+opam install --switch=coq-8.16.1 --jobs=8 --yes \
+  dune.3.6.2 ocamlfind.1.9.8 zarith.1.14 coq.8.16.1 \
+  coq-mathcomp-ssreflect.1.15.0 coq-ext-lib.0.11.7 coq-flocq.4.1.0
+```
+
+OCaml 4.14.2 built on this Mac but Dune crashed while configuring Coq,
+under both Dune 3.23.1 and 3.6.2. With OCaml 4.14.5 the same configuration
+proceeded. This is a host-tool compatibility observation, not a change to
+Coq's proof assumptions.
+
+The optional `--archives` argument makes the proof run use only local
+source archives, with the original digest checks and no download fallback:
+
+```sh
+mkdir -p "$cache/archives"
+gh api https://codeload.github.com/WasmCert/WasmCert-Rocq/tar.gz/1fda06ea0d52caae1ece83af109b48a9838b3869 \
+  > "$cache/archives/WasmCert-Rocq-1fda06ea0d52caae1ece83af109b48a9838b3869.tar.gz"
+gh api https://codeload.github.com/coq-community/parseque/tar.gz/v0.2.1 \
+  > "$cache/archives/parseque-v0.2.1.tar.gz"
+gh api https://codeload.github.com/AbsInt/CompCert/tar.gz/v3.12 \
+  > "$cache/archives/CompCert-v3.12.tar.gz"
+gh api https://codeload.github.com/WebAssembly/spec/tar.gz/977f97014c962f7bd1291fcc6d28b41a924882bf \
+  > "$cache/archives/spec-977f97014c962f7bd1291fcc6d28b41a924882bf.tar.gz"
+opam exec --switch=coq-8.16.1 -- python3.14 -B tests/wasmcert_proof.py --archives "$cache/archives"
+```
+
+The default invocation used by Linux CI is unchanged.
+
+## Sail and the memory budget
+
+The pinned [processor note's Sail instructions](https://github.com/anthropics/crypto-notes/blob/a9d52cd52f439085d5bcb306a8c318cd258878e9/notes/000015-processor-model/lean/sail/README.md)
+report 64 GB and three to six hours for both models. Most time goes to
+the generated Arm model. An x86 proof is data for the host Lean kernel;
+its proof checking does not require an x86 host. Start with the SailX86
+target and a small number of workers, leaving memory for macOS. Measure
+peak memory before increasing concurrency. Do not equate 18 cores with
+18 safe simultaneous large Lean jobs.
+
+The source-generation pins are Sail `9bd2f40e655dbd8bbc6f717bf0eef466be04acde`,
+lean-sail `e4745c82fe329f162700020dcd31da6b342473b9`, sail-x86
+`1829cb6ecc5f924b0fd920582953a2402357a12a` and sail-arm
+`329d5009fe33afcf6fa2cda0e52c1c1ed3d8a1d8`. The build also needs OCaml 5.3
+and Dune 3.23, in a switch separate from Coq. Preserve the upstream patches
+and compare generated Lean against `generated.txt` before using its
+theorems. A successful build alone does not establish those checks.
+
+Keep these obligations separate:
+
+| Work | Host requirement and evidence |
+|---|---|
+| Lean proofs of an x86 model | Native ARM64 Lean can check them; record proof and axiom checks. |
+| Generating patched Sail models | Reproduce pinned sources, patches and generated-file digests; native macOS portability still needs validation. |
+| Upstream processor comparisons | Linux signal frames and 4 KiB pages; macOS uses 16 KiB pages on this machine. |
+| Upstream `doubles` tests | An x86-64 processor with FMA. |
+| Full x86 mutation tests | The upstream requirements include AVX-512, IFMA, VBMI2, VNNI, GFNI and VAES. |
+| Rattle executable tests | Linux x86-64-v3 and bubblewrap; retained in CI. |
+
+An ARM64 Linux VM can supply Linux APIs and 4 KiB pages. It cannot provide
+native x86 hardware evidence. QEMU results must be labeled as emulation
+tests. The upstream script can skip unsupported stages; a skipped stage
+must not be reported as a successful verification.
+
+Sail correspondence also assumes the upstream state relation, patches,
+mapped pages, system configuration and absence of external interference.
+It does not prove that the physical processor implements Sail, or cover
+ELF loading and the complete Linux process.
+
+## Initial machine audit
+
+On 28 December 2026: Apple M5 Max, 18 CPU cores, 128 GiB RAM, macOS 26.7.3,
+about 843 GiB initially free, Apple Clang 21.0.0, Python 3.14.6 and GitHub
+CLI 2.92.0. The clean starting revision was `793cdfd12bf9109c986c664c5ccb160b34fcb91b`;
+its normal and independent Linux CI runs both passed.
+
+Native Lean checked all 143 runtime theorems and all six statement
+mutations. Nanoda accepted the export's 6,439 declarations. The two
+processor decoder theorems passed with Lean 4.34.1 and con-leche accepted
+4,013 declarations in verified mode. These counts describe the starting
+proof suite, not a complete native execution proof.
+
+The full native Coq run also passed, including `coqchk`, its context audit
+and the command-theorem assumption checks. The AnTT compiler and native
+executable tests still require the retained Linux x86-64 CI jobs.

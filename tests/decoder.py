@@ -10,19 +10,13 @@ import subprocess
 import sys
 from time import perf_counter_ns
 
+from lean_bytes import lean_bytes
 from context_cases import (
     bad_globals, bad_sections, calling_start, constants, custom, global_get, header, imported_context,
     imported_start, indirect_writer, missing_imports, name_cases, origin, padded_whole, parts, relay, resource_section,
     resources, small_section, start_cases, start_relay, trapping_start, updating_provider, whole,
     write_return, write_trap,
 )
-
-
-def lean_bytes(source, name):
-    literal = source.split(f"def {name} : List Nat :=", 1)[1].split("]", 1)[0].strip()
-    if not re.fullmatch(r"\[0x[0-9a-f]{2}(?:,\s+0x[0-9a-f]{2})*", literal):
-        raise SystemExit(f"Expected {name} as a literal list of bytes")
-    return bytes(int(byte, 16) for byte in literal[1:].split(","))
 
 
 def load_segments(image, rows):
