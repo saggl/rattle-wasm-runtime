@@ -296,7 +296,7 @@ Theorem step f prev before :
 Proof.
   intros ready depth_ok (caller & rs & cfg & plug & suspended & (m & body & C & member & declared & state) & ->).
   destruct (one_step _ _ _ _ _ _ _ _ _ _ _ declared state) as
-    [g after move reduced next|result stop reduced typed|
+    [g after move reduced _ next|result stop reduced typed|
      ref ls below rest selector j args results tail enabled bound signature -> call resume|
      ref ls vs rest op bs i ts enabled bound -> fetched ins permit typed stack resume].
   - eapply more; [exact (move prev t)|exact paired|exact (lift _ _ _ _ _ _ suspended reduced)|].

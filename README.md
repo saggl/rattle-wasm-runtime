@@ -78,7 +78,9 @@ resulting store from one request to the next, including indirect calls
 to byte capabilities. For every matching starting store, the metered
 replay rules admit exactly the runtime model's report. For each typed
 entry, [Coq](tests/MixedCalls.v) also relates finite and infinite runs
-to the mixed execution rules without choosing a fuel budget.
+to the mixed execution rules without choosing a fuel budget. An
+infinite run yields an infinite sequence of WasmCert reductions or
+explicit Core corrections starting at the invocation.
 
 The [reference rules](tests/Reference.v) use WasmCert reductions and
 explicit rules for 36 numeric instructions and five signed loads.
@@ -2409,10 +2411,21 @@ after any finite number of steps. A call-depth or output limit ends a
 finite trace. With one extra unit of fuel it leaves that unit unused.
 An infinite execution consumes every finite allowance.
 
-Each paired step requires a guest or authorized host transition and a
-matching WasmCert path. The path may take zero reductions for bookkeeping.
-The converse applies to these paired steps. It remains open whether every
-independently chosen WasmCert execution has such a pairing.
+A runtime step may need zero reference reductions. For example, after a
+branch the interpreter can still have an end marker to consume.
+[`MixedCalls.productive`](tests/MixedCalls.v) proves that an infinite
+run cannot consist of such steps forever. Count the remaining flat
+instructions plus one return in each active and suspended frame. Each
+empty path decreases that sum. A call that pushes a frame has a dispatch
+reduction, and a branch back to a loop has a branch reduction even if
+the same instructions reappear. Starting at the invocation, each step
+of [`CombinedStore.diverges`](tests/CombinedStore.v) requires one WasmCert
+reduction or one explicit Core correction.
+
+The converse in `infinite_exact` applies to paired steps. Each requires
+a guest or authorized host transition and a matching reference path.
+Whether every independently chosen WasmCert execution has such a
+pairing remains open.
 
 [MixedLinking.staged](tests/MixedLinking.v) constructs the closures and
 resolves function imports at every stage, including before startup.

@@ -22,6 +22,7 @@ Section Program.
 Variables (all : list instance) (s : store) (w : store_record) (p : program).
 Local Notation image := (B.attach all).
 Local Notation path := (B.path true).
+Local Notation red := (reduce_tuple (host_instance:=byte_host)).
 Local Notation at_channel := (B.project all).
 Local Notation slot := (M.host_address all).
 Local Notation invoke u caller a args :=
@@ -90,17 +91,17 @@ Proof.
     exists a. split; [exact bound|]. intros channel. now apply r_call.
 Qed.
 
-Lemma dispatch_path c u caller ref n ls below rest args selector j a :
+Lemma dispatch_step c u caller ref n ls below rest args selector j a :
   dispatch u ref selector j [AI_invoke a] ->
-  path (at_channel c (body_at u caller ref n ls
+  red (at_channel c (body_at u caller ref n ls
     (surround below (FunctionExecution.call_code args selector j) rest)))
     (at_channel c (FunctionExecution.suspended caller n ls below rest (invoke u ref a args))).
 Proof.
   intros call. unfold body_at. rewrite <- MemoryExecution.surround_code.
-  change (path (at_channel c (FunctionExecution.suspended caller n ls below rest
+  change (red (at_channel c (FunctionExecution.suspended caller n ls below rest
     (tt,u,ref,to_e_list (FunctionExecution.call_code args selector j))))
     (at_channel c (FunctionExecution.suspended caller n ls below rest (invoke u ref a args)))).
-  rewrite !B.suspend_project. apply B.lift,rt_step. left.
+  rewrite !B.suspend_project. apply B.lift_step.
   cbn [B.project reduce_tuple]. unfold FunctionExecution.call_code. rewrite <- MemoryExecution.surround_code.
   eapply r_label with (lh:=LH_base args []); [exact (call c)|reflexivity|reflexivity].
 Qed.
@@ -177,6 +178,35 @@ Proof.
   apply IHsuspended. rewrite !B.suspend_project. now apply B.lift.
 Qed.
 
+Lemma lift_reduction prev caller rs plug c x y :
+  saved prev caller rs plug -> red (at_channel c x) (at_channel c y) ->
+  red (at_channel c (plug x)) (at_channel c (plug y)).
+Proof.
+  intros suspended. revert x y. induction suspended; intros x y step; [exact step|].
+  apply IHsuspended. rewrite !B.suspend_project. now apply B.lift_step.
+Qed.
+
+(* Include one return per frame. Resuming a caller changes its operands
+   but leaves its address and program counter unchanged. *)
+Fixpoint weight (frames : list activation) :=
+  match frames with
+  | [] => 0
+  | f :: stack => S (remaining all f + weight stack)
+  end.
+
+Definition moves n k x y := B.positive true x y \/ (x = y /\ k < n).
+
+Lemma decreases n k x y : k < n -> path x y -> moves n k x y.
+Proof.
+  intros smaller steps. destruct (B.first _ _ _ steps); [now right|now left].
+Qed.
+
+Lemma moves_path n k x y : moves n k x y -> path x y.
+Proof.
+  intros [(z & step & more)|[-> _]]; [|apply rt_refl].
+  eapply rt_trans; [apply rt_step; exact step|exact more].
+Qed.
+
 Section Current.
 Variables (t : store) (u : store_record).
 Hypotheses (stable : layout u = layout w) (same : StateAccess.agrees t u).
@@ -185,7 +215,8 @@ Inductive advance (f : activation) prev before : Prop :=
 | more g stack state final next :
     step_once all f prev t = More g stack state ->
     StateAccess.agrees state final -> layout final = layout w ->
-    path (at_channel (output t) before) (at_channel (output state) next) ->
+    moves (weight (f::prev)) (weight (g::stack))
+      (at_channel (output t) before) (at_channel (output state) next) ->
     live final g stack next -> advance f prev before
 | finish result state :
     step_once all f prev t = Done (FrameExecution.returned state result) ->
@@ -210,7 +241,10 @@ Proof.
   intros suspended move paired reduced typed. destruct result as [vs|].
   - destruct suspended as [|saved_frame prev ref results caller rs plug ls below rest resume next].
     + apply (finish _ _ _ (Some vs) state); assumption.
-    + eapply more; [exact move|exact paired|exact stable|exact reduced|].
+    + eapply more; [exact move|exact paired|exact stable| |].
+      { apply decreases; [|exact reduced]. cbn [weight].
+        change (S (remaining all saved_frame + weight prev) <
+          S (remaining all f + S (remaining all saved_frame + weight prev))). lia. }
       exists caller,rs. eexists. exists plug. split; [exact resume|]. split.
       * apply running_guest. exact (next u vs typed).
       * cbn [FunctionExecution.result_code]. now rewrite restore.
@@ -284,11 +318,20 @@ Proof.
   2: { eapply host_step; eassumption. }
   destruct guest as (m & body & ctx & member & declared & state).
   destruct (one_step _ _ _ _ _ _ _ _ _ _ _ declared state) as
-    [g after move reduced next|result stop reduced typed|
+    [g after move reduced advances next|result stop reduced typed|
      ref ls below rest selector j args results tail enabled bound signature -> call resume|
      ref ls vs rest op bs i ts enabled bound -> fetched ins permit typed stack resume].
   - eapply more; [exact (move prev t)|exact same|exact stable| |].
-    + eapply lift; [exact suspended|]. exact (B.execution all true (output t) _ _ reduced).
+    + destruct advances as [smaller|(x & y & prefix & jump & suffix)].
+      * apply decreases; [cbn [weight]; lia|].
+        eapply lift; [exact suspended|]. exact (B.execution all true (output t) _ _ reduced).
+      * left. eapply B.through with (y:=at_channel (output t) (plug x))
+          (z:=at_channel (output t) (plug y)).
+        -- eapply lift; [exact suspended|]. exact (B.execution all true (output t) _ _ prefix).
+        -- left. eapply lift_reduction; [exact suspended|].
+           destruct x as [[[hs st] fr] es],y as [[[hs' st'] fr'] es'].
+           exact (B.transport all (output t) _ _ _ _ _ _ _ _ jump).
+        -- eapply lift; [exact suspended|]. exact (B.execution all true (output t) _ _ suffix).
     + exists caller,rs,after,plug. split; [assumption|]. split; [|reflexivity].
       apply running_guest. exists m,body,ctx. auto.
   - eapply settle; [exact suspended|apply stop|exact same| |assumption].
@@ -309,9 +352,10 @@ Proof.
       destruct (Nat.ltb (length prev) 1023) eqn:ok.
       * eapply more with (next:=plug (FunctionExecution.suspended caller (length rs) ls below rest cfg));
           [exact call|exact same|exact stable| |].
-        -- eapply lift; [exact suspended|]. eapply rt_trans.
-           ++ exact (dispatch_path _ _ _ _ _ _ _ _ args _ _ _ dispatch_ok).
-           ++ rewrite !B.suspend_project. now apply B.lift.
+        -- left. eexists. split.
+           ++ left. eapply lift_reduction; [exact suspended|].
+              exact (dispatch_step _ _ _ _ _ _ _ _ args _ _ _ dispatch_ok).
+           ++ eapply lift; [exact suspended|]. rewrite !B.suspend_project. now apply B.lift.
         -- exists ref,results,cfg,(fun x => plug (FunctionExecution.suspended caller (length rs) ls below rest x)).
            split; [|now split]. apply push; [exact suspended|].
            intros final vs types. exists m,body,ctx. split; [exact member|]. split; [exact declared|].
@@ -325,7 +369,9 @@ Proof.
       (StoreEffects.sound _ _ safe) ready_here fetched ins permit typed stack) as
       [(state' & final & us & updated & fixed & channel & types & move & reduced)|(trap & reduced)].
     + eapply more; [exact (move prev)|exact updated|exact (eq_trans fixed stable)| |].
-      * rewrite channel. eapply lift; [exact suspended|]. apply B.execution. apply (reduced caller (length rs) ls rest).
+      * apply decreases; [pose proof (walked _ _ _ _ (words us ++ T.saved ls) (locals f) fetched);
+          cbn [weight]; lia|].
+        rewrite channel. eapply lift; [exact suspended|]. apply B.execution. apply (reduced caller (length rs) ls rest).
       * exists caller,rs. eexists. exists plug. split; [exact suspended|]. split; [|reflexivity].
         apply running_guest. exists m,body,ctx. split; [exact member|]. split; [assumption|].
         exact (change_store _ _ _ _ _ _ _ _ _ _ _ (resume us types) final).
@@ -384,7 +430,8 @@ Definition aligned f prev t cfg u :=
 
 Definition edge f prev t cfg g stack state next :=
   M.step plan all f prev t (More g stack state) /\
-  path (at_channel (output t) cfg) (at_channel (output state) next).
+  moves (weight (f::prev)) (weight (g::stack))
+    (at_channel (output t) cfg) (at_channel (output state) next).
 
 Definition stopped f prev t cfg u out :=
   M.step plan all f prev t (Done out) /\ terminal prev t cfg u out.
@@ -426,7 +473,7 @@ Proof.
     destruct (ih v after there) as (z & cfg & finish & more).
     exists z,cfg. split; [assumption|].
     destruct here as (_ & _ & _ & fixed & same & active).
-    eapply charge; [exact fixed|exact same|exact active|exact transition|exact reduced|exact more].
+    eapply charge; [exact fixed|exact same|exact active|exact transition|exact (moves_path _ _ _ _ reduced)|exact more].
 Qed.
 
 (* For any finite allowance, compare the actual invocation in a store
@@ -617,6 +664,33 @@ Proof.
       cbn [MachineTrace.Derives]. rewrite move. auto.
 Qed.
 
+(* Skip only a finite number of empty paths. Each such charge
+   strictly decreases the sum over the active and suspended frames. *)
+Lemma next_action f prev t cfg u :
+  infinite f prev t cfg u ->
+  exists mid g stack state next v,
+    B.action true (at_channel (output t) cfg) mid /\
+    path mid (at_channel (output state) next) /\ infinite g stack state next v.
+Proof.
+  remember (weight (f::prev)) as n eqn:size. revert f prev t cfg u size.
+  induction n as [n ih] using lt_wf_ind. intros f prev t cfg u size stream.
+  destruct stream as [f prev t cfg u g stack state next v _ [_ [real|[same smaller]]] rest].
+  - destruct real as (mid & step & more). exists mid,g,stack,state,next,v. auto.
+  - rewrite same. eapply ih; [rewrite size; exact smaller|reflexivity|exact rest].
+Qed.
+
+(* Start at any point in the entry or intervening path. The guarded
+   recursive call follows exactly one combined-store action. *)
+Theorem productive x f prev t cfg u :
+  path x (at_channel (output t) cfg) -> infinite f prev t cfg u -> B.diverges true x.
+Proof.
+  revert x f prev t cfg u. cofix again. intros x f prev t cfg u steps stream.
+  destruct (B.first _ _ _ steps) as [->|(mid & step & more)].
+  - destruct (next_action _ _ _ _ _ stream) as (mid & g & stack & state & next & v & step & more & rest).
+    eapply B.running; [exact step|]. exact (again _ _ _ _ _ _ more rest).
+  - eapply B.running; [exact step|]. exact (again _ _ _ _ _ _ more stream).
+Qed.
+
 (* Cutting the stream at any n gives the actual live state and its
    corresponding WasmCert configuration, with every prior charge. *)
 Theorem cut_stream n f prev t cfg u :
@@ -633,7 +707,7 @@ Proof.
     destruct (ih _ _ _ _ _ rest) as
       (last & saved & state & final & z & charges & live' & prefix' & cut).
     exists last,saved,state,final,z. split.
-    + eapply charge; eassumption.
+    + eapply charge; [exact fixed|exact view|exact active|exact step|exact (moves_path _ _ _ _ reduced)|exact charges].
     + split; [assumption|]. cbn [MachineTrace.Prefix evaluate].
       rewrite (M.replay_step _ _ _ _ _ _ _ safe step). now split.
 Qed.
@@ -665,7 +739,8 @@ Definition unmetered addr a args :=
       finite f [] s cfg w out states <-> MachineTrace.Derives all f [] s out states) /\
     (infinite f [] s cfg w <-> ~ exists out states, MachineTrace.Derives all f [] s out states) /\
     (infinite f [] s cfg w <->
-      forall n, exists state, evaluate n all f [] s = (Err (Exhausted,state),0)).
+      forall n, exists state, evaluate n all f [] s = (Err (Exhausted,state),0)) /\
+    (infinite f [] s cfg w -> B.diverges true (at_channel (output s) (invoke w root a args))).
 
 Theorem without_fuel addr a args :
   linked -> C.confined plan quota all s -> StateAccess.agrees s w ->
@@ -675,7 +750,8 @@ Proof.
   destruct (begin_call _ _ _ ready safe paired provided) as (cfg & here & enter).
   exists cfg. split; [assumption|]. split; [assumption|]. split.
   - intros out states. now apply finite_exact.
-  - split; [now apply infinite_exact|now apply all_cuts].
+  - split; [now apply infinite_exact|]. split; [now apply all_cuts|].
+    intros stream. exact (productive _ _ _ _ _ _ enter stream).
 Qed.
 End Program.
 

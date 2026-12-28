@@ -179,15 +179,15 @@ Qed.
 Definition branch_code stack vs depth rest :=
   surround stack (map BI_const vs ++ [BI_br depth]) rest.
 
-Lemma branch_step s caller f n inner l outer stack vs rest :
+Lemma branch_reduction s caller f n inner l outer stack vs rest :
   length vs = arity l ->
-  reduce_trans (host_instance:=host_instance)
+  reduce_tuple (host_instance:=host_instance)
     (body_at s caller f n (inner ++ l :: outer) (branch_code stack vs (length inner) rest))
     (body_at s caller f n outer
       (surround (pending l) (map BI_const vs ++ continuation l) (suffix l))).
 Proof.
   intros count. destruct (nested_context inner stack rest) as [hole nested].
-  apply rt_step. unfold reduce_tuple, body_at, branch_code.
+  unfold reduce_tuple, body_at, branch_code.
   rewrite wrap_app, <- !surround_code. cbn [wrap]. apply lift_frame.
   unfold around. eapply r_label with (lh:=LH_base (pending l) (to_e_list (suffix l)));
     [apply r_simple|reflexivity|reflexivity].
@@ -199,6 +199,14 @@ Proof.
   - change (map BI_const vs ++ [BI_br (length inner)]) with (surround vs [BI_br (length inner)] []).
     rewrite <- surround_code, nested. reflexivity.
 Qed.
+
+Lemma branch_step s caller f n inner l outer stack vs rest :
+  length vs = arity l ->
+  reduce_trans (host_instance:=host_instance)
+    (body_at s caller f n (inner ++ l :: outer) (branch_code stack vs (length inner) rest))
+    (body_at s caller f n outer
+      (surround (pending l) (map BI_const vs ++ continuation l) (suffix l))).
+Proof. intros count. apply rt_step. now apply branch_reduction. Qed.
 
 Lemma branch_exit (s : store_record) caller f ls stack vs rest :
   reduce_trans (host_instance:=host_instance)

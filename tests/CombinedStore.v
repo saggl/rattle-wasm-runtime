@@ -187,6 +187,31 @@ Definition action core (x y : combined) :=
   reduce_tuple (host_instance:=byte_host) x y \/ (core = true /\ correction x y).
 Definition path core := clos_refl_trans _ (action core).
 
+Definition positive core x y := exists z, action core x z /\ path core z y.
+
+Lemma first core x y : path core x y -> x = y \/ positive core x y.
+Proof.
+  induction 1 as [x y step|x|x y z _ [->|(mid & step & more)] rest last].
+  - right. exists y. split; [assumption|apply rt_refl].
+  - now left.
+  - exact last.
+  - right. exists mid. split; [assumption|]. eapply rt_trans; eassumption.
+Qed.
+
+Lemma through core x y z final :
+  path core x y -> action core y z -> path core z final -> positive core x final.
+Proof.
+  intros prefix step suffix. destruct (first _ _ _ prefix) as [->|(mid & move & more)].
+  - now exists z.
+  - exists mid. split; [exact move|]. eapply rt_trans; [exact more|].
+    eapply rt_trans; [apply rt_step; exact step|exact suffix].
+Qed.
+
+(* Each constructor requires one reduction, including a Core correction
+   when enabled. A reflexive path alone cannot produce a stream. *)
+CoInductive diverges core : combined -> Prop :=
+| running x y : action core x y -> diverges core y -> diverges core x.
+
 Lemma ordinary core x y : reduces x y -> path core x y.
 Proof.
   intros run. induction run; [apply rt_step; now left|apply rt_refl|eapply rt_trans; eassumption].

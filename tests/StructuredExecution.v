@@ -126,6 +126,35 @@ Definition pick all m index (selector : option Wasm_int.Int32.int) j s :=
   | Some c => resolve all m (entries s) j (word (VAL_int32 c) mod 2 ^ 32)
   end.
 
+(* The number of flat instructions still ahead bounds consecutive
+   steps that can be simulated without performing a reduction. *)
+Definition remaining (all : list instance) f :=
+  match nth_error all (fst (address f)) with
+  | Some m => size_of m (address f) - pc f
+  | None => 0
+  end.
+
+Lemma forward all m f g body :
+  current all m f body -> pc f < length (snd body) ->
+  address g = address f -> pc f < pc g -> remaining all g < remaining all f.
+Proof.
+  intros [hit (bodies & impl & found)] valid same later.
+  assert (size_of m (address f) = length (snd body)) as size.
+  { apply sized. unfold code_size. rewrite impl,lookup,found. reflexivity. }
+  unfold remaining. rewrite same,hit,size. lia.
+Qed.
+
+Lemma walked all m f item xs env :
+  fetched all m f item -> remaining all (continued f xs env) < remaining all f.
+Proof.
+  intros [hit (bodies & body & impl & found & at_pc)].
+  eapply forward with (m:=m) (body:=body).
+  - split; [assumption|now exists bodies].
+  - apply nth_error_Some. now rewrite at_pc.
+  - reflexivity.
+  - change (pc f < pc f + 1). lia.
+Qed.
+
 Section Function.
 Variable bound : nat -> datatypes.instance -> Prop.
 Variable all : list instance.
@@ -161,10 +190,31 @@ Inductive synced : activation -> config -> Prop :=
     current all m f body -> skipn (pc f) code = [] -> operands f = words vs ->
     map typeof vs = rs -> synced f (finish (Some vs)).
 
+Lemma cursor f dest :
+  current all m f body -> pc f < length code -> pc f < fst (fst dest) ->
+  remaining all (positioned f dest) < remaining all f.
+Proof.
+  intros loaded valid later. eapply forward; [exact loaded|exact valid|reflexivity|exact later].
+Qed.
+
+Lemma present f item tail :
+  skipn (pc f) code = item :: tail -> pc f < length code.
+Proof.
+  intros here. apply nth_error_Some. now rewrite (cursor_index _ _ _ _ here).
+Qed.
+
+(* For a backward jump the branch itself is an actual WasmCert
+   reduction, even when re-entering the loop restores the same code. *)
+Definition advances f g before after :=
+  remaining all g < remaining all f \/
+  exists x y, Reference.path (revised mode) before x /\
+    reduce_tuple (host_instance:=host_instance) x y /\ Reference.path (revised mode) y after.
+
 Inductive progress (f : activation) (before : config) : Prop :=
 | continuing g after :
     (forall callers s, step_once all f callers s = More g callers s) ->
-    Reference.path (revised mode) before after -> synced g after -> progress f before
+    Reference.path (revised mode) before after -> advances f g before after ->
+    synced g after -> progress f before
 | completed result :
     (forall callers s, step_once all f callers s = complete result callers s) ->
     Reference.path (revised mode) before (finish result) ->
@@ -236,6 +286,7 @@ Proof.
     + apply rt_step. apply Reference.instruction.
       * unfold Reference.standard. now rewrite allowed.
       * exact (reduced w).
+    + left. eapply walked. exact hit.
     + apply running; [|assumption|assumption|].
       { split; [exact loaded|]. split; [exact size|]. split; [exact ok|now rewrite kept]. }
       split; [reflexivity|]. exists tree,tail. split; [exact corr|]. split.
@@ -266,9 +317,13 @@ Proof.
     now rewrite map_app,types. }
   destruct (T.finish_label _ _ _ _ _ _ _ (returns f) inside)
     as (op & tail & here & [[-> finish]|[-> finish]]).
-  - eapply continuing; [exact (fetch_control _ _ _ _ _ _ _ (proj1 frame) here eq_refl)|exact reduce|].
+  - eapply continuing; [exact (fetch_control _ _ _ _ _ _ _ (proj1 frame) here eq_refl)|exact reduce| |].
+    { left. apply cursor; [exact (proj1 frame)|exact (present _ _ _ here)|].
+      change (pc f < pc f + 1). lia. }
     now apply ready.
-  - eapply continuing; [exact (fetch_control _ _ _ _ _ _ _ (proj1 frame) here eq_refl)|exact reduce|].
+  - eapply continuing; [exact (fetch_control _ _ _ _ _ _ _ (proj1 frame) here eq_refl)|exact reduce| |].
+    { left. apply cursor; [exact (proj1 frame)|exact (present _ _ _ here)|].
+      change (pc f < T.landing code (pc f+1) 0 false). unfold T.landing. lia. }
     destruct finish as [hit aligned].
     eapply pending_end; [exact (proj1 frame)|exact hit|].
     apply (ready _ aligned).
@@ -309,6 +364,8 @@ Proof.
   eapply continuing with (after:=start_at ref (T.scope_label vs tag ys :: ls) [] xs).
   - exact (fetch_control all m body f 2 [tag] _ (proj1 frame) here eq_refl).
   - apply rt_step,Reference.control. apply ControlExecution.enter_block.
+  - left. apply cursor; [exact (proj1 frame)|exact (present _ _ _ here)|].
+    change (pc f < pc f + 1). lia.
   - apply running; [now apply moved| |now split|].
     + split; [assumption|]. now split.
     + apply aligned_at. unfold control_at. rewrite stack.
@@ -332,6 +389,8 @@ Proof.
   eapply continuing with (after:=start_at ref (l::ls) [] xs).
   - exact (fetch_control all m body f 3 [tag] _ (proj1 frame) here eq_refl).
   - apply rt_step,Reference.control. apply ControlExecution.enter_loop.
+  - left. apply cursor; [exact (proj1 frame)|exact (present _ _ _ here)|].
+    change (pc f < pc f + 1). lia.
   - apply running; [now apply moved| |now split|].
     + split; [assumption|]. split; [assumption|now split].
     + apply aligned_at. unfold control_at. rewrite stack.
@@ -370,6 +429,10 @@ Proof.
     eapply rt_trans.
     + apply rt_step,Reference.control. apply (decide _ _ below rest c (B.block_result tag) yes no).
     + apply rt_step,Reference.control. apply ControlExecution.enter_block.
+  - left. apply cursor; [exact (proj1 frame)|exact (present _ _ _ here)|].
+    change (pc f < if eqb (StoreViews.get_or (operands f) 0 0) 0
+      then T.landing code (pc f+1) 0 true else pc f+1).
+    unfold T.landing. destruct (eqb _ _); lia.
   - apply running; [now apply moved| | |].
     + split; [assumption|]. now split.
     + destruct (condition c); now split.
@@ -383,44 +446,52 @@ Definition destination f ls stack d :=
 Lemma branch_progress f ref ls before stack rest d ts base :
   matches f ref -> scopes C rs ls ->
   plop2 (context_at C rs ls) d ts = true -> map typeof stack = base ++ ts ->
+  pc f < length code ->
   T.aligned code (pc f+1,labels f,words stack ++ T.saved ls) ls stack rest ->
   (forall callers s, step_once all f callers s =
     More (positioned f (destination f ls stack d)) callers s) ->
   Reference.path (revised mode) before (start_at ref ls stack (BI_br d :: rest)) ->
   progress f before.
 Proof.
-  intros frame nested target_type typed aligned step branch.
+  intros frame nested target_type typed valid aligned step branch.
   destruct (split_types _ _ _ typed) as (below & vs & -> & _ & result).
   replace (surround (below ++ vs) [] (BI_br d :: rest))
     with (branch_code below vs d rest) in branch by
     (unfold branch_code,MemoryExecution.surround; now rewrite map_app, <- !app_assoc).
   destruct (target_at _ _ _ _ _ target_type) as [[-> ->]|(inner & l & outer & -> & -> & ->)].
-  - eapply continuing with (after:=finish (Some vs)); [exact step| |].
+  - destruct aligned as [_ (tree & tail & corr & here & ctx)].
+    assert (count : length vs = (if returns f then 1 else 0))
+      by (rewrite <- (map_length typeof vs),result; exact (proj1 (proj2 frame))).
+    unfold destination in step. rewrite T.words_app, <- app_assoc, <- (T.same_depth _ _ _ _ ctx),
+      (T.jump_exit _ _ _ _ _ _ count) in step.
+    eapply continuing with (after:=finish (Some vs)); [exact step| | |].
     + eapply rt_trans; [exact branch|]. rewrite <- result,map_length. apply rt_step,Reference.exit.
-    + destruct aligned as [_ (tree & tail & corr & here & ctx)].
-      assert (count : length vs = (if returns f then 1 else 0))
-        by (rewrite <- (map_length typeof vs),result; exact (proj1 (proj2 frame))).
-      unfold destination. rewrite T.words_app, <- app_assoc, <- (T.same_depth _ _ _ _ ctx),
-        (T.jump_exit _ _ _ _ _ _ count).
-      apply pending_return; [exact (proj1 frame)|apply skipn_all|reflexivity|assumption].
+    + left. apply cursor; [exact (proj1 frame)|exact valid|exact valid].
+    + apply pending_return; [exact (proj1 frame)|apply skipn_all|reflexivity|assumption].
   - assert (count : length vs = arity l).
     { rewrite <- (map_length typeof vs),result. unfold target,arity. now destruct (repeat_body l). }
     pose proof (T.unwind _ _ _ _ _ _ _ _ _ (returns f) _ aligned count) as resumed.
     pose proof (outer_scopes _ _ inner _ nested) as kept.
     pose proof (rt_step _ _ _ _
       (Reference.jump (revised mode) w caller ref (length rs) inner l outer below vs rest count)) as unwind.
+    pose proof (branch_reduction w caller ref (length rs) inner l outer below vs rest count) as jump.
     fold (destination f (inner ++ l :: outer) (below ++ vs) (length inner)) in resumed.
     destruct l as [pending results [loop|] suffix].
     + unfold T.resumed in resumed. cbn [repeat_body] in resumed.
       cbn [arity repeat_body] in count. apply length_zero_iff_nil in count. subst vs.
       eapply continuing with (after:=start_at ref (Label pending results (Some loop) suffix::outer) [] loop);
-        [exact step| |].
+        [exact step| | |].
       * eapply rt_trans; [exact branch|]. eapply rt_trans; [exact unwind|].
         apply rt_step,Reference.control. apply ControlExecution.enter_loop.
+      * right. eexists _,_. split; [exact branch|]. split; [exact jump|].
+        apply rt_step,Reference.control. apply ControlExecution.enter_loop.
       * apply running; [now apply moved|assumption|exact (proj2 (proj2 kept))|now apply aligned_at].
-    + eapply continuing with (after:=start_at ref outer (pending ++ vs) suffix); [exact step| |].
-      * eapply rt_trans; [exact branch|]. eapply rt_trans; [exact unwind|].
-        cbn [continuation repeat_body ControlExecution.suffix ControlExecution.pending].
+    + cbn [continuation repeat_body ControlExecution.suffix ControlExecution.pending] in jump,unwind.
+      unfold MemoryExecution.surround in jump,unwind. rewrite <- !app_assoc in jump,unwind.
+      eapply continuing with (after:=start_at ref outer (pending ++ vs) suffix); [exact step| | |].
+      * unfold MemoryExecution.surround. rewrite map_app, <- !app_assoc.
+        eapply rt_trans; [exact branch|exact unwind].
+      * right. eexists _,_. split; [exact branch|]. split; [exact jump|].
         unfold MemoryExecution.surround. rewrite map_app, <- !app_assoc. apply rt_refl.
       * unfold T.resumed in resumed. cbn [repeat_body] in resumed.
         destruct (destination _ _ _ _) as [[k labels'] xs] eqn:land.
@@ -453,6 +524,8 @@ Proof.
   - unfold MemoryExecution.surround. rewrite map_app, <- app_assoc, <- same,map_length.
     apply rt_step. pose proof (Reference.early (revised mode) w caller ref ls below results rest) as ret.
     unfold MemoryExecution.surround in ret. now rewrite <- app_assoc in ret.
+  - left. unfold control_at. rewrite dest.
+    apply cursor; [exact (proj1 frame)|exact (present _ _ _ here)|exact (present _ _ _ here)].
   - unfold control_at. rewrite dest. apply pending_return;
       [exact (proj1 frame)|apply skipn_all|reflexivity|assumption].
 Qed.
@@ -469,7 +542,8 @@ Proof.
   destruct (split_head _ _ _ _ _ typed) as (ts & one & _).
   destruct (Break_typing one) as (result & base & _ & lookup & input).
   pose proof (proj1 aligned) as stack. rewrite stack in aligned.
-  eapply branch_progress; [exact frame|exact nested|exact lookup|exact input|exact aligned| |apply rt_refl].
+  eapply branch_progress; [exact frame|exact nested|exact lookup|exact input|
+    exact (present _ _ _ here)|exact aligned| |apply rt_refl].
   intros. rewrite (fetch_control _ _ _ _ _ _ _ (proj1 frame) here eq_refl).
   unfold control_at. rewrite stack,(T.branch _ _ _ _ _ _ _ field). reflexivity.
 Qed.
@@ -507,8 +581,11 @@ Proof.
   unfold MemoryExecution.surround in choose |- *. rewrite map_app, <- app_assoc.
   destruct (condition c).
   - eapply branch_progress with (stack:=below) (base:=base) (rest:=rest);
-      [exact frame|exact nested|exact lookup|rewrite same; exact types|now split|exact step|exact choose].
-  - eapply continuing; [exact step|exact choose|].
+      [exact frame|exact nested|exact lookup|rewrite same; exact types|
+       exact (present _ _ _ here)|now split|exact step|exact choose].
+  - eapply continuing; [exact step|exact choose| |].
+    { left. apply cursor; [exact (proj1 frame)|exact (present _ _ _ here)|].
+      change (pc f < pc f + 1). lia. }
     apply (running _ ref ls below rest); [now apply moved|assumption|now rewrite same|now split].
 Qed.
 
@@ -527,7 +604,7 @@ Proof.
   rewrite T.words_app, <- app_assoc in stack.
   pose proof (selected_target _ _ _ _ (Wasm_int.nat_of_uint i32m c) targets) as lookup.
   eapply branch_progress with (stack:=below) (base:=base) (rest:=rest);
-    [exact frame|exact nested|exact lookup|exact same|now split| |].
+    [exact frame|exact nested|exact lookup|exact same|exact (present _ _ _ here)|now split| |].
   - intros. rewrite (fetch_control _ _ _ _ _ _ _ (proj1 frame) here eq_refl).
     unfold control_at. rewrite stack. cbn [words map rev app].
     rewrite (T.dispatch _ _ _ _ _ _ _ _ _ field). reflexivity.
@@ -633,6 +710,7 @@ Proof.
         (after:=start_at ref ls (below ++ [v]) rest).
       * intros. rewrite (operand_step _ _ _ _ _ _ _ hit (numeric_pure _ _ row)), stack,move. reflexivity.
       * apply rt_step. exact (Reference.numeric _ _ _ _ _ _ _ _ _ _ _ core calc).
+      * left. eapply walked. exact hit.
       * eapply resumed_call; [exact frame|exact nested|exact more|exact (proj2 after)|].
         cbn [map]. now rewrite types.
     + apply (completed _ _ None).
@@ -685,7 +763,9 @@ Proof.
     + eapply if_progress; [exact frame|exact nested|exact typed|exact stack|exact here|].
       intros below c. exact (T.enter_if _ _ _ below _ _ _ _ _ _ _ _ _ _ c
         (block_tag_ok _ small) left right linked ctx here).
-  - eapply continuing; [exact (fetch_control _ _ _ _ _ _ _ loaded here eq_refl)|apply rt_refl|assumption].
+  - eapply continuing; [exact (fetch_control _ _ _ _ _ _ _ loaded here eq_refl)|apply rt_refl| |assumption].
+    left. apply cursor; [exact loaded|exact (present _ _ _ here)|].
+    change (pc f < pc f + 1). lia.
   - apply (completed _ _ (Some vs)); [|apply rt_refl|assumption].
     intros. now rewrite (end_step _ _ _ _ _ _ loaded last),stack.
 Qed.
@@ -705,7 +785,7 @@ Theorem prefixes n f cfg :
 Proof.
   intros closed declared. revert f cfg. induction n as [|n ih]; intros f cfg state.
   - left. exists f,cfg. split; [apply rt_refl|]. split; [exact state|intros; constructor].
-  - destruct (one_step _ _ declared state) as [g after step reduced next|result stop reduced typed| |];
+  - destruct (one_step _ _ declared state) as [g after step reduced _ next|result stop reduced typed| |];
       try (rewrite closed in reduced; apply Reference.replay in reduced);
       try match goal with
         | H : calls mode = true |- _ => rewrite closed in H; discriminate
