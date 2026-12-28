@@ -2161,6 +2161,15 @@ A named request can only select a provider before the main instance.
 An unqualified request requires a visible main instance. These rules
 also cover an empty provider name and a hidden main after a startup trap.
 
+[MixedBatch.grant](tests/MixedBatch.v) describes host installation
+using WasmCert signatures and the public export names. A reader adds
+an immutable `i32` length and a `read` function carrying the supplied
+bytes. A writer adds a `write` function and an empty bounded channel.
+An input length that cannot fit in 32 bits or a second writer rejects
+the installation. Each new function keeps its slot in the host registry
+through all later installations. Neither provider consumes fuel or
+guest pages.
+
 [MixedAllocation.exact](tests/MixedAllocation.v) characterizes allocation
 by the initial values, destination addresses, segment intervals and
 resulting store. Every initializer reads the globals that existed
@@ -2189,8 +2198,8 @@ and that report always has a replay.
 
 The reverse direction uses the metered steps paired with WasmCert
 reductions. WasmCert alone has no such fuel or output policy.
-The proof still shares sparse byte writes, function address calculation,
-host provider setup and resource policy with the runtime. It does not derive
+The proof still shares sparse byte writes, function address calculation
+and resource policy with the runtime. It does not derive
 the whole mixed linking decision from an independent WasmCert loader
 or show that every possible reference execution occurs in the runtime.
 

@@ -63,13 +63,16 @@ Qed.
 
 (* Keep Coq from expanding the literal in the translated provider check
    into a unary natural number. *)
-Lemma buffer_limit : 4294967295 < 2 ^ 32.
+Lemma buffer_size : S 4294967295 = 2^32.
 Proof.
   cbv beta iota delta [Nat.of_num_uint Nat.of_uint Nat.of_uint_acc].
-  apply Nat2Z.inj_lt. rewrite Nat2Z.inj_pow.
+  apply Nat2Z.inj. rewrite Nat2Z.inj_pow.
   repeat first [rewrite Nat2Z.inj_succ | rewrite Nat.tail_mul_spec | rewrite Nat2Z.inj_mul].
   reflexivity.
 Qed.
+
+Lemma buffer_limit : 4294967295 < 2 ^ 32.
+Proof. unfold lt. rewrite buffer_size. apply Nat.le_refl. Qed.
 
 Lemma reference s h i c r :
   supplied h -> response (request s h i) = Some (c,r) ->

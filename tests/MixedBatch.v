@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: Apache-2.0 *)
-From Coq Require Import List Arith Lia.
+From Coq Require Import Strings.String List Arith Lia.
 From Wasm Require Import datatypes interpreter_func.
 From Proof Require Import IndexDecoding HostExecution MeteredCalls EntryExecution.
 From Proof Require LinkedStartup LinkedRequests Requests Initialization StoreEffects
@@ -133,6 +133,82 @@ Proof.
   - exact (starts b eq_refl).
 Qed.
 
+(* The host interface specifies public names and WasmCert signatures.
+   Neither provider consumes guest pages, fuel, or a guest table slot. *)
+Local Definition label (text : string) := bytes (list_byte_of_string text).
+Definition endpoint key h slot :=
+  let sig := TypingBridge.Indexed.tags_of (HostExecution.signature h) in
+  match h with
+  | Some data =>
+    linked key [sig] [(0,sig)] (Input data)
+      [(label "read"%string,0,0);(label "length"%string,3,0)]
+      (bind [] [(slot,StackTyping.tag T_i32,false)] None None)
+  | None =>
+    linked key [sig] [(0,sig)] Output [(label "write"%string,0,0)] (bind [] [] None None)
+  end.
+
+Definition grant all s budget key h vars channel reply :=
+  let m := endpoint key h (length (globals s)) in
+  let next := all ++ [m] in
+  let t := shared (memories s) (pages_left s) vars (entries s) channel in
+  HostExecution.supplied h /\
+  (forall later, nth_error (s_funcs (M.registry (next ++ later))) (M.host_address next (length all)) =
+    Some (M.closure h)) /\
+  S.Loaded (next,t,budget) = reply.
+
+Lemma grant_exact all s budget key h vars channel reply :
+  HostExecution.supplied h ->
+  (grant all s budget key h vars channel reply <->
+   S.Loaded (all ++ [endpoint key h (length (globals s))],
+     shared (memories s) (pages_left s) vars (entries s) channel,budget) = reply).
+Proof.
+  intros good. split; [intros (_ & _ & same); exact same|intros same].
+  split; [assumption|]. split; [|exact same].
+  eapply M.installed.
+  - rewrite nth_error_app2, Nat.sub_diag by lia. reflexivity.
+  - destruct h; reflexivity.
+Qed.
+
+Definition reader all s budget key data reply :=
+  if lt_dec (length data) (2^32) then
+    exists i, HostExecution.index i = length data /\
+      grant all s budget key (Some data) (globals s ++ [GlobalValues.word (VAL_int32 i)]) (output s) reply
+  else S.Failed Unsupported = reply.
+
+Definition writer all s budget key cap reply :=
+  match output s with
+  | None => grant all s budget key None (globals s) (Some (cap,[])) reply
+  | Some _ => S.Failed Unsupported = reply
+  end.
+
+Lemma reader_exact all s budget key data reply :
+  C.octets data ->
+  (reader all s budget key data reply <-> S.input_provider (all,s,budget) key data = reply).
+Proof.
+  intros good. unfold reader,S.input_provider,cond,ltb.
+  pose proof M.buffer_size as limit.
+  destruct (lt_dec (length data) (2^32)) as [fits|large].
+  2: { now rewrite (proj2 (Nat.ltb_lt 4294967295 (length data)) ltac:(lia)). }
+  rewrite (proj2 (Nat.ltb_ge 4294967295 (length data)) ltac:(lia)).
+  split.
+  - intros (i & size & placed).
+    apply (grant_exact _ _ _ _ (Some data) _ _ _ good) in placed.
+    change (GlobalValues.word (VAL_int32 i) = length data) in size.
+    now rewrite size in placed.
+  - intros placed. destruct (M.i32 _ fits) as [i size].
+    exists i. split; [exact size|].
+    apply grant_exact; [exact good|].
+    change (GlobalValues.word (VAL_int32 i) = length data) in size.
+    now rewrite size.
+Qed.
+
+Lemma writer_exact all s budget key cap reply :
+  writer all s budget key cap reply <-> S.output_provider (all,s,budget) key cap = reply.
+Proof.
+  unfold writer,S.output_provider. destruct (output s); [reflexivity|].
+  now apply grant_exact.
+Qed.
+
 (* Each provider name must be new. A first failure discards the suffix.
    The final unnamed module is exempt from the name check. *)
 Definition provider (state : S.session) (item : list nat * S.provider) reply :=
@@ -142,8 +218,8 @@ Definition provider (state : S.session) (item : list nat * S.provider) reply :=
   then S.Failed Unsupported = reply
   else match source with
   | S.WasmModule input => instantiate all s budget key input Success reply
-  | S.Bytes data => S.input_provider state key data = reply
-  | S.Sink cap => S.output_provider state key cap = reply
+  | S.Bytes data => reader all s budget key data reply
+  | S.Sink cap => writer all s budget key cap reply
   end.
 
 Lemma provider_exact quota all s budget item reply :
@@ -158,8 +234,8 @@ Proof.
     destruct source as [input|data|cap].
     + rewrite (instantiate_exact quota _ _ _ _ _ _ _ safe ready valid).
       now destruct (S.instantiate _ _ _ _ _ _) as [[[? ?] ?]|].
-    + now destruct (S.input_provider _ _ _) as [[[? ?] ?]|].
-    + now destruct (S.output_provider _ _ _) as [[[? ?] ?]|].
+    + rewrite (reader_exact _ _ _ _ _ _ valid). now destruct (S.input_provider _ _ _) as [[[? ?] ?]|].
+    + rewrite writer_exact. now destruct (S.output_provider _ _ _) as [[[? ?] ?]|].
 Qed.
 
 Fixpoint providers state items reply :=
