@@ -84,8 +84,10 @@ def check(name, expected, spec, *options):
 def main():
     with tempfile.TemporaryDirectory() as tmp:
         check("Integer.lean", definitions(), "specs/Integer.antt", "-o", str(Path(tmp) / "Integer.olean"))
-        subprocess.run(["lean", "-DwarningAsError=true", "Native.lean"], cwd=root / "lean",
-                       env={**os.environ, "LEAN_PATH": tmp}, check=True)
+        env = {**os.environ, "LEAN_PATH": tmp}
+        for name in ("Native", "Dispatch"):
+            subprocess.run(["lean", "-DwarningAsError=true", "-o", str(Path(tmp) / f"{name}.olean"),
+                            f"{name}.lean"], cwd=root / "lean", env=env, check=True)
     check("Command.lean", command_cases(), "specs/Lib.antt")
     check("Machine.lean", machine_definitions(), "proofs/Machine.antt")
 

@@ -1317,28 +1317,33 @@ text formatting are outside the proofs.
 
 ### Native code and trusted components
 
-The build checks one routine directly against its machine code.
-[Native.lean](lean/Native.lean) contains the 296 bytes of
-`wasm::integer::compare`. The [native tests](tests/decoder.py) locate
-the symbol with GNU `readelf`, translate its virtual address through
-the executable ELF load segment and compare every byte. A missing,
-resized or changed routine fails the build.
+Lean checks the machine code for all 20 binary integer comparisons.
+[Dispatch.lean](lean/Dispatch.lean) contains the first 195 bytes of
+`wasm::integer::binary`. [Native.lean](lean/Native.lean) contains
+all 296 bytes of `wasm::integer::compare`. The [native tests](tests/decoder.py)
+locate both symbols with GNU `readelf`, translate their virtual addresses
+through the executable ELF load segment, and check the bytes and relative
+distance between the functions. A change to either path fails the build.
 
-Lean checks the instruction encodings, branch displacements and both
-paths through each conditional. It proves that the return value is
-unique. For every pair of 32-bit or 64-bit operands, `Native.i32` and
-`Native.i64` connect the value in RAX at `RET` to the same 20 comparison
-opcodes checked against Lean bit vectors and the AnTT integer equations.
-To reproduce both halves, run [the build](#build-and-test) and
-[the Lean checks](#lean-4-checks) on the same revision.
+`Dispatch.i32` and `Dispatch.i64` start with the original WebAssembly
+opcode in DIL and the unsigned operand bits in RSI and RDX. Lean checks
+the range tests, opcode adjustment, sign threshold, both relative call
+targets and the return paths. In the comparison routine, `Native.i32`
+and `Native.i64` prove a unique result for every operand pair. At the
+caller's final `RET`, RAX holds the success tag, RDX contains the
+comparison result and the stack pointer and live stack words are
+restored. The result agrees with the AnTT integer equations and Lean
+bit vectors. Run [the build](#build-and-test) and [the Lean checks](#lean-4-checks)
+on the same revision to reproduce both checks.
 
-The proof assumes the caller supplies the normalized opcode in DIL,
-zero-extended operands in RSI and RDX and the sign threshold in RCX.
-It models the register operations and flags this routine uses. The
-instruction semantics, ELF inspection and correspondence with the
-processor need independent review. The proof stops before the return
-address is popped. It does not cover the caller, ELF loading, the
-other functions or the behavior of the complete process.
+The model assumes zero-extended operands, a nonnegative signed stack
+pointer below 2⁶³ and 48 writable stack bytes above the limit in R15.
+It models the caller in basic blocks, the stack in live 8-byte slots
+and the comparison routine by individual register and flag effects.
+It stops before the outer return address is popped. The instruction
+semantics, ELF inspection and correspondence with the processor need
+independent review. The proof excludes the overflow path, the remaining
+arithmetic cases, ELF loading and the behavior of the complete process.
 
 Rattle's [backend refinement theorem](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/compiler/backend/refinement/README.md)
 relates verified MIR to a model of Linux and x86-64 for builds without

@@ -68,7 +68,7 @@ bwrap --die-with-parent --unshare-all --new-session --clearenv \
     --setenv HOME /out --setenv TMPDIR /out --setenv PATH /rattle/bin:/usr/bin:/bin \
     --ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib64 /lib64 \
     --dev /dev --proc /proc --ro-bind "$toolchain" /rattle --bind "$work/out" /out \
-    --ro-bind "$PWD/lean/Native.lean" /lean/Native.lean \
+    --ro-bind "$PWD/lean" /lean \
     --ro-bind "$PWD/src" /project/src --ro-bind "$PWD/specs" /project/specs \
     --ro-bind "$PWD/proofs" /project/proofs --ro-bind "$PWD/tests" /tests \
     --ro-bind "$work/wabt-$wabt/bin/wast2json" /wast2json \

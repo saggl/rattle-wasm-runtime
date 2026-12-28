@@ -17,33 +17,50 @@ from context_cases import (
 )
 
 
-def check_comparison_code(executable):
-    """Match the proved bytes to the named ELF function in a read-only executable segment."""
-    source = (Path(__file__).resolve().parents[1] / "lean/Native.lean").read_text()
-    literal = source.split("def code : List Nat :=", 1)[1].split("]", 1)[0].strip()
+def lean_bytes(source, name):
+    literal = source.split(f"def {name} : List Nat :=", 1)[1].split("]", 1)[0].strip()
     if not re.fullmatch(r"\[0x[0-9a-f]{2}(?:,\s+0x[0-9a-f]{2})*", literal):
-        raise SystemExit("Expected the Lean comparison code as a literal list of bytes")
-    expected = bytes(int(byte, 16) for byte in literal[1:].split(","))
+        raise SystemExit(f"Expected {name} as a literal list of bytes")
+    return bytes(int(byte, 16) for byte in literal[1:].split(","))
+
+
+def check_comparison_code(executable):
+    """Match the proved code and relative call targets in the executable ELF segment."""
+    lean = Path(__file__).resolve().parents[1] / "lean"
+    leaf = lean_bytes((lean / "Native.lean").read_text(), "code")
+    dispatch = (lean / "Dispatch.lean").read_text()
+    caller = lean_bytes(dispatch, "caller")
+    offset, = re.findall(r"^def compareOffset : Nat := ([0-9]+)$", dispatch, re.MULTILINE)
     image = executable.read_bytes()
     if image[:7] != b"\x7fELF\x02\x01\x01" or image[16:20] != b"\x03\x00\x3e\x00":
         raise SystemExit("Expected a little-endian x86-64 position-independent ELF")
     listing = subprocess.check_output(["readelf", "-Wls", executable], text=True)
     rows = [line.split() for line in listing.splitlines() if line.strip()]
-    symbol = "wasm::integer::compare"
-    matches = [row for row in rows if row[-1] == symbol and row[3:5] == ["FUNC", "GLOBAL"]]
-    if len(matches) != 1 or int(matches[0][2]) != len(expected):
-        raise SystemExit(f"Missing, duplicate or resized {symbol}")
-    address = int(matches[0][1], 16)
-    segments = []
-    for row in rows:
-        if row[0] == "LOAD" and row[6:-1] == ["R", "E"]:
-            offset, base, _, size = (int(field, 16) for field in row[1:5])
-            start = offset + address - base
-            if base <= address and address + len(expected) <= base + size:
-                segments.append(image[start:start + len(expected)])
-    if segments != [expected]:
-        raise SystemExit(f"Executable bytes for {symbol} differ from lean/Native.lean")
-    print(f"Matched {len(expected)} bytes of {symbol} at {address:#x} against Lean")
+
+    def match(symbol, expected, *, prefix=False):
+        matches = [row for row in rows if row[-1] == symbol and row[3:5] == ["FUNC", "GLOBAL"]]
+        if len(matches) != 1:
+            raise SystemExit(f"Missing or duplicate {symbol}")
+        size = int(matches[0][2])
+        if size < len(expected) or (not prefix and size != len(expected)):
+            raise SystemExit(f"Unexpected size of {symbol}")
+        address = int(matches[0][1], 16)
+        segments = []
+        for row in rows:
+            if row[0] == "LOAD" and row[6:-1] == ["R", "E"]:
+                file_offset, base, _, length = (int(field, 16) for field in row[1:5])
+                start = file_offset + address - base
+                if base <= address and address + size <= base + length:
+                    segments.append(image[start:start + len(expected)])
+        if segments != [expected]:
+            raise SystemExit(f"Executable bytes for {symbol} differ from Lean")
+        print(f"Matched {len(expected)} bytes of {symbol} at {address:#x} against Lean")
+        return address
+
+    target = match("wasm::integer::compare", leaf)
+    entry = match("wasm::integer::binary", caller, prefix=True)
+    if target - entry != int(offset):
+        raise SystemExit("Comparison call target differs from Lean")
 
 
 def run(data, status, output, *args, stderr=b""):
