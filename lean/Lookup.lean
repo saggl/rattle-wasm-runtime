@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
 import Load
-import Constant
+import Compare
 
 namespace Lookup
 open List
@@ -100,35 +100,27 @@ private theorem again : fetch code 127 = some (.again 48 138) := by decide
 private theorem missing : fetch code 138 = some .missing := by decide
 
 open Load (Heap)
-abbrev Compare := Nat → Nat → Nat → Option Nat
-
-def bytes (h : Heap) (ptr : Nat) (name : List Nat) :=
-  ptr + name.length < 2^64 ∧
-  ∃ xs, Constant.slice h.byte ptr xs ∧ xs.map BitVec.toNat = name
-
-def compares (h : Heap) (cmp : Compare) :=
-  ∀ p q xs ys, bytes h p xs → bytes h q ys → xs.length = ys.length →
-    ∃ r, cmp p q xs.length = some r ∧ (r % 2^32 = 0 ↔ xs = ys)
+open Compare (bytes)
 
 def layout (h : Heap) (ptr : Nat) : List I → Prop
   | [] => True
   | m :: more =>
     h.word (ptr+8) = some (keyOf m).length ∧
-    (∃ p, h.word ptr = some p ∧ bytes h p (keyOf m)) ∧ layout h (ptr+208) more
+    (∃ p, h.word ptr = some p ∧ bytes h.byte p (keyOf m)) ∧ layout h (ptr+208) more
 
-private def probe (bs : List Nat) (cmp : Compare) (key len p n test skip : Nat) :
+private def probe (bs : List Nat) (h : Heap) (key len p n test skip : Nat) :
     Option Nat := do
   if n ≠ len then return skip
   let some (.compare target equal next) := fetch bs test | none
   guard (target = compareOffset)
-  let r ← cmp p key n
+  let r ← Compare.run h.byte p key n
   return if r % 2^32 = 0 then equal else next
 
 -- Only RAX is live for None. In the Some case the second result is
 -- the provider index returned in RDX.
 abbrev Answer := Nat × Option Nat
 
-private def loop (bs : List Nat) (h : Heap) (cmp : Compare) (count key len : Nat) :
+private def loop (bs : List Nat) (h : Heap) (count key len : Nat) :
     Nat → Nat → Nat → Nat → Option Answer
   | 0, _, _, _ => none
   | fuel+1, pc, ptr, left => do
@@ -137,37 +129,37 @@ private def loop (bs : List Nat) (h : Heap) (cmp : Compare) (count key len : Nat
     | .read stride test skip =>
       let n ← h.word ((ptr+8) % 2^64)
       let p ← h.word ptr
-      let action ← probe bs cmp key len p n test skip
+      let action ← probe bs h key len p n test skip
       match ← fetch bs action with
       | .found tag => return (tag, some ((count+2^64-left) % 2^64))
       | .again more done =>
         let next := (left + 2^64 - 1) % 2^64
-        loop bs h cmp count key len fuel (if next = 0 then done else more)
+        loop bs h count key len fuel (if next = 0 then done else more)
           ((ptr+stride) % 2^64) next
       | _ => none
     | _ => none
 
-def run (bs : List Nat) (h : Heap) (cmp : Compare) (base count key len : Nat) : Option Answer := do
+def run (bs : List Nat) (h : Heap) (base count key len : Nat) : Option Answer := do
   let some (.start more empty) := fetch bs 0 | none
-  loop bs h cmp count key len (count+1) (if count = 0 then empty else more) base count
+  loop bs h count key len (count+1) (if count = 0 then empty else more) base count
 
-private theorem probed (h : Heap) (cmp : Compare) (key p : Nat) (xs ys : List Nat)
-    (correct : compares h cmp) (stored : bytes h p xs) (query : bytes h key ys) :
-    probe code cmp key ys.length p xs.length 71 127 =
+private theorem probed (h : Heap) (key p : Nat) (xs ys : List Nat)
+    (stored : bytes h.byte p xs) (query : bytes h.byte key ys) :
+    probe code h key ys.length p xs.length 71 127 =
       some (if xs = ys then 102 else 127) := by
   by_cases len : xs.length = ys.length
-  · obtain ⟨r, call, zero⟩ := correct _ _ _ _ stored query len
+  · obtain ⟨r, call, zero⟩ := Compare.result _ _ _ _ _ stored query len
     simp [probe, compare, guard, ← len, call, zero]
   · have ne : xs ≠ ys := fun same => len (congrArg List.length same)
     simp [probe, len, ne]
 
 def answer (idx : Option Nat) : Answer := (idx.isSome.toNat, idx)
 
-private theorem scan (h : Heap) (cmp : Compare) (ptr key : Nat) (all : List I) (name : List Nat)
-    (correct : compares h cmp) (query : bytes h key name) (total : all.length < 2^64)
+private theorem scan (h : Heap) (ptr key : Nat) (all : List I) (name : List Nat)
+    (query : bytes h.byte key name) (total : all.length < 2^64)
     (rest : List I) (len : rest.length ≤ all.length)
     (inside : ptr + 208*rest.length < 2^64) (data : layout keyOf h ptr rest) :
-    loop code h cmp all.length key name.length (rest.length+1)
+    loop code h all.length key name.length (rest.length+1)
       (if rest.length = 0 then 138 else 48) ptr rest.length =
       some (answer (provider keyOf all name rest)) := by
   induction rest generalizing ptr with
@@ -183,17 +175,17 @@ private theorem scan (h : Heap) (cmp : Compare) (ptr key : Nat) (all : List I) (
     have later := ih (ptr+208) (by omega) (by omega) more
     rw [length_cons, if_neg (by omega), loop, provider]
     simp only [read, Option.bind_eq_bind, Option.some_bind, access, size, field,
-      probed _ _ _ _ _ _ correct stored query, text_eq]
+      probed _ _ _ _ _ stored query, text_eq]
     by_cases same : keyOf m = name
     · simp only [same, if_true, found, Option.bind_eq_bind, Option.some_bind, pos]; rfl
     · simp only [if_neg same, again, Option.bind_eq_bind, Option.some_bind, dec, step, later, decide_eq_false same, cond_false]
 
-theorem result (h : Heap) (cmp : Compare) (ptr key : Nat) (all : List I) (name : List Nat)
-    (correct : compares h cmp) (query : bytes h key name)
+theorem result (h : Heap) (ptr key : Nat) (all : List I) (name : List Nat)
+    (query : bytes h.byte key name)
     (inside : ptr + 208*all.length < 2^64) (data : layout keyOf h ptr all) :
-    run code h cmp ptr all.length key name.length =
+    run code h ptr all.length key name.length =
       some (answer (provider keyOf all name all)) := by
   simp only [run, start]
-  exact scan keyOf h cmp ptr key all name correct query (by omega) all (by omega) inside data
+  exact scan keyOf h ptr key all name query (by omega) all (by omega) inside data
 
 end Lookup

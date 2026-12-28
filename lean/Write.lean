@@ -241,20 +241,6 @@ private theorem page_ready (xs : List Nat) :
   · simp [pageAt, page, h, full xs 0 h]
   · simp [pageAt, page, h, bytes, guard, resize_eq xs 65536 0 (by omega)]
 
-private def read (mem : Constant.Memory) (ptr : Nat) : Nat → Option (List Nat)
-  | 0 => some []
-  | n+1 => do
-    let x ← mem ptr
-    let xs ← read mem (ptr+1) n
-    return x.toNat :: xs
-
-private theorem readable (mem : Constant.Memory) (ptr : Nat) (xs : List (BitVec 8))
-    (ok : Constant.slice mem ptr xs) :
-    read mem ptr xs.length = some (xs.map BitVec.toNat) := by
-  induction xs generalizing ptr with
-  | nil => rfl
-  | cons x xs ih => simp [read, ok.1, ih _ ok.2]
-
 private def moveBytes (bs : List Nat) (next : Nat) (mem : Constant.Memory)
     (addr ptr len : Nat) (dest : List Nat) : Option (List Nat) := do
   let some (.offset mask empty move) := part bs next | none
@@ -264,8 +250,8 @@ private def moveBytes (bs : List Nat) (next : Nat) (mem : Constant.Memory)
     guard (target = copyOffset)
     let count := ((off+len) % 2^64 + 2^64 - off) % 2^64
     guard (off + count ≤ dest.length ∧ ptr + count < 2^64)
-    let data ← read mem ptr count
-    pure (copy dest off data, ret)
+    let data ← Constant.readBytes mem ptr count
+    pure (copy dest off (data.map BitVec.toNat), ret)
   let some .leave := part bs ret | none
   return page
 
@@ -278,7 +264,7 @@ private theorem moved (mem : Constant.Memory) (addr ptr : Nat) (dest : List Nat)
   have mask : addr &&& 65535 = addr % 65536 := Nat.and_pow_two_sub_one_eq_mod addr 16
   have count : ((addr % 65536 + data.length) % 2^64 + 2^64 - addr % 65536) % 2^64 = data.length := by omega
   simp [moveBytes, offset, Nat.mod_eq_of_lt address, mask, Nat.ne_of_gt positive,
-    transfer, guard, count, enough, valid, readable mem ptr data source, leave]
+    transfer, guard, count, enough, valid, Constant.readable mem ptr data source, leave]
 
 private def putRun (bs : List Nat) (mem : Constant.Memory) (pages : Pages)
     (addr ptr len : Nat) : Option Pages := do

@@ -113,7 +113,8 @@ def check_native_code(executable):
     check_relocations(image, segments, locate("_start"), (lean / "Relocate.lean").read_text())
     lookup = (lean / "Lookup.lean").read_text()
     provider = match("wasm::linking::provider", lookup)
-    check_target(lookup, "compare", provider, locate("rattle_compare")[0])
+    compare = match("rattle_compare", (lean / "Compare.lean").read_text())
+    check_target(lookup, "compare", provider, compare)
     match("wasm::integer::constant", (lean / "Constant.lean").read_text())
     match("wasm::integer::unary", (lean / "Unary.lean").read_text())
     match("wasm::memory::load", (lean / "Load.lean").read_text())
@@ -1442,10 +1443,13 @@ counter_path = str(output / "linear.0.wasm")
 provider = ["--link", "counter", counter_path]
 run(mem, 0, b"1\n0\n1\n1\n", *provider, "--invoke-from", "counter", "count", "--get", "current",
     "--invoke", "count", "--get-from", "counter", "current")
-# Different names must select independent state, even when only the last
-# byte differs across a word or vector boundary in rattle_compare.
-for size in (1, 7, 8, 9, 31, 32, 33, 159, 160, 161):
-    a, b = ("x" * (size - 1) + last for last in ("a", "b"))
+# Cross each size threshold, then force a mismatch in each vector
+# of the second 128-byte iteration and in the remaining scalar tail.
+names = [(n, n - 1) for n in (1, 2, 4, 7, 8, 9, 31, 32, 33, 159, 160, 161)]
+names.extend((289, i) for i in (0, 127, 128, 161, 194, 227, 256, 288))
+for size, position in names:
+    a = "x" * size
+    b = a[:position] + ("y" if position % 2 else "w") + a[position + 1:]
     pair = ["--link", a, counter_path, "--link", b, counter_path]
     run(mem, 0, b"1\n0\n1\n", *pair, "--invoke-from", b, "count",
         "--get-from", a, "current", "--get-from", b, "current")

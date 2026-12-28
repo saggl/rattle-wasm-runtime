@@ -88,7 +88,7 @@ and on general execution remains open.
 
 The comparison excludes file handling, CLI formatting and the behavior
 of the physical processor and operating system. Lean checks the compiled
-[command wrapper, argument checks, host writes, integer operations, signed constants and memory helpers](#native-code-and-trusted-components)
+[command wrapper, provider lookup, argument checks, host writes, integer operations, signed constants and memory helpers](#native-code-and-trusted-components)
 under a small x86-64 model. Lean checks the four return blocks of
 `invoke` given the corresponding live values and stack. Reaching those
 blocks with the right values is still a proof obligation.
@@ -1339,7 +1339,7 @@ text formatting are outside the proofs.
 ### Native code and trusted components
 
 The [native tests](tests/decoder.py) locate 25 symbols with GNU
-`readelf`. They compare 4,178 bytes with Lean, covering 16 complete
+`readelf`. They compare 4,664 bytes with Lean, covering 17 complete
 routines, four return blocks in `invoke` and the relocation loop in
 `_start`. A change to the checked bytes or any of 15 call distances
 fails the build. Run
@@ -1415,11 +1415,17 @@ have that name. `Lookup.first` proves agreement with Lean's list search,
 which the invocation proof uses to detect duplicates. Coq and Lean read
 the same [two provider equations](specs/Lib.antt).
 
-This proof assumes the low 32 bits returned by `rattle_compare` are zero
-exactly for equal byte sequences. The native tests check names differing
-only in their last byte around the 8-, 32- and 160-byte boundaries.
-Each test updates one provider, observes both and tries to register a
-duplicate.
+[Compare.result](lean/Compare.lean) checks the 486-byte
+`rattle_compare` helper. Its low 32 result bits are zero exactly when
+the byte sequences are equal. Lean models the short loads, overlapping
+final word, groups of four words and vector comparisons. On a mismatch
+it checks how subtraction and the trailing-zero count select a differing
+byte. The model assumes two readable slices. It abstracts over the order
+of reads and proves only the equality test used by lookup.
+
+The native tests vary names around 8, 32 and 160 bytes and place a
+difference in each vector of a second 128-byte iteration. Each case
+updates one provider, observes both and tries to register a duplicate.
 
 **Argument checking.** [Arguments.result](lean/Arguments.lean) checks
 the 93-byte `wasm::execute::accepts` loop on readable, nonwrapping
@@ -1624,7 +1630,7 @@ the same equations from the source. Each kernel checks its own theorem.
 The translations and the interpretation of primitive operations still
 require review. The Lean check treats warnings, including unfinished
 proofs, as errors and requires no additional Lean packages. CI also
-checks the transitive assumptions of the 58 public theorems listed in
+checks the transitive assumptions of the 59 public theorems listed in
 [the script](tests/lean_proof.py). Only `propext`, `Classical.choice`
 and `Quot.sound` are allowed. The
 [native proofs](#native-code-and-trusted-components) cover startup

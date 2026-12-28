@@ -137,6 +137,20 @@ def slice (mem : Memory) (ptr : Nat) : List (BitVec 8) → Prop
   | [] => True
   | b :: rest => mem ptr = some b ∧ slice mem (ptr+1) rest
 
+def readBytes (mem : Memory) (ptr : Nat) : Nat → Option (List (BitVec 8))
+  | 0 => some []
+  | n+1 => do
+    let x ← mem ptr
+    let xs ← readBytes mem (ptr+1) n
+    return x :: xs
+
+theorem readable (mem : Memory) (ptr : Nat) (xs : List (BitVec 8))
+    (ok : slice mem ptr xs) :
+    readBytes mem ptr xs.length = some xs := by
+  induction xs generalizing ptr with
+  | nil => rfl
+  | cons x xs ih => simp [readBytes, ok.1, ih _ ok.2]
+
 def accesses (ptr : Nat) : List (BitVec 8) → List Nat
   | [] => []
   | b :: rest => ptr :: (if b.toNat < 128 then [] else accesses (ptr+1) rest)

@@ -256,6 +256,7 @@ def main():
         "Command": "bounded prepared exact_result unique",
         "Output": "result within stored",
         "Wrapper": "representable result",
+        "Compare": "result",
         "Lookup": "first result",
         "Invoke": "report returned result",
         "Machine": "exact_result",
