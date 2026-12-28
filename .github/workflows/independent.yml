@@ -32,7 +32,7 @@ jobs:
           echo "7289597a44543246c9227b8cae501767e095ce17f6d448b95fc4a8dc97268f6d  $archive" | sha256sum --check
           tar --zstd -xf "$archive" lean-4.35.0-linux/bin/{con-leche,nanoda_bin}
           echo "$PWD/lean-4.35.0-linux/bin" >> "$GITHUB_PATH"
-      - name: Check instruction encodings and argument execution with note 000015
+      - name: Check instruction encodings and argument and relocation execution with note 000015
         run: |
           archive=lean-4.34.1-linux.tar.zst
           curl -fsSL --retry 3 "https://github.com/leanprover/lean4/releases/download/v4.34.1/$archive" -o "$archive"

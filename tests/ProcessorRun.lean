@@ -9,6 +9,14 @@ def codeEnv (bs : List Byte) (base : W) : Env where
   code a := (Isa.X86.decode (bs.drop (a - base).toNat)).map fun p => (p.1, a + BitVec.ofNat 64 p.2)
   sym _ := 0
 
+theorem code_at (bs : List Byte) (base : W) (o : Observer) (offset len : Nat) (i : Instr)
+    (small : offset < 2^64) (dec : decode (bs.drop offset) = some (i, len)) :
+    ((codeEnv bs base).seenBy o).code (base + BitVec.ofNat 64 offset) =
+      some (i.seenBy o, base + BitVec.ofNat 64 (offset + len)) := by
+  have off : (base + BitVec.ofNat 64 offset - base).toNat = offset := by
+    rw [BitVec.add_comm base, BitVec.add_sub_cancel, BitVec.toNat_ofNat, Nat.mod_eq_of_lt small]
+  simp only [Env.seenBy, codeEnv, off, dec, Option.map_some, Isa.Link.at_add]
+
 def image (bs : List Byte) : Image := ⟨false, bs, [], []⟩
 
 -- If the finite code decoder takes a step, fetching the same loaded bytes does too.
@@ -73,23 +81,43 @@ theorem run_loaded (bs : List Byte) (base : W) (o : Observer) (n : Nat)
         exact Isa.Link.runM_cons st.1
           (ih _ _ _ (st.2 (stores e (by simp))) b (fun x hx => stores x (by simp [hx])))
 
--- Finite read-only executions, universally quantified over unspecified values.
-def ReadOnlyRun (env : Env) (s out : State) : Prop :=
-  ∀ u, ∃ n es, run env n u s = some (out, es) ∧ ∀ e ∈ es, e.isStore = false
+-- Finite executions with a proved event property, for every choice of unspecified values.
+def RunWith (allowed : Event → Prop) (env : Env) (s out : State) : Prop :=
+  ∀ u, ∃ n es, run env n u s = some (out, es) ∧ ∀ e ∈ es, allowed e
 
-theorem ReadOnlyRun.one {env : Env} {s out : State} {e : Event}
-    (h : ∀ u, step env u s = some (out,e)) (readonly : e.isStore = false) :
-    ReadOnlyRun env s out := by
+theorem RunWith.one {allowed : Event → Prop} {env : Env} {s out : State} {e : Event}
+    (h : ∀ u, step env u s = some (out,e)) (ok : allowed e) : RunWith allowed env s out := by
   intro u
-  exact ⟨1, [e], by simp [run, h], by simpa using readonly⟩
+  exact ⟨1, [e], by simp [run, h], by simpa using ok⟩
 
-theorem ReadOnlyRun.trans {env : Env} {s mid out : State}
-    (a : ReadOnlyRun env s mid) (b : ReadOnlyRun env mid out) : ReadOnlyRun env s out := by
+theorem RunWith.trans {allowed : Event → Prop} {env : Env} {s mid out : State}
+    (a : RunWith allowed env s mid) (b : RunWith allowed env mid out) : RunWith allowed env s out := by
   intro u
   obtain ⟨n, xs, ha, sa⟩ := a u
   obtain ⟨k, ys, hb, sb⟩ := b (fun t => u (t+n))
   exact ⟨n+k, xs++ys, Isa.Abi.run_append env n k u s mid out xs ys ha hb,
     fun e he => (List.mem_append.mp he).elim (sa e) (sb e)⟩
+
+abbrev ReadOnlyRun := RunWith (fun e => e.isStore = false)
+
+theorem ReadOnlyRun.one {env : Env} {s out : State} {e : Event}
+    (h : ∀ u, step env u s = some (out,e)) (readonly : e.isStore = false) :
+    ReadOnlyRun env s out := RunWith.one h readonly
+
+theorem ReadOnlyRun.trans {env : Env} {s mid out : State}
+    (a : ReadOnlyRun env s mid) (b : ReadOnlyRun env mid out) : ReadOnlyRun env s out :=
+  RunWith.trans a b
+
+def move (s : State) (nx : W) (dst : Loc) (value : W) : State :=
+  { s with
+    reg := fun l => if l = dst then value else s.reg l
+    rip := nx }
+
+def compareState (s : State) (nx : W) (w : Nat) (a b : W) : State :=
+  { s with
+    reg := setAll s.reg [(16, Op.eval (.borrow w) a b 0), (19, Op.eval (.ovfSub w) a b 0),
+      (17, W.ofBool (W.ext (a - b) 0 w = 0)), (18, W.ext (a - b) (w-1) 1)]
+    rip := nx }
 
 def zeroState (s : State) (nx : W) : State :=
   { s with

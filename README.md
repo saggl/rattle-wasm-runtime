@@ -1383,6 +1383,19 @@ the code and the relocation table itself. This assumes the mapped bytes
 at loop entry. The Linux loader and the rest of `_start` remain outside
 the proof.
 
+[ProcessorRelocate.result](tests/ProcessorRelocate.lean) proves the same
+ordered updates under the independent processor's instruction semantics,
+fetching all 12 instructions from memory. Its memory bridge proves that
+the processor's modular addresses and little-endian writes implement the
+existing `Relocate.applyRows` specification under the nonwrapping image
+bounds. Stores preserve the code image at every step. The final state is
+at the instruction after the loop, with RBX equal to the load bias and
+RSI and RDI at the table end; all other general registers except RAX and
+RCX are preserved. Every store stays within the writable segment, and
+every byte outside it remains unchanged. This establishes execution in
+the processor model, with the same initial table and image obligations;
+it does not establish Linux loading or Sail's system and page premises.
+
 **Command wrapper.** [Wrapper.lean](lean/Wrapper.lean) checks the
 378-byte `wasm::command` symbol. It follows six register and four stack
 arguments into the call to `wasm::execute::invoke`. Given a valid report
@@ -1856,6 +1869,10 @@ the independent argument-execution theorem, spelling out its return
 conditions. Seven mutations must fail with type mismatches: an extra
 equal-length premise, changed memory preservation, return-address width,
 stack increment, store prohibition, observer or specification input.
+[ProcessorRelocateClaims.lean](tests/ProcessorRelocateClaims.lean) protects
+the independent relocation theorem with nine further mutations covering
+an added load-bias premise, record stride and order, memory and register
+preservation, final pointer and PC, store extent and observer.
 
 The manual [Independent Lean checks](.github/workflows/independent.yml)
 workflow runs two additional checks inspired by
@@ -1870,9 +1887,12 @@ workflow runs two additional checks inspired by
   proves the complete `accepts` execution, and
   [ProcessorRun.run_loaded](tests/ProcessorRun.lean) transfers finite
   decoded-code runs to memory-fetching runs when stores preserve the code.
-  Con-leche replays all four theorems in verified mode. The normal build
+  [ProcessorRelocate](tests/ProcessorRelocate.lean) proves the relocation
+  loop against the existing ordered-update specification, using
+  [ProcessorMemory](tests/ProcessorMemory.lean) to relate the byte models.
+  Con-leche replays all five theorems in verified mode. The normal build
   matches the byte lists against the ELF. Independent execution proofs
-  for relocation and the other native routines remain open.
+  for the other native routines remain open.
 * [Kernel replay](tests/replay.py) uses the project Lean version to export
   the named theorems and their dependencies. It checks the list of
   exported theorems before running nanoda from Lean 4.35.0. Con-leche

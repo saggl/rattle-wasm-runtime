@@ -11,6 +11,7 @@ def ltb (x y : Nat) := decide (x < y)
 end RuntimeArguments
 
 namespace ProcessorArguments
+open ProcessorRun (move compareState)
 set_option maxRecDepth 8192
 set_option maxHeartbeats 500000
 set_option Elab.async false
@@ -22,16 +23,8 @@ def env (base : W) : Env := (ProcessorRun.codeEnv bs base).seenBy Observer.stand
 private theorem decoded_at (base : W) (offset len : Nat) (i : Instr)
     (small : offset < 2^64) (dec : decode (bs.drop offset) = some (i, len)) :
     (env base).code (base + BitVec.ofNat 64 offset) =
-      some (i.seenBy Observer.standard, base + BitVec.ofNat 64 (offset + len)) := by
-  have off : (base + BitVec.ofNat 64 offset - base).toNat = offset := by
-    rw [BitVec.add_comm base, BitVec.add_sub_cancel, BitVec.toNat_ofNat, Nat.mod_eq_of_lt small]
-  simp only [env, Env.seenBy, ProcessorRun.codeEnv, off, dec,
-    Option.map_some, Isa.Link.at_add]
-
-def move (s : State) (nx : W) (dst : Loc) (value : W) : State :=
-  { s with
-    reg := fun l => if l = dst then value else s.reg l
-    rip := nx }
+      some (i.seenBy Observer.standard, base + BitVec.ofNat 64 (offset + len)) :=
+  ProcessorRun.code_at bs base Observer.standard offset len i small dec
 
 private theorem mov9 (base : W) (s : State) (u : Loc → W) (pc : s.rip = base + 3) :
     step (env base) u s = some (move s (base + 6) 9 (s.reg 8), ⟨s.rip, 0, 0, false, []⟩) := by
@@ -54,12 +47,6 @@ private theorem xor8 (base : W) (s : State) (u : Loc → W) (pc : s.rip = base) 
     (17, W.ofBool (W.ext v 0 32 = 0)), (18, W.ext v 31 1)], s.mem, _⟩,
     ⟨s.rip, 0, 0, false, []⟩) : Option (State × Event)) = _
   simp [v, W.ext, W.ofBool]
-
-def compareState (s : State) (nx : W) (w : Nat) (a b : W) : State :=
-  { s with
-    reg := setAll s.reg [(16, Op.eval (.borrow w) a b 0), (19, Op.eval (.ovfSub w) a b 0),
-      (17, W.ofBool (W.ext (a - b) 0 w = 0)), (18, W.ext (a - b) (w-1) 1)]
-    rip := nx }
 
 private theorem cmp9 (base : W) (s : State) (u : Loc → W) (pc : s.rip = base + 6) :
     step (env base) u s = some (compareState s (base + 9) 64 (s.reg 9) (s.reg 6),

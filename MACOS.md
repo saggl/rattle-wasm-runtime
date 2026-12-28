@@ -249,10 +249,13 @@ processor decoder theorems passed with Lean 4.34.1 and con-leche accepted
 4,013 declarations in verified mode. These counts describe the starting
 proof suite, not a complete native execution proof.
 
-After adding independent `accepts` execution, the processor runner checked
-four theorem exports, rejected seven new statement mutations and replayed
-5,171 declarations with con-leche in verified mode. The 143-theorem runtime
-suite and its original six protected statements remain separate.
+After adding independent `accepts` and startup-relocation execution, the
+processor runner checked five theorem exports, rejected 16 statement
+mutations and replayed 5,287 declarations with con-leche in verified mode.
+It also checks the existing relocation specification with Lean 4.34.1;
+only deprecated tactic-alias warnings in that 4.15 source are suppressed.
+The 143-theorem runtime suite, its six protected statements and its
+6,439-declaration nanoda replay passed again with the original toolchain.
 
 The full native Coq run also passed, including `coqchk`, its context audit
 and the command-theorem assumption checks. The AnTT compiler and native

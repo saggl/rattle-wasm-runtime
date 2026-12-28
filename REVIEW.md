@@ -25,7 +25,7 @@ same source, specifications and proofs, but its executable had SHA-256
 `2a625e613a11a3cab24aba393fc2a5dc8f31cc89e54e6a40ba35d5843df031f9`.
 Keep the two builds separate when reviewing disassembly and call targets.
 
-## Phase 4: independent argument execution
+## Phase 4: independent argument and relocation execution
 
 [ProcessorArguments.result](tests/ProcessorArguments.lean) now follows all
 32 instructions of the 93-byte `wasm::execute::accepts` routine in the
@@ -52,7 +52,27 @@ exact read trace has not yet been connected to this independent trace.
 The [native Sail build](MACOS.md#native-x86-correspondence-checks) checks
 the pinned upstream x86 correspondence and its statement/axiom record.
 It does not yet discharge the runtime-specific system and access premises.
-Startup relocation and the remaining native execution proofs are open.
+The remaining native execution proofs are open.
+
+[ProcessorRelocate.result](tests/ProcessorRelocate.lean) now follows all
+12 instructions of the startup relocation loop from the loaded bytes.
+The conclusion uses the original `Relocate.applyRows` specification.
+Inspect [the memory bridge](tests/ProcessorMemory.lean): its read and
+write lemmas require the complete access to fit in the 64-bit address
+space. In `scan`, the table remains in the unchanged prefix while writes
+are applied in order, including overlapping destinations. The loop exits
+because its live RSI equals the table end, not because a bound forces it
+to stop. Its frame preserves RSP and every general register except RAX,
+RCX, RBX, RSI and RDI; the last three have specified final values.
+
+Check `misses` and `run_loaded` together: the store footprint proved by
+the loop preserves every byte fetched as an instruction. The expanded
+[relocation statement](tests/ProcessorRelocateClaims.lean) protects the
+load-bias generality, record stride and order, unchanged bytes, register
+frame, final RSI and RIP, whole-store bound and observer. Nine altered
+types are rejected, and con-leche replays all five processor claims in
+verified mode. Mapped pages, canonical addresses, the initial ELF image,
+and the rest of `_start` remain separate obligations.
 
 ## Trace a claim
 

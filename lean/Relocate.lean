@@ -51,7 +51,7 @@ private theorem decoded : decode code = some ⟨0, first, stop, 24⟩ := by deci
 
 abbrev Memory := Nat → BitVec 8
 
-private def little (m : Memory) (p : Nat) : Nat → Nat
+def little (m : Memory) (p : Nat) : Nat → Nat
   | 0 => 0
   | n+1 => (m p).toNat + 256 * little m (p+1) n
 
@@ -70,7 +70,7 @@ private theorem below (m : Memory) (p n : Nat) : little m p n < 256^n := by
 theorem dwordFits (m : Memory) (p : Nat) : dword m p < 2^32 := below m p 4
 theorem wordFits (m : Memory) (p : Nat) : word m p < 2^64 := below m p 8
 
-private def store (m : Memory) (p value : Nat) : Memory :=
+def store (m : Memory) (p value : Nat) : Memory :=
   fun i => if p ≤ i ∧ i < p + 8 then BitVec.ofNat 8 (value / 256^(i-p)) else m i
 
 private theorem sameBytes {m original : Memory} (p q n : Nat)
