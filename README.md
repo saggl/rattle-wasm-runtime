@@ -62,7 +62,9 @@ For [WebAssembly-only providers](tests/LinkedRequests.v.in), Coq also
 follows the same execution through WasmCert stores and frames, including
 failed imports and out-of-bounds segments. For mixed programs,
 [Coq](tests/MixedCalls.v) follows guest and host calls in one WasmCert
-store. The [loader proof](tests/MixedLinking.v) supplies the initial
+store. [Separate lookup rules](tests/MixedImports.v) check which imports
+and requested exports resolve, including re-exports and missing fields.
+The [loader proof](tests/MixedLinking.v) supplies the initial
 matching closures, tables, globals and memories for every successful
 installation and after calls with the public 64-bit argument format.
 [Coq replays](tests/MixedBatch.v) each startup and threads the
@@ -1986,8 +1988,7 @@ execution succeeds.
 including indirect calls through the final table after all segment
 writes. It uses the [shared integer rules](#lean-4-checks) for
 bounded binary integer operands. The mixed proof still shares control,
-state, other numeric, import, allocation and export primitives with
-the translated model.
+state, other numeric and allocation primitives with the translated model.
 
 [CombinedStore](tests/CombinedStore.v) preserves guest function addresses
 and puts the installed byte capabilities after the guest closures.
@@ -2014,6 +2015,19 @@ This includes states after startup and earlier calls. Previous request
 arguments must fit the public 64-bit representation. The capability
 proof still covers arbitrary natural numbers internally.
 
+[MixedImports.exact](tests/MixedImports.v) characterizes a successful
+import list by a sequence of bindings. Each import names the first
+matching provider and a member of its exports with the right kind.
+Function signatures and global types and mutability must match.
+Table and memory limits use the current size, including growth by an
+earlier start. Resolution fails exactly when no such sequence exists.
+The loader proves unique export names for guests and byte providers.
+
+`MixedImports.request` applies the same membership test to requests.
+A named request can only select a provider before the main instance.
+An unqualified request requires a visible main instance. These rules
+also cover an empty provider name and a hidden main after a startup trap.
+
 For every start function, `MixedBatch.start_call` obtains a WasmCert
 invocation with no parameters or results. A start can refer to an
 earlier definition. When a provider is added, the proof reconstructs
@@ -2022,10 +2036,10 @@ the store from the new runtime state. Within a batch of requests,
 final WasmCert store directly to the next request. It reads global
 values from that store and stops at the first fault. The theorem
 covers every caller frame, including after an expected start trap.
-It still uses the runtime's import and export lookups and resource
-policy. The forward simulation does not establish an independent
-WasmCert linking decision for every mixed plan or the converse that
-every possible reference execution occurs in the runtime.
+The proof uses the installed instances and bindings, the runtime's
+initialization functions and its resource policy. It does not derive
+the whole mixed linking decision from an independent WasmCert loader
+or show that every possible reference execution occurs in the runtime.
 
 [MeteredCalls](tests/MeteredCalls.v.in) checks the call and evaluation
 equations in [Machine.antt](proofs/Machine.antt). For any fuel budget,

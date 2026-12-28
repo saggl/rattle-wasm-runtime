@@ -3,8 +3,9 @@ From Coq Require Import List Arith Lia.
 From Wasm Require Import datatypes interpreter_func.
 From Proof Require Import IndexDecoding HostExecution MeteredCalls EntryExecution.
 From Proof Require LinkedStartup LinkedRequests Requests Initialization StoreEffects
-  LinkedStores Instantiation CapabilitySafety MixedExecution MixedLinking MixedCalls MixedData.
+  LinkedStores Instantiation CapabilitySafety MixedExecution MixedLinking MixedCalls MixedData MixedImports.
 Import ListNotations Instantiation (Success, StartTrap, LinkFailure).
+Module B := MixedImports.
 Module K := MixedLinking.
 Module D := MixedData.
 Module C := CapabilitySafety.
@@ -70,7 +71,7 @@ Definition startup all s budget id b extra mode reply :=
     | None => S.idle all s budget mode = reply
     | Some i =>
       exists result,
-        start_call all (Q.func_addr id (functions b) i) s budget result /\
+        start_call all (B.F.address id (functions b) i) s budget result /\
         S.response all (fst result) (snd result) mode = reply
     end
   end.
@@ -82,7 +83,7 @@ Lemma startup_exact quota all s budget id b extra mode reply :
 Proof.
   intros safe ready starts. unfold startup,S.installed.
   destruct mode; [| |reflexivity]; destruct (ModuleValidation.startup extra) as [i|] eqn:start; try reflexivity.
-  all: rewrite (bind_exact _ _ _ (fun a => start_call_exact quota _ _ _ _ a safe ready (starts _ start)));
+  all: rewrite <- RuntimeImports.redirect, (bind_exact _ _ _ (fun a => start_call_exact quota _ _ _ _ a safe ready (starts _ start)));
     now destruct (run _ _ _ _ _).
 Qed.
 
@@ -91,11 +92,16 @@ Definition instantiate all s budget key (input : S.payload) mode reply :=
   | None => S.Failed Unsupported = reply
   | Some (source,extra) =>
     let d := L.Declaration key source extra in
-    match C.prepare all s d with
-    | C.Rejected => S.missing all s budget mode = reply
-    | C.Short => S.Failed Exhausted = reply
-    | C.Ready b t => startup (S.append all d b) t budget (length all) b extra mode reply
-    end
+    B.choose (B.imports all s d)
+      (fun imported =>
+        let cost := Initialization.pages (ModuleContext.memory source) in
+        if lt_dec (pages_left s) cost then S.Failed Exhausted = reply
+        else match Initialization.initialize (length all) imported s source extra with
+        | None => S.missing all s budget mode = reply
+        | Some (b,t) => startup (S.append all d b)
+            (LinkedAllocation.reserved t (pages_left s - cost)) budget (length all) b extra mode reply
+        end)
+      (S.missing all s budget mode = reply)
   end.
 
 Lemma instantiate_exact quota all s budget key input mode reply :
@@ -106,7 +112,14 @@ Proof.
   unfold instantiate. set (d := L.Declaration key source extra).
   change (S.instantiate all s budget key (Some (source,extra)) mode) with (S.load all s budget d mode).
   pose proof (C.prepared all s budget d mode) as prepared.
-  destruct (C.prepare all s d) as [| |b t]; try now rewrite prepared.
+  rewrite (B.choice _ _ _ _ (B.exact all s d (K.names _ (proj1 (proj2 (proj2 ready)))))).
+  unfold C.prepare in prepared. destruct (RuntimeImports.imports _ _ _) as [imported|];
+    [|now rewrite prepared].
+  unfold Initialization.budget,cond,ltb in prepared. cbn [d L.source L.sections] in prepared.
+  destruct (lt_dec (pages_left s) (Initialization.pages (ModuleContext.memory source))) as [short|fits].
+  { rewrite (proj2 (Nat.ltb_lt _ _) short) in prepared. now rewrite prepared. }
+  rewrite (proj2 (Nat.ltb_ge _ _) (proj1 (Nat.nlt_ge _ _) fits)) in prepared.
+  destruct (Initialization.initialize _ _ _ _ _) as [[b t]|]; [|now rewrite prepared].
   destruct prepared as [made ->].
   destruct (K.allocated _ _ d _ _ ready valid made) as [installed starts].
   apply (startup_exact quota).
@@ -200,47 +213,57 @@ Definition success s (budget : fuel) results :=
     end in
   Q.Success (answer,snd budget,E.allocated (memories s)).
 
+Definition get m (words : list nat) i :=
+  match nth_error (global_refs (refs m)) i with
+  | None => None
+  | Some g => nth_error words (fst (fst g))
+  end.
+
+Lemma get_exact m words i : get m words i = Q.read_global (global_refs (refs m)) words i.
+Proof.
+  unfold get,Q.read_global. rewrite lookup.
+  destruct (nth_error _ _); [now rewrite lookup|reflexivity].
+Qed.
+
 Fixpoint requests all main hidden s budget results (items : list Q.request) reply :=
   match items with
   | [] => success s budget results = reply
   | (key,args,selector) :: rest =>
-    match R.lookup_field all main hidden selector key (R.kind args) with
-    | None => Q.Failure Unsupported = reply
-    | Some (id,m,i) =>
+    B.choose (B.field all (B.target all main hidden selector) key (R.kind args))
+      (fun '(id,m,i) =>
       match args with
       | None =>
-        match Q.read_global (global_refs (refs m)) (globals s) i with
+        match get m (globals s) i with
         | None => Q.Failure Unsupported = reply
         | Some x => requests all main hidden s budget (results ++ [x]) rest reply
         end
       | Some xs =>
-        exists result, M.invocation plan all (Q.func_addr id (functions (refs m)) i) xs s budget result /\
+        exists result, M.invocation plan all (B.F.address id (functions (refs m)) i) xs s budget result /\
           match fst result with
           | Err (fault,_) => Q.Failure fault = reply
           | Ok (t,value) =>
               requests all main hidden t (snd result) (Q.append_result results value) rest reply
           end
-      end
-    end
+      end) (Q.Failure Unsupported = reply)
   end.
 
 Lemma requests_exact quota limit all main hidden items reply :
-  forall s budget results,
+  Forall B.unique all -> forall s budget results,
     C.session_ok plan quota limit (all,s,budget) ->
     (requests all main hidden s budget results items reply <->
       Q.requests all main hidden s budget quota results items = reply).
 Proof.
-  induction items as [|[[key args] selector] rest ih]; intros s budget results safe.
+  intros labels. induction items as [|[[key args] selector] rest ih]; intros s budget results safe.
   - pose proof (C.total _ _ _ _ (proj1 safe)) as total. unfold E.budget in total.
     cbn [requests Q.requests success].
     now replace (quota - pages_left s) with (E.allocated (memories s)) by lia.
-  - cbn [requests]. rewrite R.request.
+  - cbn [requests]. rewrite R.request,(B.choice _ _ _ _ (B.request _ _ _ _ _ _ labels)).
     destruct (R.lookup_field _ _ _ _ _ _) as [[[id m] i]|]; [|reflexivity].
     destruct args as [xs|].
-    + rewrite (bind_exact _ _ _ (fun a => M.invocation_exact plan _ _ _ _ _ _ a (proj1 safe))).
+    + rewrite <- RuntimeImports.redirect,(bind_exact _ _ _ (fun a => M.invocation_exact plan _ _ _ _ _ _ a (proj1 safe))).
       destruct (run _ _ _ _ _) as [[[t v]|[fault t]] remaining] eqn:ran; [|reflexivity].
       apply ih. exact (proj1 (C.call _ _ _ _ _ _ _ _ _ _ safe ran)).
-    + destruct (Q.read_global _ _ _); [now apply ih|reflexivity].
+    + rewrite get_exact. destruct (Q.read_global _ _ _); [now apply ih|reflexivity].
 Qed.
 
 (* Unlike the per-call statement, this derivation passes the very same
@@ -250,26 +273,24 @@ Fixpoint replay all main hidden root p s w budget results (items : list Q.reques
   match items with
   | [] => success s budget results = reply
   | (key,args,selector) :: rest =>
-    match R.lookup_field all main hidden selector key (R.kind args) with
-    | None => Q.Failure Unsupported = reply
-    | Some (id,m,i) =>
+    B.choose (B.field all (B.target all main hidden selector) key (R.kind args))
+      (fun '(id,m,i) =>
       match args with
       | None =>
-        match Q.read_global (global_refs (refs m)) (GlobalValues.words w) i with
+        match get m (GlobalValues.words w) i with
         | None => Q.Failure Unsupported = reply
         | Some x => replay all main hidden root p s w budget (results ++ [x]) rest reply
         end
       | Some xs =>
         exists result u,
-          K.observed all s w p root (Q.func_addr id (functions (refs m)) i) xs budget result u /\
+          K.observed all s w p root (B.F.address id (functions (refs m)) i) xs budget result u /\
           related all (E.final_store (fst result)) u p /\
           match fst result with
           | Err (fault,_) => Q.Failure fault = reply
           | Ok (t,value) =>
               replay all main hidden root p t u (snd result) (Q.append_result results value) rest reply
           end
-      end
-    end
+      end) (Q.Failure Unsupported = reply)
   end.
 
 Lemma replayed quota limit all main hidden root p items :
@@ -284,10 +305,10 @@ Proof.
   - pose proof (C.total _ _ _ _ (proj1 safe)) as total. unfold E.budget in total.
     cbn [replay Q.requests success].
     now replace (quota - pages_left s) with (E.allocated (memories s)) by lia.
-  - cbn [replay]. rewrite R.request.
+  - cbn [replay]. rewrite R.request,(B.choice _ _ _ _ (B.request _ _ _ _ _ _ (K.names _ types))).
     destruct (R.lookup_field _ _ _ _ _ _) as [[[id m] i]|]; [|reflexivity].
     destruct args as [xs|].
-    + set (addr := Q.func_addr id (functions (refs m)) i).
+    + rewrite <- RuntimeImports.redirect. set (addr := Q.func_addr id (functions (refs m)) i).
       destruct ready as (complete & paired & data).
       destruct (K.dispatch plan quota all s w p root addr xs budget types complete
         paired data (proj1 safe) valid) as (u & steps & next).
@@ -296,7 +317,7 @@ Proof.
       assert (related all (E.final_store out) u p) as after by now split.
       split; [exact after|]. destruct out as [[t v]|[fault t]]; [|reflexivity].
       apply ih; [exact (proj1 (C.call _ _ _ _ _ _ _ _ _ _ safe ran))|exact after].
-    + rewrite (D.words _ _ _ (proj2 (proj2 ready))).
+    + rewrite get_exact,(D.words _ _ _ (proj2 (proj2 ready))).
       destruct (Q.read_global _ _ _); [now apply ih|reflexivity].
 Qed.
 
@@ -311,7 +332,9 @@ Lemma answers_exact quota limit all main hidden s budget items reply :
   (answers all main hidden s budget items reply <->
    Q.requests all main hidden s budget quota [] items = reply).
 Proof.
-  intros safe ready. unfold answers. rewrite (requests_exact _ _ _ _ _ _ _ _ _ _ safe).
+  intros safe ready. unfold answers.
+  pose proof (K.names _ (proj1 (proj2 (proj2 ready)))) as labels.
+  rewrite (requests_exact _ _ _ _ _ _ _ labels _ _ _ safe).
   split; [tauto|]. intros <-. split; [reflexivity|]. intros supplied. split.
   - exact (K.assemble _ _ ready).
   - intros root w p paired. exact (replayed quota limit all main hidden root p items

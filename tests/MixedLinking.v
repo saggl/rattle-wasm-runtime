@@ -4,7 +4,7 @@ From Wasm Require Import datatypes operations instantiation_spec interpreter_fun
 From Proof Require Import IndexDecoding FunctionBridge BodyStream ContextDecoding HostExecution
   MeteredCalls EntryExecution CallExecution ModuleExecution.
 From Proof Require LinkedExecution LinkedStartup MixedCalls MixedExecution CombinedStore
-  CapabilitySafety RuntimeImports Initialization StateAccess BindingSafety MixedTables MixedData.
+  CapabilitySafety RuntimeImports Initialization StateAccess BindingSafety MixedTables MixedData MixedImports.
 Import ListNotations interpreter_func.EmptyHost.
 Module C := CapabilitySafety.
 Module L := LinkedExecution.
@@ -17,8 +17,8 @@ Module I := Initialization.
 Local Notation tags := TypingBridge.Indexed.tags_of.
 Local Opaque Nat.pow Nat.div Nat.modulo.
 
-(* Imports are resolved by the actual runtime lookup, including re-exports.
-   Recover the WasmCert function type of every selected address. *)
+(* Recover the WasmCert function type of each selected import, including
+   re-exports. MixedImports.exact characterizes the lookup separately. *)
 Definition covers all (p : program) :=
   forall addr tf, signature all addr = Some (tags tf) -> exists a, p addr a tf.
 
@@ -82,7 +82,11 @@ Proof.
 Qed.
 
 Definition typed m :=
+  MixedImports.unique m /\
   forall j id sig, nth_error (funcs m) j = Some (id,sig) -> exists tf, sig = tags tf.
+
+Lemma names all : Forall typed all -> Forall MixedImports.unique all.
+Proof. apply Forall_impl. intros m [labels _]. exact labels. Qed.
 
 (* Build closure slices in provider order. Passing the final number of
    native functions as a parameter keeps host addresses fixed even when
@@ -242,6 +246,7 @@ Proof.
   split.
   2: { split; [exact placed|]. split; [|exact paired_data].
     apply Forall_app. split; [assumption|]. constructor; [|constructor].
+    split; [exact (SectionPayloads.export_names _ _ _ _ _ _ _ _ _ bytes_ok)|].
     intros j id sig hit.
     destruct (paired _ _ _ _ _ declared hit) as (tf & _ & _ & same). now exists tf. }
   destruct (functions_typed _ _ _ _ _ _ _ _ _ _ _ _ name out encoded typed)
@@ -371,7 +376,7 @@ Proof.
   { unfold denied,signature.
     destruct (nth_error all (fst addr)) as [m|] eqn:here; [|now left].
     destruct (nth_error (funcs m) (snd addr)) as [[id sig]|] eqn:decl; [|now left].
-    destruct (proj1 (Forall_forall _ _) types m (nth_error_In _ _ here) _ _ _ decl)
+    destruct (proj2 (proj1 (Forall_forall _ _) types m (nth_error_In _ _ here)) _ _ _ decl)
       as [[params results] ->].
     cbn [snd TypingBridge.Indexed.tags_of].
     destruct (accepts _ _) eqn:accepted; [|now left]. right.
@@ -497,6 +502,7 @@ Proof.
         destruct lib as (_ & _ & types & w & data_before).
         split.
         -- apply Forall_app. split; [assumption|]. constructor; [|constructor].
+           split; [repeat constructor; simpl; intuition discriminate|].
            intros [|[|j]] id sig hit; try discriminate. injection hit as _ <-.
            exists (HostExecution.signature (Some data)). reflexivity.
         -- apply Nat.ltb_ge in fits. exact (D.input _ _ _ key data data_before fits).
@@ -506,6 +512,7 @@ Proof.
         destruct lib as (_ & _ & types & w & data_before).
         split.
         -- apply Forall_app. split; [assumption|]. constructor; [|constructor].
+           split; [repeat constructor; simpl; intuition discriminate|].
            intros [|[|j]] id sig hit; try discriminate. injection hit as _ <-.
            exists (HostExecution.signature None). reflexivity.
         -- exists w. exact (D.output_added _ _ _ key cap data_before).

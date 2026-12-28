@@ -34,8 +34,8 @@ Definition field ps main trapped selector key kind :=
     end
   end.
 
-Definition lookup_field all main trapped selector key kind :=
-  match Q.request_id all main trapped selector with
+Definition lookup_at all choice key kind :=
+  match choice with
   | None => None
   | Some id =>
     match at_index all id with
@@ -43,6 +43,9 @@ Definition lookup_field all main trapped selector key kind :=
     | Some m => option_map (fun i => (id,m,i)) (Q.exported (exports m) key kind)
     end
   end.
+
+Definition lookup_field all main trapped selector key kind :=
+  lookup_at all (Q.request_id all main trapped selector) key kind.
 
 Lemma provider all key tail ps n :
   map name tail = map R.provider_name ps -> length all = n + length tail ->
@@ -92,7 +95,7 @@ Lemma resolve main trapped selector key d :
       E.project scope d i (R.address d a) bases
   end.
 Proof.
-  unfold field,lookup_field. rewrite (selection _ _ _ _ _ (S.keys _ _ _ _ _ _ _ _ _ state)).
+  unfold field,lookup_field,lookup_at. rewrite (selection _ _ _ _ _ (S.keys _ _ _ _ _ _ _ _ _ state)).
   destruct (select _ _ _ _) as [id|]; [|reflexivity].
   destruct (names _ _ _ _ _ _ _ _ _ state) as [pairs order].
   pose proof (code _ _ _ _ _ _ _ _ _ state) as lib.
@@ -195,7 +198,7 @@ Lemma request all main trapped s budget pages results key args selector rest :
     end
   end.
 Proof.
-  unfold lookup_field. cbn [Q.requests fst snd].
+  unfold lookup_field,lookup_at. cbn [Q.requests fst snd].
   destruct (Q.request_id _ _ _ _) as [id|]; [|reflexivity].
   destruct (at_index _ _) as [m|]; [|reflexivity].
   destruct args; cbn [kind]; destruct (Q.exported _ _ _); reflexivity.
