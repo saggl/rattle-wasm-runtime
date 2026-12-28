@@ -73,6 +73,10 @@ def branch (sp : Nat) (c : Call) : Branch :=
   let (_,ptr,n,_,_,_) := c.regs
   ⟨TickCode.branchOffset,(ptr,n,sp+264,sp+296,sp+320,c.args.2.2%256),c.control,c.values,c.item⟩
 
+def Branch.returns (c : Branch) : Bool :=
+  let (_,_,_,_,_,r9) := c.regs
+  decide (r9 ≠ 0)
+
 def advance (sp : Nat) (c : Call) : Advance :=
   let (refs,_,_,_,_,arg) := c.regs
   ⟨TickCode.advanceOffset,(refs,sp+264,arg,c.args.1,sp+320),c.values,c.store,c.locals,c.item⟩
@@ -153,9 +157,9 @@ variable (l : Layout) (rules : Rules) (h : Helpers) (rsp pos ptr n : Nat)
 
 structure Ready : Prop where
   control : 2 ≤ item.1 → item.1 ≤ 15 →
-    let c := call rsp pos ptr n b r
-    ∃ after v, h.branch m (branch (rsp-384) c) = some (after,v) ∧
-      match rules.control code f.2.2.2.1 f.2.2.2.2.1 item f.2.2.1 with
+    let c := branch (rsp-384) (call rsp pos ptr n b r)
+    ∃ after v, h.branch m c = some (after,v) ∧
+      match rules.control code f.2.2.2.1 f.2.2.2.2.1 item c.returns with
       | none => v.rdx = 0 ∧ l.store after (b 19) s
       | some (dest,xs) => v.rdx ≠ 0 ∧
         l.active after (moved b v) (updated f prev dest (xs,s,f.2.2.2.2.2))
@@ -169,7 +173,7 @@ structure Ready : Prop where
 
 theorem result (limit : Nat) (space : limit+384 ≤ rsp) (user : rsp < 2^63)
     (data : Ready l rules h rsp pos ptr n m b r inst code f prev s item)
-    (opcode : r.op%256 = item.1) :
+    (opcode : r.op%256 = item.1) (flag : b 5 % 256 = f.2.2.1.toNat) :
     ∃ after v, run h limit rsp m (call rsp pos ptr n b r) = some (after,v) ∧
       match tick rules inst.refs code f.2.2.2.1 (f.2.2.2.2.1,s,f.2.2.2.2.2) f.2.1 item f.2.2.1 with
       | none => v 1 = 0 ∧ l.store after (v 0) s
@@ -178,6 +182,10 @@ theorem result (limit : Nat) (space : limit+384 ≤ rsp) (user : rsp < 2^63)
     tick,tick_rule,leb,opcode,← Bool.decide_and]
   by_cases ctrl : 2 ≤ item.1 ∧ item.1 ≤ 15
   · obtain ⟨after,v,ran,valid⟩ := data.control ctrl.1 ctrl.2
+    have returns : (branch (rsp-384) (call rsp pos ptr n b r)).returns = f.2.2.1 := by
+      simp only [Branch.returns,branch,call,Nat.mod_mod,flag]
+      cases f.2.2.1 <;> rfl
+    rw [returns] at valid
     simp only [call] at ran
     rw [if_pos ctrl,decide_eq_true ctrl,cond_true,ran]
     refine ⟨_,_,rfl,?_⟩

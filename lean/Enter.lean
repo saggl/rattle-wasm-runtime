@@ -23,9 +23,12 @@ structure Call where
   frame : Fin 16 → Nat
   prev : Buffer
 
-def call (sp base count : Nat) (b : Block) (n : Nat) (a : Address) : Call :=
+-- The store at RSP + 552 writes one byte. The other seven bytes of
+-- that word are copied into the caller vector with the live flag.
+def call (pad : BitVec 56) (sp base count : Nat) (b : Block) (n : Nat) (a : Address) : Call :=
   ⟨InstructionCode.entryOffset,sp+672,(base,count,sp+512,sp+400,b 19,a.1),a.2,
-    fun i => if i = 5 then b 5 % 256 else if i = 12 then n else b (i.castLE (by decide)),
+    fun i => if i = 5 then 256 * pad.toNat + b 5 % 256
+      else if i = 12 then n else b (i.castLE (by decide)),
     CycleDispatch.callers b⟩
 
 -- The two library calls allocate an empty argument vector and move
@@ -158,12 +161,25 @@ theorem reloaded (resize : Resize) (slot : Nat) (m : Memory) (c : Call) (rest : 
     Nat.mod_eq_of_lt (show r.ptr+128*c.prev.len+8*i.val < 2^64 by omega)]
   exact word
 
+theorem restoredFlag (resize : Resize) (slot : Nat) (m : Memory) (pad : BitVec 56)
+    (sp base count : Nat) (b : Block) (n : Nat) (a : Address) (rest : Buffer)
+    (after : Memory) (r : Buffer) (values prev : Buffer) (ptr : Nat)
+    (data : appended resize slot m (CycleDispatch.callers b)
+      (saved (call pad sp base count b n a) rest) after r) :
+    let caller := Resume.load after (r.ptr+8*(((r.len-1)*16)%2^64))
+    Resume.rebuild caller values prev ptr 5 % 256 = b 5 % 256 := by
+  have flag := reloaded resize slot m (call pad sp base count b n a) rest after r data 5
+  change Resume.load after _ 5 = 256 * pad.toNat + b 5 % 256 at flag
+  change Resume.load after _ 5 % 256 = b 5 % 256
+  rw [flag,Nat.mul_add_mod,Nat.mod_mod]
+
 theorem initialized (a : Address) (args : Buffer) (ret : Bool) (prev : Buffer)
     (ptr : Nat) (m : Memory) (xs : List Nat) (data : Results.stored m args xs) :
     let b := fresh a args ret prev ptr
     CycleDispatch.Active m b (Run.initial a xs ret) ∧ CycleDispatch.callers b = prev ∧
     b 5 = ret.toNat ∧ b 19 = ptr := by
-  refine ⟨⟨rfl,rfl,data,rfl,?_⟩,rfl,rfl,rfl⟩
+  refine ⟨⟨rfl,rfl,data,?_,rfl,?_⟩,rfl,rfl,rfl⟩
+  · cases ret <;> rfl
   exact ⟨rfl,Nat.le_refl 0,by change (16:Nat) + 8*0 < 2^64; decide,fun i h => False.elim (Nat.not_lt_zero i h)⟩
 
 private theorem words (m : Memory) (ptr : Nat) (xs : List Nat)
@@ -269,12 +285,12 @@ private theorem checked (a : Address) (d : Run.Descriptor) (sig : Run.TypePair)
       (by simp [saved]) (bounded _ _ _ _ stack ready.frame)
     exact ⟨_,_,rfl,layout _ _ wrote⟩
 
-theorem result (limit rsp : Nat) (b : Block) (n : Nat) (a : Address)
+theorem result (limit rsp : Nat) (pad : BitVec 56) (b : Block) (n : Nat) (a : Address)
     (space : limit+576 ≤ rsp) (user : rsp < 2^63)
     (before : l.store m (b 19) s)
     (inputs : Results.stored m ⟨b 10,b 11,n⟩ f.2.2.2.2.1)
-    (ready : Ready l v resize (rsp-576) base m (call rsp base all.length b n a) (b 19) all f prev s) :
-    returned l (run v resize limit rsp m (call rsp base all.length b n a))
+    (ready : Ready l v resize (rsp-576) base m (call pad rsp base all.length b n a) (b 19) all f prev s) :
+    returned l (run v resize limit rsp m (call pad rsp base all.length b n a))
       (Guest.call_enter all f prev s a) := by
   have data := Indirect.found m base all a ready.layout
   simp only [run,call,guard,EnterCode.matched,space,user,and_self,if_true,pure_bind,

@@ -30,6 +30,10 @@ structure Helpers where
   resize : Results.Resize
   vectors : Enter.Vectors
   tick : Tick.Helpers
+  padding : Memory → Nat → BitVec 56
+
+def nested (h : Helpers) (m : Memory) (sp base count : Nat) :=
+  Enter.call (h.padding m (sp+553)) sp base count
 
 def classify (op : Nat) : Nat :=
   if op = 0 then 1 else
@@ -58,10 +62,10 @@ def invoke (h : Helpers) (limit sp base count pos ptr n : Nat) (m : Memory)
       let some k := Resume.pop m (operands b) | return (m,Resume.failed 2 (b 19))
       let some a ← Indirect.run m limit sp (Indirect.call m base count pos (b 19) j k)
         | return (m,Resume.failed 1 (b 19))
-      Enter.run h.vectors h.resize limit sp m (Enter.call sp base count b (b 12-1) a)
+      Enter.run h.vectors h.resize limit sp m (nested h m sp base count b (b 12-1) a)
     else
       Enter.run h.vectors h.resize limit sp m
-        (Enter.call sp base count b (b 12) (Resolution.address m pos (b 0) j))
+        (nested h m sp base count b (b 12) (Resolution.address m pos (b 0) j))
   else
     return finish op b (← Tick.run h.tick limit sp m (Tick.call sp pos ptr n b r))
 
@@ -85,26 +89,27 @@ structure Ready : Prop where
   functions : Resolution.functions m pos inst.refs.functions
   direct : item.1 = 16 → ∀ j width, Leb128.u32_prefix item.2 = some (j,width) →
     let a := Batch.func_addr f.1.1 inst.refs.functions j
-    Enter.Ready l h.vectors h.resize (sp-576) base m (Enter.call sp base all.length b (b 12) a)
+    Enter.Ready l h.vectors h.resize (sp-576) base m (nested h m sp base all.length b (b 12) a)
       (b 19) all f prev s
   indirect : item.1 = 17 → ∀ j width k, Leb128.u32_prefix item.2 = some (j,width) →
     f.2.2.2.2.1[f.2.2.2.2.1.length-1]? = some k →
     let addr := Guest.indirect all inst s.other.2 j (k%2^32)
     Indirect.Layout m base pos (b 19) all inst s.other.2 ∧
     ∀ a, addr = some a →
-      Enter.Ready l h.vectors h.resize (sp-576) base m (Enter.call sp base all.length b (b 12-1) a)
+      Enter.Ready l h.vectors h.resize (sp-576) base m (nested h m sp base all.length b (b 12-1) a)
         (b 19) all (shorter f) prev s
   step : item.1 ≠ 16 → item.1 ≠ 17 →
     Tick.Ready l rules h.tick sp pos ptr n m b r inst code f prev s item
 
 private theorem ordinary (limit : Nat) (space : limit+384 ≤ sp) (user : sp < 2^63)
+    (active : Active m b f)
     (data : Ready l rules all h sp base pos ptr n m b r inst code f prev s item)
     (opcode : r.op%256 = item.1) (a : item.1 ≠ 16) (d : item.1 ≠ 17) :
     returned l (invoke h limit sp base all.length pos ptr n m b r)
       (Guest.call_instruction (Tick.tick rules) all inst code (f,prev,s) item) := by
   obtain ⟨after,v,ran,valid⟩ :=
     Tick.result l rules h.tick sp pos ptr n m b r inst code f prev s item
-      limit space user (data.step a d) opcode
+      limit space user (data.step a d) opcode active.returns
   simp only [invoke,opcode,if_neg (show ¬ (item.1 = 16 ∨ item.1 = 17) by simp [a,d]),
     ran,Option.bind_eq_bind,Option.some_bind,Guest.call_instruction,Integer.eqb,
     show (item.1 == 16) = false by simpa using a,
@@ -158,7 +163,7 @@ private theorem calls (limit : Nat) (space : limit+576 ≤ sp) (user : sp < 2^63
     · have ne : item.1 ≠ 17 := by omega
       simp only [if_neg ne,show Integer.eqb item.1 17 = false by simp [Integer.eqb,ne],
         cond_false,active.instanceId,Resolution.function m pos f.1.1 j _ data.room data.functions]
-      exact Enter.result l h.vectors h.resize base m all f prev s limit sp b (b 12) _
+      exact Enter.result l h.vectors h.resize base m all f prev s limit sp _ b (b 12) _
         space user live active.stack (data.direct plain j width hit)
     · simp only [if_pos dynamic,show Integer.eqb item.1 17 = true by simp [Integer.eqb,dynamic],
         cond_true,Cycle.get_elem?,(Resume.popped _ _ _ active.stack).1]
@@ -171,7 +176,7 @@ private theorem calls (limit : Nat) (space : limit+576 ≤ sp) (user : sp < 2^63
         cases found : Guest.indirect all inst s.other.2 j (k%2^32) with
         | none => exact ⟨_,_,rfl,rfl,rfl,live⟩
         | some a =>
-          exact Enter.result l h.vectors h.resize base m all (shorter f) prev s limit sp b (b 12-1) a
+          exact Enter.result l h.vectors h.resize base m all (shorter f) prev s limit sp _ b (b 12-1) a
             space user live (popped _ _ _ active.stack) (entered a found)
 
 set_option maxRecDepth 4096 in
@@ -187,7 +192,7 @@ theorem result (rsp limit : Nat) (space : limit+1456 ≤ rsp) (user : rsp < 2^63
   by_cases op : item.1 = 16 ∨ item.1 = 17
   · exact calls l rules all h _ _ _ _ _ _ _ _ _ _ _ _ _ _ limit (by omega) (by omega)
       live active data bytes op
-  · exact ordinary l rules all h _ _ _ _ _ _ _ _ _ _ _ _ _ _ limit (by omega) (by omega) data bytes.1
+  · exact ordinary l rules all h _ _ _ _ _ _ _ _ _ _ _ _ _ _ limit (by omega) (by omega) active data bytes.1
       (fun a => op (.inl a)) (fun d => op (.inr d))
 
 end Execute

@@ -45,6 +45,7 @@ structure Active (m : Memory) (b : Block) (f : Frame) : Prop where
   instanceId : b 0 = f.1.1
   functionId : b 1 = f.1.2
   args : Results.stored m (arguments b) f.2.1
+  returns : b 5 % 256 = f.2.2.1.toNat
   counter : b 6 = pc f
   stack : Results.stored m (operands b) f.2.2.2.2.1
 
@@ -95,7 +96,7 @@ def agrees (m : Memory) (base : Nat) (b : Block) (f : Frame) (all : List Instanc
 
 private theorem next (m : Memory) (b : Block) (f : Frame) (ok : Active m b f)
     (room : pc f + 1 < 2^64) : Active m (advance b) (Cycle.pending f) := by
-  refine ⟨ok.instanceId,ok.functionId,ok.args,?_,ok.stack⟩
+  refine ⟨ok.instanceId,ok.functionId,ok.args,ok.returns,?_,ok.stack⟩
   change (b 6+1) % 2^64 = pc f+1
   rw [ok.counter,Nat.mod_eq_of_lt room]
 

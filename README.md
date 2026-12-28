@@ -1576,12 +1576,16 @@ and checks all 894 bytes of `run` and 673 bytes of `evaluate`.
   Otherwise `Enter.pushed` proves that the 128-byte write preserves
   every earlier frame. `Enter.reloaded` proves that the address used
   by `resume` reads back all 16 saved words, including the shortened
-  operand vector, even if the caller buffer moved.
+  operand vector, even if the caller buffer moved. Only the low byte
+  of word 5 records whether the caller returns a value.
+  `Enter.restoredFlag` proves that the flag survives restoration for
+  any contents of the seven padding bytes.
 * [Tick.result](lean/Tick.lean) checks the 1,335-byte
   [non-call dispatcher](lean/TickCode.lean) against the same
   `tick_rule` that [Coq](tests/RuntimeInstruction.v.in) uses.
   Opcodes 2 through 15 go to `branch`. The remaining non-call
-  instructions go to `advance`. On success, `Tick.packed` checks
+  instructions go to `advance`. Lean checks that the flag passed to
+  `branch` in R9 agrees with the active frame. On success, `Tick.packed` checks
   how each helper's registers become the next machine state.
   On failure, a zero RDX from `branch` keeps the original store.
   A zero RAX from `advance` selects the store returned in RDX.

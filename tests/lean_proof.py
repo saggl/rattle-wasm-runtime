@@ -494,7 +494,7 @@ def main():
         "Signature": "result",
         "Indirect": "found matched result",
         "EnterCode": "matched",
-        "Enter": "pushed reloaded initialized result",
+        "Enter": "pushed reloaded restoredFlag initialized result",
         "TickCode": "matched",
         "Tick": "packed result",
         "Execute": "fault result",

@@ -127,7 +127,9 @@ CLI options, output formatting and process exits outside that contract.
    Trace a rejected argument with 1,023 callers to check fault priority.
    For a full buffer, follow the 128-byte resize stride and the eight
    writes through `Enter.pushed` and `Enter.reloaded` to `Resume.load`.
-   Check the live byte in word 5 and the new length in word 12.
+   Check the new length in word 12. Trace the byte store at RSP + 552
+   through `Enter.restoredFlag`. Leave the next seven bytes arbitrary
+   and follow the low byte of word 5 into R9 in `Tick.result`.
    Inspect the vector and layout premises in `Enter.Ready`.
    In [Tick.result](lean/Tick.lean), check the opcode boundaries at
    1, 2, 15 and 16. Check why opcode 16 bypasses `tick` in
