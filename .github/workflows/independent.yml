@@ -18,7 +18,7 @@ jobs:
           path: notes
           sparse-checkout: notes/000015-processor-model/lean/Isa
           persist-credentials: false
-      - name: Compare instruction lengths and mnemonics with note 000015
+      - name: Check instruction encodings and operands with note 000015
         run: |
           archive=lean-4.34.1-linux.tar.zst
           curl -fsSL --retry 3 "https://github.com/leanprover/lean4/releases/download/v4.34.1/$archive" -o "$archive"
@@ -30,7 +30,7 @@ jobs:
           sed '/^-- INPUTS$/r inputs' tests/Processor.lean > "$RUNNER_TEMP/Processor.lean"
           cd notes/notes/000015-processor-model/lean
           lake build +Isa.X86.Decode:olean
-          lake env lean --run "$RUNNER_TEMP/Processor.lean"
+          lake env lean -DwarningAsError=true "$RUNNER_TEMP/Processor.lean"
 
   replay:
     runs-on: ubuntu-26.04

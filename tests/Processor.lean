@@ -2,32 +2,81 @@
 -- Compare the two byte lists checked against the ELF by tests/decoder.py.
 import Isa.X86.Decode
 
-open Isa.X86 Isa.X86.Dec
-
-private def checkBytes (label : String) (code : List Nat)
-    (expected : List (Nat × SMn)) : IO Unit := do
-  let mut bs := code.map (BitVec.ofNat 8)
-  for (size, op) in expected do
-    let atByte := code.length - bs.length
-    let some (inst, len) := decode bs
-      | throw (IO.userError s!"{label} + {atByte}: undecodable")
-    unless len == size && inst.mn == .s op do
-      throw (IO.userError s!"{label} + {atByte}: unexpected {repr inst.mn}, length {len}")
-    bs := bs.drop len
-  unless bs.isEmpty do throw (IO.userError s!"{label}: trailing bytes")
-  IO.println s!"{label}: matched {expected.length} instructions in {code.length} bytes"
+open Isa.Core Isa.X86 Isa.X86.Dec
 
 -- The workflow inserts the byte literals from Arguments.lean and Relocate.lean here.
 -- INPUTS
 
-def main : IO Unit := do
-  checkBytes "wasm::execute::accepts" arguments [
-    (3,.xor), (3,.mov), (3,.cmp), (2,.jcc .ae),
-    (4,.lea), (3,.mov), (3,.test), (2,.jcc .e),
-    (4,.lea), (4,.lea), (2,.jmp), (2,.xor), (1,.ret),
-    (5,.movzx), (4,.cmp), (2,.jcc .e), (4,.cmp), (2,.jcc .ne),
-    (3,.mov), (6,.mov), (3,.cmp), (2,.jcc .be), (2,.xor), (1,.ret),
-    (3,.mov), (3,.cmp), (2,.jcc .b), (3,.test), (5,.mov), (3,.set .e), (3,.mov), (1,.ret)]
-  checkBytes "_start relocation loop" relocation [
-    (7,.lea), (7,.lea), (7,.lea), (3,.cmp), (6,.jcc .e),
-    (3,.mov), (4,.mov), (3,.add), (3,.add), (3,.mov), (4,.add), (5,.jmp)]
+-- Check instruction boundaries as well as register widths, addressing and branches.
+private def matchesCode : Bytes → List (Nat × Instr) → Bool
+  | bs, [] => bs.isEmpty
+  | bs, (n, expected) :: rest =>
+    match decode bs with
+    | none => false
+    | some (inst, len) =>
+      len == n && inst == expected && matchesCode (bs.drop n) rest
+
+private def ins (n : Nat) (op : SMn) (args : List Operand) : Nat × Instr :=
+  (n, { mn := .s op, ops := args })
+
+private def r (i : Nat) : Operand := .r i 64
+private def d (i : Nat) : Operand := .r i 32
+
+private def argumentSteps := [
+  ins 3 .xor [d 8, d 8],
+  ins 3 .mov [r 9, r 8],
+  ins 3 .cmp [r 9, r 6],
+  ins 2 (.jcc .ae) [.rel 67],
+  ins 4 .lea [r 8, .mem {base := some 9, disp := 1}],
+  ins 3 .mov [r 10, r 2],
+  ins 3 .test [r 1, r 1],
+  ins 2 (.jcc .e) [.rel 10],
+  ins 4 .lea [r 2, .mem {base := some 10, disp := 8}],
+  ins 4 .lea [r 1, .mem {base := some 1, disp := -1}],
+  ins 2 .jmp [.rel 3],
+  ins 2 .xor [d 0, d 0],
+  ins 1 .ret [],
+  ins 5 .movzx [d 9, .mem {base := some 7, index := some (9,1), size := 1}],
+  ins 4 .cmp [d 9, .imm 127],
+  ins 2 (.jcc .e) [.rel 6],
+  ins 4 .cmp [d 9, .imm 125],
+  ins 2 (.jcc .ne) [.rel 17],
+  ins 3 .mov [r 10, .mem {base := some 10, size := 8}],
+  ins 6 .mov [d 11, .imm 0xffffffff],
+  ins 3 .cmp [r 10, r 11],
+  ins 2 (.jcc .be) [.rel 3],
+  ins 2 .xor [d 0, d 0],
+  ins 1 .ret [],
+  ins 3 .mov [r 9, r 8],
+  ins 3 .cmp [r 9, r 6],
+  ins 2 (.jcc .b) [.rel (-67)],
+  ins 3 .test [r 1, r 1],
+  ins 5 .mov [d 1, .imm 0],
+  ins 3 (.set .e) [.r 1 8],
+  ins 3 .mov [r 0, r 1],
+  ins 1 .ret []]
+
+private def relocationSteps := [
+  ins 7 .lea [r 3, .mem {rel := true, disp := 0 - 0x4477f}],
+  ins 7 .lea [r 6, .mem {rel := true, disp := 0x1000 - 0x44786}],
+  ins 7 .lea [r 7, .mem {rel := true, disp := 0x2590 - 0x4478d}],
+  ins 3 .cmp [r 6, r 7],
+  ins 6 (.jcc .e) [.rel 25],
+  ins 3 .mov [r 0, .mem {base := some 6, size := 8}],
+  ins 4 .mov [r 1, .mem {base := some 6, disp := 16, size := 8}],
+  ins 3 .add [r 0, r 3],
+  ins 3 .add [r 1, r 3],
+  ins 3 .mov [.mem {base := some 0, size := 8}, r 1],
+  ins 4 .add [r 6, .imm 24],
+  ins 5 .jmp [.rel (-34)]]
+
+set_option maxRecDepth 8192
+set_option maxHeartbeats 8000000
+
+theorem relocationDecoded :
+    matchesCode (relocation.map (BitVec.ofNat 8)) relocationSteps = true := by decide +kernel
+theorem argumentsDecoded :
+    matchesCode (arguments.map (BitVec.ofNat 8)) argumentSteps = true := by decide +kernel
+
+#print axioms relocationDecoded
+#print axioms argumentsDecoded
