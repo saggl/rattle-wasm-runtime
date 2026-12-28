@@ -120,6 +120,33 @@ Proof.
   destruct sig. rewrite Bool.andb_true_iff,!ModuleFraming.equal_exact. cbn. intuition congruence.
 Qed.
 
+(* Imported functions occupy the first indices, in declaration order.
+   Every later index counts from the start of the local definitions. *)
+Definition address (id : nat) (fs : list (nat * nat)) i target :=
+  nth_error fs i = Some target \/ exists j, i = length fs + j /\ target = (id,j).
+
+Lemma address_exact id fs i target :
+  address id fs i target <-> Q.func_addr id fs i = target.
+Proof.
+  unfold address,Q.func_addr. rewrite lookup.
+  destruct (nth_error fs i) as [addr|] eqn:hit.
+  - assert (i < length fs) by (apply nth_error_Some; congruence).
+    split; [intros [[= ->]|(j & bad & _)]; [reflexivity|lia]|now intros ->; left].
+  - apply nth_error_None in hit. split.
+    + intros [bad|(j & eq & ->)]; [discriminate|]. f_equal. lia.
+    + intros <-. right. exists (i - length fs). split; [lia|reflexivity].
+Qed.
+
+Definition through id fs i (use : nat * nat -> Prop) :=
+  exists target, address id fs i target /\ use target.
+
+Lemma through_exact id fs i use : through id fs i use <-> use (Q.func_addr id fs i).
+Proof.
+  split.
+  - intros (target & at_index & ok). apply address_exact in at_index. now rewrite at_index.
+  - intros ok. exists (Q.func_addr id fs i). split; [now apply address_exact|assumption].
+Qed.
+
 (* Functions keep their original address through re-exports. A memory is
    checked at its current size, including growth by an earlier start. *)
 Definition accepts all (ms : list linear) (ts : list TypingBridge.Indexed.tags)
@@ -127,9 +154,9 @@ Definition accepts all (ms : list linear) (ts : list TypingBridge.Indexed.tags)
   let '(id,m,i) := x in
   match d with
   | Func t =>
-      let addr := F.address id (functions (refs m)) i in
-      exists sig, nth_error ts t = Some sig /\ signature all addr = Some sig /\
-        bind (functions b ++ [addr]) (global_refs b) (table b) (memory b) = out
+      through id (functions (refs m)) i (fun addr =>
+        exists sig, nth_error ts t = Some sig /\ signature all addr = Some sig /\
+          bind (functions b ++ [addr]) (global_refs b) (table b) (memory b) = out)
   | Table lo hi =>
       exists tab, table (refs m) = Some tab /\ fits (snd (fst tab)) (snd tab) lo hi /\
         bind (functions b) (global_refs b) (Some tab) (memory b) = out
@@ -161,7 +188,7 @@ Proof.
   destruct d as [t|lo hi|lo hi|tag mut]; cbn [ImportResolution.kind].
   - destruct (Q.exported _ _ _) as [i|].
     2: { destruct (nth_error ts t); split; solve [contradiction | discriminate]. }
-    cbn [option_map accepts]. rewrite R.redirect. unfold cond.
+    cbn [option_map accepts]. rewrite through_exact. unfold cond.
     destruct (nth_error ts t) as [sig|]; [|split; [intros (? & bad & _); discriminate|discriminate]].
     split.
     + intros (s & [= <-] & ok & ->). apply function_type in ok. now rewrite ok.

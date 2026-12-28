@@ -1528,12 +1528,13 @@ the same equations from the source. Each kernel checks its own theorem.
 The translations and the interpretation of primitive operations still
 require review. The Lean check treats warnings, including unfinished
 proofs, as errors and requires no additional Lean packages. CI also
-checks the transitive assumptions of the 41 public theorems listed in
+checks the transitive assumptions of the 45 public theorems listed in
 [the script](tests/lean_proof.py). Only `propext`, `Classical.choice`
 and `Quot.sound` are allowed. The
 [native proofs](#native-code-and-trusted-components) cover integer
-operations, the signed constant routine and the command wrapper. Floating
-point, control flow and the invocation body still need machine-code proofs.
+operations, signed constants, memory loads, argument checks and the
+command wrapper. Floating point, control flow and the invocation body
+still need machine-code proofs.
 
 ### Independent comparison with WasmCert
 
@@ -2156,6 +2157,11 @@ Table and memory limits use the current size, including growth by an
 earlier start. Resolution fails exactly when no such sequence exists.
 The loader proves unique export names for guests and byte providers.
 
+`MixedImports.address` gives the function address at an index. The
+first indices retain the addresses of the imports in declaration order.
+The rest count from zero in the local definitions. The same rule covers
+re-exports, element segments, start functions and calls from the host.
+
 `MixedImports.request` applies the same membership test to requests.
 A named request can only select a provider before the main instance.
 An unqualified request requires a visible main instance. These rules
@@ -2176,6 +2182,13 @@ resulting store. Every initializer reads the globals that existed
 before allocation. Segment offsets are i32 values. Their end positions
 use unbounded addition. Empty segments can start at the end of the
 destination. Allocation fails exactly when no such store exists.
+
+For element segments, Coq checks the destination table and resolves
+each function in order. For data segments, `MixedAllocation.cell`
+specifies the size and contents of the page and the page list after
+each byte write. Gaps in a page read as zero and skipped pages remain
+empty. Segments apply in declaration order, so the last write wins
+where segments overlap.
 
 `MixedAllocation.staged` proves that every successful installation at
 a reachable stage preserves the old globals and the host channel.
@@ -2198,10 +2211,11 @@ and that report always has a replay.
 
 The reverse direction uses the metered steps paired with WasmCert
 reductions. WasmCert alone has no such fuel or output policy.
-The proof still shares sparse byte writes, function address calculation
-and resource policy with the runtime. It does not derive
-the whole mixed linking decision from an independent WasmCert loader
-or show that every possible reference execution occurs in the runtime.
+The proof shares the runtime's store representation, resource policy
+and some guest state, control and numeric operations. It reconstructs
+WasmCert stores between provider installations. Deriving the entire
+linking decision from a separate WasmCert loader and accounting for
+every possible reference execution remain open.
 
 [MeteredCalls](tests/MeteredCalls.v.in) checks the call and evaluation
 equations in [Machine.antt](proofs/Machine.antt). For any fuel budget,

@@ -75,9 +75,9 @@ Definition startup all s budget id b extra mode reply :=
     match ModuleValidation.startup extra with
     | None => S.idle all s budget mode = reply
     | Some i =>
-      exists result,
-        start_call all (B.F.address id (functions b) i) s budget result /\
-        S.response all (fst result) (snd result) mode = reply
+      B.through id (functions b) i (fun addr =>
+        exists result, start_call all addr s budget result /\
+          S.response all (fst result) (snd result) mode = reply)
     end
   end.
 
@@ -88,7 +88,7 @@ Lemma startup_exact quota all s budget id b extra mode reply :
 Proof.
   intros safe ready starts. unfold startup,S.installed.
   destruct mode; [| |reflexivity]; destruct (ModuleValidation.startup extra) as [i|] eqn:start; try reflexivity.
-  all: rewrite <- RuntimeImports.redirect, (bind_exact _ _ _ (fun a => start_call_exact quota _ _ _ _ a safe ready (starts _ start)));
+  all: rewrite B.through_exact, (bind_exact _ _ _ (fun a => start_call_exact quota _ _ _ _ a safe ready (starts _ start)));
     now destruct (run _ _ _ _ _).
 Qed.
 
@@ -319,12 +319,13 @@ Fixpoint requests all main hidden s budget results (items : list Q.request) repl
         | Some x => requests all main hidden s budget (results ++ [x]) rest reply
         end
       | Some xs =>
-        exists result, M.invocation plan all (B.F.address id (functions (refs m)) i) xs s budget result /\
-          match fst result with
-          | Err (fault,_) => Q.Failure fault = reply
-          | Ok (t,value) =>
-              requests all main hidden t (snd result) (Q.append_result results value) rest reply
-          end
+        B.through id (functions (refs m)) i (fun addr =>
+          exists result, M.invocation plan all addr xs s budget result /\
+            match fst result with
+            | Err (fault,_) => Q.Failure fault = reply
+            | Ok (t,value) =>
+                requests all main hidden t (snd result) (Q.append_result results value) rest reply
+            end)
       end) (Q.Failure Unsupported = reply)
   end.
 
@@ -341,7 +342,7 @@ Proof.
   - cbn [requests]. rewrite R.request,(B.choice _ _ _ _ (B.request _ _ _ _ _ _ labels)).
     destruct (R.lookup_field _ _ _ _ _ _) as [[[id m] i]|]; [|reflexivity].
     destruct args as [xs|].
-    + rewrite <- RuntimeImports.redirect,(bind_exact _ _ _ (fun a => M.invocation_exact plan _ _ _ _ _ _ a (proj1 safe))).
+    + rewrite B.through_exact,(bind_exact _ _ _ (fun a => M.invocation_exact plan _ _ _ _ _ _ a (proj1 safe))).
       destruct (run _ _ _ _ _) as [[[t v]|[fault t]] remaining] eqn:ran; [|reflexivity].
       apply ih. exact (proj1 (C.call _ _ _ _ _ _ _ _ _ _ safe ran)).
     + rewrite get_exact. destruct (Q.read_global _ _ _); [now apply ih|reflexivity].
@@ -363,14 +364,15 @@ Fixpoint replay all main hidden root p s w budget results (items : list Q.reques
         | Some x => replay all main hidden root p s w budget (results ++ [x]) rest reply
         end
       | Some xs =>
-        exists result u,
-          K.observed all s w p plan root (B.F.address id (functions (refs m)) i) xs budget result u /\
-          related all (E.final_store (fst result)) u p /\
-          match fst result with
-          | Err (fault,_) => Q.Failure fault = reply
-          | Ok (t,value) =>
-              replay all main hidden root p t u (snd result) (Q.append_result results value) rest reply
-          end
+        B.through id (functions (refs m)) i (fun addr =>
+          exists result u,
+            K.observed all s w p plan root addr xs budget result u /\
+            related all (E.final_store (fst result)) u p /\
+            match fst result with
+            | Err (fault,_) => Q.Failure fault = reply
+            | Ok (t,value) =>
+                replay all main hidden root p t u (snd result) (Q.append_result results value) rest reply
+            end)
       end) (Q.Failure Unsupported = reply)
   end.
 
@@ -389,7 +391,7 @@ Proof.
   - cbn [replay]. rewrite R.request,(B.choice _ _ _ _ (B.request _ _ _ _ _ _ (K.names _ types))).
     destruct (R.lookup_field _ _ _ _ _ _) as [[[id m] i]|]; [|reflexivity].
     destruct args as [xs|].
-    + rewrite <- RuntimeImports.redirect. set (addr := Q.func_addr id (functions (refs m)) i).
+    + rewrite B.through_exact. set (addr := Q.func_addr id (functions (refs m)) i).
       destruct ready as (complete & paired & data).
       split.
       { intros ([[[t v]|[fault t]] remaining] & u & seen & after & path);
@@ -495,7 +497,7 @@ Proof.
     injection path as <- _ _. exists prev. split; [reflexivity|cbn [length]; lia].
   - cbn [replay] in path. destruct path as [([[id m] i] & found & path)|[_ bad]]; [|discriminate].
     cbn [length]. destruct args as [xs|].
-    + destruct path as ([[[t [x|]]|[fault t]] left] & u & seen & related & path);
+    + destruct path as (addr & _ & [[[t [x|]]|[fault t]] left] & u & seen & related & path);
         cbn [fst snd Q.append_result] in path; try discriminate.
       * destruct (call_value plan _ _ _ _ _ _ _ _ _ _ _ _ seen) as [v <-].
         replace (map GlobalValues.word prev ++ [GlobalValues.word v])

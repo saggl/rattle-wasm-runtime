@@ -2,7 +2,7 @@
 From Coq Require Import List Arith Lia.
 From Proof Require Import IndexDecoding FunctionBridge BodyStream ContextDecoding
   HostExecution MeteredCalls.
-From Proof Require IntegerBridge Initialization ModuleContext ModuleValidation OffsetEvaluation
+From Proof Require MixedImports IntegerBridge Initialization ModuleContext ModuleValidation OffsetEvaluation
   SegmentPlacement StoreViews StoreEffects CapabilitySafety LinkedStores RuntimeImports.
 Import ListNotations.
 Module A := ImportResolution.ResourceAddresses.
@@ -139,12 +139,37 @@ Proof.
       destruct data; [rewrite (proj2 (Nat.leb_gt _ _) (len_ok eq_refl))|]; reflexivity.
 Qed.
 
+(* Resolve each element individually, preserving the table owner, the
+   segment offset, and the order of the functions within each segment. *)
+Definition row id fs owner (write : nat * list nat) (entry : W.entry_type) :=
+  fst entry = (owner,fst write) /\
+  Forall2 (MixedImports.address id fs) (snd write) (snd entry).
+
+Lemma mapped {X Y} (f : X -> Y) (r : X -> Y -> Prop) :
+  (forall x y, r x y <-> y = f x) ->
+  forall xs ys, Forall2 r xs ys <-> ys = map f xs.
+Proof.
+  intros exact xs ys. split.
+  - induction 1; [reflexivity|]. cbn [map]. f_equal; [now apply exact|assumption].
+  - intros ->. induction xs; constructor; [now apply exact|assumption].
+Qed.
+
+Lemma rows_exact id fs owner writes rows :
+  Forall2 (row id fs owner) writes rows <-> rows = map (W.segment id fs owner) writes.
+Proof.
+  apply mapped. intros [offset values] [[dest start] targets].
+  assert (forall i a, MixedImports.address id fs i a <-> a = MixedImports.F.address id fs i) as at_i.
+  { intros. rewrite MixedImports.address_exact,R.redirect. split; congruence. }
+  unfold row,W.segment. cbn [fst snd]. rewrite (mapped _ _ at_i).
+  split; [intros [[= -> ->] ->]|intros [= -> -> ->]]; auto.
+Qed.
+
 Definition table_rows id fs refs old (dest : option A.table_ref) parts rows :=
   match dest with
   | None => parts = [] /\ rows = []
   | Some (owner,size,_) =>
     exists writes, Forall2 (positioned refs old size false) parts writes /\
-      rows = map (W.segment id fs owner) writes
+      Forall2 (row id fs owner) writes rows
   end.
 
 Lemma elements id fs refs old dest parts rows :
@@ -155,31 +180,107 @@ Proof.
     assert (forall writes, Forall2 (positioned refs old size false) parts writes <->
       placed = Some writes) as agree by (intro; symmetry; apply positions).
     split.
-    + destruct placed as [writes|]; [|discriminate]. intros [= <-]. exists writes. split; [now apply agree|reflexivity].
-    + intros (writes & inputs & ->). now rewrite (proj1 (agree _) inputs).
+    + destruct placed as [writes|]; [|discriminate]. intros [= <-]. exists writes. split; [now apply agree|now apply rows_exact].
+    + intros (writes & inputs & resolved). apply rows_exact in resolved. now rewrite (proj1 (agree _) inputs),resolved.
   - destruct parts as [|part parts].
     + split; [intros [= <-]; auto|intros [_ ->]; reflexivity].
     + split; [discriminate|intros [bad _]; discriminate].
 Qed.
 
+(* Describe sparse writes by their size and every visible cell. A new
+   page has 65536 bytes. Missing earlier slots remain empty pages. *)
+Definition edit {T} (xs : list T) n d k x ys :=
+  length ys = Nat.max n (length xs) /\
+  forall i, nth i ys d = if Nat.eq_dec i k then x else nth i xs d.
+
+Lemma edit_exact {T} (xs : list T) n d k x ys :
+  k < n -> (edit xs n d k x ys <-> ys = W.set (W.pad xs n d) k x).
+Proof.
+  intros bound.
+  assert (size : length (W.set (W.pad xs n d) k x) = Nat.max n (length xs)).
+  { rewrite StoreEffects.set_length. unfold W.pad,cond,ltb,W.replicate.
+    destruct (Nat.ltb (length xs) n) eqn:grow.
+    - apply Nat.ltb_lt in grow. rewrite app_length,firstn_length,repeat_length. lia.
+    - apply Nat.ltb_ge in grow. lia. }
+  assert (at_i : forall i, nth i (W.set (W.pad xs n d) k x) d =
+    if Nat.eq_dec i k then x else nth i xs d).
+  { intros i. rewrite W.set_read by (pose proof (W.pad_length xs n d); lia).
+    now rewrite W.pad_read. }
+  split.
+  - intros [len same]. apply nth_ext with (d:=d) (d':=d); [congruence|].
+    intros i _. now rewrite at_i.
+  - intros ->. now split.
+Qed.
+
+Definition cell pages addr b result :=
+  let slot := addr / 65536 in
+  exists page,
+    edit (nth slot pages []) 65536 0 (addr mod 65536) b page /\
+    edit pages (slot+1) [] slot page result.
+
+Lemma cell_exact pages addr b result :
+  cell pages addr b result <-> result = W.put pages addr b.
+Proof.
+  unfold cell,W.put,W.get_or. rewrite W.pad_read.
+  split.
+  - intros (page & inside & outside).
+    apply edit_exact in inside; [|apply Nat.mod_upper_bound; discriminate].
+    apply edit_exact in outside; [now rewrite inside in outside|lia].
+  - intros ->. eexists. split.
+    + apply edit_exact; [apply Nat.mod_upper_bound; discriminate|reflexivity].
+    + apply edit_exact; [lia|reflexivity].
+Qed.
+
+Fixpoint copy pages start (xs : list nat) result {struct xs} : Prop :=
+  match xs with
+  | [] => result = pages
+  | b :: rest =>
+    (start < 2^32 /\ exists next, cell pages start b next /\ copy next (start+1) rest result) \/
+    (2^32 <= start /\ result = pages)
+  end.
+
+Lemma copy_exact pages start xs result :
+  copy pages start xs result <-> result = W.write_bytes pages start xs.
+Proof.
+  revert pages start. induction xs as [|b rest ih]; intros pages start; [reflexivity|].
+  cbn [copy W.write_bytes]. unfold cond,ltb. destruct (Nat.ltb start (2^32)) eqn:ok.
+  2: { apply Nat.ltb_ge in ok. split; [intros [[bad _]|[_ ->]]; [lia|reflexivity]|now right]. }
+  apply Nat.ltb_lt in ok. split.
+  - intros [[_ (next & put & more)]|[bad _]]; [|lia].
+    apply cell_exact in put. subst next. now apply ih.
+  - intros done. left. split; [exact ok|].
+    exists (W.put pages start b). split; [now apply cell_exact|now apply ih].
+Qed.
+
+Fixpoint written pages (writes : list (nat * list nat)) result :=
+  match writes with
+  | [] => result = pages
+  | (start,xs)::rest => exists next, copy pages start xs next /\ written next rest result
+  end.
+
+Lemma writes_ordered writes pages result :
+  written pages writes result <-> result = W.commit pages writes.
+Proof.
+  revert pages. induction writes as [|[start xs] rest ih]; intros pages; [reflexivity|].
+  cbn [written W.commit fst snd]. split.
+  - intros (next & stored & more). apply copy_exact in stored. subst next. now apply ih.
+  - intros done. eexists. split; [apply copy_exact; reflexivity|now apply ih].
+Qed.
+
 Definition bytes refs old parts (m : A.linear) after :=
   let '(size,cap,pages) := m in
-  exists writes, Forall2 (positioned refs old (size * 65536) true) parts writes /\
-    after = (size,cap,fold_left (fun p item => W.write_bytes p (fst item) (snd item)) writes pages).
-
-Lemma writes_ordered writes pages :
-  fold_left (fun p item => W.write_bytes p (fst item) (snd item)) writes pages = W.commit pages writes.
-Proof.
-  revert pages. induction writes; intros; [reflexivity|]. apply IHwrites.
-Qed.
+  exists writes result, Forall2 (positioned refs old (size * 65536) true) parts writes /\
+    written pages writes result /\ after = (size,cap,result).
 
 Lemma data refs old parts m after :
   I.image m refs old parts = Some after <-> bytes refs old parts m after.
 Proof.
   destruct m as [[size cap] pages]. unfold I.image,bytes. cbn [fst snd]. split.
   - destruct (SegmentPlacement.place _ _ _ _ _ _) as [writes|] eqn:placed; [|discriminate].
-    intros [= <-]. exists writes. split; [now apply positions|now rewrite writes_ordered].
-  - intros (writes & inputs & ->). apply positions in inputs. now rewrite inputs,writes_ordered.
+    intros [= <-]. exists writes,(W.commit pages writes).
+    split; [now apply positions|]. split; [now apply writes_ordered|reflexivity].
+  - intros (writes & result & inputs & stored & ->). apply positions in inputs.
+    apply writes_ordered in stored. now rewrite inputs,stored.
 Qed.
 
 (* For an import, replace just the selected memory. A local definition
@@ -303,12 +404,12 @@ Lemma untouched refs old parts m after :
   fst after = fst m /\ forall k, ~ covers refs old parts k ->
     W.read_byte (snd after) k = W.read_byte (snd m) k.
 Proof.
-  destruct m as [[size cap] pages]. intros [bound _] (writes & layout & ->).
+  destruct m as [[size cap] pages]. intros [bound _] (writes & result & layout & stored & ->).
   change (size <= 65536) in bound. split; [reflexivity|]. intros k missed.
   pose proof (outside _ _ _ _ _ _ _ layout missed) as clean.
   assert (limit : size * 65536 <= 2^32).
   { rewrite Nat.mul_comm. now apply LinkedStores.size_bound. }
-  cbn [snd]. rewrite writes_ordered. clear -clean limit.
+  apply writes_ordered in stored. subst result. cbn [snd]. clear -clean limit.
   revert pages. induction clean as [|[start xs] writes [end_ok gap] _ ih]; intro pages; [reflexivity|].
   cbn [W.commit fst snd]. rewrite ih,W.write_read by lia.
   destruct gap as [before|past].
@@ -323,7 +424,7 @@ Lemma cells id fs refs old dest parts rows history i k :
 Proof.
   unfold table_rows. destruct dest as [[[owner size] cap]|].
   2: { intros [_ ->] _. now rewrite app_nil_r. }
-  intros (writes & layout & ->) gap.
+  intros (writes & layout & resolved) gap. apply rows_exact in resolved. subst rows.
   destruct (Nat.eq_dec i owner) as [->|other]; [|now apply W.other_table].
   destruct gap as [other|missed]; [exfalso; now apply (other size cap)|].
   pose proof (outside _ _ _ _ _ _ _ layout missed) as clean.
