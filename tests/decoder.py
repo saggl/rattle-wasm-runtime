@@ -27,10 +27,6 @@ def lean_bytes(source, name):
 def check_native_code(executable):
     """Match the proved code and relative call targets in the executable ELF segment."""
     lean = Path(__file__).resolve().parents[1] / "lean"
-    leaf = lean_bytes((lean / "Native.lean").read_text(), "code")
-    dispatch = (lean / "Dispatch.lean").read_text()
-    caller = lean_bytes(dispatch, "caller")
-    offset, = re.findall(r"^def compareOffset : Nat := ([0-9]+)$", dispatch, re.MULTILINE)
     image = executable.read_bytes()
     if image[:7] != b"\x7fELF\x02\x01\x01" or image[16:20] != b"\x03\x00\x3e\x00":
         raise SystemExit("Expected a little-endian x86-64 position-independent ELF")
@@ -56,24 +52,36 @@ def check_native_code(executable):
             raise SystemExit(f"Expected {symbol} in one executable segment")
         return address, segments[0]
 
-    def match(symbol, expected, *, prefix=False):
+    def match(symbol, source, name="code"):
+        expected = lean_bytes(source, name)
         address, data = locate(symbol)
-        if (data[:len(expected)] if prefix else data) != expected:
+        if data != expected:
             raise SystemExit(f"Executable bytes for {symbol} differ from Lean")
         print(f"Matched {len(expected)} bytes of {symbol} at {address:#x} against Lean")
         return address
 
-    match("wasm::integer::constant", lean_bytes((lean / "Constant.lean").read_text(), "code"))
-    target = match("wasm::integer::compare", leaf)
-    entry = match("wasm::integer::binary", caller, prefix=True)
-    if target - entry != int(offset):
-        raise SystemExit("Comparison call target differs from Lean")
+    def check_target(source, name, entry, target):
+        offset, = re.findall(rf"^def {name}Offset : Nat := ([0-9]+)$", source, re.MULTILINE)
+        if target - entry != int(offset):
+            raise SystemExit(f"{name} call target differs from Lean")
+
+    match("wasm::integer::constant", (lean / "Constant.lean").read_text())
+    dispatch = (lean / "Dispatch.lean").read_text()
+    entry = match("wasm::integer::binary", dispatch, "caller")
+    compare = match("wasm::integer::compare", (lean / "Native.lean").read_text())
+    check_target(dispatch, "compare", entry, compare)
+    arithmetic = (lean / "Arithmetic.lean").read_text()
+    division = (lean / "Division.lean").read_text()
+    for width in ("32", "64"):
+        binary = match("wasm::integer::binary" + width, arithmetic, "code" + width)
+        divide = match("wasm::integer::divide" + width, division, "code" + width)
+        check_target(dispatch, "binary" + width, entry, binary)
+        check_target(arithmetic, "divide" + width, binary, divide)
+
     wrapper = (lean / "Wrapper.lean").read_text()
-    offset, = re.findall(r"^def invokeOffset : Nat := ([0-9]+)$", wrapper, re.MULTILINE)
-    entry = match("wasm::command", lean_bytes(wrapper, "code"))
+    entry = match("wasm::command", wrapper)
     target, _ = locate("wasm::execute::invoke")
-    if target - entry != int(offset):
-        raise SystemExit("Invocation call target differs from Lean")
+    check_target(wrapper, "invoke", entry, target)
 
 
 def run(data, status, output, *args, stderr=b""):

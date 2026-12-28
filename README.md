@@ -82,7 +82,7 @@ and on general execution remains open.
 
 The comparison excludes file handling, CLI formatting and the behavior
 of the physical processor and operating system. Lean checks the compiled
-[command wrapper, integer comparisons and signed constants](#native-code-and-trusted-components)
+[command wrapper, binary integer operations and signed constants](#native-code-and-trusted-components)
 under a small x86-64 model. The wrapper proof assumes the invocation
 it calls returns a correctly represented report.
 
@@ -1324,10 +1324,10 @@ text formatting are outside the proofs.
 
 ### Native code and trusted components
 
-The [native tests](tests/decoder.py) locate five symbols with GNU
+The [native tests](tests/decoder.py) locate nine symbols with GNU
 `readelf`, translate their virtual addresses through the executable
-ELF load segment and match 977 bytes against Lean. A change to the
-checked bytes or the distance from either caller to its target
+ELF load segment and match all 2,380 bytes of eight routines against
+Lean. A change to the checked bytes or any of six call distances
 fails the build. Run [the build](#build-and-test) and the [Lean checks](#lean-4-checks)
 on the same revision to reproduce both checks.
 
@@ -1374,31 +1374,41 @@ valid `i32` immediate 160 bytes suffice, and for `i64` 320 bytes suffice.
 The function receives a slice after decoding. It does not check the
 encoding or the caller's choice of slice.
 
-**Comparisons.** Lean checks all 20 binary integer comparisons.
-[Dispatch.lean](lean/Dispatch.lean) contains the first 195 bytes of
-`wasm::integer::binary`. [Native.lean](lean/Native.lean) contains
-all 296 bytes of `wasm::integer::compare`.
+**Binary integers.** [Dispatch.result](lean/Dispatch.lean) covers all
+256 opcode bytes in the 338-byte `wasm::integer::binary`. The 50
+binary integer operations have the result specified by
+[`binary_integer`](specs/Integer.antt). The other 206 bytes return
+the failure tag. At the final `RET`, RAX holds the tag and RDX holds
+the value on success. The stack pointer and live stack words are
+restored. An error leaves the payload unspecified.
 
-`Dispatch.i32` and `Dispatch.i64` start with the original WebAssembly
-opcode in DIL and the unsigned operand bits in RSI and RDX. Lean checks
-the range tests, opcode adjustment, sign threshold, both relative call
-targets and the return paths. In the comparison routine, `Native.i32`
-and `Native.i64` prove a unique result for every operand pair. At the
-caller's final `RET`, RAX holds the success tag, RDX contains the
-comparison result and the stack pointer and live stack words are
-restored. The result agrees with the AnTT integer equations and Lean
-bit vectors.
+* [Native.lean](lean/Native.lean) checks the 296-byte comparison routine
+  by individual register and flag effects. It proves a unique result
+  for every pair of operands for each of the 20 comparisons.
+* [Arithmetic.lean](lean/Arithmetic.lean) checks the 367-byte and
+  382-byte arithmetic routines in basic blocks. It follows conditional
+  jumps, masks the shift counts and checks both halves of each rotation,
+  including a zero count. Signed right shift uses a logical shift
+  between two complements on negative inputs.
+* [Division.lean](lean/Division.lean) checks the 232-byte and 279-byte
+  division routines. Zero divisors and signed division overflow return
+  the failure tag. The proof rules out a processor division fault.
+  Signed remainder of the minimum integer by −1 succeeds with zero.
 
-The model assumes zero-extended operands, a nonnegative signed stack
-pointer below 2⁶³ and 48 writable stack bytes above the limit in R15.
-It models the caller in basic blocks, the stack in live 8-byte slots
-and the comparison routine by individual register and flag effects.
-It stops before the outer return address is popped.
+The model takes the opcode from DIL and operands from RSI and RDX.
+Only the 32-bit comparisons require zero-extended inputs. The caller
+narrows the operands for 32-bit arithmetic. The stack pointer starts
+below 2⁶³. Comparisons need 48 writable bytes above R15. For arithmetic
+80 bytes suffice, including the 24-byte local frame and the nested
+call to division. The model tracks live slots in the caller, treats
+the arithmetic routines' temporary spills as local to their blocks,
+and stops before the outer return address is popped.
 
-**Trust boundary.** The instruction semantics, ELF inspection and
-correspondence with the processor need independent review. The
-proofs exclude the overflow path, the remaining
-arithmetic cases, ELF loading and the behavior of the complete process.
+**Trust boundary.** These are small models of the instructions and
+blocks used in this build. Their semantics, the ELF inspection and
+correspondence with the processor need independent review. The proofs
+exclude stack overflow, ELF loading and the behavior of the complete
+process.
 
 Rattle's [backend refinement theorem](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/compiler/backend/refinement/README.md)
 relates verified MIR to a model of Linux and x86-64 for builds without
@@ -1467,13 +1477,13 @@ the same equations from the source. Each kernel checks its own theorem.
 The translations and the interpretation of primitive operations still
 require review. The Lean check treats warnings, including unfinished
 proofs, as errors and requires no additional Lean packages. CI also
-checks the transitive assumptions of the 35 public theorems listed in
+checks the transitive assumptions of the 40 public theorems listed in
 [the script](tests/lean_proof.py). Only `propext`, `Classical.choice`
 and `Quot.sound` are allowed. The
-[native proofs](#native-code-and-trusted-components) cover comparisons,
-the signed constant routine and the command wrapper. The remaining
-arithmetic operations, control flow and invocation body still need
-machine-code proofs.
+[native proofs](#native-code-and-trusted-components) cover binary integer
+operations, the signed constant routine and the command wrapper. Unary
+operations, floating point, control flow and the invocation body still
+need machine-code proofs.
 
 ### Independent comparison with WasmCert
 

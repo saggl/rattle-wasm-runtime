@@ -139,7 +139,9 @@ def main():
         "Integer": "add sub mul divU remU divS remS bitAnd bitOr bitXor shl shrU shrS rotR rotL "
                    "i32 i64 compared relation32 relation64",
         "Native": "deterministic i32 i64",
-        "Dispatch": "i32 i64",
+        "Division": "result",
+        "Arithmetic": "result",
+        "Dispatch": "i32 i64 arithmetic32 arithmetic64 result",
         "Constant": "result within signed",
         "Command": "bounded prepared exact_result unique",
         "Wrapper": "representable result",
