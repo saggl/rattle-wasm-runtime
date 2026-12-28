@@ -479,15 +479,13 @@ Proof.
   - rewrite cut in move |- *. split; [assumption|]. now left.
 Qed.
 
-Lemma instructions tick a prev t cfg u :
+Lemma instructions ops a prev t cfg u :
   linked -> aligned (EntryExecution.frame a) (stack prev) t cfg u ->
-  D.ticks tick all a prev t ->
-  R.instructions (D.call_instruction tick) all a prev t.
+  D.ticks ops all a prev t ->
+  R.instructions (D.call_instruction (D.tick ops)) all a prev t.
 Proof.
-  intros ready (_ & _ & _ & _ & _ & caller & rs & inner & plug & _ & active & _) ticks.
+  intros ready (_ & _ & _ & stable & paired & caller & rs & inner & plug & _ & active & _) ticks.
   intros m body [op bs] current found.
-  assert ((op = 16 \/ op = 17) \/ (op <> 16 /\ op <> 17)) as kind by lia.
-  destruct kind as [kind|[other other']]; [|eapply ticks; eassumption].
   remember (EntryExecution.frame a) as f in active,current.
   destruct active as [rs f inner guest|addr id h i target rs loaded binding type slot_ok zero].
   - subst f. destruct guest as (owner & fn & ctx & _ & _ & sync).
@@ -495,18 +493,23 @@ Proof.
     destruct current as [at_m (bodies & wasm & entry)].
     rewrite at_m in hit. injection hit as <-. rewrite wasm in impl. injection impl as <-.
     rewrite entry in decl. injection decl as <-.
-    eapply D.dispatch; [|exact sync|exact found|exact kind].
-    intros addr id tf provided. exact (proj1 (registered_at _ _ _ ready provided)).
+    assert ((op = 16 \/ op = 17) \/ (32 <= op <= 36) \/
+      (op <> 16 /\ op <> 17 /\ ~ (32 <= op <= 36))) as kind by lia.
+    destruct kind as [call|[variable|other]].
+    + eapply D.dispatch; [|exact sync|exact found|exact call].
+      intros addr id tf provided. exact (proj1 (registered_at _ _ _ ready provided)).
+    + eapply D.variables; [exact stable|exact paired|exact sync|exact found|exact variable].
+    + eapply ticks; [split; [exact at_m|now exists bodies]|exact found|lia|lia|lia].
   - destruct current as [at_m (bodies & wasm & entry)].
     change (nth_error all (fst addr) = Some m) in at_m.
     rewrite loaded in at_m. injection at_m as ->.
     unfold M.handles in binding. now rewrite wasm in binding.
 Qed.
 
-Theorem raw_execution tick n : linked -> forall a prev t cfg u,
+Theorem raw_execution ops n : linked -> forall a prev t cfg u,
   aligned (EntryExecution.frame a) (stack prev) t cfg u ->
-  D.checked tick all n (a,prev,t) ->
-  R.execution (D.call_instruction tick) n all (a,prev,t) =
+  D.checked ops all n (a,prev,t) ->
+  R.execution (D.call_instruction (D.tick ops)) n all (a,prev,t) =
     evaluate n all (EntryExecution.frame a) (stack prev) t.
 Proof.
   intros ready. induction n as [|n ih]; intros a prev t cfg u here steps; [reflexivity|].
@@ -515,7 +518,7 @@ Proof.
     (instructions _ _ _ _ _ _ ready here ins)) as same.
   pose proof (progress _ _ _ _ _ ready here) as more.
   cbn [R.execution evaluate]. rewrite <- same in more |- *.
-  destruct (R.cycle (D.call_instruction tick) all (a,prev,t)) as [[[g saved] state]|s' r|fault s']; try reflexivity.
+  destruct (R.cycle (D.call_instruction (D.tick ops)) all (a,prev,t)) as [[[g saved] state]|s' r|fault s']; try reflexivity.
   cbn [R.project] in more. destruct more as (next & v & _ & there).
   exact (ih _ _ _ _ _ there rest).
 Qed.
@@ -793,13 +796,13 @@ Proof.
 Qed.
 
 Definition raw_call addr args :=
-  forall tick m budget, nth_error all (fst addr) = Some m ->
+  forall ops m budget, nth_error all (fst addr) = Some m ->
     (match code m with
-     | Wasm _ => D.checked tick all (allowance m addr budget)
+     | Wasm _ => D.checked ops all (allowance m addr budget)
          (R.initial addr (map word args) (result_tags outputs) s)
      | _ => True
      end) ->
-    R.run (D.call_instruction tick) all addr (map word args) s budget =
+    R.run (D.call_instruction (D.tick ops)) all addr (map word args) s budget =
       run all addr (map word args) s budget.
 
 Lemma raw_entry addr a args cfg :
@@ -807,7 +810,7 @@ Lemma raw_entry addr a args cfg :
   aligned (start addr (map word args) (result_tags outputs)) [] s cfg w ->
   raw_call addr args.
 Proof.
-  intros ready provided here tick m budget loaded steps.
+  intros ready provided here ops m budget loaded steps.
   pose proof (proj1 (registered_at _ _ _ ready provided)) as sig.
   unfold signature in sig. rewrite loaded in sig.
   destruct (nth_error (funcs m) (snd addr)) as [[id ty]|] eqn:decl; [|discriminate].

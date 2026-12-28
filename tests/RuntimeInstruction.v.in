@@ -1,9 +1,9 @@
 (* SPDX-License-Identifier: Apache-2.0 *)
-From Coq Require Import List Arith Lia.
+From Coq Require Import List Arith Lia FunctionalExtensionality.
 From Wasm Require Import datatypes operations typing typing_inversion.
 From Proof Require Import StructuredExecution.
 From Proof Require Import IndexDecoding BodyStream StoreViews HostExecution MeteredCalls EntryExecution.
-From Proof Require CallExecution RuntimeImports Requests RuntimeCycle.
+From Proof Require CallExecution RuntimeImports Requests RuntimeCycle StateAccess MemoryExecution.
 Import ListNotations.
 Module R := RuntimeCycle.
 Local Open Scope bool_scope.
@@ -31,6 +31,25 @@ Definition call_instruction (instances : list instance) m code (st : machine) (i
   let '(addr,args,ret,control,values,locals) := active in
   @call_instruction instances m code (active, callers, store) item@.
 End Instruction.
+
+Record primitives := {
+  control : list item -> position -> list nat -> item -> bool -> option (position * list nat);
+  apply_memory : option ImportResolution.ResourceAddresses.memory_ref ->
+    list nat -> list linear -> nat -> nat -> list nat -> option (list nat * list linear * nat);
+  execute_step : list nat -> item -> option (list nat)
+}.
+
+Definition global_access (refs : list StoreEffects.global_ref) (values globs : list nat) op bytes :=
+  @global_access refs values globs op bytes@.
+
+Definition advance ops (refs : bindings) (frame : state) args (item : item) :=
+  let '(values,store,locals) := frame in
+  @advance refs frame args item@.
+
+Definition tick_rule ops (refs : bindings) code (next : position) (frame : state) args (item : item) returns :=
+  let '(values,store,locals) := frame in
+  @tick_rule refs code next frame args item returns@.
+Definition tick : primitives -> operation := @tick@.
 
 Lemma selected all m es j k : indirect all m es j k = resolve all m es j k.
 Proof.
@@ -101,31 +120,34 @@ Proof.
   now apply ready.
 Qed.
 
-(* No correspondence premise at calls, returns, host actions, fuel cuts
-   or after a terminal fault. Only tick sites reached by this run matter. *)
-Definition ticks tick all a prev s :=
+Definition implements ops all m code a prev s op bs :=
+  R.project (call_instruction (tick ops) all m code (R.pending a,prev,s) (op,bs)) =
+    instruction all m code (frame a) (stack prev) s (op,bs).
+
+(* Only the remaining control, memory and operand steps reached
+   before a stop or fuel cut need a correspondence premise. *)
+Definition ticks ops all a prev s :=
   forall m body op bs,
     current all m (frame a) body ->
     nth_error (snd body) (pc (frame a)) = Some (op,bs) ->
-    op <> 16 -> op <> 17 ->
-    R.project (call_instruction tick all m (snd body) (R.pending a,prev,s) (op,bs)) =
-      instruction all m (snd body) (frame a) (stack prev) s (op,bs).
+    op <> 16 -> op <> 17 -> ~ (32 <= op <= 36) ->
+    implements ops all m (snd body) a prev s op bs.
 
-Fixpoint checked tick all n (st : machine) : Prop :=
+Fixpoint checked ops all n (st : machine) : Prop :=
   match n with
   | 0 => True
   | S k =>
       let '(a,prev,s) := st in
-      ticks tick all a prev s /\
-      match R.cycle (call_instruction tick) all st with
-      | R.Next next => checked tick all k next
+      ticks ops all a prev s /\
+      match R.cycle (call_instruction (tick ops)) all st with
+      | R.Next next => checked ops all k next
       | _ => True
       end
   end.
 
-Lemma host_checked tick all n addr args rs s m :
+Lemma host_checked ops all n addr args rs s m :
   nth_error all (fst addr) = Some m -> (forall bodies, code m <> Wasm bodies) ->
-  checked tick all n (R.initial addr args rs s).
+  checked ops all n (R.initial addr args rs s).
 Proof.
   intros here host. destruct n as [|n]; [exact I|]. split.
   - intros owner body op bs [hit (bodies & impl & _)].
@@ -212,6 +234,131 @@ Proof.
     rewrite types,nth_error_map,sig in tag. injection tag as <-.
     exact (typed_stack _ _ _ _ _ same).
   - apply in_combine_l,in_seq in H0. lia.
+  - apply in_combine_l,in_seq in H0. lia.
+  - apply in_combine_l,in_seq in H. lia.
+Qed.
+
+(* An operand is present at every typed write, including a tee. *)
+Lemma nonempty (vs : list value) ts t tail xs :
+  map typeof vs = ts ++ [t] ->
+  rev xs = ControlTargets.words vs ++ tail ->
+  exists rest x, xs = rest ++ [x].
+Proof.
+  intros types stack.
+  apply (f_equal (length (A:=value_type))) in types. rewrite map_length,app_length in types.
+  apply (f_equal (length (A:=nat))) in stack.
+  unfold ControlTargets.words in stack. rewrite rev_length,app_length,rev_length,map_length in stack.
+  destruct xs using rev_ind; [cbn [length] in *; lia|eauto].
+Qed.
+
+Lemma write_local env args j x :
+  LocalValues.local_read (LocalValues.local_write env j x) args =
+    FrameSteps.assign (LocalValues.local_read env args) j x.
+Proof.
+  apply functional_extensionality. intros. rewrite LocalValues.read_write. reflexivity.
+Qed.
+
+Lemma last_value (xs : list nat) x :
+  nth_error (xs ++ [x]) (length (xs ++ [x])-1) = Some x /\
+  take (length (xs ++ [x])-1) (xs ++ [x]) = xs.
+Proof.
+  rewrite app_length. cbn [length]. rewrite Nat.add_sub.
+  unfold take. rewrite nth_error_app2,firstn_app,firstn_all,Nat.sub_diag by lia.
+  cbn [firstn nth_error]. now rewrite app_nil_r.
+Qed.
+
+Lemma local ops all m code a prev s op bs j rest :
+  IndexDecoding.read bs = Some (j,rest) -> 32 <= op <= 34 ->
+  (op <> 32 -> exists xs x, snd (fst a) = xs ++ [x]) ->
+  implements ops all m code a prev s op bs.
+Proof.
+  destruct a as [[[[[addr args] ret] [ip labels]] values] env].
+  intros field kind input. cbn [fst snd] in input.
+  pose proof (proj1 (ControlTargets.decoded _ _ _ field)) as at_index.
+  unfold implements. assert (op = 32 \/ op = 33 \/ op = 34) as cases by lia.
+  destruct cases as [-> | [-> | ->]].
+  all: cbn [call_instruction R.pending tick tick_rule advance
+    instruction ordinary structure opens global memory_op NumericSteps.step FrameSteps.move
+    FrameSteps.variable FrameSteps.access locals operands frame view pc MeteredCalls.labels address arguments returns eqb leb Nat.leb Nat.eqb orb andb cond fst snd].
+  all: unfold LocalValues.local_access; rewrite field,at_index; cbn [fst snd cond eqb Nat.eqb R.project frame view].
+  { unfold view. now rewrite rev_app_distr. }
+  all: destruct (input ltac:(lia)) as (xs & x & ->).
+  all: destruct (last_value xs x) as [top pop]; rewrite top,pop,rev_app_distr;
+    cbn [rev app R.project fst snd frame view cond eqb Nat.eqb]; rewrite write_local; try reflexivity.
+  unfold view. now rewrite rev_app_distr.
+Qed.
+
+Lemma globals_step ops all m code a prev s op bs j rest k tag mut x :
+  IndexDecoding.read bs = Some (j,rest) -> 35 <= op <= 36 ->
+  nth_error (global_refs (refs m)) j = Some (k,tag,mut) ->
+  nth_error (globals s) k = Some x ->
+  (op = 36 -> exists xs y, snd (fst a) = xs ++ [y]) ->
+  implements ops all m code a prev s op bs.
+Proof.
+  destruct a as [[[[[addr args] ret] [ip labels]] values] env].
+  intros field kind input hit write. cbn [fst snd] in write.
+  pose proof (proj1 (ControlTargets.decoded _ _ _ field)) as index.
+  assert (ltb k (length (globals s)) = true) as inside.
+  { apply Nat.ltb_lt,nth_error_Some. congruence. }
+  unfold implements. assert (op = 35 \/ op = 36) as cases by lia.
+  destruct cases as [-> | ->].
+  all: cbn [call_instruction R.pending tick tick_rule advance instruction ordinary
+    structure opens global eqb leb Nat.leb Nat.eqb orb andb cond fst snd];
+    unfold global_access,global_step,StoreEffects.global_step,get_or;
+    rewrite field,index,lookup,input,inside,(nth_error_nth _ _ _ input);
+    cbn [cond eqb Nat.eqb fst snd].
+  - rewrite hit,(nth_error_nth _ _ _ hit).
+    cbn [R.project frame fst snd]. unfold view. rewrite rev_app_distr. now destruct s.
+  - destruct (write eq_refl) as (xs & y & ->).
+    destruct (last_value xs y) as [top pop]. rewrite top,pop.
+    cbn [R.project frame fst snd]. unfold view. now rewrite rev_app_distr.
+Qed.
+
+Lemma slot s w u m ctx owner base j g :
+  MemoryExecution.layout u = MemoryExecution.layout w -> StateAccess.agrees s u ->
+  StateExecution.links base (MemoryExecution.layout w) m owner (tc_global ctx) (tc_memory ctx) ->
+  nth_error (tc_global ctx) j = Some g ->
+  exists k tag mut x, nth_error (global_refs (refs m)) j = Some (k,tag,mut) /\
+    nth_error (globals s) k = Some x.
+Proof.
+  intros stable (bases & tables & same & _) [bound _] found.
+  destruct (bound _ _ found) as (k & tag & mut & hit & _ & decl).
+  rewrite <- stable in decl.
+  change (nth_error (map MemoryExecution.declaration (s_globals u)) k = Some g) in decl.
+  change (globals s = GlobalValues.words u) in same.
+  rewrite nth_error_map in decl.
+  destruct (nth_error (s_globals u) k) as [v|] eqn:current; [|discriminate].
+  exists k,tag,mut,(GlobalValues.word (g_val v)). split; [assumption|].
+  rewrite same. unfold GlobalValues.words. now rewrite nth_error_map,current.
+Qed.
+
+Lemma variables ops all base w (p : CallExecution.program) m body ctx rs u caller a cfg prev s op bs :
+  MemoryExecution.layout u = MemoryExecution.layout w -> StateAccess.agrees s u ->
+  synced (linked_scope true true) (CallExecution.bindings_match base w p true m ctx)
+    all m body ctx rs u caller (frame a) cfg ->
+  nth_error (snd body) (pc (frame a)) = Some (op,bs) -> 32 <= op <= 36 ->
+  implements ops all m (snd body) a prev s op bs.
+Proof.
+  intros stable paired sync found kind.
+  destruct (typed_leaf _ _ _ _ _ _ _ _ _ _ _ _ _ sync found ltac:(lia))
+    as (owner & ls & vs & raw & i & ts & [bound _] & -> & ins & typed & stack).
+  specialize (bound eq_refl).
+  assert (values : rev (snd (fst a)) = ControlTargets.words vs ++ ControlTargets.saved ls).
+  { rewrite <- stack. now destruct a as [[[[[addr args] ret] control] xs] env]. }
+  destruct ins; try lia.
+  - destruct H0 as [[= <- <-]|[[= <- <-]|[[= <- <-]|[[= <- <-]|[[= <- <-]|[]]]]]].
+    + eapply local; [exact H|lia|lia].
+    + apply StackTyping.local_set in typed as (t & _ & input).
+      eapply local; [exact H|lia|]. intros _. exact (nonempty _ _ _ _ _ input values).
+    + apply StackTyping.local_tee in typed as (below & t & _ & input & _).
+      eapply local; [exact H|lia|]. intros _. exact (nonempty _ _ _ _ _ input values).
+    + apply StackTyping.global_get in typed as (g & hit & _).
+      destruct (slot _ _ _ _ _ _ _ _ _ stable paired bound hit) as (k & tag & mut & x & ref & val).
+      eapply globals_step; [exact H|lia|exact ref|exact val|lia].
+    + apply StackTyping.global_set in typed as (g & hit & _ & input).
+      destruct (slot _ _ _ _ _ _ _ _ _ stable paired bound hit) as (k & tag & mut & x & ref & val).
+      eapply globals_step; [exact H|lia|exact ref|exact val|].
+      intros _. exact (nonempty _ _ _ _ _ input values).
   - apply in_combine_l,in_seq in H0. lia.
   - apply in_combine_l,in_seq in H. lia.
 Qed.

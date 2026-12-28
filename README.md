@@ -2667,13 +2667,19 @@ the linked program supplies the function signature and the last matching
 table segment determines the target. An absent or mistyped target traps
 even at maximum call depth.
 
+Coq follows `tick_rule` and `advance` through the five local and global
+instructions. A write consumes the last operand, with `local.tee` keeping
+one copy. The sparse local map must give the same answer at every index
+after a write. For globals, the proof uses the installed bindings and
+the current WasmCert store to show that the slot exists.
+
 For a typed entry, [MixedCalls.raw_entry](tests/MixedCalls.v) compares
 both versions of `run` for every budget, including the final store and
 fuel counter. Host entries need no instruction premise. For a guest,
-`RuntimeInstruction.checked` still requires agreement at every non-call
-instruction reached before a stop or fuel cut. Coq proves the remaining
-steps, including returning to a suspended caller, using the same
-invariant that relates the execution to WasmCert.
+`RuntimeInstruction.checked` still requires agreement for control flow,
+memory and operand instructions reached before a stop or fuel cut.
+Coq proves calls, returns and variable access using the same invariant
+that relates the execution to WasmCert.
 
 [FrameExecution.from_bytes](tests/FrameExecution.v) derives execution
 for functions made up of constants, `local.get`, `local.set`, `local.tee`,
@@ -3016,7 +3022,7 @@ discrepancies described above.
 
 #### Shared equations
 
-The Coq proofs use 430 distinct equations from the AnTT sources.
+The Coq proofs use 434 distinct equations from the AnTT sources.
 For example, the loop rule puts an empty label on the label stack even
 when the loop returns a value. Coq checks that equation for arbitrary
 loop bodies, enclosing labels and parent stacks.
@@ -3033,7 +3039,7 @@ loop bodies, enclosing labels and parent stacks.
 | [Loads](proofs/CoreMemory.antt) | The opcode selects the right source width, destination width and signedness. The little-endian value and its extension agree with the arithmetic rule. |
 | [Truncation](proofs/CoreFloat.antt) | The input fields, truncation toward zero, range checks and output bits agree with the arithmetic rule for all eight float-to-integer conversions. |
 | [Machine](proofs/Machine.antt) | The interpreter charges for calls, host access, traps and returns. Its input and output rules agree with a WasmCert host for supplied byte buffers. |
-| [Runtime frames](specs/Lib.antt) | The last caller resumes first. The call and return rules agree with the top-first machine on typed executions, assuming agreement for non-call instructions. |
+| [Runtime frames](specs/Lib.antt) | The last caller resumes first. Calls, returns and the five variable instructions agree with the top-first machine on typed executions. |
 | [Entry and budgets](specs/Lib.antt) | The entry checks select the decoded body and initialize the frame. The shared counter accounts for each charged step up to a terminal transition or a fuel cut. |
 | [Command contract](specs/Lib.antt) | The input condition matches byte and word ranges. Successful results retain the output byte count. Each failure maps to its own status. |
 | [Invocation and requests](specs/Lib.antt) | A batch can call the main module or an earlier provider. The host receives ordered results, fuel and pages, or the first failure. |

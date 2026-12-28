@@ -418,18 +418,40 @@ def instruction_equations():
 
 
 def runtime_instruction():
+    specs = Path(__file__).resolve().parents[1] / "specs/Lib.antt"
+    rules = equations(specs, "abbrev pub global_access :", "abbrev pub Activation :")
+    rules += equations(specs, "abbrev pub advance :", "abbrev pub failed_step :")
+    rules += equations(specs, "abbrev pub tick_rule :\n", "unfoldable pub tick :")
+    rules += equations(specs, "unfoldable pub tick :\n", "abbrev pub Invocation :")
     clauses = []
-    for rule in instruction_equations():
+    for rule in rules + instruction_equations():
         lhs, rhs = rule.split(" =", 1)
+        # Destructure the three fields of the bottom-first activation.
+        # apply_memory returns three fields, local/global access return two.
+        for i, field in enumerate(("values", "store", "locals")):
+            rhs = rhs.replace(f"frame.{i}", field)
+        if lhs.startswith("advance "):
+            rhs = rhs.replace("apply_memory ", "apply_memory ops ")
+            rhs = rhs.replace("execute_step ", "execute_step ops ")
+            first, memory = rhs.split("apply_memory ops ")
+            first = first.replace("pair.0", "(fst pair)").replace("pair.1", "(snd pair)")
+            memory = memory.replace("pair.0", "(fst (fst pair))").replace("pair.1", "(snd (fst pair))")
+            rhs = first + "apply_memory ops " + memory.replace("pair.2", "(snd pair)")
+            rhs = re.sub(r"\bpair\b", "updated", rhs)
         for i, field in enumerate(("addr", "args", "ret", "control", "values", "locals")):
             rhs = rhs.replace(f"active.{i}", field)
             rhs = rhs.replace(f"caller.{i}", "params0" if i == 1 else field)
         for source, target in (
+            ("refs.globals", "(global_refs refs)"), ("refs.memory", "(memory refs)"),
+            ("store.globals", "(globals store)"), ("store.pages_left", "(pages_left store)"),
+            ("store.output", "(output store)"), ("store.memories", "(memories store)"),
+            ("control code", "control ops code"), ("advance refs frame", "advance ops refs frame"),
+            ("local_access ", "LocalValues.local_access "), ("item.1", "(snd item)"),
             ("addr.0", "(fst addr)"), ("index.1", "(snd index)"), ("m.funcs", "(funcs m)"),
             ("m.refs.table", "(table (refs m))"), ("tab.0", "(fst (fst tab))"),
             ("lookup m.types", "List.nth_error (types m)"), ("matches_function", "RuntimeImports.matches_function"),
             ("func_addr", "Requests.func_addr"), ("m.refs.functions", "(functions (refs m))"),
-            ("store.entries", "(entries store)"), ("read_u32 item.1", "IndexDecoding.read (snd item)"),
+            ("store.entries", "(entries store)"), ("read_u32 (snd item)", "IndexDecoding.read (snd item)"),
             ("tick m.refs", "tick (refs m)"), ("state.0", "(fst (fst state))"),
             ("state.1", "(snd (fst state))"), ("state.2", "(snd state)"),
             (" : Invocation =", " ="), ("[ saved ]", "(saved :: nil)"),

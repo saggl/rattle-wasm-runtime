@@ -31,6 +31,9 @@ CLI options, output formatting and process exits outside that contract.
    [the Lean cycle](lean/Cycle.lean). Trace the last operand and
    last caller through `resume_project`. Follow a direct call and an
    indirect type mismatch through [RuntimeInstruction.dispatch](tests/RuntimeInstruction.v.in).
+   Trace `local.tee` and a write to an imported global through
+   `RuntimeInstruction.variables`. Check where `slot` gets its bound
+   after earlier calls have changed the store.
    Inspect the remaining `ticks` premise in `checked` and how
    [MixedCalls.raw_execution](tests/MixedCalls.v) carries agreement
    through a fuel cut. Check that the host index comes from the
