@@ -2,6 +2,7 @@
 From Coq Require Import List Arith Lia ZArith.
 From Wasm Require Import datatypes operations.
 From Proof Require Import IndexDecoding BodyStream NumericSteps IntegerSteps MeteredCalls HostExecution.
+From Proof Require IntegerFields OffsetEvaluation.
 Import ListNotations.
 Local Open Scope bool_scope.
 Local Opaque Nat.pow Nat.div Nat.modulo.
@@ -15,6 +16,66 @@ Definition rotate_left width n amount := rotate_right width n (width - amount mo
 Local Notation bit_and := (bitwise Z.land).
 Local Notation bit_or := (bitwise Z.lor).
 Local Notation bit_xor := (bitwise Z.lxor).
+
+Fixpoint constant_bits (raw : list nat) :=
+  match raw with
+  | [] => @constant_bits []@
+  | byte :: rest => @constant_bits (byte ∷ rest)@
+  end.
+
+(* The implementation wraps at each group. The Core grammar instead
+   assembles a signed integer and wraps once at the destination width. *)
+Lemma signed_bits raw :
+  Z.of_nat (constant_bits raw) = (signed_value raw mod 2 ^ 64)%Z.
+Proof.
+  induction raw as [|b rest ih]; [reflexivity|].
+  unfold signed_value in *. cbn [constant_bits signed_digits]. unfold cond,ltb.
+  destruct (signed_digits rest) as [p n]. cbn [fst snd].
+  destruct (Nat.ltb b 64) eqn:small.
+  - apply Nat.ltb_lt in small. rewrite (proj2 (Nat.ltb_lt b 128) ltac:(lia)).
+    rewrite Z.mod_small; lia.
+  - destruct (Nat.ltb b 128) eqn:last.
+    + assert (128 < 2 ^ 64) by (change (2 ^ 7 < 2 ^ 64); apply Nat.pow_lt_mono_r; lia).
+      rewrite Nat2Z.inj_mod,Nat2Z.inj_sub,Nat2Z.inj_add,!Nat2Z.inj_pow by lia.
+      change ((Z.of_nat b + 2 ^ 64 - 128) mod 2 ^ 64 = (Z.of_nat b - 128) mod 2 ^ 64)%Z.
+      replace (Z.of_nat b + 2 ^ 64 - 128)%Z with ((Z.of_nat b - 128) + 1 * 2 ^ 64)%Z by lia.
+      rewrite Z.mod_add by lia. reflexivity.
+    + rewrite !Nat2Z.inj_mod,!Nat2Z.inj_pow,!Nat2Z.inj_add,Nat2Z.inj_mod,!Nat2Z.inj_mul,ih.
+      rewrite Nat2Z.inj_pow. change (Z.of_nat 2 ^ Z.of_nat 64)%Z with (2 ^ 64)%Z.
+      rewrite Z.mul_mod_idemp_l,Z.add_mod_idemp_l by lia.
+      f_equal. lia.
+Qed.
+
+Lemma literal64 raw : constant_bits raw = OffsetEvaluation.literal 66 raw.
+Proof.
+  apply Nat2Z.inj. rewrite signed_bits. unfold OffsetEvaluation.literal,signed_value.
+  destruct (signed_digits raw) as [p n].
+  change (((Z.of_nat p - Z.of_nat n) mod 2 ^ 64)%Z =
+    Z.of_nat ((p + 2 ^ 64 - n mod 2 ^ 64) mod 2 ^ 64)).
+  rewrite OffsetEvaluation.difference_mod by (apply Nat.neq_0_lt_0,Nat.pow_nonzero; discriminate).
+  now rewrite Nat2Z.inj_pow.
+Qed.
+
+Lemma literal32 raw : constant_bits raw mod 2 ^ 32 = OffsetEvaluation.literal 65 raw.
+Proof.
+  apply Nat2Z.inj. rewrite Nat2Z.inj_mod,Nat2Z.inj_pow,signed_bits.
+  unfold OffsetEvaluation.literal,signed_value. destruct (signed_digits raw) as [p n].
+  change ((((Z.of_nat p - Z.of_nat n) mod 2 ^ 64) mod 2 ^ 32)%Z =
+    Z.of_nat ((p + 2 ^ 32 - n mod 2 ^ 32) mod 2 ^ 32)).
+  rewrite OffsetEvaluation.difference_mod by (apply Nat.neq_0_lt_0,Nat.pow_nonzero; discriminate).
+  rewrite Nat2Z.inj_pow. set (x := (Z.of_nat p - Z.of_nat n)%Z).
+  rewrite (Z.mod_eq x (2^64)) by lia.
+  replace (x - 2^64 * (x / 2^64))%Z with (x + (-(x / 2^64) * 2^32) * 2^32)%Z by ring.
+  rewrite Z.mod_add by lia. reflexivity.
+Qed.
+
+Theorem constant bits raw z :
+  IntegerFields.leb128 true bits raw z ->
+  Z.of_nat (constant_bits (bytes raw)) = (z mod 2 ^ 64)%Z.
+Proof.
+  intros encoding. rewrite signed_bits.
+  now rewrite <- (proj2 (IntegerFields.written _ _ _ _ encoding)).
+Qed.
 
 Definition compare op x y sign := @compare op x y sign@.
 Definition negate bits x := @negate bits x@.

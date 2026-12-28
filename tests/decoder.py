@@ -24,7 +24,7 @@ def lean_bytes(source, name):
     return bytes(int(byte, 16) for byte in literal[1:].split(","))
 
 
-def check_comparison_code(executable):
+def check_native_code(executable):
     """Match the proved code and relative call targets in the executable ELF segment."""
     lean = Path(__file__).resolve().parents[1] / "lean"
     leaf = lean_bytes((lean / "Native.lean").read_text(), "code")
@@ -57,6 +57,7 @@ def check_comparison_code(executable):
         print(f"Matched {len(expected)} bytes of {symbol} at {address:#x} against Lean")
         return address
 
+    match("wasm::integer::constant", lean_bytes((lean / "Constant.lean").read_text(), "code"))
     target = match("wasm::integer::compare", leaf)
     entry = match("wasm::integer::binary", caller, prefix=True)
     if target - entry != int(offset):
@@ -202,7 +203,7 @@ def check_headers(source):
     print(f"Passed {sum(counts)} header cases from binary.wast")
 
 
-check_comparison_code(Path(sys.argv[1]))
+check_native_code(Path(sys.argv[1]))
 fixtures = Path(sys.argv[2])
 leb128 = (fixtures / "binary-leb128.wast").read_text()
 check_u32_suite(leb128)

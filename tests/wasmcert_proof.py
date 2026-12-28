@@ -553,6 +553,11 @@ def command_equations():
     return equations(specs, "abbrev pub command :", "abbrev pub invoke :")
 
 
+def constant_equations():
+    integer = Path(__file__).resolve().parents[1] / "specs/Integer.antt"
+    return equations(integer, "abbrev pub constant_bits :", "abbrev pub compare :")
+
+
 def integer_equations():
     """The implementation equations checked in both Lean and Coq."""
     root = Path(__file__).resolve().parents[1]
@@ -564,7 +569,7 @@ def integer_equations():
 
 
 def integer_bridge():
-    return fill("IntegerBridge", [], [], integer_equations())
+    return fill("IntegerBridge", [], [], constant_equations() + integer_equations())
 
 
 def numeric_steps():

@@ -62,6 +62,23 @@ Proof.
     exact (typed _ _ _ _ _ (N.integers64 _ _) rows).
 Qed.
 
+(* Rattle computes a 64-bit bit pattern even for an i32 immediate. *)
+Definition numeric (ins : item) stack env :=
+  let '(op,raw) := ins in
+  if Nat.eqb op 65 then Some (B.constant_bits raw mod 2 ^ 32 :: stack,env)
+  else if Nat.eqb op 66 then Some (B.constant_bits raw :: stack,env)
+  else FrameSteps.move N.unary binary ins stack env.
+
+Lemma numeric_exact ins stack env : numeric ins stack env = N.step ins stack env.
+Proof.
+  destruct ins as [op raw]. unfold numeric.
+  destruct (Nat.eqb op 65) eqn:narrow.
+  - apply Nat.eqb_eq in narrow. subst. rewrite B.literal32. reflexivity.
+  - destruct (Nat.eqb op 66) eqn:wide.
+    + apply Nat.eqb_eq in wide. subst. rewrite B.literal64. reflexivity.
+    + now rewrite binary_exact.
+Qed.
+
 (* In an indirect call, read the final table after applying segments
    in source order. The target must have the requested signature before
    the depth limit can affect the outcome. *)
@@ -142,7 +159,7 @@ Definition action all m items f prev s (ins : item) move :=
     | None => Done (Err (Trap,s)) = move
     | Some (t,xs) => More (continued f xs (locals f)) prev t = move
     end
-  else match FrameSteps.move N.unary binary ins (operands f) (locals f) with
+  else match numeric ins (operands f) (locals f) with
     | None => Done (Err (Trap,s)) = move
     | Some (xs,env) => More (continued f xs env) prev s = move
     end.
@@ -161,5 +178,5 @@ Proof.
         destruct (StoreEffects.global_step _ _ _ _ _) as [t xs]. reflexivity.
       * destruct (memory_op op).
         -- destruct (StoreEffects.access _ _ _ _ _) as [[t xs]|]; reflexivity.
-        -- rewrite binary_exact. fold N.step. destruct (N.step _ _ _) as [[xs env]|]; reflexivity.
+        -- rewrite numeric_exact. destruct (N.step _ _ _) as [[xs env]|]; reflexivity.
 Qed.

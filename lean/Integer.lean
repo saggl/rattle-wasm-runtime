@@ -17,6 +17,13 @@ private def rotate_left (width n amount : Nat) :=
   rotate_right width n (width - amount % width)
 
 -- Begin AnTT equations
+def constant_bits : List Nat → Nat
+  | [] => 0
+  | (byte :: rest) =>
+    cond (ltb byte 64) byte
+      (cond (ltb byte 128) ((byte + 2 ^ 64 - 128) % 2 ^ 64)
+        (((constant_bits rest * 128) % 2 ^ 64 + (byte - 128)) % 2 ^ 64))
+
 def compare (op x y sign : Nat) : Bool :=
     let slt := cond (leb sign x) (ltb y sign || ltb x y) (ltb y sign && ltb x y)
     let ne := cond (eqb x y) false true

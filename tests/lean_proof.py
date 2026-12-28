@@ -6,14 +6,20 @@ import re
 import subprocess
 import tempfile
 
-from wasmcert_proof import command_equations, equations, integer_equations, prepared_equations, trace_equations
+from wasmcert_proof import (command_equations, constant_equations, equations, integer_equations,
+                            prepared_equations, trace_equations)
 
 
 root = Path(__file__).resolve().parents[1]
 
 
 def definitions():
-    result = []
+    constants = ["def constant_bits : List Nat → Nat"]
+    for rule in constant_equations():
+        lhs, rhs = rule.split(" =", 1)
+        pattern = lhs.removeprefix("constant_bits ").replace("∷", "::")
+        constants.append(f"  | {pattern} =>{rhs}")
+    result = ["\n".join(constants)]
     for rule in integer_equations():
         lhs, rhs = rule.split(" =", 1)
         name, args = lhs.split(" ", 1)
@@ -133,6 +139,7 @@ def main():
                    "i32 i64 compared relation32 relation64",
         "Native": "deterministic i32 i64",
         "Dispatch": "i32 i64",
+        "Constant": "result within signed",
         "Command": "prepared exact_result unique",
         "Machine": "exact_result",
     }

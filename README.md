@@ -80,10 +80,9 @@ Agreement with the W3C specification on every rejected byte string
 and on general execution remains open.
 
 The comparison excludes file handling, CLI formatting and the behavior
-of the physical processor and operating system. For the native
-[integer comparison routine](#native-code-and-trusted-components),
-Lean also checks the result from the actual instruction bytes under
-a small x86-64 model.
+of the physical processor and operating system. For [integer comparisons
+and signed constants](#native-code-and-trusted-components), Lean checks
+the results from actual instruction bytes under a small x86-64 model.
 
 ## Build and test
 
@@ -1323,13 +1322,33 @@ text formatting are outside the proofs.
 
 ### Native code and trusted components
 
-Lean checks the machine code for all 20 binary integer comparisons.
+The [native tests](tests/decoder.py) locate three symbols with GNU
+`readelf`, translate their virtual addresses through the executable
+ELF load segment and match 599 bytes against Lean. A change to the
+checked bytes or the distance from the comparison caller to its target
+fails the build. Run [the build](#build-and-test) and the [Lean checks](#lean-4-checks)
+on the same revision to reproduce both checks.
+
+**Signed constants.** [Constant.lean](lean/Constant.lean) checks all
+108 bytes of `wasm::integer::constant`. For any readable slice,
+`Constant.result` follows the conditional branches and the backward
+recursive call. It proves the AnTT result in RAX, the return address,
+restoration of RBX and the live stack, and the exact list of addresses
+read. `Constant.within` bounds those reads by the slice. For a signed
+LEB128 encoding, including padding, `Constant.signed` proves that RAX
+contains the mathematical integer modulo 2⁶⁴.
+
+The slice must fit without address wrap and be disjoint from the
+writable stack. The stack pointer starts below 2⁶³. Each call needs
+32 bytes above the stack limit, including its return address. For a
+valid `i32` immediate 160 bytes suffice, and for `i64` 320 bytes suffice.
+The function receives a slice after decoding. It does not check the
+encoding or the caller's choice of slice.
+
+**Comparisons.** Lean checks all 20 binary integer comparisons.
 [Dispatch.lean](lean/Dispatch.lean) contains the first 195 bytes of
 `wasm::integer::binary`. [Native.lean](lean/Native.lean) contains
-all 296 bytes of `wasm::integer::compare`. The [native tests](tests/decoder.py)
-locate both symbols with GNU `readelf`, translate their virtual addresses
-through the executable ELF load segment, and check the bytes and relative
-distance between the functions. A change to either path fails the build.
+all 296 bytes of `wasm::integer::compare`.
 
 `Dispatch.i32` and `Dispatch.i64` start with the original WebAssembly
 opcode in DIL and the unsigned operand bits in RSI and RDX. Lean checks
@@ -1339,16 +1358,17 @@ and `Native.i64` prove a unique result for every operand pair. At the
 caller's final `RET`, RAX holds the success tag, RDX contains the
 comparison result and the stack pointer and live stack words are
 restored. The result agrees with the AnTT integer equations and Lean
-bit vectors. Run [the build](#build-and-test) and [the Lean checks](#lean-4-checks)
-on the same revision to reproduce both checks.
+bit vectors.
 
 The model assumes zero-extended operands, a nonnegative signed stack
 pointer below 2⁶³ and 48 writable stack bytes above the limit in R15.
 It models the caller in basic blocks, the stack in live 8-byte slots
 and the comparison routine by individual register and flag effects.
-It stops before the outer return address is popped. The instruction
-semantics, ELF inspection and correspondence with the processor need
-independent review. The proof excludes the overflow path, the remaining
+It stops before the outer return address is popped.
+
+**Trust boundary.** The instruction semantics, ELF inspection and
+correspondence with the processor need independent review. The
+proofs exclude the overflow path, the remaining
 arithmetic cases, ELF loading and the behavior of the complete process.
 
 Rattle's [backend refinement theorem](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/compiler/backend/refinement/README.md)
@@ -1402,9 +1422,12 @@ With Python 3 and [Elan](https://github.com/leanprover/elan) or the
 python3 -B tests/lean_proof.py
 ```
 
-[IntegerBridge](tests/IntegerBridge.v.in) checks the same six
-[AnTT equations](specs/Integer.antt) in Coq. For each of these 50
-opcodes it connects the result or trap to the operand stack and one
+[IntegerBridge](tests/IntegerBridge.v.in) checks the same eight
+[AnTT equations](specs/Integer.antt) in Coq. Two define the signed
+constant decoder. Coq proves agreement with the [signed LEB128
+grammar](tests/IntegerFields.v) and the words pushed by `i32.const`
+and `i64.const`. For each of the 50 binary integer opcodes the other
+six equations connect the result or trap to the operand stack and one
 charged step. Coq uses the WasmCert operators with the Core shift count.
 Both proofs use the rotation formulas from the pinned
 [Rattle library](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/library/core/specs/Numbers/Bits.antt).
@@ -1414,11 +1437,11 @@ the same equations from the source. Each kernel checks its own theorem.
 The translations and the interpretation of primitive operations still
 require review. The Lean check treats warnings, including unfinished
 proofs, as errors and requires no additional Lean packages. CI also
-checks the transitive assumptions of the 29 public theorems listed in
+checks the transitive assumptions of the 32 public theorems listed in
 [the script](tests/lean_proof.py). Only `propext`, `Classical.choice`
 and `Quot.sound` are allowed. The
-[native proof](#native-code-and-trusted-components) covers the comparison
-routine. The remaining arithmetic operations, control flow and command
+[native proofs](#native-code-and-trusted-components) cover comparisons
+and the signed constant routine. The remaining arithmetic operations, control flow and command
 boundary still need machine-code proofs.
 
 ### Independent comparison with WasmCert
@@ -2438,7 +2461,7 @@ discrepancies described above.
 
 #### Shared equations
 
-The Coq proofs use 392 distinct equations from the AnTT sources.
+The Coq proofs use 394 distinct equations from the AnTT sources.
 For example, the loop rule puts an empty label on the label stack even
 when the loop returns a value. Coq checks that equation for arbitrary
 loop bodies, enclosing labels and parent stacks.
