@@ -20,7 +20,7 @@ def equations(path, first, last=None):
     for line in text.splitlines():
         if not line or line.startswith("--") or re.fullmatch(r"(abbrev|unfoldable) (pub )?\w+ : [^=]+", line):
             continue
-        if not re.fullmatch(r"[a-zA-Z0-9_ (),=∷\[\]|&.?:↦%/ℕℤ×≡⊥⊎+λ{};^*\-]+", line):
+        if not re.fullmatch(r"[a-zA-Z0-9_ (),=∷\[\]|&.?:↦%/ℕℤ×≡⊥⊤⊎→<+λ{};^*\-]+", line):
             raise ValueError(f"Unsupported equation in {path}: {line}")
         if line.startswith((" ", "}", "]")) and rules:
             rules[-1] += "\n" + line
@@ -530,6 +530,24 @@ def frame_steps():
     return fill("FrameSteps", [], [], clauses)
 
 
+def prepared_equations():
+    specs = Path(__file__).resolve().parents[1] / "specs/Lib.antt"
+    return equations(specs, "abbrev pub Octets :", "abbrev pub command :")
+
+
+def command_proof():
+    clauses = []
+    for rule in prepared_equations():
+        lhs, rhs = rule.split(" =", 1)
+        # Provider pairs and left-associated request triples use different projections.
+        rhs = rhs.replace("Supplied item.1", "Supplied (snd item)")
+        rhs = rhs.replace("Arguments item.1", "Arguments (snd (fst item))")
+        rhs = rhs.replace("λ item.", "fun item =>").replace("(i : ℕ) →", "forall i,")
+        rhs = rhs.replace("Unit {0}", "True").replace("⊤", "True").replace(" × ", " /\\ ")
+        clauses.append(lhs + " =" + rhs)
+    return fill("Command", [], [], clauses + command_equations())
+
+
 def command_equations():
     specs = Path(__file__).resolve().parents[1] / "specs/Lib.antt"
     return equations(specs, "abbrev pub command :", "abbrev pub invoke :")
@@ -1024,7 +1042,7 @@ def prove(work):
         "MixedLinking": Path(__file__).with_name("MixedLinking.v").read_text(),
         "MixedBatch": Path(__file__).with_name("MixedBatch.v").read_text(),
         "ReadIsolation": Path(__file__).with_name("ReadIsolation.v").read_text(),
-        "Command": fill("Command", [], [], command_equations()),
+        "Command": command_proof(),
         "RuntimeCorrectness": Path(__file__).with_name("RuntimeCorrectness.v").read_text(),
         "CallExample": call_example(),
     }

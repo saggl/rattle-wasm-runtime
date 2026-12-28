@@ -45,8 +45,12 @@ admission, startup and all requests in a batch. For any supplied
 modules, [host capabilities](#host-calls-and-resource-limits) and
 budgets, Coq proves there is exactly one report. It contains the
 ordered results or output bytes and usage counts, or the first failure.
-[Coq](tests/Command.v.in) and [Lean](lean/Command.lean) check how the
-command turns that report into a success value or a status code.
+[Coq](tests/Command.v.in) and [Lean](lean/Command.lean) check both
+sides of the Rattle command contract. Its input condition requires
+byte-sized module and buffer contents and 64-bit request arguments.
+`RuntimeCorrectness.from_prepared` applies the execution proof directly
+to those inputs. The command turns the report into a success value or
+a status code.
 
 Every guest step preserves memories and globals outside the executing
 module's bindings. Changing data outside the bindings of the modules
@@ -1382,7 +1386,12 @@ the count modulo the word width.
 For every budget, a trace or live prefix describes exactly the result
 the evaluator returns. Coq instantiates the argument with the actual
 step rules of the model. [Command.lean](lean/Command.lean) checks the
-five cases that turn a report into a public result or error code.
+twelve input equations and five result cases from [Lib.antt](specs/Lib.antt).
+It proves that the input condition holds exactly when every module
+and input buffer can be represented as 8-bit vectors and every request
+argument as a 64-bit vector, preserving every element. Coq proves the
+same bounds and connects them to the mixed batch replay. A sink has
+no byte vector. Its separate size limit is a CLI policy.
 
 With Python 3 and [Elan](https://github.com/leanprover/elan) or the
 [pinned Lean version](lean/lean-toolchain) on your path, run
@@ -2412,7 +2421,7 @@ discrepancies described above.
 
 #### Shared equations
 
-The Coq proofs use 380 distinct equations from the AnTT sources.
+The Coq proofs use 392 distinct equations from the AnTT sources.
 For example, the loop rule puts an empty label on the label stack even
 when the loop returns a value. Coq checks that equation for arbitrary
 loop bodies, enclosing labels and parent stacks.
@@ -2430,6 +2439,7 @@ loop bodies, enclosing labels and parent stacks.
 | [Truncation](proofs/CoreFloat.antt) | The input fields, truncation toward zero, range checks and output bits agree with the arithmetic rule for all eight float-to-integer conversions. |
 | [Machine](proofs/Machine.antt) | The interpreter charges for calls, host access, traps and returns. Its input and output rules agree with a WasmCert host for supplied byte buffers. |
 | [Entry and budgets](specs/Lib.antt) | The entry checks select the decoded body and initialize the frame. The shared counter accounts for each charged step up to a terminal transition or a fuel cut. |
+| [Command contract](specs/Lib.antt) | The input condition matches byte and word ranges. Successful results retain the output byte count. Each failure maps to its own status. |
 | [Invocation and requests](specs/Lib.antt) | A batch can call the main module or an earlier provider. The host receives ordered results, fuel and pages, or the first failure. |
 | [Store updates](proofs/ArrayMemory.antt) | Every execution prefix preserves page accounting, memory limits, unselected memory slots and output permissions. |
 | [Control flow](proofs/Continuations.antt) | The flat instruction scan and label stack locate branch destinations and retain the carried operands for corresponding nested code. |

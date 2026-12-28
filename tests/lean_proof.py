@@ -6,7 +6,7 @@ import re
 import subprocess
 import tempfile
 
-from wasmcert_proof import command_equations, equations, integer_equations, trace_equations
+from wasmcert_proof import command_equations, equations, integer_equations, prepared_equations, trace_equations
 
 
 root = Path(__file__).resolve().parents[1]
@@ -25,8 +25,37 @@ def definitions():
 
 
 def command_cases():
-    return "\n".join("  | " + rule.removeprefix("command ").replace(" =", " =>", 1)
-                     for rule in command_equations())
+    signatures = {
+        "Octets": "List Nat → Prop",
+        "Supplied": "Provider → Prop",
+        "All": "{α : Type} → (α → Prop) → List α → Prop",
+        "Sources": "Providers → Prop",
+        "Words": "List Nat → Prop",
+        "Arguments": "Option (List Nat) → Prop",
+        "Inputs": "List Request → Prop",
+        "Prepared": "Providers → List Nat → List Request → Prop",
+        "command": "Report → Reply",
+    }
+    result = []
+    previous = None
+    for rule in prepared_equations() + command_equations():
+        lhs, rhs = rule.split(" = ", 1)
+        name, args = lhs.split(" ", 1)
+        if name != previous:
+            if result:
+                result.append("")
+            result.append(f"def {name} : {signatures[name]}")
+            previous = name
+        if name == "All":
+            args = "_, " + args.replace("good []", "_, []").replace("good (x ∷ xs)", "good, x :: xs")
+        if name == "Prepared":
+            args = args.replace(" ", ", ")
+        args = args.replace("None", "none").replace("Some", "some")
+        rhs = rhs.replace("Unit {0}", "True").replace("⊤", "True").replace(" × ", " ∧ ")
+        rhs = rhs.replace("(i : ℕ) →", "∀ i,").replace("λ item.", "fun item =>")
+        rhs = rhs.replace("Supplied item.1", "Supplied item.2").replace("Arguments item.1", "Arguments item.2.1")
+        result.append(f"  | {args} => {rhs}")
+    return "\n".join(result)
 
 
 def machine_definitions():

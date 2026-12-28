@@ -165,4 +165,33 @@ Proof.
   - intros result (other & path & received). rewrite (only _ path). now apply Command.exact.
 Qed.
 
-Print Assumptions from_bytes.
+(* Apply the execution theorem directly to the natural-number vectors
+   in the Rattle contract. Neither bytes nor arguments are truncated. *)
+Theorem from_prepared sources raw items :
+  Command.Prepared sources raw items ->
+  exists inputs input plan main,
+    sources = map Command.encode inputs /\ raw = IndexDecoding.bytes input /\
+    Forall Q.supplied items /\ Forall2 supplied inputs plan /\ admission ([],input) main /\
+    guest_comparison inputs plan main /\
+    forall limit pages, protections plan pages limit /\
+      forall mode,
+        let actual := R.invoke plan (S.checked main) mode items limit pages in
+        MixedBatch.batch plan (S.checked main) mode items limit pages actual /\
+        (forall result, command_result inputs input mode items limit pages result <->
+          Command.command actual = result) /\
+        C.report plan pages limit actual /\ C.limits inputs pages limit actual.
+Proof.
+  intros prepared. apply Command.prepared in prepared as (providers & bytes & words).
+  set (inputs := map Command.decode sources) in *.
+  set (input := ContextDecoding.unpack raw) in *.
+  destruct (from_bytes inputs input) as (plan & main & paired & decision & guests & run).
+  exists inputs,input,plan,main. do 6 (split; [assumption|]).
+  intros limit pages. destruct (run limit pages) as [safe reports]. split; [assumption|].
+  intros mode actual. destruct (reports mode items) as [_ result]. split; [|exact result].
+  destruct (C.supplied_plan inputs) as (other & submitted & valid).
+  rewrite <- (unique_plan _ _ _ paired (proj1 (exact_plan _ _) submitted)) in valid.
+  apply (MixedBatch.batch_exact _ _ _ _ _ _ _ valid (C.checked _ _ _ (proj1 decision))).
+  reflexivity.
+Qed.
+
+Print Assumptions from_prepared.

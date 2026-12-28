@@ -1,9 +1,113 @@
 (* SPDX-License-Identifier: Apache-2.0 *)
-From Coq Require Import List Arith.
-From Proof Require Requests HostExecution.
+From Coq Require Import List Arith Lia.
+From Proof Require Requests HostExecution CapabilitySafety IndexDecoding ContextDecoding StoreViews.
+Import ListNotations.
 Import Requests (Numbers, Written).
 Import HostExecution (Unsupported, Trap, Exhausted).
+Module C := CapabilitySafety.
 Module Q := Requests.
+Local Notation get_or := StoreViews.get_or.
+Local Notation bytes := IndexDecoding.bytes.
+Local Notation unpack := ContextDecoding.unpack.
+Local Opaque Nat.pow.
+
+(* The input side of the same contract. AnTT models byte vectors and
+   u64 arguments by lists of naturals. Keep the two bounds distinct. *)
+Inductive provider :=
+| WasmModule : list nat -> provider
+| Bytes : list nat -> provider
+| Sink : nat -> provider.
+
+Definition Octets (xs : list nat) := @Octets xs@.
+Definition Supplied source :=
+  match source with
+  | WasmModule xs => @Supplied (WasmModule xs)@
+  | Bytes xs => @Supplied (Bytes xs)@
+  | Sink _ => @Supplied (Sink _)@
+  end.
+Fixpoint All {A : Type} (good : A -> Prop) (xs : list A) :=
+  match xs with
+  | [] => @All good []@
+  | x :: xs => @All good (x ∷ xs)@
+  end.
+Definition Sources (sources : list (list nat * provider)) := @Sources sources@.
+Definition Words (xs : list nat) := @Words xs@.
+Definition Arguments args :=
+  match args with
+  | None => @Arguments None@
+  | Some args => @Arguments (Some args)@
+  end.
+Definition Inputs (items : list Q.request) := @Inputs items@.
+Definition Prepared providers input items := @Prepared providers input items@.
+
+Lemma bounded xs width : 0 < width ->
+  ((forall i, get_or xs i 0 < width) <-> Forall (fun n => n < width) xs).
+Proof.
+  intros positive. unfold get_or. split.
+  - intros bounds. apply Forall_nth. intros i d inside.
+    rewrite (nth_indep xs d 0 inside). apply bounds.
+  - intros bounds i. destruct (lt_dec i (length xs)) as [inside|outside].
+    + exact (proj1 (Forall_nth _ _) bounds i 0 inside).
+    + now rewrite nth_overflow by lia.
+Qed.
+
+Lemma octets xs : Octets xs <-> xs = bytes (unpack xs).
+Proof.
+  unfold Octets. rewrite bounded by lia. split.
+  - intros ok. induction ok as [|x xs small tail ih]; [reflexivity|].
+    unfold bytes,unpack in *. cbn [map].
+    destruct (Byte.of_nat x) as [b|] eqn:made.
+    + now rewrite (Byte.to_of_nat _ made),<- ih.
+    + apply Byte.of_nat_None_iff in made. lia.
+  - intros ->. generalize (unpack xs).
+    induction l; constructor; [pose proof (Byte.to_nat_bounded a); lia|assumption].
+Qed.
+
+Definition encode (source : list nat * C.source) :=
+  let '(key,item) := source in
+  (key,match item with
+       | C.Binary xs => WasmModule (bytes xs)
+       | C.Buffer xs => Bytes (bytes xs)
+       | C.Writer cap => Sink cap
+       end).
+Definition decode (source : list nat * provider) :=
+  let '(key,item) := source in
+  (key,match item with
+       | WasmModule xs => C.Binary (unpack xs)
+       | Bytes xs => C.Buffer (unpack xs)
+       | Sink cap => C.Writer cap
+       end).
+
+Lemma roundtrip sources : map decode (map encode sources) = sources.
+Proof.
+  induction sources as [|[key []] rest ih]; cbn [map encode decode]; now rewrite ?ContextDecoding.unpack_bytes,?ih.
+Qed.
+
+Lemma sources_exact sources : Sources sources <-> sources = map encode (map decode sources).
+Proof.
+  induction sources as [|[key entry] rest ih]; [now split|].
+  change (Sources ((key,entry) :: rest)) with (Supplied entry /\ Sources rest). rewrite ih.
+  destruct entry; cbn [map Supplied encode decode]; rewrite ?octets; intuition congruence.
+Qed.
+
+Lemma inputs_exact items : Inputs items <-> Forall Q.supplied items.
+Proof.
+  induction items as [|[[key args] target] items ih]; [split; constructor|].
+  change (Inputs ((key,args,target)::items)) with (Arguments args /\ Inputs items). rewrite ih,Forall_cons_iff.
+  destruct args as [xs|]; [|reflexivity].
+  change (Arguments (Some xs)) with (Words xs).
+  unfold Words,Q.words64. rewrite bounded; [reflexivity|apply Nat.neq_0_lt_0,Nat.pow_nonzero; discriminate].
+Qed.
+
+Theorem prepared providers input items :
+  Prepared providers input items <->
+    providers = map encode (map decode providers) /\ input = bytes (unpack input) /\
+    Forall Q.supplied items.
+Proof. unfold Prepared. now rewrite sources_exact,octets,inputs_exact. Qed.
+
+Corollary raw_inputs inputs input items :
+  Prepared (map encode inputs) (bytes input) items <-> Forall Q.supplied items.
+Proof. rewrite prepared,roundtrip,ContextDecoding.unpack_bytes. tauto. Qed.
 
 (* The value returned by the command contract, before CLI formatting.
    Failures carry only a status, never a partial report. *)
