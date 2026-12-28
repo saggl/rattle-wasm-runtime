@@ -920,6 +920,47 @@ Proof. repeat split. Qed.
 """
 
 
+def check_context(summary):
+    # coqchk accepts admitted proofs. Inspect its complete context too,
+    # including dependencies which the command theorem doesn't use.
+    _, theory, axioms, types, recursion, positivity = map(str.strip, summary.split("* "))
+    if (theory != "Theory: Set is predicative" or
+            types != "Constants/Inductives relying on type-in-type: <none>" or
+            recursion != "Constants/Inductives relying on unsafe (co)fixpoints: <none>" or
+            positivity != "Inductives whose positivity is assumed: <none>"):
+        raise ValueError(f"Unexpected Coq kernel assumptions:\n{summary}")
+    allowed = {
+        "Coq.Logic.Classical_Prop.classic",
+        "Coq.Logic.FunctionalExtensionality.functional_extensionality_dep",
+        "Coq.Reals.ClassicalDedekindReals.sig_forall_dec",
+        "Coq.Reals.ClassicalDedekindReals.sig_not_dec",
+        "Coq.Logic.ProofIrrelevance.proof_irrelevance",
+        "Coq.Logic.Eqdep.Eq_rect_eq.eq_rect_eq",
+        "compcert.x86_64.Archi.win64",
+        "Wasm.type_progress.host_application_exists",
+    }
+    for width in (32, 64):
+        for suffix in ("", "0", "1"):
+            allowed.add(f"Wasm.numerics.Wasm_float.Float{width}.ltac_gen_subproof{suffix}")
+    header, *names = axioms.split()
+    if header != "Axioms:" or not names or set(names) - allowed:
+        raise ValueError(f"Unexpected Coq axioms: {set(names) - allowed}")
+
+
+def check_command_assumptions(report):
+    # Print Assumptions reports only the transitive dependencies of this theorem.
+    allowed = {
+        "Classical_Prop.classic",
+        "FunctionalExtensionality.functional_extensionality_dep",
+        "ClassicalDedekindReals.sig_forall_dec",
+        "ClassicalDedekindReals.sig_not_dec",
+    }
+    header, *entries = report.strip().splitlines()
+    if header != "Axioms:" or not entries or any(
+            line.partition(" : ")[0] not in allowed for line in entries):
+        raise ValueError(f"Unexpected assumptions for RuntimeCorrectness.from_prepared:\n{report}")
+
+
 def prove(work):
     # Load only regular .v files from the required theory directories.
     theories = {
@@ -1054,7 +1095,20 @@ def prove(work):
                     "-arg", "-w", "-arg", "-notation-overridden,-abstract-large-number",
                     "-o", "Makefile"], cwd=work, check=True)
     subprocess.run(["make", "-j2", *[f"proof/{p}.vo" for p in proofs]], cwd=work, check=True)
-    subprocess.run(["coqchk", "-silent", *paths, *[f"Proof.{p}" for p in proofs]], cwd=work, check=True)
+    audit = subprocess.run(["coqchk", "-silent", "-o", *paths, *[f"Proof.{p}" for p in proofs]],
+                           cwd=work, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    print(audit.stdout)
+    audit.check_returncode()
+    check_context(audit.stdout)
+    # Keep the report separate from the parallel build and print one axiom per line.
+    (work / "Assumptions.v").write_text(
+        "From Proof Require RuntimeCorrectness.\n"
+        "Set Printing Width 10000.\n"
+        "Print Assumptions RuntimeCorrectness.from_prepared.\n")
+    report = subprocess.check_output(["coqtop", "-q", "-batch", *paths, "-l", "Assumptions.v"],
+                                     cwd=work, text=True)
+    print("RuntimeCorrectness.from_prepared", report, sep="\n")
+    check_command_assumptions(report)
     print("Checked 159 non-control and 11 control instruction typing rules and whole-function typing")
     print("Checked AnTT module framing, imports, tables, memories, globals and function validation")
     print("Checked exports, start, element and data sections against WasmCert module validation")

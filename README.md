@@ -1411,7 +1411,10 @@ Both [Lean](tests/lean_proof.py) and [Coq](tests/wasmcert_proof.py) read
 the same equations from the source. Each kernel checks its own theorem.
 The translations and the interpretation of primitive operations still
 require review. The Lean check treats warnings, including unfinished
-proofs, as errors and requires no additional Lean packages. The
+proofs, as errors and requires no additional Lean packages. CI also
+checks the transitive assumptions of the 29 public theorems listed in
+[the script](tests/lean_proof.py). Only `propext`, `Classical.choice`
+and `Quot.sound` are allowed. The
 [native proof](#native-code-and-trusted-components) covers the comparison
 routine. The remaining arithmetic operations, control flow and command
 boundary still need machine-code proofs.
@@ -2500,7 +2503,12 @@ patterns for recursive cases. Python translates the terms, including matches and
 Missing, duplicate or unexpected cases fail the build.
 The script also checks archive digests, builds the required theories,
 copies the signature tables and examples into equalities checked by Coq,
-and rechecks every proof file with `coqchk`.
+and rechecks every proof file with `coqchk`. CI checks the full context
+for new axioms, including admitted proofs, and for disabled universe,
+recursion or positivity checks. It separately checks the assumptions
+of [`RuntimeCorrectness.from_prepared`](tests/RuntimeCorrectness.v).
+For example, WasmCert assumes that a host application exists in its
+progress proof. The combined theorem does not depend on that assumption.
 To reproduce it on Debian 12 with `ca-certificates`, `make`, `python3`,
 `coq`, `libcoq-mathcomp-ssreflect`, `libcoq-ext-lib` and `libcoq-flocq`
 installed, run
@@ -2520,7 +2528,8 @@ functional extensionality and equality of dependent transports
 (`Eqdep.Eq_rect_eq.eq_rect_eq`). The build log prints the assumptions
 for individual theorems.
 The combined theorem uses classical logic, functional extensionality
-and the Coq real-number library’s decision principles. It does not
+and two decision principles from Coq’s real-number library
+(`sig_forall_dec` and `sig_not_dec`). It does not
 establish correctness of the compiler or the native executable.
 
 #### Executable comparisons

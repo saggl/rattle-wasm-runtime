@@ -179,7 +179,4 @@ theorem i64 (ok : room s limit) (k : Nat) (bound : k < 10) (opcode : rdi % 256 =
     (by rw [opcode]; exact wide ⟨k, bound⟩) exits.2 x.toNat y.toNat _
     (Integer.relation k x y) (Integer.relation64 k x y bound) (Native.i64 r k x y bound) out
 
-#print axioms i32
-#print axioms i64
-
 end Dispatch

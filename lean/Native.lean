@@ -279,7 +279,4 @@ theorem i64 (r : Regs) (k : Nat) (x y : BitVec 64) (bound : k < 10) (v : Nat) :
   rw [relation _ _ _ _ bound, Integer.relation64 _ _ _ bound]
   cases Integer.relation k x y <;> simp
 
-#print axioms i32
-#print axioms i64
-
 end Native

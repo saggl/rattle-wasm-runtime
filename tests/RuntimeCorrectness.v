@@ -193,5 +193,3 @@ Proof.
   apply (MixedBatch.batch_exact _ _ _ _ _ _ _ valid (C.checked _ _ _ (proj1 decision))).
   reflexivity.
 Qed.
-
-Print Assumptions from_prepared.

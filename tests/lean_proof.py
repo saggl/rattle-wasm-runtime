@@ -100,25 +100,57 @@ def machine_definitions():
     return "\n".join(result)
 
 
-def check(name, expected, spec, *options):
-    directory = root / "lean"
-    source = (directory / name).read_text()
+def check(name, expected, spec):
+    source = (root / "lean" / name).read_text()
     _, body = source.split("-- Begin AnTT equations\n")
     body, _ = body.split("\n-- End AnTT equations")
     if body != expected:
         raise ValueError(f"Update {name} from {spec}")
-    subprocess.run(["lean", "-DwarningAsError=true", *options, name], cwd=directory, check=True)
+
+
+def check_assumptions(theorems, report):
+    allowed = {"propext", "Classical.choice", "Quot.sound"}
+    lines = report.strip().splitlines()
+    if len(lines) != len(theorems):
+        raise ValueError(f"Expected {len(theorems)} Lean assumption reports, got {len(lines)}")
+    for theorem, line in zip(theorems, lines):
+        if line == f"'{theorem}' does not depend on any axioms":
+            continue
+        prefix = f"'{theorem}' depends on axioms: ["
+        if not line.startswith(prefix) or not line.endswith("]"):
+            raise ValueError(f"Unexpected Lean report for {theorem}: {line}")
+        extra = set(line[len(prefix):-1].split(", ")) - allowed
+        if extra:
+            raise ValueError(f"Unexpected Lean assumptions for {theorem}: {extra}")
 
 
 def main():
-    with tempfile.TemporaryDirectory() as tmp:
-        check("Integer.lean", definitions(), "specs/Integer.antt", "-o", str(Path(tmp) / "Integer.olean"))
-        env = {**os.environ, "LEAN_PATH": tmp}
-        for name in ("Native", "Dispatch"):
-            subprocess.run(["lean", "-DwarningAsError=true", "-o", str(Path(tmp) / f"{name}.olean"),
-                            f"{name}.lean"], cwd=root / "lean", env=env, check=True)
+    check("Integer.lean", definitions(), "specs/Integer.antt")
     check("Command.lean", command_cases(), "specs/Lib.antt")
     check("Machine.lean", machine_definitions(), "proofs/Machine.antt")
+    modules = {
+        "Integer": "add sub mul divU remU divS remS bitAnd bitOr bitXor shl shrU shrS rotR rotL "
+                   "i32 i64 compared relation32 relation64",
+        "Native": "deterministic i32 i64",
+        "Dispatch": "i32 i64",
+        "Command": "prepared exact_result unique",
+        "Machine": "exact_result",
+    }
+    with tempfile.TemporaryDirectory() as tmp:
+        env = {**os.environ, "LEAN_PATH": tmp}
+        lean = ["lean", "-DwarningAsError=true"]
+        for name in modules:
+            subprocess.run([*lean, "-o", str(Path(tmp) / f"{name}.olean"),
+                            f"{name}.lean"], cwd=root / "lean", env=env, check=True)
+        theorems = [f"{module}.{name}" for module, names in modules.items() for name in names.split()]
+        (Path(tmp) / "Assumptions.lean").write_text(
+            "".join(f"import {name}\n" for name in modules) +
+            "".join(f"#print axioms {name}\n" for name in theorems))
+        audit = subprocess.run([*lean, str(Path(tmp) / "Assumptions.lean")], cwd=root / "lean",
+                               env=env, stdout=subprocess.PIPE, text=True)
+        print(audit.stdout, end="")
+        audit.check_returncode()
+        check_assumptions(theorems, audit.stdout)
 
 
 if __name__ == "__main__":
