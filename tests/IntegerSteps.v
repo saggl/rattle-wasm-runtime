@@ -63,6 +63,21 @@ Definition arithmetic_ops :=
   [BOI_add;BOI_sub;BOI_mul;BOI_div SX_S;BOI_div SX_U;BOI_rem SX_S;BOI_rem SX_U;
    BOI_and;BOI_or;BOI_xor;BOI_shl;BOI_shr SX_S;BOI_shr SX_U;BOI_rotl;BOI_rotr].
 
+Definition shift r := match r with BOI_shl | BOI_shr _ => true | _ => false end.
+
+(* Specify shifts by the source of each destination bit. Negative
+   indices read as zero. Only arithmetic right shift repeats the sign. *)
+Definition shift_bit width r x y i :=
+  let k := Z.of_nat (y mod width) in
+  let n := Z.of_nat width in
+  let bit := Z.testbit (Z.of_nat x) in
+  match r with
+  | BOI_shl => bit (i-k)%Z
+  | BOI_shr SX_U => if (i+k <? n)%Z then bit (i+k)%Z else false
+  | BOI_shr SX_S => bit (Z.min (i+k) (n-1))
+  | _ => false
+  end.
+
 (* Instantiate one proof at the two concrete WasmCert word modules.
    The module type includes their CompCert definitions and lemmas. *)
 Module Type Word (WS : Integers.WORDSIZE).
@@ -253,6 +268,25 @@ Qed.
 
 Definition rhs (r : binop_i) y :=
   match r with BOI_shl | BOI_shr _ => masked y | _ => y end.
+
+Lemma shift_rule r x y :
+  shift r = true ->
+  match app_binop_i (e:=int_type) r x (rhs r y) with
+  | Some v => forall i, (0 <= i < W.zwordsize)%Z ->
+      W.testbit v i = shift_bit n r (bits x) (bits y) i
+  | None => False
+  end.
+Proof.
+  intros valid. destruct r; try discriminate; try destruct s;
+    intros i range; unfold shift_bit; rewrite bits_unsigned.
+  - etransitivity; [exact (W.bits_shl x (masked y) i range)|]. rewrite shift_count.
+    destruct (Coqlib.zlt _ _); [now rewrite Z.testbit_neg_r by lia|reflexivity].
+  - etransitivity; [exact (W.bits_shr x (masked y) i range)|]. rewrite shift_count.
+    unfold W.zwordsize,W.testbit. destruct (Coqlib.zlt _ _); f_equal; lia.
+  - etransitivity; [exact (W.bits_shru x (masked y) i range)|]. rewrite shift_count.
+    unfold W.zwordsize. destruct (Coqlib.zlt _ _),
+      (Z.ltb_spec (i + Z.of_nat (bits y mod n)) (Z.of_nat n)); first [reflexivity|lia].
+Qed.
 
 Lemma result x y k r :
   nth_error arithmetic_ops k = Some r ->

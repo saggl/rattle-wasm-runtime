@@ -112,13 +112,40 @@ Proof.
     [reflexivity|apply Z.mod_pos_bound; reflexivity].
 Qed.
 
-(* Interpret the source as a two's-complement integer when requested,
-   then take its residue in the destination type. *)
+(* The signed rule used in both replay relations. CompCert copies
+   the source sign bit to all higher positions before narrowing. *)
 Definition core_load width bits (signed : bool) (x : nat) :=
-  let n := 8 * width in
   let z := Z.of_nat x in
-  ((if signed && (2 ^ Z.of_nat (n - 1) <=? z)%Z
-    then z - 2 ^ Z.of_nat n else z) mod 2 ^ Z.of_nat bits)%Z.
+  ((if signed then Zbits.Zsign_ext (Z.of_nat (8 * width)) z else z)
+    mod 2 ^ Z.of_nat bits)%Z.
+
+Lemma signed_bits width bits x i :
+  (0 <= i < Z.of_nat bits)%Z ->
+  Z.testbit (core_load width bits true x) i =
+    Z.testbit (Z.of_nat x) (Z.min i (Z.of_nat (8 * width) - 1)).
+Proof.
+  intros range. unfold core_load.
+  rewrite Z.mod_pow2_bits_low, Zbits.Zsign_ext_spec by lia.
+  destruct (Coqlib.zlt _ _); f_equal; lia.
+Qed.
+
+Lemma signed_value n x :
+  0 < n -> x < 2 ^ n ->
+  Zbits.Zsign_ext (Z.of_nat n) (Z.of_nat x) =
+    (if 2 ^ Z.of_nat (n - 1) <=? Z.of_nat x
+     then Z.of_nat x - 2 ^ Z.of_nat n else Z.of_nat x)%Z.
+Proof.
+  intros pos small. destruct n as [|n]; [lia|].
+  assert (bound : (0 <= Z.of_nat x < two_power_nat (S n))%Z).
+  { rewrite two_power_nat_equiv. change 2%Z with (Z.of_nat 2).
+    rewrite <- Nat2Z.inj_pow. lia. }
+  rewrite Zbits.Zsign_ext_zero_ext, Zbits.Zzero_ext_mod by lia.
+  rewrite two_p_equiv, <- two_power_nat_equiv, Z.mod_small by exact bound.
+  replace (Z.of_nat (S n) - 1)%Z with (Z.of_nat n) by lia.
+  replace (S n - 1) with n by lia.
+  rewrite Zbits.Zsign_bit by exact bound. rewrite <- two_power_nat_equiv.
+  destruct (Coqlib.zlt _ _), (Z.leb_spec (two_power_nat n) (Z.of_nat x)); lia.
+Qed.
 
 Lemma extension width bits signed x :
   0 < width -> 8 * width <= bits -> x < 256 ^ width ->
@@ -126,6 +153,7 @@ Lemma extension width bits signed x :
 Proof.
   intros positive fits bound. unfold extend, cond, leb, core_load.
   replace (256 ^ width) with (2 ^ (8 * width)) in * by (rewrite Nat.pow_mul_r; reflexivity).
+  rewrite signed_value by lia.
   change 2%Z with (Z.of_nat 2). rewrite <- !Nat2Z.inj_pow.
   assert (2 ^ (8 * width) = 2 * 2 ^ (8 * width - 1)) as twice.
   { rewrite <- Nat.pow_succ_r by lia. f_equal. lia. }
@@ -133,9 +161,9 @@ Proof.
   assert (Nat.leb (2 ^ (8 * width)) (2*x) =
     (Z.of_nat (2 ^ (8 * width - 1)) <=? Z.of_nat x)%Z) as high.
   { apply Bool.eq_true_iff_eq. rewrite Nat.leb_le, Z.leb_le, <- Nat2Z.inj_le. lia. }
-  rewrite high. destruct (signed && _).
-  - apply Z.mod_unique_pos with (q:=(-1)%Z); lia.
-  - symmetry. apply Z.mod_small. lia.
+  rewrite high. destruct signed, (Z.leb _ _); cbn [andb].
+  1: apply Z.mod_unique_pos with (q:=(-1)%Z); lia.
+  all: symmetry; apply Z.mod_small; lia.
 Qed.
 
 Example signed_ff :

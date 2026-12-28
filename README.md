@@ -2114,9 +2114,13 @@ shifted parts have no overlapping set bits.
 Core reduces shift counts modulo the word width. WasmCert v1.0 passes
 the entire count to CompCert for `shl`, `shr_s` and `shr_u`.
 For example, shifting i32 one left by 32 yields one in Core and zero in
-the pinned reference. Coq checks the translated result for all counts
-against WasmCert with the reduced count. It proves the original
-WasmCert step when the count is already in range.
+the pinned reference. For these six instructions the replay rule
+specifies the source of each destination bit. Shifted-in bits are
+zero except on arithmetic right shifts, which copy the sign bit.
+[CoreNumbers.shift_exact](tests/CoreNumbers.v) proves that a typed
+result satisfies these bit rules exactly when it is the WasmCert
+result with the reduced count. Coq proves the original WasmCert
+step when the count is already in range.
 
 [FloatSteps](tests/FloatSteps.v) checks the twelve floating-point
 comparisons, eight integer-to-float conversions, promotion and demotion.
@@ -2654,11 +2658,13 @@ or failure for all 14 opcodes. Lean reads the same `read_byte` and
 The [pinned WasmCert version](https://github.com/WasmCert/WasmCert-Rocq/blob/1fda06ea0d52caae1ece83af109b48a9838b3869/theories/operations.v#L348-L363)
 leaves `sign_extend` unimplemented. For example, `i32.load8_s` on
 `0xff` gives 255 there. Core requires −1, represented as `0xffffffff`.
-The Coq example `signed_ff` checks this difference. The `extension`
-theorem compares the translated AnTT rule with a separate definition
-of two's-complement interpretation followed by reduction modulo the
-destination width. The native tests check both interpretations of the
-same bytes at the end of a shared memory.
+The Coq example `signed_ff` checks this difference. For the five
+signed loads both replay relations use CompCert's `Zsign_ext`.
+`signed_bits` proves that every bit above the packed value copies its
+sign bit and every lower bit is unchanged. The `extension` theorem
+proves that the translated AnTT rule gives that same word at the
+destination width. The native tests check both interpretations of
+the same bytes at the end of a shared memory.
 
 #### From module bytes to function validation
 

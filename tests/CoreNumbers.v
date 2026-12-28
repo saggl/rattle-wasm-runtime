@@ -52,7 +52,7 @@ Definition trunc_signed t v :=
   option_map (fun z => MemoryLoads.of_word t (Z.to_nat z))
     (option_bind (Truncation.range n true) (Truncation.signed_source v)).
 
-Definition shift r := match r with BOI_shl | BOI_shr _ => true | _ => false end.
+Local Notation shift := IntegerSteps.shift.
 Definition round_op r := match r with UOF_abs | UOF_neg => false | _ => true end.
 Definition enabled i :=
   match i with
@@ -72,11 +72,47 @@ Example partition :
     | None => false end) StackTyping.instructions = true.
 Proof. vm_compute. now split. Qed.
 
+Definition shift_result width r x y out :=
+  match out with
+  | Some v => typeof v = typeof x /\
+      forall i, (0 <= i < Z.of_nat width)%Z ->
+        Z.testbit (Z.of_nat (word v)) i = IntegerSteps.shift_bit width r (word x) (word y) i
+  | None => False
+  end.
+
+Lemma shift_exact width r x y out :
+  IntegerSteps.pair width x y -> shift r = true ->
+  shift_result width r x y out <->
+  out = app_binop (Binop_i r) x (IntegerSteps.argument r y).
+Proof.
+  intros operands valid.
+  assert (bits32 : forall a, Z.of_nat (word (VAL_int32 a)) = Wasm_int.Int32.unsigned a)
+    by exact IntegerSteps.A32.bits_unsigned.
+  assert (bits64 : forall a, Z.of_nat (word (VAL_int64 a)) = Wasm_int.Int64.unsigned a)
+    by exact IntegerSteps.A64.bits_unsigned.
+  assert (model : shift_result width r x y
+      (app_binop (Binop_i r) x (IntegerSteps.argument r y))).
+  { inversion operands as [a b|a b]; subst;
+      [pose proof (IntegerSteps.A32.shift_rule r a b valid) as rule
+      |pose proof (IntegerSteps.A64.shift_rule r a b valid) as rule];
+      destruct r; try discriminate; try destruct s; split; try reflexivity;
+      intros i range; first [rewrite bits32|rewrite bits64]; exact (rule i range). }
+  split; [|intros ->; assumption].
+  destruct out as [v|]; [|contradiction].
+  destruct (app_binop _ _ _) as [u|]; [|contradiction].
+  destruct model as [kind bits]. intros [type known].
+  assert (same : forall i, (0 <= i < Z.of_nat width)%Z ->
+      Z.testbit (Z.of_nat (word v)) i = Z.testbit (Z.of_nat (word u)) i)
+    by (intros; rewrite known,bits by assumption; reflexivity).
+  inversion operands; subst; destruct u,v; try discriminate; do 2 f_equal.
+  - apply Wasm_int.Int32.same_bits_eq. now rewrite !bits32 in same.
+  - apply Wasm_int.Int64.same_bits_eq. now rewrite !bits64 in same.
+Qed.
+
 Inductive calculation : basic_instruction -> list value -> option value -> Prop :=
-| shifted width r x y :
-    IntegerSteps.pair width x y -> shift r = true ->
-    calculation (BI_binop (typeof x) (Binop_i r)) [x;y]
-      (app_binop (Binop_i r) x (IntegerSteps.argument r y))
+| shifted width r x y out :
+    IntegerSteps.pair width x y -> shift r = true -> shift_result width r x y out ->
+    calculation (BI_binop (typeof x) (Binop_i r)) [x;y] out
 | rounded f r x :
     FloatSteps.pair f x x -> round_op r = true ->
     calculation (BI_unop (typeof x) (Unop_f r)) [x] (Some (rounding f r x))
@@ -110,7 +146,8 @@ Proof.
   destruct (In_nth_error _ _ code) as [k index].
   exists (IntegerSteps.base width+k),(app_binop (Binop_i r) x (IntegerSteps.argument r y)).
   split; [exact (IntegerSteps.arithmetic_row _ _ _ _ _ operands index)|].
-  split; [exact (shifted _ _ _ _ operands valid)|]. split.
+  split; [apply (shifted _ _ _ _ _ operands valid);
+    now apply (proj2 (shift_exact _ _ _ _ _ operands valid))|]. split.
   - inversion operands; subst; destruct r; try discriminate; try destruct s; reflexivity.
   - intros tail env.
     destruct (IntegerSteps.arithmetic_step _ _ _ _ _ tail env operands index) as [_ [move [same _]]].
