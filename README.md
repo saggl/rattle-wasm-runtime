@@ -93,10 +93,12 @@ of the physical processor and operating system. Lean checks the compiled
 [command wrapper, provider lookup, argument checks, host writes, integer
 operations, signed constants and memory helpers](#native-code-and-trusted-components)
 under a small x86-64 model. The build compares all 1,867 bytes of
-`invoke` with that model. [Lean](lean/Invocation.lean) connects the
-wrapper, provider loop, main module call and return for any number of
-providers. The proof assumes contracts for the allocation, installers
-and request handler. Verifying their compiled bodies remains open.
+`invoke` and 2,894 bytes of `requests` with that model.
+[Lean](lean/RequestLoop.lean) connects the wrapper, provider loop,
+main module call and request loop through to the returned data or
+first error. It assumes contracts for installation, individual calls,
+allocation and cleanup. The model uses handwritten instruction and
+block semantics. Verifying the entire executable remains open.
 
 ## Build and test
 
@@ -1352,10 +1354,10 @@ text formatting are outside the proofs.
 
 ### Native code and trusted components
 
-The [native tests](tests/decoder.py) locate 37 symbols with GNU
-`readelf`. They compare 7,034 bytes with Lean across 19 complete
-symbol bodies, ten blocks of `requests` and the relocation loop in
-`_start`. The build checks 30 relative target offsets. The proofs below
+The [native tests](tests/decoder.py) locate 38 symbols with GNU
+`readelf`. They compare 9,386 bytes with Lean across 20 complete
+symbol bodies and the relocation loop in `_start`. The build checks
+32 relative target offsets. The proofs below
 specify which paths and behaviors the byte checks cover. Run
 [the build](#build-and-test) and the [Lean checks](#lean-4-checks)
 on the same revision to reproduce both checks.
@@ -1442,10 +1444,9 @@ This result assumes `Invocation.Contracts`. The allocator must succeed,
 the initialized store and input slices must represent the supplied
 values, and installers must implement their typed operations and preserve
 the remaining inputs. The request handler must return a correctly
-represented report. These callees and the destructors still need their
-own proofs. The model assumes the calling convention, disjoint mapped
-storage, a preserved caller frame and stable
-result vectors across cleanup. It omits the address of the zero-length
+represented report. The next proof discharges that last obligation.
+The model assumes the calling convention, disjoint mapped storage, a
+preserved caller frame and stable result vectors across cleanup. It omits the address of the zero-length
 name. The checks of the overflow and allocation failure branches identify
 their targets only.
 
@@ -1462,10 +1463,38 @@ selects a global. A non-null empty vector calls a function with no arguments.
 148-byte `wasm::linking::exported` routine. Given readable 24-byte export
 records, it finds the first matching name and kind, checks the low
 32-bit tag and extracts the index from the high 32 bits. Missing
-providers and exports skip address lookup. Given successful resolution
-and preserved inputs, the later argument loads yield the original
-vector of 64-bit words. Address lookup, execution, preserving inputs
-between iterations and constructing the final report remain open.
+providers and exports skip address lookup.
+
+**Request execution.** [Resolution.item](lean/Resolution.lean) follows
+the selected index through the two inlined address calculations. A
+function import supplies an instance and a function index. A local
+function uses the selected instance and subtracts the import count.
+The proof checks the registers, argument words and stack slots passed
+to `wasm::execute::run`. A global read checks the reference index and
+then the shared store index. Either missing slot rejects the request.
+
+[RequestLoop.command](lean/RequestLoop.lean) uses all 24 blocks of
+`requests`. It instantiates the handler in `Invocation.result` with
+the [batch equations](lean/Batch.lean) shared with Coq. For any number
+of requests, a failed lookup returns `Unsupported` and a failing call
+returns its fault. Successful calls carry the new store and budget to
+the next request. The loop appends at most one word per request.
+[Results.appended](lean/Results.lean) checks the capacity calculation
+and the little-endian write. Earlier words and bytes outside the written
+slot are preserved after any resize. At completion, `Results.report`
+checks the saturating page count and the choice of result vector.
+A present output sink takes precedence even if it is empty. The wrapper
+reads the selected vector from the final memory of that execution.
+
+The three frames require 976 bytes before nested calls.
+`RequestLoop.installed` assumes the installed layouts are readable
+and separate from result storage. `RequestLoop.Contracts` assumes
+each execution helper implements a single `run` and preserves the
+unread inputs and accumulated results. Resizing must succeed, retain
+the old words and preserve disjoint storage. The checks of cleanup
+code cover block encodings and call targets. Destructors, allocation
+and the full semantics of the instruction encodings still need
+independent verification.
 
 [Coq](tests/RuntimeCorrectness.v) and Lean share the three
 [`ReportFits` equations](specs/Lib.antt). When the request count,
@@ -1475,8 +1504,7 @@ recovers each numeric result from a WasmCert value and proves there is
 at most one word per request. Output bytes come from the bounded sink.
 `Wrapper.representable` proves that these field widths are necessary
 and sufficient to represent the report with 64-bit registers and an
-abstract vector of 8-bit bytes or 64-bit words. Whether the compiled
-callee constructs that representation remains open.
+abstract vector of 8-bit bytes or 64-bit words.
 
 **Provider lookup.** [Lookup.result](lean/Lookup.lean) checks the
 151-byte `wasm::linking::provider` loop on readable, nonwrapping
@@ -1702,14 +1730,14 @@ the same equations from the source. Each kernel checks its own theorem.
 The translations and the interpretation of primitive operations still
 require review. The Lean check treats warnings, including unfinished
 proofs, as errors and requires no additional Lean packages. CI also
-checks the transitive assumptions of the 82 public theorems listed in
+checks the transitive assumptions of the 93 public theorems listed in
 [the script](tests/lean_proof.py). Only `propext`, `Classical.choice`
 and `Quot.sound` are allowed. The
 [native proofs](#native-code-and-trusted-components) cover startup
 relocations, integer operations, signed constants, memory loads and
 writes, host writes, provider and export lookup, argument checks,
-request selection, invocation and the command wrapper. Floating point,
-guest control flow and the full request loop still need machine-code
+request batches, invocation and the command wrapper. Floating point,
+guest control flow and module installation still need machine-code
 proofs.
 
 ### Independent comparison with WasmCert

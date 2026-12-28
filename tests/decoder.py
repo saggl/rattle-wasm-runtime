@@ -112,20 +112,19 @@ def check_native_code(executable):
         if target - entry != relative_offset(source, name):
             raise SystemExit(f"{name} call target differs from Lean")
 
-    def check_blocks(symbol, address, body, blocks, *, complete):
-        cursor = total = 0
+    def check_blocks(symbol, address, body, blocks):
+        cursor = 0
         for name, source in blocks:
             start = relative_offset(source, name)
             expected = lean_bytes(source, name + "Code")
-            if start < cursor or (complete and start != cursor):
+            if start != cursor:
                 raise SystemExit(f"Unexpected offset for {symbol}'s {name} block")
             if body[start:start + len(expected)] != expected:
                 raise SystemExit(f"Executable bytes for {symbol}'s {name} block differ from Lean")
             cursor = start + len(expected)
-            total += len(expected)
-        if complete and cursor != len(body):
+        if cursor != len(body):
             raise SystemExit(f"Unmatched bytes at end of {symbol}")
-        print(f"Matched {total} bytes of {symbol} at {address:#x} against Lean")
+        print(f"Matched {cursor} bytes of {symbol} at {address:#x} against Lean")
 
     check_relocations(image, segments, locate("_start"), (lean / "Relocate.lean").read_text())
     lookup = (lean / "Lookup.lean").read_text()
@@ -176,7 +175,7 @@ def check_native_code(executable):
         ("sink", transfer), ("provider", invoke), ("reload", transfer), ("back", invoke),
         ("start", transfer), ("main", invoke), ("args", transfer), ("requests", invoke),
         ("abort", transfer),
-    ], complete=True)
+    ])
 
     allocator = "heap::alloc::impl-Allocator-for-Heap::"
     check_target(transfer, "overflow", target, locate("_overflow")[0])
@@ -190,8 +189,18 @@ def check_native_code(executable):
     batch, body = locate("wasm::execute::requests")
     check_target(invoke, "batch", target, batch)
     request = (lean / "Request.lean").read_text()
-    parts = ("setup", "head", "index", "selector", "bounds", "function", "arguments", "resume", "global", "again")
-    check_blocks("wasm::execute::requests", batch, body, [(part, request) for part in parts], complete=False)
+    resolution = (lean / "Resolution.lean").read_text()
+    report = (lean / "RequestCode.lean").read_text()
+    check_blocks("wasm::execute::requests", batch, body, [
+        ("setup", request), ("head", request), ("missing", report), ("index", request),
+        ("late", report), ("selector", request), ("failed", report), ("bounds", request),
+        ("invalid", report), ("function", request), ("noFunc", report), ("address", resolution),
+        ("arguments", request), ("call", resolution), ("fault", report), ("returned", report),
+        ("resume", request), ("global", request), ("noGlobal", report), ("read", resolution),
+        ("noValue", report), ("push", report), ("again", request), ("finish", report),
+    ])
+    check_target(resolution, "run", batch, locate("wasm::execute::run")[0])
+    check_target(report, "resize", batch, resize)
     check_target(request, "lookup", batch, provider)
     exports = (lean / "Export.lean").read_text()
     exported = match("wasm::linking::exported", exports)

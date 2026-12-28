@@ -80,6 +80,10 @@ private theorem read_same {m original : Memory} {bound : Nat}
   | zero => rfl
   | succ n ih => rw [little, little, same _ (by omega), ih _ (by omega)]
 
+theorem wordBefore {m original : Memory} {bound : Nat}
+    (same : ∀ i, i < bound → m i = original i) (p : Nat) (room : p + 8 ≤ bound) :
+    word m p = word original p := read_same same p 8 room
+
 def unchanged (m original : Memory) (base lo hi : Nat) :=
   ∀ i, i < base+lo ∨ base+hi ≤ i → m i = original i
 

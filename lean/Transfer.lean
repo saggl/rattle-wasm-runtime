@@ -127,7 +127,7 @@ def memoriesOffset : Int := -71648
 def globalsOffset : Int := -71280
 def entriesOffset : Int := -71216
 def channelOffset : Int := -87296
-private def heapOffset : Int := -135664
+def heapOffset : Int := -135664
 
 def setupOffset : Nat := 0
 def setupCode : List Nat :=

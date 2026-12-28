@@ -18,7 +18,7 @@ structure Helpers where
   alloc : Regs
   allocated : Memory
   install : Memory → Transfer.Call → Regs × Memory
-  batch : Memory → Transfer.Batch → Regs
+  batch : Memory → Transfer.Batch → Option (Regs × Heap)
   dispose : Memory → Transfer.Released → Regs
   afterDrop : Regs
   scratch : Nat → Nat → Nat
@@ -63,9 +63,13 @@ def leave (h : Helpers) (k : Caller) (sp pc : Nat) (r batch : Regs)
 
 private def call (h : Helpers) (m : Memory) (a : Transfer.Call) := (h.install m a).1
 
+-- An error carries no vector. Only the request handler can return
+-- an observable heap, paired with the registers from that same run.
+def emptyHeap : Heap := fun _ _ _ _ => none
+
 -- The count bounds recursion. Each arm is guarded by the actual
 -- branch outcome, including the final test and loop back edge.
-def loop (h : Helpers) (k : Caller) : Nat → Live → Memory → Option Invoke.State
+def loop (h : Helpers) (k : Caller) : Nat → Live → Memory → Option (Invoke.State × Heap)
   | 0, l, m => do
     let s := state h m l
     let (pc,_,_) ← Visit.run (ProviderCall.heap s m.byte) (decide (l.index ≠ 0)) (ProviderCall.frame s)
@@ -73,15 +77,17 @@ def loop (h : Helpers) (k : Caller) : Nat → Live → Memory → Option Invoke.
     let (init,args) ← Transfer.mainCall s (call h m)
     let (r,after) := h.install m init
     match args with
-    | none => return leave h k l.rsp mainOffset r h.afterDrop 0 0
-    | some b => return leave h k l.rsp b.pc r (h.batch after b) 0 0
+    | none => return (leave h k l.rsp mainOffset r h.afterDrop 0 0,emptyHeap)
+    | some b =>
+      let (regs,heap) ← h.batch after b
+      return (leave h k l.rsp b.pc r regs 0 0,heap)
   | rest+1, l, m => do
     let s := state h m l
     match ← ProviderCall.run s m.byte (decide (l.index ≠ 0)) (h.scratch l.index) (call h m) with
     | .cleanup calls =>
-      return leave h k l.rsp calls.pc (h.dispose m calls) h.afterDrop 0 0
+      return (leave h k l.rsp calls.pc (h.dispose m calls) h.afterDrop 0 0,emptyHeap)
     | .install args (.failure pc tag fault) =>
-      return leave h k l.rsp pc (call h m args) h.afterDrop tag fault
+      return (leave h k l.rsp pc (call h m args) h.afterDrop tag fault,emptyHeap)
     | .install args (.more pc base count i world saved) =>
       guard (pc = backOffset)
       loop h k rest ⟨l.rsp,base,count,i,world,saved⟩ (h.install m args).2
@@ -90,13 +96,13 @@ def createStore (h : Helpers) (values : List Nat) : Memory :=
   ⟨Relocate.writeWords h.allocated.raw h.alloc.rdx values⟩
 
 def arrive (h : Helpers) (k : Caller) (limit : Nat)
-    (args : Wrapper.Arguments) : Option Invoke.State := do
+    (args : Wrapper.Arguments) : Option (Invoke.State × Heap) := do
   let t ← Transfer.setup h.old limit k.stack.rsp args h.alloc
   let f := t.providers
   loop h k f.count ⟨t.rsp,f.rbp,f.count,f.index,t.world,t.saved⟩ (createStore h t.store)
 
-def exits (k : Caller) (heap : Heap) (out : Option Invoke.State) (o : Origin) :=
-  ∃ s, out = some s ∧ frame s k.live 78 k.stack ∧ reaches heap s o
+def exits (k : Caller) (out : Option (Invoke.State × Heap)) (o : Origin) :=
+  ∃ s heap, out = some (s,heap) ∧ frame s k.live 78 k.stack ∧ reaches heap s o
 
 private theorem validFrame (h : Helpers) (k : Caller) (sp pc : Nat) (r batch : Regs)
     (tag fault : Nat) (space : sp+352 = k.stack.rsp) (user : k.stack.rsp < 2^63) :
@@ -276,7 +282,7 @@ private theorem passed (h : Helpers) (sp i : Nat) (m : Memory) (r : Regs) (name 
     change m.word (j.base+i*48+24) = n at data
     exact ⟨rfl,by simp [ProviderCall.arguments, state, Input.live, ptr, size, data]⟩
 
-variable (h : Helpers) (heap : Heap) (sp : Nat)
+variable (h : Helpers) (sp : Nat)
 
 def returnedWorld (out : Regs × Memory) (expected : Result (World I S) Fault)
     (ok : Memory → Regs → World I S → Prop) :=
@@ -303,7 +309,7 @@ def failed (e : Expect) := match e with | .Success => false | _ => true
 -- Contracts for the unverified calls only. None of these hypotheses
 -- specifies which branch is taken, which helper is called or the
 -- overall invocation result. Failure needs no readable successor.
-structure Contracts : Prop where
+structure Installers : Prop where
   allocated : h.alloc.rax % 2^32 = 0
   room : h.alloc.rdx + 112 < 2^64
   pages : j.pages < 2^64
@@ -323,14 +329,16 @@ structure Contracts : Prop where
     returnedWorld (h.install m ⟨Transfer.instantiateOffset,sp+248,words r,
       [0,j.bytes,j.input.length,j.mode]⟩) (c.instantiate w [] j.input j.expect)
       (fun after out next => represents rep after out next ∧ itemsAt after j.requests j.items)
+
+structure Contracts extends Installers c j rep h sp : Prop where
   requests : ∀ m r w id,
     represents rep m r w → itemsAt m j.requests j.items →
-    reportAt heap (h.batch m ⟨requestsOffset,
+    ∃ regs heap, h.batch m ⟨requestsOffset,
       (r.rax,r.rcx,id,(failed j.expect).toNat,r.rsi,j.requests),
-      (j.items.length,sp+272,j.pages),(r.rdi,r.r8,r.r9)⟩)
-      (c.requests w.1 id (failed j.expect) w.2.1 w.2.2 j.pages [] j.items)
+      (j.items.length,sp+272,j.pages),(r.rdi,r.r8,r.r9)⟩ = some (regs,heap) ∧
+      reportAt heap regs (c.requests w.1 id (failed j.expect) w.2.1 w.2.2 j.pages [] j.items)
 
-private theorem first (spec : Contracts c j rep h heap sp) :
+private theorem first (spec : Contracts c j rep h sp) :
     Ready c j rep 0 j.sources (createStore h (fields j.pages)) (initial h j)
       ([], c.empty_store j.pages, (j.budget,0)) := by
   obtain ⟨store,kept⟩ := initialized h j.pages spec.pages
@@ -348,9 +356,9 @@ variable (k : Caller)
 
 private theorem last (m : Memory) (r : Regs) (w : World I S)
     (space : sp+352 = k.stack.rsp) (user : k.stack.rsp < 2^63)
-    (tag : j.mode % 256 = modeByte j.expect) (spec : Contracts c j rep h heap sp)
+    (tag : j.mode % 256 = modeByte j.expect) (spec : Contracts c j rep h sp)
     (ready : Ready c j rep j.sources.length [] m r w) :
-    exits k heap (loop h k 0 (j.live sp j.sources.length r) m)
+    exits k (loop h k 0 (j.live sp j.sources.length r) m)
       (finish c j.input j.expect j.items j.pages w) := by
   let s := state h m (j.live sp j.sources.length r)
   have stop := Visit.finished (ProviderCall.heap s m.byte) (decide (j.sources.length ≠ 0))
@@ -380,26 +388,28 @@ private theorem last (m : Memory) (r : Regs) (w : World I S)
     rw [result] at contract
     obtain ⟨disc,low⟩ := contract
     simp only [if_pos disc]
-    exact ⟨_,rfl,validFrame _ _ _ _ _ _ _ _ space user,rfl,disc,low⟩
+    exact ⟨_,emptyHeap,rfl,validFrame _ _ _ _ _ _ _ _ space user,rfl,disc,low⟩
   | Ok next =>
     rw [result] at contract
     obtain ⟨disc,valid,items⟩ := contract
     simp only [if_neg disc]
-    exact ⟨_,rfl,validFrame _ _ _ _ _ _ _ _ space user,rfl,
-      spec.requests _ _ _ w.1.length valid items⟩
+    obtain ⟨regs,heap,ran,report⟩ := spec.requests _ _ _ w.1.length valid items
+    change h.batch out.2 b = some (regs,heap) at ran
+    simp only [ran, Option.bind_eq_bind, Option.some_bind]
+    exact ⟨_,heap,rfl,validFrame _ _ _ _ _ _ _ _ space user,rfl,report⟩
 
 private theorem visits (i : Nat) (xs : Providers) (m : Memory) (r : Regs) (w : World I S)
     (space : sp+352 = k.stack.rsp) (user : k.stack.rsp < 2^63)
     (tag : j.mode % 256 = modeByte j.expect) (bound : j.base + j.sources.length*48 < 2^64)
-    (spec : Contracts c j rep h heap sp) (remaining : i + xs.length = j.sources.length)
+    (spec : Contracts c j rep h sp) (remaining : i + xs.length = j.sources.length)
     (ready : Ready c j rep i xs m r w) :
-    exits k heap (loop h k xs.length (j.live sp i r) m)
+    exits k (loop h k xs.length (j.live sp i r) m)
       (providers c (finish c j.input j.expect j.items j.pages) w xs) := by
   induction xs generalizing i m r w with
   | nil =>
     simp only [List.length_nil, Nat.add_zero] at remaining
     subst i
-    exact last c j rep h heap sp k m r w space user tag spec ready
+    exact last c j rep h sp k m r w space user tag spec ready
   | cons item rest ih =>
     obtain ⟨name,p⟩ := item
     obtain ⟨desc,data,_⟩ := ready.providers
@@ -413,7 +423,7 @@ private theorem visits (i : Nat) (xs : Providers) (m : Memory) (r : Regs) (w : W
     simp only [List.length_cons, loop, show (j.live sp i r).index = i from rfl, branch, providers]
     cases hit : w.1.findIdx? (fun x => Lookup.text_eq (c.keyOf x) name) with
     | some _ =>
-      exact ⟨_,rfl,validFrame _ _ _ _ _ _ _ _ space user,rfl⟩
+      exact ⟨_,emptyHeap,rfl,validFrame _ _ _ _ _ _ _ _ space user,rfl⟩
     | none =>
       have contract : returnedWorld out (install c w name p) (Ready c j rep (i+1) rest) :=
         spec.provider i name p rest m r w a ready hit rfl rfl (passed j h sp i m r name p desc data)
@@ -423,7 +433,7 @@ private theorem visits (i : Nat) (xs : Providers) (m : Memory) (r : Regs) (w : W
         rw [result] at contract
         obtain ⟨disc,low⟩ := contract
         simp only [if_pos disc]
-        refine ⟨_,rfl,validFrame _ _ _ _ _ _ _ _ space user,rfl,?_,out.1.rax,?_,low⟩
+        refine ⟨_,emptyHeap,rfl,validFrame _ _ _ _ _ _ _ _ space user,rfl,?_,out.1.rax,?_,low⟩
         · exact congrArg some disc
         · rfl
       | Ok next =>
@@ -434,13 +444,13 @@ private theorem visits (i : Nat) (xs : Providers) (m : Memory) (r : Regs) (w : W
 
 theorem reached (limit : Nat) (space : limit+352 ≤ k.stack.rsp) (user : k.stack.rsp < 2^63)
     (tag : j.mode % 256 = modeByte j.expect) (bound : j.base + j.sources.length*48 < 2^64)
-    (spec : Contracts c j rep h heap (k.stack.rsp-352)) :
-    exits k heap (arrive h k limit j.args)
+    (spec : Contracts c j rep h (k.stack.rsp-352)) :
+    exits k (arrive h k limit j.args)
       (route c j.sources j.input j.expect j.items j.budget j.pages) := by
   have setup := Transfer.initialized h.old limit k.stack.rsp j.args h.alloc space user spec.allocated
   simp only [arrive, setup, Option.bind_eq_bind, Option.some_bind]
-  exact visits c j rep h heap _ k 0 j.sources _ _ _ (by omega) user tag bound spec
-    (by simp) (first c j rep h heap _ spec)
+  exact visits c j rep h _ k 0 j.sources _ _ _ (by omega) user tag bound spec
+    (by simp) (first c j rep h _ spec)
 
 -- The wrapper loads the last three stack arguments into RBX, RBP
 -- and R12 before calling invoke. Its R13 still holds the caller's word.
@@ -451,11 +461,12 @@ def caller (j : Input) (rsp ret : Nat) (tail : List Nat) (v : Saved) : Caller :=
 theorem result (limit ret rsp : Nat) (tail : List Nat) (v : Saved)
     (user : rsp < 2^63) (space : limit + 528 ≤ rsp)
     (tag : j.mode % 256 = modeByte j.expect) (bound : j.base + j.sources.length*48 < 2^64)
-    (spec : Contracts c j rep h heap (rsp-528)) :
+    (spec : Contracts c j rep h (rsp-528)) :
     let k := caller j rsp ret tail v
     let s := before rsp j.args tail
     j.conditions ∧
-    ∃ regs, Wrapper.run code (complete (arrive h k limit)) limit ret s v j.args.1 =
+    ∃ state heap regs, arrive h k limit j.args = some (state,heap) ∧
+      Wrapper.run code (complete (fun args => (arrive h k limit args).map Prod.fst)) limit ret s v j.args.1 =
       some ⟨regs,v,ret,s⟩ ∧
       ∀ reply, readReply heap regs = some reply ↔
         recover reply = some (invoke c j.sources j.input j.expect j.items j.budget j.pages) := by
@@ -464,9 +475,12 @@ theorem result (limit ret rsp : Nat) (tail : List Nat) (v : Saved)
     exact prepared j h.allocated records bytes items spec.pages
   let k := caller j rsp ret tail v
   have stack : k.stack.rsp = rsp-176 := rfl
-  obtain ⟨s,entered,valid,exit⟩ := reached c j rep h heap k limit (by omega) (by omega) tag bound
+  obtain ⟨s,heap,entered,valid,exit⟩ := reached c j rep h k limit (by omega) (by omega) tag bound
     (by rw [show k.stack.rsp-352 = rsp-528 by omega]; exact spec)
-  exact Invoke.result c _ _ _ _ _ _ _ j.args limit ret rsp tail v k.live heap s user space
-    entered valid exit
+  refine ⟨s,heap,?_⟩
+  obtain ⟨regs,done,answer⟩ := Invoke.result c j.sources j.input j.expect j.items j.budget j.pages
+    (fun args => (arrive h k limit args).map Prod.fst) j.args limit ret rsp tail v k.live heap s user space
+    (by simp [entered]) valid exit
+  exact ⟨regs,entered,done,answer⟩
 
 end Invocation

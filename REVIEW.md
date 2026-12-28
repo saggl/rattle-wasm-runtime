@@ -47,8 +47,14 @@ CLI options, output formatting and process exits outside that contract.
    and [`Request.item`](lean/Request.lean) with both `request_id` rules.
    Trace a zero-argument call and a global read through
    [`Export.item`](lean/Export.lean). Check the kind byte, the packed
-   index and the first matching name. Check the stack words assumed
-   preserved by `Invocation.leave` against each call and store.
+   index and the first matching name. Follow a re-export through
+   [`Resolution.item`](lean/Resolution.lean) to the actual arguments of
+   `run`. In [`RequestLoop.command`](lean/RequestLoop.lean), check how
+   each call or global read changes the next iteration. Trace a resize,
+   a later failure and a successful batch with an empty output sink.
+   Check the returned vector against [`Results.report`](lean/Results.lean)
+   and the stack words assumed preserved by `Invocation.leave` against
+   each call and store.
 3. Review the [trusted components](README.md#native-code-and-trusted-components)
    and [Rattle's verdict recheck](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/bootstrap/recheck/README.md).
    The standard build uses the distributed compiler. A separate two-kernel

@@ -421,14 +421,24 @@ def export_equations():
     return equations(specs, "abbrev pub exported :", "abbrev pub accepts :")
 
 
-def requests():
+def index_equations():
     specs = Path(__file__).resolve().parents[1] / "specs/Lib.antt"
-    rules = export_equations()
-    rules += equations(specs, "abbrev pub func_addr :", "abbrev pub provider :")
-    rules += lookup_equations()
-    rules += equations(specs, "abbrev pub read_global :", "abbrev pub const_value :")
-    rules += request_id_equations()
-    rules += equations(specs, "List ℕ → Requests → Result Report Fault", "-- Element and data writes")
+    return equations(specs, "abbrev pub at_index :", "abbrev pub func_addr :")
+
+
+def address_equations():
+    specs = Path(__file__).resolve().parents[1] / "specs/Lib.antt"
+    return (equations(specs, "abbrev pub func_addr :", "abbrev pub provider :") +
+            equations(specs, "abbrev pub read_global :", "abbrev pub const_value :"))
+
+
+def batch_equations():
+    specs = Path(__file__).resolve().parents[1] / "specs/Lib.antt"
+    return equations(specs, "List ℕ → Requests → Result Report Fault", "-- Element and data writes")
+
+
+def requests():
+    rules = export_equations() + address_equations() + lookup_equations() + request_id_equations() + batch_equations()
     clauses = []
     for rule in rules:
         # Project RefValue to its current bytes. The two Result types have
@@ -767,7 +777,7 @@ def entry_execution():
     specs = root / "specs/Lib.antt"
     machine = root / "proofs/Machine.antt"
     rules = argument_equations()
-    rules += equations(specs, "abbrev pub at_index :", "abbrev pub func_addr :")
+    rules += index_equations()
     rules += equations(specs, "abbrev pub code_size :", "-- Shared limit")
     rules += equations(specs, "abbrev pub run :", "abbrev pub Request :")
     rules += equations(machine, "abbrev pub size_of :", "pub linked :")

@@ -6,7 +6,8 @@ import re
 import subprocess
 import tempfile
 
-from wasmcert_proof import (argument_equations, command_equations, constant_equations, equations, export_equations,
+from wasmcert_proof import (address_equations, argument_equations, batch_equations, command_equations,
+                            constant_equations, equations, export_equations, index_equations,
                             integer_equations, invoke_equations, load_equations, lookup_equations,
                             prepared_equations, provider_equations, read_equations, request_id_equations,
                             store_equations, trace_equations, write_equations)
@@ -158,6 +159,41 @@ def exports():
     return "\n".join(clauses)
 
 
+def batch():
+    signatures = {
+        "at_index": "def at_index (xs : List α) (i : Nat) : Option α",
+        "func_addr": "def func_addr (id : Nat) (funcs : List Address) (i : Nat) : Address",
+        "read_global": "def read_global (refs : List GlobalRef) (values : List Nat) (index : Nat) : Option Nat",
+    }
+    result = []
+    for rule in index_equations() + address_equations() + batch_equations():
+        lhs, rhs = rule.split(" =", 1)
+        name = lhs.split()[0]
+        if name != "requests":
+            if result:
+                result.append("")
+            result.append(signatures[name] + " :=")
+        else:
+            if lhs.endswith("[]"):
+                result.extend(["", "def requests (run : Run I S) : List (Instance I) → Nat → Bool → Store S →",
+                               "    Invoke.Fuel → Nat → List Nat → List Command.Request → Report"])
+            patterns = lhs.removeprefix("requests ").split(" ", 7)
+            result.append(f"  | {', '.join(patterns).replace('∷', '::')} =>")
+        rhs = rhs.replace("get_elem? xs i", "xs[i]?").replace("g.0", "g.1")
+        rhs = rhs.replace("item.2", "item.2.2").replace("item.1", "item.2.1").replace("item.0.now", "item.1")
+        rhs = rhs.replace("budget.1", "budget.2").replace("request_id ", "Request.request_id Instance.name ")
+        rhs = rhs.replace("requests instances", "requests run instances").replace("exported ", "Export.exported ")
+        rhs = rhs.replace("let response : Response =", "let response : Response :=")
+        rhs = rhs.replace("let (outcome, left) =", "let (outcome, left) :=").replace(" in\n", "\n")
+        rhs = rhs.replace("] in Ok", "Ok").replace("elim ", "match ").replace(" [\n", " with\n")
+        rhs = rhs.replace(" [ Some", " with | Some").replace(" [ None", " with | None")
+        rhs = rhs.replace(" ] ])", " ])").removesuffix(" ]")
+        rhs = re.sub(r"^ +\]\n?", "", rhs, flags=re.M).rstrip()
+        rhs = rhs.replace("None", "none").replace("Some", "some").replace("↦", "=>")
+        result[-1] += rhs
+    return "\n".join(result)
+
+
 def invocation():
     # Keep the abstract calls as parameters. Project RefValue names to
     # their bytes as in the Coq translation of the same three equations.
@@ -265,11 +301,12 @@ def main():
     check("Invoke.lean", invocation(), "specs/Lib.antt")
     check("Request.lean", request_ids(), "specs/Lib.antt")
     check("Export.lean", exports(), "specs/Lib.antt")
+    check("Batch.lean", batch(), "specs/Lib.antt")
     check("Machine.lean", machine_definitions(), "proofs/Machine.antt")
     modules = {
         "Integer": "add sub mul divU remU divS remS bitAnd bitOr bitXor shl shrU shrS rotR rotL "
                    "i32 i64 compared relation32 relation64",
-        "Relocate": "dwordFits wordFits written result",
+        "Relocate": "dwordFits wordFits wordBefore written result",
         "Native": "deterministic i32 i64",
         "Division": "result",
         "Unary": "result",
@@ -290,6 +327,11 @@ def main():
         "Invocation": "prepared initialized reached result",
         "Request": "entered finished result arguments decoded item",
         "Export": "result item",
+        "Batch": "indexed step",
+        "Resolution": "item",
+        "RequestCode": "matched",
+        "Results": "report written appended",
+        "RequestLoop": "batch entered command",
         "Machine": "exact_result",
     }
     with tempfile.TemporaryDirectory() as tmp:
