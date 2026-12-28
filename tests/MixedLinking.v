@@ -180,12 +180,37 @@ Definition owner ts vs base count b :=
 Definition loaded all s :=
   library all /\ T.valid all (entries s) /\ Forall typed all /\ exists w, D.paired_store all s w.
 
+Definition startup_ok all id b extra := forall i,
+  ModuleValidation.startup extra = Some i ->
+  signature all (Requests.func_addr id (functions b) i) = Some (tags (Tf [] [])).
+
+Lemma resolve all m ts fts imports i tf :
+  Forall2 (fun addr ty => signature all addr = Some (tags ty)) (functions (refs m)) imports ->
+  Forall2 (CodeSection.resolved ts) (funcs m) fts ->
+  nth_error (imports ++ fts) i = Some tf ->
+  signature (all ++ [m]) (Requests.func_addr (length all) (functions (refs m)) i) = Some (tags tf).
+Proof.
+  intros bound local hit. unfold Requests.func_addr. rewrite lookup.
+  pose proof (ModuleValidation.paired_length _ _ _ bound) as len.
+  destruct (lt_dec i (length imports)) as [early|late].
+  - rewrite nth_error_app1 in hit by assumption.
+    destruct (paired_right _ _ _ _ _ bound hit) as (addr & found & prev). rewrite found.
+    unfold signature in *. destruct (nth_error all (fst addr)) as [obj|] eqn:decl; [|discriminate].
+    now rewrite (T.prior _ _ _ m decl).
+  - rewrite nth_error_app2 in hit by lia.
+    destruct (paired_right _ _ _ _ _ local hit) as ([j sig] & found & _ & same).
+    rewrite (proj2 (nth_error_None (functions (refs m)) i) ltac:(lia)),len.
+    unfold signature. cbn [fst snd]. rewrite nth_error_app2,Nat.sub_diag by lia.
+    cbn [nth_error]. rewrite found. exact (f_equal (@Some _) same).
+Qed.
+
 Lemma allocate all s d b out t :
   loaded all s ->
   BindingSafety.approved (LinkedStores.source d) (LinkedStores.sections d) ->
   R.imports all s d = Some b ->
   I.initialize (length all) b s (LinkedStores.source d) (LinkedStores.sections d) = Some (out,t) ->
-  loaded (S.append all d out) t.
+  loaded (S.append all d out) t /\
+  startup_ok (S.append all d out) (length all) out (LinkedStores.sections d).
 Proof.
   destruct d as [name source extra]. cbn [LinkedStores.source LinkedStores.sections].
   intros ([n previous] & tables_ok & types_before & prior_store & data_before) valid.
@@ -208,12 +233,17 @@ Proof.
   change (functions b = used) in refs_used. rewrite <- refs_used in imports.
   destruct (T.initialized _ _ name _ _ _ _ _ _ _ _ _ _ _ tables_ok bytes_ok resolved imports init)
     as [refs_ok placed].
+  rewrite <- refs_ok in imports.
+  split.
+  2: { pose proof (SectionPayloads.startup_bytes _ _ _ _ _ _ _ _ _ bytes_ok) as selected.
+    unfold startup_ok. cbn [LinkedStores.sections].
+    destruct selected as [|bs j field hit]; [discriminate|].
+    intros i [= <-]. exact (resolve all (guest name source extra out) _ _ _ _ _ imports declared hit). }
   split.
   2: { split; [exact placed|]. split; [|exact paired_data].
     apply Forall_app. split; [assumption|]. constructor; [|constructor].
     intros j id sig hit.
     destruct (paired _ _ _ _ _ declared hit) as (tf & _ & _ & same). now exists tf. }
-  rewrite <- refs_ok in imports.
   destruct (functions_typed _ _ _ _ _ _ _ _ _ _ _ _ name out encoded typed)
     as [types_ok (ctx & sigs & decl & vars & mems & entries)].
   set (m := guest name source extra out) in *.
@@ -313,34 +343,78 @@ Qed.
 
 (* Only the CLI's word bound is needed. A bad address, wrong arity or
    oversized i32 argument fails without changing the state. *)
+Definition denied all addr args :=
+  match signature all addr with
+  | None => True
+  | Some (params,_) => accepts params args = false
+  end.
+
+Definition observed all s w p root addr args budget reply u :=
+  (denied all addr args /\ reply = (Err (Unsupported,s),budget) /\ u = w) \/
+  exists m a vs results,
+    map GlobalValues.word vs = args /\ nth_error all (fst addr) = Some m /\
+    p addr a (Tf (map typeof vs) results) /\
+    M.observed all s w p root results m addr a vs budget reply u.
+
+Lemma dispatch plan quota all s w p root addr args budget :
+  Forall typed all -> covers all p -> M.ready all s w p -> D.paired_store all s w ->
+  C.confined plan quota all s -> Requests.words64 args ->
+  let reply := run all addr args s budget in
+  let t := StoreEffects.final_store (fst reply) in
+  exists u, observed all s w p root addr args budget reply u /\
+    M.ready all t u p /\ D.paired_store all t u.
+Proof.
+  intros types complete [linked view] data safe words reply t.
+  assert (denied all addr args \/ exists m a vs results,
+    args = map GlobalValues.word vs /\ nth_error all (fst addr) = Some m /\
+    p addr a (Tf (map typeof vs) results)) as choice.
+  { unfold denied,signature.
+    destruct (nth_error all (fst addr)) as [m|] eqn:here; [|now left].
+    destruct (nth_error (funcs m) (snd addr)) as [[id sig]|] eqn:decl; [|now left].
+    destruct (proj1 (Forall_forall _ _) types m (nth_error_In _ _ here) _ _ _ decl)
+      as [[params results] ->].
+    cbn [snd TypingBridge.Indexed.tags_of].
+    destruct (accepts _ _) eqn:accepted; [|now left]. right.
+    destruct (Requests.arguments _ _ words accepted) as (vs & <- & <-).
+    destruct (complete addr (Tf (map typeof vs) results)) as [a entry];
+      [unfold signature; now rewrite here,decl|].
+    now exists m,a,vs,results. }
+  destruct choice as [invalid|(m & a & vs & results & -> & here & entry)].
+  - assert (reply = (Err (Unsupported,s),budget)) as refused.
+    { unfold reply,run. unfold denied,signature in invalid. rewrite lookup.
+      destruct (nth_error all _); [rewrite lookup|reflexivity].
+      destruct (nth_error (funcs _) _) as [[id [ps rs]]|]; [|reflexivity].
+      destruct (code_size _ _); [|reflexivity]. cbn [snd] in invalid. now rewrite invalid. }
+    exists w. split; [now left|]. unfold t. rewrite refused. exact (conj (conj linked view) data).
+  - destruct (M.execution all s w p plan quota root results m addr a vs budget linked safe view here entry)
+      as [u seen].
+    destruct (M.final_view _ _ _ _ _ _ _ _ _ _ _ _ _ seen) as [layout paired].
+    pose proof (proj1 (proj1 (run_safety all addr (map GlobalValues.word vs) s budget
+      (C.images _ _ _ _ safe) (C.capacity _ _ _ _ safe)))) as kept.
+    exists u. split; [right; now exists m,a,vs,results|].
+    split; [split; [exact (M.retained _ _ _ _ _ _ linked kept layout)|exact paired]|].
+    exact (D.retained _ _ _ _ _ data kept layout paired).
+Qed.
+
 Lemma returned plan quota all s addr args budget out left :
   loaded all s -> C.confined plan quota all s -> Requests.words64 args ->
   run all addr args s budget = (out,left) -> loaded all (StoreEffects.final_store out).
 Proof.
-  intros loaded_before safe words ran.
+  intros before safe words ran.
+  destruct (assemble _ _ before) as (w & p & complete & ready & data).
+  destruct before as (lib & tables_ok & types & _).
+  pose proof (dispatch plan quota all s w p (Build_frame [] (Build_instance [] [] [] [] []))
+    addr args budget types complete ready data safe words) as after.
   pose proof (run_safety all addr args s budget (C.images _ _ _ _ safe) (C.capacity _ _ _ _ safe)) as ok.
-  rewrite ran in ok. destruct ok as [[kept _] status]. cbn [fst] in kept.
-  destruct status as [[= -> _]|(m & id & ps & rs & n & here & decl & _ & accepted & _)];
-    [exact loaded_before|].
-  destruct (assemble _ _ loaded_before) as (w & p & complete & [linked view] & data).
-  destruct loaded_before as (lib & tables_ok & typed_all & _).
-  destruct (proj1 (Forall_forall _ _) typed_all m (nth_error_In _ _ here) _ _ _ decl)
-    as [[params results] same].
-  injection same as -> ->.
-  destruct (Requests.arguments _ _ words accepted) as (vs & <- & <-).
-  destruct (complete addr (Tf (map typeof vs) results)) as [a entry];
-    [unfold signature; now rewrite here,decl|].
-  destruct (M.execution all s w p plan quota (Build_frame [] (Build_instance [] [] [] [] []))
-    results m addr a vs budget linked safe view here entry) as [u seen].
-  rewrite ran in seen.
-  destruct (M.final_view _ _ _ _ _ _ _ _ _ _ _ _ _ seen) as [layout paired].
+  rewrite ran in ok,after. destruct ok as [[kept _] _]. cbn [fst] in kept.
   split; [assumption|]. split; [now rewrite (StoreEffects.tables_fixed _ _ kept)|].
-  split; [assumption|]. exists u. exact (D.retained _ _ _ _ _ data kept layout paired).
+  split; [assumption|]. destruct after as (u & _ & _ & paired). now exists u.
 Qed.
 
 Lemma allocated all s d next t :
   loaded all s -> BindingSafety.approved (LinkedStores.source d) (LinkedStores.sections d) ->
-  R.install all s d = Some (next,t) -> loaded next t.
+  R.install all s d = Some (next,t) -> loaded next t /\
+  forall b, next = S.append all d b -> startup_ok next (length all) b (LinkedStores.sections d).
 Proof.
   intros loaded_before valid. unfold R.install.
   destruct (R.imports all s d) as [b|] eqn:bound; [|discriminate].
@@ -348,9 +422,18 @@ Proof.
   destruct (I.initialize _ _ _ _ _) as [[out u]|] eqn:init; [|discriminate].
   intros [= <- <-].
   destruct (allocate _ _ _ _ _ _ loaded_before valid bound init) as
-    (lib & tables_ok & typed_all & w & view).
+    [(lib & tables_ok & typed_all & w & view) startup].
+  split.
+  2: { intros refs same. apply app_inv_head in same. injection same as <-. exact startup. }
   split; [assumption|]. split; [exact tables_ok|]. split; [assumption|]. exists w.
   destruct view. now constructor.
+Qed.
+
+Lemma empty quota : loaded [] (I.empty quota).
+Proof.
+  split; [apply initial|]. split; [apply T.empty|]. split; [constructor|].
+  exists (Build_store_record [] [] [] []).
+  constructor; [reflexivity|constructor|constructor|intros m bad; contradiction].
 Qed.
 
 Definition state (st : S.session) := loaded (fst (fst st)) (snd (fst st)).
@@ -368,7 +451,7 @@ Proof.
   - rewrite start. destruct mode; try discriminate. now intros [= <-].
   - now rewrite start.
   - destruct start as [made ->].
-    pose proof (allocated _ _ d _ _ prior valid made) as ready.
+    pose proof (proj1 (allocated _ _ d _ _ prior valid made)) as ready.
     pose proof (C.before_start _ _ _ _ d _ _ safe valid made) as confined.
     unfold S.installed. destruct mode; [| |discriminate];
       destruct (ModuleValidation.startup _) as [i|]; try discriminate;
@@ -468,10 +551,8 @@ Proof.
   - assert (Forall C.suitable prior) as valid by (rewrite H,Forall_app in good; tauto).
     refine (providers plan quota limit prior valid [] [] (I.empty quota) (limit,0) _
       (ex_intro _ rest H) eq_refl (conj (C.initial _ _) (C.fresh_fuel _)) _ H0).
-    split; [apply initial|]. split; [apply T.empty|]. split; [constructor|].
-    exists (Build_store_record [] [] [] []).
-    constructor; [reflexivity|constructor|constructor|intros m bad; contradiction].
-  - exact (allocated _ _ d _ _ IHpath H H0).
+    apply empty.
+  - exact (proj1 (allocated _ _ d _ _ IHpath H H0)).
   - exact (started _ _ _ _ _ _ _ _ _ _ (C.stages _ _ _ _ good (stage _ _ _ _ path)) IHpath H H0).
   - exact (returned _ _ _ _ _ _ _ _ _ IHpath
       (proj1 (C.stages _ _ _ _ good (stage _ _ _ _ path))) H H0).

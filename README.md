@@ -61,7 +61,9 @@ failed imports and out-of-bounds segments. For mixed programs,
 store. The [loader proof](tests/MixedLinking.v) supplies the initial
 matching closures, tables, globals and memories for every successful
 installation and after calls with the public 64-bit argument format.
-This includes indirect calls to byte capabilities.
+[Coq replays](tests/MixedBatch.v) each startup and threads the
+resulting store through all requests, including indirect calls
+to byte capabilities.
 
 The [reference rules](tests/Reference.v) use WasmCert reductions and
 explicit rules for 36 numeric instructions and five signed loads.
@@ -1993,8 +1995,20 @@ shared memory limits and overlapping data segments. `MixedLinking.calls`
 then derives the simulation for any typed entry at a reachable stage.
 This includes states after startup and earlier calls. Previous request
 arguments must fit the public 64-bit representation. The capability
-proof still covers arbitrary natural numbers internally. Relating the
-whole mixed batch to WasmCert remains open.
+proof still covers arbitrary natural numbers internally.
+
+For every start function, `MixedBatch.start_call` obtains a WasmCert
+invocation with no parameters or results. A start can refer to an
+earlier definition. When a provider is added, the proof reconstructs
+the store from the new runtime state. Within a batch of requests,
+`MixedBatch.replay` keeps the same function addresses and passes each
+final WasmCert store directly to the next request. It reads global
+values from that store and stops at the first fault. The theorem
+covers every caller frame, including after an expected start trap.
+It still uses the runtime's import and export lookups and resource
+policy. The forward simulation does not establish an independent
+WasmCert linking decision for every mixed plan or the converse that
+every possible reference execution occurs in the runtime.
 
 [MeteredCalls](tests/MeteredCalls.v.in) checks the call and evaluation
 equations in [Machine.antt](proofs/Machine.antt). For any fuel budget,
