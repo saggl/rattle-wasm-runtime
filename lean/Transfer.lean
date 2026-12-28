@@ -335,27 +335,39 @@ private def call (a : Arm) (s : State) : Call :=
   let n := match a with | .guest => 5 | .input => 4 | .output => 3
   ⟨target a, s.regs 7, [248,256,264,272,280,288,296].map s.stack, args.take n⟩
 
+def saved (s : State) : Registers :=
+  (s.stack 24,s.stack 32,s.stack 40,s.stack 48,s.stack 56,s.stack 64)
+
+def world (s : State) : Regs :=
+  ⟨s.stack 192,s.stack 200,s.stack 208,s.stack 216,s.stack 224,s.stack 232,s.stack 240⟩
+
 -- The failure path feeds the fault block at providerOffset. On
 -- success the seven reloaded words feed the next loop test.
 inductive Next where
   | failure (pc tag fault : Nat)
-  | more (pc base count index : Nat) (world : List Nat)
+  | more (pc base count index : Nat) (world : Regs) (saved : Registers)
 
 private def resume (s : State) :=
   if s.stack 160 = 2 then Next.failure providerOffset (s.stack 160) (s.stack 152)
   else
     let t := reload.foldl move s
     Next.more backOffset (t.regs 5) (t.stack 72) (t.stack 80)
-      ([192,200,208,216,224,232,240].map t.stack)
+      (world t) (saved t)
 
-def run (p : Provider) (s : State) (r : Regs) : Option (Call × Next) := do
-  let a := arm p
-  guard (offset a = Visit.entry p ∧ block a = code a)
+private def decode (pc : Nat) : Option Arm :=
+  if pc = offset .guest then some .guest
+  else if pc = offset .input then some .input
+  else if pc = offset .output then some .output
+  else none
+
+def run (pc : Nat) (s : State) (f : Call → Regs) : Option (Call × Next) := do
+  let a ← decode pc
+  guard (block a = code a)
   guard (reload.flatMap emit = reloadCode ∧
     providerOffset + providerCode.length = reloadOffset ∧
     reloadOffset + reloadCode.length = backOffset)
   let t := (prepare a).foldl move s
-  let u := (save a).foldl move (returned t r)
+  let u := (save a).foldl move (returned t (f (call a t)))
   return (call a t, resume u)
 
 def expected (p : Provider) (s : State) : Call :=
@@ -369,7 +381,7 @@ def expected (p : Provider) (s : State) : Call :=
 def outcome (s : State) (r : Regs) :=
   if r.rdi = 2 then Next.failure providerOffset r.rdi r.rax
   else Next.more backOffset (s.regs 5) (s.stack 72) (s.stack 80)
-    [r.rax,r.rdx,r.rcx,r.rsi,r.rdi,r.r8,r.r9]
+    r (saved s)
 
 private theorem sent (p : Provider) (s : State) :
     call (arm p) ((prepare (arm p)).foldl move s) = expected p s := by
@@ -381,12 +393,13 @@ private theorem received (p : Provider) (s : State) (r : Regs) :
     let t := (prepare a).foldl move s
     resume ((save a).foldl move (returned t r)) = outcome s r := by
   cases p <;> simp [resume, arm, prepare, passWorld, getWorld, slots, save, spill, reload,
-    List.enum, List.enumFrom, List.zip, List.zipWith, move, update, returned, outcome]
+    List.enum, List.enumFrom, List.zip, List.zipWith, move, update, returned, outcome, saved, world]
 
-theorem result (p : Provider) (s : State) (r : Regs) :
-    run p s r = some (expected p s, outcome s r) := by
-  have starts : offset (arm p) = Visit.entry p := by cases p <;> rfl
-  simp only [run, guard, starts, encoded, restored, and_self, if_true, pure_bind, sent, received]
+theorem result (p : Provider) (s : State) (f : Call → Regs) :
+    run (Visit.entry p) s f = some (expected p s, outcome s (f (expected p s))) := by
+  have starts : decode (Visit.entry p) = some (arm p) := by cases p <;> rfl
+  simp only [run, guard, starts, Option.bind_eq_bind, Option.some_bind, encoded, restored,
+    if_true, pure_bind, sent, received]
   rfl
 
 -- RBP saves the pre-installation instance count. RBX saves whether
@@ -430,20 +443,21 @@ private def request (t : State) (r : Regs) : Option Batch :=
     some ⟨requestsOffset, (v.regs 7,v.regs 6,v.regs 2,v.regs 1,v.regs 8,v.regs 9),
       (v.stack 0,v.stack 8,v.stack 16), (v.stack 272,v.stack 280,v.stack 288)⟩
 
-def mainCall (s : State) (r : Regs) : Option (Call × Option Batch) := do
+def mainCall (s : State) (f : Call → Regs) : Option (Call × Option Batch) := do
   guard mainBlocks
   let t := beginMain.foldl move s
   let args := [t.regs 2,t.regs 1,t.regs 8,t.regs 9]
   let init := Call.mk instantiateOffset (t.regs 7) ([248,256,264,272,280,288,296].map t.stack) args
-  return (init, request t r)
+  return (init, request t (f init))
 
-theorem main (s : State) (r : Regs) :
+theorem main (s : State) (f : Call → Regs) :
     let init := Call.mk instantiateOffset ((s.rsp+248) % 2^64)
       ([192,200,208,216,224,232,240].map s.stack) [0,s.stack 24,s.stack 32,s.stack 40]
+    let r := f init
     let flag := (decide (s.stack 40 % 256 ≠ 0)).toNat
     let args := Batch.mk requestsOffset (r.rax,r.rcx,s.stack 208,flag,r.rsi,s.stack 48)
       (s.stack 56,(s.rsp+272) % 2^64,s.stack 64) (r.rdi,r.r8,r.r9)
-    mainCall s r = some (init, if r.rdi = 2 then none else some args) := by
+    mainCall s f = some (init, if r.rdi = 2 then none else some args) := by
   simp [mainCall, mainMatched, guard, beginMain, getWorld, slots, request, shuffle, batch,
     List.enum, List.enumFrom, move, update, returned]
 
@@ -516,8 +530,8 @@ private def incoming (old : State) (rsp : Nat) (args : Arguments) : State :=
 structure Initial where
   rsp : Nat
   providers : Visit.Frame
-  saved : List Nat
-  world : List Nat
+  saved : Registers
+  world : Regs
   store : List Nat
 
 def setup (old : State) (limit rsp : Nat) (args : Arguments) (r : Regs) : Option Initial := do
@@ -528,17 +542,17 @@ def setup (old : State) (limit rsp : Nat) (args : Arguments) (r : Regs) : Option
   let u := returned t r
   let v := initial.foldl move u
   return ⟨v.rsp,⟨v.regs 5,v.stack 72,v.stack 80,v.stack 192,v.stack 208⟩,
-    [24,32,40,48,56,64].map v.stack, [192,200,208,216,224,232,240].map v.stack, stores u⟩
+    saved v, world v, stores u⟩
 
 theorem initialized (old : State) (limit rsp : Nat) (args : Arguments) (r : Regs)
     (room : limit + 352 ≤ rsp) (user : rsp < 2^63) (allocated : r.rax % 2^32 = 0) :
     let (a,b,c,d,e,f) := args.1
     let (g,h,i,j) := args.2
-    setup old limit rsp args r = some ⟨rsp-352,⟨a,b,0,16,0⟩,[c,d,e,f,g,j],
-      [16,0,0,r.rdx,h,i,0],[16,0,0,j,16,0,0,16,0,0,0,0,0,0]⟩ := by
+    setup old limit rsp args r = some ⟨rsp-352,⟨a,b,0,16,0⟩,(c,d,e,f,g,j),
+      ⟨16,0,0,r.rdx,h,i,0⟩,[16,0,0,j,16,0,0,16,0,0,0,0,0,0]⟩ := by
   rcases args with ⟨⟨a,b,c,d,e,f⟩,g,h,i,j⟩
   simp [setup, startupMatched, guard, room, user, allocated, preserve, initial, move, update,
-    incoming, returned, stores, pairs]
+    incoming, returned, stores, pairs, saved, world]
 
 -- Duplicate names cause cleanup before the Unsupported return.
 -- Track each destructor call as a target and its argument. Only
@@ -578,12 +592,15 @@ def dispose (s : State) : Option Released := do
   return ⟨(dropOffset,(s.rsp+192) % 2^64)::(calls ++ output),
           (freeOffset,rbx,112,8), cleanupOffset+cleanupCode.length⟩
 
+def cleanupCalls (s : State) : Released :=
+  let ptr := s.stack 216
+  let optional := if s.memory (ptr+88) = 0 then [] else [(channelOffset,ptr+88)]
+  ⟨[((dropOffset : Int),s.rsp+192),(memoriesOffset,ptr),(globalsOffset,ptr+32),
+      (entriesOffset,ptr+56)] ++ optional, (freeOffset,ptr,112,8), duplicateOffset⟩
+
 theorem disposed (s : State) (frame : s.rsp+312 < 2^64) (box : s.stack 216+112 < 2^64) :
-    let ptr := s.stack 216
-    let optional := if s.memory (ptr+88) = 0 then [] else [(channelOffset,ptr+88)]
-    dispose s = some ⟨[((dropOffset : Int),s.rsp+192),(memoriesOffset,ptr),(globalsOffset,ptr+32),
-      (entriesOffset,ptr+56)] ++ optional, (freeOffset,ptr,112,8), duplicateOffset⟩ := by
-  simp [dispose, guard, cleanupMatched, drops, cleanupMatched.2.2,
+    dispose s = some (cleanupCalls s) := by
+  simp [dispose, cleanupCalls, guard, cleanupMatched, drops, cleanupMatched.2.2,
     Nat.mod_eq_of_lt (show s.rsp+192 < 2^64 by omega),
     Nat.mod_eq_of_lt (show s.stack 216 < 2^64 by omega),
     Nat.mod_eq_of_lt (show s.stack 216+32 < 2^64 by omega),

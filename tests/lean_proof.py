@@ -260,6 +260,8 @@ def main():
         "Lookup": "first result",
         "Invoke": "report Visit.dispatch Visit.finished Visit.result returned result",
         "Transfer": "initialized result main disposed",
+        "ProviderCall": "result",
+        "Invocation": "reached result",
         "Machine": "exact_result",
     }
     with tempfile.TemporaryDirectory() as tmp:

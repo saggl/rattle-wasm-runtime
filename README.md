@@ -91,9 +91,10 @@ of the physical processor and operating system. Lean checks the compiled
 [command wrapper, provider lookup, argument checks, host writes, integer
 operations, signed constants and memory helpers](#native-code-and-trusted-components)
 under a small x86-64 model. The build compares all 1,867 bytes of
-`invoke` with that model. The proofs cover its dispatch, argument
-transfers and returns separately. A proof connecting the entire call
-chain to the runtime contracts remains open.
+`invoke` with that model. [Lean](lean/Invocation.lean) connects the
+wrapper, provider loop, main module call and return for any number of
+providers. The proof assumes contracts for the allocation, installers
+and request handler. Verifying their compiled bodies remains open.
 
 ## Build and test
 
@@ -1397,8 +1398,10 @@ under the following conditions.
   edge. Given readable records at every reached index and the specified
   installer behavior, it chooses the same exit and report as the AnTT
   equations. A duplicate skips installation.
-* `Transfer.result` checks the arguments sent to all three installers.
-  It follows the seven returned words through the register moves and
+* [ProviderCall.result](lean/ProviderCall.lean) follows the actual branch
+  address and record offset from lookup into cleanup or one of the
+  three installers. `Transfer.result` checks which arguments it passes
+  and follows the seven returned words through the register moves and
   stack slots to a fault or the next iteration. `Transfer.main` checks
   the main module's empty name, the original instance count, the flag
   for an expected failure and the arguments passed to `requests`.
@@ -1411,13 +1414,24 @@ under the following conditions.
   original caller's stack and saved registers. The two frames occupy
   528 bytes, including both return addresses. Nested calls need more.
 
-These are separate block proofs. They assume the calling convention,
-readable descriptors, a writable stack and disjoint storage. The
-wrapper proof still needs a valid frame and the right live values at
-the chosen exit. The allocator, installers, request processing and
-destructors need their own correctness and preservation proofs. The
-checks of the overflow and allocation failure branches identify their
-targets only. The model omits the address of the zero-length name.
+[Invocation.result](lean/Invocation.lean) joins these blocks. The loop
+starts with the incoming count and reads the provider records from
+memory. It passes the selected name and payload to the installer and
+uses the returned instance vector, store and budget on the next visit.
+The proof derives the exit and live result fields for each path. The
+wrapper restores the caller and returns a reply that decodes to exactly
+the AnTT invocation report.
+
+This result assumes `Invocation.Contracts`. The allocator must succeed,
+the initialized store and input slices must represent the supplied
+values, and installers must implement their typed operations and preserve
+the remaining inputs. The request handler must return a correctly
+represented report. These callees and the destructors still need their
+own proofs. The model assumes the calling convention, disjoint storage,
+a preserved caller frame, consistent word and byte views, and stable
+result vectors across cleanup. It omits the address of the zero-length
+name. The checks of the overflow and allocation failure branches identify
+their targets only.
 
 [Coq](tests/RuntimeCorrectness.v) and Lean share the three
 [`ReportFits` equations](specs/Lib.antt). When the request count,
@@ -1654,7 +1668,7 @@ the same equations from the source. Each kernel checks its own theorem.
 The translations and the interpretation of primitive operations still
 require review. The Lean check treats warnings, including unfinished
 proofs, as errors and requires no additional Lean packages. CI also
-checks the transitive assumptions of the 66 public theorems listed in
+checks the transitive assumptions of the 69 public theorems listed in
 [the script](tests/lean_proof.py). Only `propext`, `Classical.choice`
 and `Quot.sound` are allowed. The
 [native proofs](#native-code-and-trusted-components) cover startup

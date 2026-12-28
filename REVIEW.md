@@ -37,10 +37,14 @@ CLI options, output formatting and process exits outside that contract.
    [`Lookup.result`](lean/Lookup.lean) and [`Compare.result`](lean/Compare.lean).
    Check the stride, the low 32 bits of each tag and the overlapping
    final load. Compare the actual registers and stack words at each
-   installer call with [`Transfer.result`](lean/Transfer.lean). Trace the
-   four cases of `Invoke.reaches` through [`Wrapper.result`](lean/Wrapper.lean).
-   Check the assumption that the earlier blocks reach the right exit
-   with the correct fault or request result and a valid frame.
+   installer call with [`Transfer.result`](lean/Transfer.lean). Check how
+   [`ProviderCall.result`](lean/ProviderCall.lean) uses the branch address
+   and R12 to select the record. Trace all four exits from
+   [`Invocation.reached`](lean/Invocation.lean) through
+   [`Wrapper.result`](lean/Wrapper.lean). Inspect `Invocation.Contracts`,
+   especially the store representation, preservation of unread inputs
+   and the request handler's result. Check the stack words assumed
+   preserved by `Invocation.leave` against each call and store.
 3. Review the [trusted components](README.md#native-code-and-trusted-components)
    and [Rattle's verdict recheck](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/bootstrap/recheck/README.md).
    The standard build uses the distributed compiler. A separate two-kernel

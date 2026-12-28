@@ -62,7 +62,7 @@ def Origin.report : Origin → Report
   | .providerFailed fault | .mainFailed fault => Err fault
   | .requested r => r
 
-private def install (world : World I S) (key : List Nat) : Provider → Result (World I S) Fault
+def install (world : World I S) (key : List Nat) : Provider → Result (World I S) Fault
   | WasmModule bytes => c.instantiate world key bytes Success
   | Bytes bytes => c.input_provider world key bytes
   | Sink limit => c.output_provider world key limit
@@ -221,9 +221,9 @@ structure Frame where
   instances : Nat
   size : Nat
 
-def run (h : Load.Heap) (again : Bool) (f : Frame) : Option (Nat × Nat) := do
+def run (h : Load.Heap) (again : Bool) (f : Frame) : Option (Nat × Nat × Option Nat) := do
   let (more,finish) ← edges again
-  if f.index ≥ f.count then return (finish,f.index)
+  if f.index ≥ f.count then return (finish,f.index,none)
   let b ← probe more
   guard (b.target = lookupOffset)
   let next := (f.index + 1) % 2^64
@@ -232,13 +232,13 @@ def run (h : Load.Heap) (again : Bool) (f : Frame) : Option (Nat × Nat) := do
   let name ← h.word (pos % 2^64)
   let len ← h.word ((pos+8) % 2^64)
   let (rax,_) ← Lookup.run Lookup.code h f.instances f.size name len
-  if rax % 2^32 = b.tag then return (b.duplicate,next)
+  if rax % 2^32 = b.tag then return (b.duplicate,next,some r12)
   let source ← h.word ((pos+16) % 2^64)
   let pc ← handler b.inspect source
-  return (pc,next)
+  return (pc,next,some r12)
 
 theorem finished (h : Load.Heap) (again : Bool) (f : Frame) (endOfList : f.index = f.count) :
-    run h again f = some (1451,f.index) := by
+    run h again f = some (1451,f.index,none) := by
   simp [run, tested, endOfList]
 
 -- Six words per input provider, including a two-word name and a
@@ -261,20 +261,20 @@ theorem dispatch (h : Load.Heap) (again : Bool) (f : Frame) (instances : List I)
     (name : List Nat) (source : Provider) (available : f.index < f.count)
     (bound : f.rbp + f.count*48 < 2^64) (view : ready c h f instances)
     (item : record h f.rbp f.index name source) :
-    run h again f = some (destination c instances name source, f.index+1) := by
+    run h again f = some (destination c instances name source, f.index+1, some (f.index*6)) := by
   obtain ⟨len, fits, layout⟩ := view
   obtain ⟨ptr, n, key, size, bytes, kind, low⟩ := item
   rw [len] at fits
   have lookup := Lookup.result c.keyOf h f.instances ptr instances name bytes fits layout
   rw [Lookup.first] at lookup
   have index : (f.index + 1) % 2^64 = f.index + 1 := Nat.mod_eq_of_lt (by omega)
-  have stride : f.index * 6 % 2^64 * 8 = f.index * 48 := by
-    rw [Nat.mod_eq_of_lt (show f.index*6 < 2^64 by omega)]; omega
+  have units : f.index * 6 % 2^64 = f.index * 6 := Nat.mod_eq_of_lt (by omega)
+  have stride : f.index * 6 * 8 = f.index * 48 := by omega
   have at0 : (f.rbp + f.index*48) % 2^64 = f.rbp + f.index*48 := Nat.mod_eq_of_lt (by omega)
   have at8 : (f.rbp + f.index*48 + 8) % 2^64 = f.rbp + f.index*48 + 8 := Nat.mod_eq_of_lt (by omega)
   have at16 : (f.rbp + f.index*48 + 16) % 2^64 = f.rbp + f.index*48 + 16 := Nat.mod_eq_of_lt (by omega)
   simp only [run, tested, Option.bind_eq_bind, Option.some_bind, if_neg (Nat.not_le.mpr available),
-    probed, guard, if_true, pure_bind, index, stride, at0, at8, key, size, len, lookup, destination]
+    probed, guard, if_true, pure_bind, index, units, stride, at0, at8, key, size, len, lookup, destination]
   cases instances.findIdx? (fun m => Lookup.text_eq (c.keyOf m) name) with
   | some i => rfl
   | none => simp [Lookup.answer, at16, kind, selected source n low]
@@ -307,7 +307,7 @@ def visit (done : World I S → Origin) (count : Nat) :
     return done w
   | i, w, (key, source) :: rest => do
     let v := image i w
-    let (pc, next) ← run v.heap (decide (i ≠ 0)) ⟨base,count,i,v.base,w.1.length⟩
+    let (pc, next, _) ← run v.heap (decide (i ≠ 0)) ⟨base,count,i,v.base,w.1.length⟩
     if pc = 452 then return .duplicate
     guard (pc = entry source)
     match install c w key source with
