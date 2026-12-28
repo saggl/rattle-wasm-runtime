@@ -76,12 +76,23 @@ and the rest of `_start` remain separate obligations.
 
 Before extending these proofs to another routine, consult the
 [independent coverage audit](PROCESSOR.md). It checks all 97 code lists
-used by the ELF tests and records the first decoder gap in 37 of them.
+used by the ELF tests. The pinned baseline records gaps in 37 lists; the
+separate byte `CMP`/`TEST` extension reduces that to 28.
 For each claim, trace `scan` from the exact literal bytes to either full
 consumption or the first rejected encoding. A supported prefix proves
 neither the semantics of its unexamined suffix nor a complete execution.
 The representative protected statements reject altered byte and
 instruction counts and any change between completion and a decoder gap.
+
+Review the four-file [byte patch](tests/processor-byte.patch) separately
+from the pristine upstream tree. Follow its two new decoder rows through
+the general Sail family proofs, `legacyAlu_ok`, and `SailX86.simulates`.
+The existing semantics, state relation and upstream theorem statements
+are unchanged. [ProcessorByteClaims](tests/ProcessorByteClaims.lean) and
+[SailByteClaims](tests/SailByteClaims.lean) protect the byte aliases,
+immediates, lengths and flag-only effects. The runners reject nine and six
+altered statements respectively. Compare both coverage records: a newly
+complete list has a decoding proof, not a new whole-routine execution proof.
 
 ## Trace a claim
 

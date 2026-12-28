@@ -11,9 +11,8 @@ import re
 import subprocess
 
 from lean_proof import check_assumptions
-
-
-REV = "a9d52cd52f439085d5bcb306a8c318cd258878e9"
+from processor_model import baseline, byte_extension
+from processor_proof import check_statement
 
 
 def generated(models, records):
@@ -39,7 +38,7 @@ def link(path, target):
     path.symlink_to(target)
 
 
-def report(model, models, work, env):
+def report(model, models, work, env, expected_path, extended):
     sail = model / "sail"
     parts = []
     for name in ["X86Ext.lean", *[f"SailX86/{n}.lean" for n in
@@ -60,6 +59,8 @@ def report(model, models, work, env):
                       "Isa.X86.vexRows.length, Isa.X86.evexRows.length)\n"))
     groups = [line.split() for line in (sail / "theorems.txt").read_text().splitlines()
               if line.startswith("SailX86.")]
+    if extended:
+        groups.append(["SailX86.AluInc", "SailX86", "cmpImmByte", "testRegByte"])
     names = [f"{space}.{name}" for _, space, *ns in groups for name in ns]
     parts.append(lean("import SailX86.Closing\nimport SailX86.Encodings\n"
                       "#print SailX86.twoBlocks\n" + "".join(f"#check {n}\n" for n in names)))
@@ -70,10 +71,10 @@ def report(model, models, work, env):
         parts.append(assumptions)
     actual = "".join(parts)
     (work / "sail-report-x86.txt").write_text(actual)
-    expected = (model.parent / "results/sail-report-x86.txt").read_text()
+    expected = expected_path.read_text()
     if actual != expected:
         raise ValueError(f"Sail statement/axiom report differs; inspect {work / 'sail-report-x86.txt'}")
-    print(f"Matched upstream statement and axiom report for {len(names)} theorems", flush=True)
+    print(f"Matched {'extended' if extended else 'upstream'} statement and axiom report for {len(names)} theorems", flush=True)
 
 
 def main():
@@ -82,18 +83,17 @@ def main():
     parser.add_argument("--models", type=Path, required=True, help="patched generated x86 and lean-sail directories")
     parser.add_argument("--work", type=Path, required=True, help="dedicated persistent build directory")
     parser.add_argument("--replay", action="store_true", help="also replay all Compose and SailX86 modules with leanchecker")
+    parser.add_argument("--byte-extension", type=Path, help="cache for the pinned model plus reviewed byte CMP/TEST patch")
     args = parser.parse_args()
     model, models, work = (p.resolve() for p in (args.model, args.models, args.work))
     version = subprocess.check_output(["lean", "--version"], text=True)
     if not version.startswith("Lean (version 4.34.1,"):
         raise ValueError(f"Expected Lean 4.34.1, got {version.strip()}")
-    revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=model, text=True).strip()
-    if revision != REV:
-        raise ValueError(f"Expected processor-model revision {REV}, got {revision}")
-    status = subprocess.check_output(["git", "status", "--porcelain", "--untracked-files=normal", "--", "."],
-                                     cwd=model.parent, text=True)
-    if status:
-        raise ValueError(f"Processor note has local source changes:\n{status}")
+    baseline(model)
+    expected = model.parent / "results/sail-report-x86.txt"
+    if args.byte_extension:
+        model = byte_extension(model, args.byte_extension)
+        expected = Path(__file__).with_name("sail-byte-report.txt")
     generated(models, model / "sail/generated.txt")
     work.mkdir(parents=True, exist_ok=True)
     for name in ("Compose", "SailX86", "X86Ext.lean"):
@@ -109,7 +109,16 @@ def main():
     env = {**os.environ, "LEAN_NUM_THREADS": "2", "LEAN_STACK_SIZE_KB": "65520",
            "LAKE_ARTIFACT_CACHE": "false"}
     subprocess.run(["lake", "--no-cache", "build", "Compose", "SailX86"], cwd=work, env=env, check=True)
-    report(model, models, work, env)
+    report(model, models, work, env, expected, bool(args.byte_extension))
+    if args.byte_extension:
+        check_statement(["lake", "env", "lean", "-DwarningAsError=true"], env, "SailByteClaims", [
+            ("regF bs h.k == 7#3", "regF bs h.k == 6#3"),
+            (".fin + 1", ".fin + 2"),
+            (".setWidth 64", ".signExtend 64"),
+            ("sI .cmp [.r (reg8 h.rex (h.rm bs h.k).n) 8", "sI .cmp [.r (reg8 h.rex (h.rm bs h.k).n) 32"),
+            (".r (reg8 h.rex (reg4 h.r (regF bs h.k))) 8", ".r (reg4 h.r (regF bs h.k)) 8"),
+            ("sI .test", "sI .and"),
+        ], cwd=work)
     if args.replay:
         modules = [f"{folder}.{p.stem}" for folder in ("Compose", "SailX86")
                    for p in sorted((work / folder).glob("*.lean"))]

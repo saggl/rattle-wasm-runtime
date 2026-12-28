@@ -1,0 +1,97 @@
+4f9ae53dfc66e56974a03f18506f36d59a51c32e8a0e43523127d2f2f0e42ed6  X86Ext.lean
+27030befbf0b40a5d27d87b93b45c7d6cc87993e13ec8a1e32ef4206650005dd  SailX86/WP.lean
+f59f34aae8ffa58b16c498707a964de6e2b294e5aa9f6d72c879342911d23099  SailX86/Relation.lean
+41ebef15ff64d83de9778ec066faf461b0e47b0d572e7b61ffed8f30fb9e041f  SailX86/Step.lean
+bbc506f36bb1acc73c73ded259064a40ecea3ee805dd3acad82f6f9f71019949  SailX86/Whole.lean
+9fc6fb851f1533521fb6f6e2e63f3c47c1135409f23901d75a3cfe7807f5c8dd  SailX86/Call.lean
+18b909198c352f4d0a2305c64fd27f1f9edd50055274b35c44678edd9516b5ac  SailX86/Reads.lean
+df2c0f97a88474bb5b56ae84297a57f2a5a4efb2bf3aabff7170146acac8515c  SailX86/encodings.txt
+.lake/models/x86/X86/CoreTypes.lean:3
+.lake/models/x86/X86/Defs.lean:1
+.lake/models/x86/X86/InsnBaseline.lean:1
+.lake/models/x86/X86/InsnVmx.lean:4
+.lake/models/x86/X86/Interrupts.lean:2
+.lake/models/x86/X86/Mem.lean:1
+.lake/models/x86/X86/Operands.lean:1
+.lake/models/x86/X86/Regs.lean:28
+.lake/models/x86/X86/Smm.lean:6
+.lake/models/x86/X86/Vmx.lean:8
+.lake/models/x86/X86/VmxVmcs.lean:246
+.lake/models/x86/X86/X86Ext.lean:2
+(82, 188, 149)
+def SailX86.twoBlocks : SailX86.Setup :=
+{
+  page := fun p =>
+    if p < 512 then some { pa := 1073741824 + 4096 * p, r := true, w := false, x := true }
+    else if p < 1024 then some { pa := 1073741824 + 4096 * p, r := true, w := true, x := false } else none,
+  table := fun a => 1077936128 ≤ a, aligned := SailX86.twoBlocks._proof_4, alone := SailX86.twoBlocks._proof_5,
+  wr := SailX86.twoBlocks._proof_7 }
+SailX86.simulates : SailX86.Simulates
+SailX86.walks : SailX86.Walks
+SailX86.decode_refines {bs : Isa.X86.Dec.Bytes} {x : Isa.Core.Instr} {n : Nat}
+  (h : Isa.X86.decode bs = some (SailX86.strip x, n)) : SailX86.Refines (List.take n bs) x
+SailX86.witness (s : Isa.Core.State)
+  (h :
+    ∀ (l : Isa.Core.Loc),
+      l ∈ [Isa.Core.Loc.cf, Isa.Core.Loc.zf, Isa.Core.Loc.sf, Isa.Core.Loc.of] → BitVec.toNat (s.reg l) < 2)
+  (hm : BitVec.toNat (s.reg Isa.Core.Loc.mxcsr) < 2 ^ 16) :
+  ∃ σ, SailX86.Rel SailX86.twoBlocks s σ ∧ ∀ (f : SailX86.Need), SailX86.Need.holds σ f
+SailX86.witness' (s : Isa.Core.State)
+  (h :
+    ∀ (l : Isa.Core.Loc),
+      l ∈ [Isa.Core.Loc.cf, Isa.Core.Loc.zf, Isa.Core.Loc.sf, Isa.Core.Loc.of] → BitVec.toNat (s.reg l) < 2)
+  (hm : BitVec.toNat (s.reg Isa.Core.Loc.mxcsr) < 2 ^ 16) :
+  ∃ σ, SailX86.Rel SailX86.twoBlocks s σ ∧ ∀ (f : SailX86.Need), ¬SailX86.Need.holds σ f
+SailX86.sample_read : SailX86.sample.all SailX86.reads = true ∧ 1500 ≤ SailX86.sample.length
+SailX86.rows_hit :
+  SailX86.hits Isa.X86.Dec.hd Isa.X86.Dec.HRow.is Isa.X86.Dec.HRow.ins Isa.X86.legacyRows SailX86.sample.legacy = true ∧
+    SailX86.hits Isa.X86.Dec.vhd Isa.X86.Dec.VRow.is Isa.X86.Dec.VRow.ins Isa.X86.vexRows SailX86.sample.vex = true ∧
+      SailX86.hits Isa.X86.Dec.ehd Isa.X86.Dec.ERow.is Isa.X86.Dec.ERow.ins Isa.X86.evexRows SailX86.sample.evex = true
+SailX86.sysV {o : Isa.Core.Observer} {I : Isa.Image} {al : Isa.W → Prop} {g : Isa.Sig}
+  {spec : List (List Isa.Core.Byte) → Isa.W → List (List Isa.Core.Byte) → Prop} (ho : Isa.Core.LeakRule.accessMask ∈ o)
+  (h : I.SysV al o g spec) : SailX86.SysVOn I al o g spec
+SailX86.valid {o : Isa.Core.Observer} {I : Isa.Image} {al : Isa.W → Prop} {c : Isa.Contract}
+  {f : List Isa.W → List Isa.W} {P : List Isa.W → Prop} (ho : Isa.Core.LeakRule.accessMask ∈ o) (x86 : I.a64 = false)
+  (ex : c.exit ≠ Isa.Val.any) (h : I.Valid al o c f P) : SailX86.ValidOn I al o c f P
+SailX86.ends {o : Isa.Core.Observer} {s : Isa.Core.State} {I : Isa.Image} {base : Isa.W}
+  (ho : Isa.Core.LeakRule.accessMask ∈ o) {K : Isa.W → Prop} {may : Compose.May} {Q : Isa.Core.State → Prop}
+  (G :
+    I.In base s.mem →
+      ∀ (u : Nat → Isa.Core.Loc → Isa.W),
+        ∃ n s' es,
+          Isa.runM Isa.X86.fetch o n u s = some (s', es) ∧
+            Q s' ∧
+              ∀ (e : Isa.Core.Event),
+                e ∈ es →
+                  (K e.rip ∧ ∀ (j : Nat), j < e.size → may e.isStore (e.addr + BitVec.ofNat 64 j)) ∧ I.Runs base e) :
+  SailX86.Ends I base o K s may Q
+SailX86.hosted {I : Isa.Image} {base : Isa.W} (small : BitVec.toNat base + I.bytes.length + 14 ≤ 2 ^ 21) :
+  SailX86.Hosted I base
+SailX86.cmpImmByte (bs : Isa.X86.Dec.Bytes) (h : Isa.X86.Dec.Hd) (H : Isa.X86.Dec.hd bs = some h)
+  (ok :
+    (h.plain && h.op == 128#8 && Isa.X86.Dec.regF bs h.k == 7#3 && (h.rm bs h.k).isReg &&
+        List.length bs == (h.rm bs h.k).fin + 1) =
+      true) :
+  SailX86.Executes bs []
+    (Isa.X86.Dec.sI Isa.X86.SMn.cmp
+      [Isa.Core.Operand.r (Isa.X86.Dec.reg8 h.rex (h.rm bs h.k).n) 8,
+        Isa.Core.Operand.imm (BitVec.setWidth 64 (List.getD bs (h.rm bs h.k).fin 0#8))])
+SailX86.testRegByte (bs : Isa.X86.Dec.Bytes) (h : Isa.X86.Dec.Hd) (H : Isa.X86.Dec.hd bs = some h)
+  (ok : (h.plain && h.op == 132#8 && (h.rm bs h.k).isReg && List.length bs == (h.rm bs h.k).fin) = true) :
+  SailX86.Executes bs []
+    (Isa.X86.Dec.sI Isa.X86.SMn.test
+      [Isa.Core.Operand.r (Isa.X86.Dec.reg8 h.rex (h.rm bs h.k).n) 8,
+        Isa.Core.Operand.r (Isa.X86.Dec.reg8 h.rex (Isa.X86.Dec.reg4 h.r (Isa.X86.Dec.regF bs h.k))) 8])
+'SailX86.simulates' depends on axioms: [propext, Classical.choice, Quot.sound]
+'SailX86.walks' depends on axioms: [propext, Classical.choice, Quot.sound]
+'SailX86.decode_refines' depends on axioms: [propext, Classical.choice, Quot.sound]
+'SailX86.witness' depends on axioms: [propext, Classical.choice, Quot.sound]
+'SailX86.witness'' depends on axioms: [propext, Classical.choice, Quot.sound]
+'SailX86.sample_read' depends on axioms: [propext, Quot.sound]
+'SailX86.rows_hit' depends on axioms: [propext, Quot.sound]
+'SailX86.sysV' depends on axioms: [propext, Classical.choice, Quot.sound]
+'SailX86.valid' depends on axioms: [propext, Classical.choice, Quot.sound]
+'SailX86.ends' depends on axioms: [propext, Classical.choice, Quot.sound]
+'SailX86.hosted' depends on axioms: [propext, Classical.choice, Quot.sound]
+'SailX86.cmpImmByte' depends on axioms: [propext, Classical.choice, Quot.sound]
+'SailX86.testRegByte' depends on axioms: [propext, Classical.choice, Quot.sound]

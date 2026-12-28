@@ -1,0 +1,93 @@
+--- a/Isa/X86/Decode/Words.lean
++++ b/Isa/X86/Decode/Words.lean
+@@ -106,6 +106,12 @@
+   { is bs h := h.plain && h.op == 0xff#8 && regF bs h.k == 1#3,
+     len bs h := (h.rm bs h.k).fin,
+     ins bs h := sI .dec [(h.rm bs h.k).op h.os] },
++  { is bs h := h.plain && h.op == 0x80#8 && regF bs h.k == 7#3 && (h.rm bs h.k).isReg,
++    len bs h := (h.rm bs h.k).fin + 1,
++    ins bs h := sI .cmp [.r (reg8 h.rex (h.rm bs h.k).n) 8, .imm ((bs.getD (h.rm bs h.k).fin 0#8).setWidth 64)] },
++  { is bs h := h.plain && h.op == 0x84#8 && (h.rm bs h.k).isReg,
++    len bs h := (h.rm bs h.k).fin,
++    ins bs h := sI .test [.r (reg8 h.rex (h.rm bs h.k).n) 8, .r (reg8 h.rex (reg4 h.r (regF bs h.k))) 8] },
+   { is bs h := h.plain && h.op == 0x38#8 && (h.rm bs h.k).isReg,
+     len bs h := (h.rm bs h.k).fin,
+     ins bs h := sI .cmp [.r (reg8 h.rex (h.rm bs h.k).n) 8, .r (reg8 h.rex (reg4 h.r (regF bs h.k))) 8] },
+--- a/sail/SailX86/AluInc.lean
++++ b/sail/SailX86/AluInc.lean
+@@ -136,4 +136,56 @@
+   simp only [sail_simp] at hf
+   exact Regs.alu hf (by sail_inv) (by simp [isW]) (v1 ..) (v2 ..) hr.cf
+ 
++theorem testRegByte (bs h) (H : hd bs = some h) (ok : (h.plain && h.op == 0x84#8 && (h.rm bs h.k).isReg && bs.length == (h.rm bs h.k).fin) = true) :
++    Executes bs [] (sI .test [.r (reg8 h.rex (h.rm bs h.k).n) 8, .r (reg8 h.rex (reg4 h.r (regF bs h.k))) 8]) := by
++  obtain ⟨o66, f2, f3, rex, w, r, x, b, op, k⟩ := h
++  simp only [Hd.plain, Bool.and_eq_true, Bool.not_eq_true', beq_iff_eq, decide_eq_true_eq] at ok
++  obtain ⟨⟨⟨⟨⟨rfl, rfl⟩, rfl⟩, rfl⟩, ir⟩, hl⟩ := ok
++  simp only [Hd.rm, Hd.os, regF, immOf] at *
++  generalize hR : rmo x b bs k 1 = R at *
++  open_exec
++  have sc := (scan_spec H hs code p).1
++  obtain ⟨isReg, n, m, fin⟩ := R
++  cases ir
++  obtain ⟨md, rfl, rfl, nb⟩ := rmo_reg hR
++  dsimp only at hl L h1 fi A ⊢
++  obtain ⟨a1, e1, w1, v1⟩ := read8_ours (rex := rex) hr (reg4_lt b ((bs.getD k 0#8).extractLsb' 0 3))
++  obtain ⟨a2, e2, -, v2⟩ := read8_ours (rex := rex) hr (reg4_lt r ((bs.getD k 0#8).extractLsb' 3 3))
++  rw [sem_sI, sem_test] at h1
++  simp only [binary, e1, e2, w1, flagsOnly, oneMem, Operand.mem?, loadOf, List.filter_cons, List.filter_nil, Option.isSome_none, List.length_nil, Option.bind_eq_bind, Option.bind_some, Option.some.injEq,
++    sail_simp, seval] at h1
++  subst h1
++  open_access
++  sail_run [p, hc.long, md] using [sc, logic_spec, read8_spec]
++  post_plain
++  have hf := ‹Fl _ _ _ _ _ _ _ _›
++  simp only [sail_simp] at hf
++  exact Regs.alu hf (by sail_inv) (by simp [isW]) (v1 ..) (v2 ..) hr.cf
++
++theorem cmpImmByte (bs h) (H : hd bs = some h) (ok : (h.plain && h.op == 0x80#8 && regF bs h.k == 7#3 && (h.rm bs h.k).isReg && bs.length == (h.rm bs h.k).fin + 1) = true) :
++    Executes bs [] (sI .cmp [.r (reg8 h.rex (h.rm bs h.k).n) 8, .imm ((bs.getD (h.rm bs h.k).fin 0#8).setWidth 64)]) := by
++  obtain ⟨o66, f2, f3, rex, w, r, x, b, op, k⟩ := h
++  simp only [Hd.plain, Bool.and_eq_true, Bool.not_eq_true', beq_iff_eq, decide_eq_true_eq] at ok
++  obtain ⟨⟨⟨⟨⟨⟨rfl, rfl⟩, rfl⟩, rfl⟩, dg⟩, ir⟩, hl⟩ := ok
++  simp only [Hd.rm, Hd.os, regF, immOf] at *
++  generalize hR : rmo x b bs k 1 = R at *
++  open_exec
++  have sc := (scan_spec H hs code p).1
++  obtain ⟨isReg, n, m, fin⟩ := R
++  cases ir
++  obtain ⟨md, rfl, rfl, nb⟩ := rmo_reg hR
++  dsimp only at hl L h1 fi A ⊢
++  obtain ⟨a1, e1, w1, v1⟩ := read8_ours (rex := rex) hr (reg4_lt b ((bs.getD k 0#8).extractLsb' 0 3))
++  have e2 : Operand.read 8 (.imm ((bs.getD (k + 1) 0#8).setWidth 64)) = some (.c (W.ext ((bs.getD (k + 1) 0#8).setWidth 64) 0 8)) := rfl
++  rw [sem_sI, show SMn.cmp = aluMn .ALU_CMP from rfl, sem_alu] at h1
++  simp only [show (ALUOp.ALU_CMP == ALUOp.ALU_CMP) = true from rfl, binary, e1, e2, w1, flagsOnly, oneMem, Operand.mem?, loadOf, List.filter_cons, List.filter_nil, Option.isSome_none, List.length_nil, Option.bind_eq_bind, Option.bind_some, Option.some.injEq,
++    sail_simp, seval] at h1
++  subst h1
++  open_access
++  sail_run [p, hc.long, md, dg] using [sc, alu_spec, read8_spec]
++  post_plain
++  have hf := ‹Fl _ _ _ _ _ _ _ _›
++  simp only [sail_simp] at hf
++  exact Regs.alu hf (by sail_inv) (by simp [isW]) (v1 ..) (by alu_in) hr.cf
++
+ end SailX86
+--- a/sail/SailX86/Words.lean
++++ b/sail/SailX86/Words.lean
+@@ -78,6 +78,8 @@
+   · hrow aluAcc []; simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at ok; rw [← alu_op _ ok.1.2]; exact aluAcc bs h H (by simp [ok, hl])
+   · hrow incRm []
+   · hrow decRm []
++  · hrow cmpImmByte []
++  · hrow testRegByte []
+   · hrow cmpByte []
+   · hrow aluRegRm []; simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at ok; rw [← alu_op _ ok.1.2]; exact aluRegRm bs h H (by simp [ok, hl])
+   · hrow aluRmReg []; simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at ok; rw [← alu_op _ ok.1.2]; exact aluRmReg bs h H (by simp [ok, hl])
+--- a/sail/SailX86/encodings.txt
++++ b/sail/SailX86/encodings.txt
+@@ -1991,3 +1991,5 @@
+ 62f3fd0022c801 vpinsrq $0x1, %rax, %xmm16, %xmm1
+ 62d3dd483aa1c083000001 vinserti64x4 $0x1, 0x83c0(%r9), %zmm4, %zmm4
+ 62f3f5413a500100 vinserti64x4 $0x0, 0x20(%rax), %zmm17, %zmm2{%k1}
++4080ff45 cmp $0x45, %dil
++84c9 test %cl, %cl

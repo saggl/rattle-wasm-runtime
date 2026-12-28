@@ -11,15 +11,16 @@ import tempfile
 from lean_bytes import lean_bytes
 from lean_proof import argument_cases, check_assumptions
 from replay import check_exported
+from processor_model import baseline, byte_extension
 
 
 ROOT = Path(__file__).resolve().parents[1]
-MODEL_REV = "a9d52cd52f439085d5bcb306a8c318cd258878e9"
 THEOREMS = ["argumentsDecoded", "relocationDecoded", "ProcessorRun.run_loaded",
             "ProcessorArguments.result", "ProcessorRelocate.result"]
+BYTE_THEOREMS = [f"ProcessorByte.{name}" for name in ("decoded", "rejects", "cmp_effect", "test_effect")]
 
 
-def coverage():
+def coverage(extended=False):
     """Check every literal code list also consumed by the native ELF tests."""
     inputs = {}
     for path in sorted((ROOT / "lean").glob("*.lean")):
@@ -31,7 +32,8 @@ def coverage():
                     raise ValueError(f"Ambiguous native code definition: {key}")
                 inputs[key] = lean_bytes(source, name)
     cases, claims, seen = [], [], set()
-    for line in (ROOT / "tests/processor_coverage.tsv").read_text().splitlines():
+    manifest = "processor_byte_coverage.tsv" if extended else "processor_coverage.tsv"
+    for line in (ROOT / "tests" / manifest).read_text().splitlines():
         if not line or line.startswith("#"):
             continue
         name, size, offset, count, reason = line.split()
@@ -60,18 +62,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", type=Path, required=True, help="note 000015's lean directory")
     parser.add_argument("--replay", type=Path, help="Lean 4.34-compatible lean4export executable")
+    parser.add_argument("--byte-extension", type=Path, help="cache for the pinned model plus reviewed byte CMP/TEST patch")
     args = parser.parse_args()
     version = subprocess.check_output(["lean", "--version"], text=True)
     if not version.startswith("Lean (version 4.34.1,"):
         raise SystemExit(f"Expected Lean 4.34.1, got {version.strip()}")
     model = args.model.resolve()
-    revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=model, text=True).strip()
-    if revision != MODEL_REV:
-        raise ValueError(f"Expected processor-model revision {MODEL_REV}, got {revision}")
-    status = subprocess.check_output(["git", "status", "--porcelain", "--untracked-files=normal", "--", "."],
-                                     cwd=model.parent, text=True)
-    if status:
-        raise ValueError(f"Processor note has local source changes:\n{status}")
+    baseline(model)
+    extended = bool(args.byte_extension)
+    if extended:
+        model = byte_extension(model, args.byte_extension)
     subprocess.run(["lake", "build", "+Isa.LinkSound:olean", "+Isa.AbiLemmas:olean"], cwd=model, check=True)
     literals = []
     for module, name in [("Arguments", "arguments"), ("Relocate", "relocation")]:
@@ -82,15 +82,18 @@ def main():
         raise ValueError("Missing or duplicate processor input marker")
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
-        inventory, coverage_claims = coverage()
-        theorems = [*THEOREMS, *coverage_claims]
+        inventory, coverage_claims = coverage(extended)
+        theorems = [*THEOREMS, *coverage_claims, *(BYTE_THEOREMS if extended else [])]
         (work / "ProcessorCoverage.lean").write_text(inventory)
         (work / "Processor.lean").write_text(source.replace("-- INPUTS\n", "\n".join(literals) + "\n"))
         for module in ["ProcessorRun", "ProcessorMemory", "ProcessorRelocate"]:
             (work / f"{module}.lean").write_text((ROOT / f"tests/{module}.lean").read_text())
         (work / "Relocate.lean").write_text((ROOT / "lean/Relocate.lean").read_text())
+        if extended:
+            (work / "ProcessorByte.lean").write_text((ROOT / "tests/ProcessorByte.lean").read_text())
         (work / "ProcessorSuite.lean").write_text(
-            "import ProcessorArguments\nimport ProcessorRelocate\nimport ProcessorCoverage\n")
+            "import ProcessorArguments\nimport ProcessorRelocate\nimport ProcessorCoverage\n" +
+            ("import ProcessorByte\n" if extended else ""))
         arguments = (ROOT / "tests/ProcessorArguments.lean").read_text()
         if arguments.count("-- ARGUMENT SPECIFICATION\n") != 1:
             raise ValueError("Missing or duplicate argument specification marker")
@@ -108,12 +111,13 @@ def main():
                                ("ProcessorMemory", []),
                                ("ProcessorRelocate", ["ProcessorRelocate.result"]),
                                ("ProcessorCoverage", coverage_claims),
+                               *([("ProcessorByte", BYTE_THEOREMS)] if extended else []),
                                ("ProcessorSuite", [])]:
             checked = subprocess.run([*lean, "-o", work / f"{module}.olean", work / f"{module}.lean"],
                                      env=env, text=True, stdout=subprocess.PIPE, check=True)
             print(checked.stdout, end="")
             check_assumptions(claims, checked.stdout)
-        check_claims(lean, env)
+        check_claims(lean, env, extended)
         if args.replay:
             export = work / "processor.ndjson"
             with export.open("wb") as stream:
@@ -123,7 +127,7 @@ def main():
             subprocess.run(["con-leche", "--verified", "--jobs=2", export], check=True)
 
 
-def check_claims(lean, env):
+def check_claims(lean, env, extended):
     check_statement(lean, env, "ProcessorClaims", [
         ("(_params :", "(_same : ts.length = xs.length) (_params :"),
         ("out.mem = s.mem", "True"),
@@ -145,21 +149,34 @@ def check_claims(lean, env):
         ("Observer.standard", "[]"),
     ])
 
-    check_statement(lean, env, "ProcessorCoverageClaims", [
+    check_statement(lean, env, "ProcessorByteCoverageClaims" if extended else "ProcessorCoverageClaims", [
         ("(93, 32, .complete)", "(92, 32, .complete)"),
         ("(93, 32, .complete)", "(93, 31, .complete)"),
         ("(93, 32, .complete)", "(93, 32, .decode)"),
-        ("(4, 1, .decode)", "(4, 1, .complete)"),
+        (("(59, 19, .decode)", "(59, 19, .complete)") if extended else
+         ("(4, 1, .decode)", "(4, 1, .complete)")),
     ])
+    if extended:
+        check_statement(lean, env, "ProcessorByteClaims", [
+            (".r 7 8, .imm 0x45", ".r 19 8, .imm 0x45"),
+            (".r 16 8, .imm 0x80", ".r 4 8, .imm 0x80"),
+            (".imm 0xff", ".imm (-1)"),
+            (".r 15 8, .r 12 8", ".r 7 8, .r 4 8"),
+            ("(p.2, p.1.length)", "(p.2, 1)"),
+            ("decode bs = none", "decode bs = some (sI .nop [], bs.length)"),
+            ("subFlags 8", "subFlags 32"),
+            ("logicFlags 8", "logicFlags 64"),
+            ("(.and (byteReg n) (byteReg m))", "(.or (byteReg n) (byteReg m))"),
+        ])
 
 
-def check_statement(lean, env, module, mutations):
+def check_statement(lean, env, module, mutations, cwd=None):
     source = (ROOT / f"tests/{module}.lean").read_text()
-    subprocess.run([*lean, "--stdin"], env=env, input=source, text=True, check=True)
+    subprocess.run([*lean, "--stdin"], cwd=cwd, env=env, input=source, text=True, check=True)
     for before, after in mutations:
         if source.count(before) != 1:
             raise ValueError(f"Stale processor claim mutation: {before}")
-        changed = subprocess.run([*lean, "--stdin"], env=env, input=source.replace(before, after),
+        changed = subprocess.run([*lean, "--stdin"], cwd=cwd, env=env, input=source.replace(before, after),
                                  text=True, capture_output=True)
         if changed.returncode != 1 or "error: Type mismatch" not in changed.stdout:
             raise ValueError(f"Expected type mismatch for {after}: {changed.stdout} {changed.stderr}")

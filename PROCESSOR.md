@@ -6,13 +6,16 @@ current audit establishes the supported prefixes and the first gap in each
 code list; it does not bypass unsupported instructions or replace their
 meaning with the project's handwritten block semantics.
 
-The model revision is `a9d52cd52f439085d5bcb306a8c318cd258878e9`, checked
-with Lean 4.34.1. The [runner](tests/processor_proof.py) requires that exact
-revision and a clean processor-note source tree. Linux CI retains its
+The baseline model revision is `a9d52cd52f439085d5bcb306a8c318cd258878e9`,
+checked with Lean 4.34.1. The [runner](tests/processor_proof.py) requires
+that exact revision and a clean processor-note source tree. The optional
+[byte extension](tests/processor-byte.patch) is applied to an exported Git
+tree in a separate cache, whose sources are checked byte-for-byte before
+each build. Linux CI checks both versions and retains its
 existing toolchain pins. [Apple Silicon instructions](MACOS.md) reproduce
 the same checks with native ARM64 proof checkers.
 
-## Evidence
+## Pinned baseline evidence
 
 | Check | Established result |
 |---|---|
@@ -38,21 +41,55 @@ Together with the argument and relocation claims, the processor runner
 rejects 20 altered statements. The original 143 runtime theorems and their
 six statement mutations remain a separate check.
 
-## Current decoder gaps
+## Byte CMP and TEST extension
 
-These are the first gaps in the 37 incomplete lists, grouped by encoding.
+The patch adds two register forms: byte immediate `CMP` (`80 /7`) and
+byte register `TEST` (`84 /r`). It reuses the existing scalar semantics
+and byte-register mapping, including AH–BH without REX and SPL–DIL or
+R8B–R15B with REX. It leaves unsupported memory forms and prefixes outside
+these rows. No existing theorem statement or processor semantics changes.
+
+[ProcessorByte](tests/ProcessorByte.lean) checks 15 exact encodings and
+12 rejected byte sequences, including truncation, LOCK, prefixes, register
+aliases and immediate boundaries. Two general theorems specify the full
+micro-operation for every byte register: only CF, OF, ZF and SF are updated,
+with no operand write, memory access, jump or undefined model value. The
+model does not represent AF or PF. Nine new statement mutations protect
+these claims, bringing the extended processor suite to 29 mutations.
+
+The [extended coverage record](tests/processor_byte_coverage.tsv) proves
+all 97 outcomes again. It finds 3,366 instructions in 14,916 supported
+bytes; 69 lists totaling 10,225 bytes decode completely. Nine more lists
+are complete than in the baseline. Four other lists reach later gaps.
+All 106 exported claims and their 5,604 declarations pass con-leche in
+verified mode. These counts establish decoder coverage and the two
+previous execution proofs, not execution correctness of the other lists.
+
+The patch also proves `SailX86.cmpImmByte` and `testRegByte`, installs their
+row-soundness proofs, and rebuilds the general `decode_refines`, `simulates`
+and `walks` chain. The generated Sail models remain unchanged. The separate
+[statement/axiom record](tests/sail-byte-report.txt) preserves the eleven
+upstream statements and records the two new ones, 82 legacy decoder rows,
+and the extended sample-encoding hash. Six Sail statement mutations protect
+the group selector, length, immediate extension, operand width, high-byte
+mapping and flag-only operation. Sail's system, state-relation, access and
+feature premises still apply.
+
+## Remaining decoder gaps with the extension
+
+These are the first gaps in the 28 incomplete lists, grouped by encoding.
 Instruction names were inspected with Apple's LLVM disassembler; the
-formal evidence is the pinned Lean decoder's rejection of the actual
+formal evidence is the extended Lean decoder's rejection of the actual
 bytes. Later gaps may remain after these are addressed.
 
 | Encoding family | Lists | Examples: code list and byte offset |
 |---|---:|---|
-| Byte `CMP` with immediate | 8 | `Unary.code + 4`, `Arithmetic.code32 + 21`, `Wrapper.code + 142` |
-| Byte `TEST` | 5 | `Load.code + 84`, `Run.code + 394`, `IndirectCode.resolveCode + 215` |
-| SSE `MOVUPS` | 20 | `Evaluate.code + 26`, `CycleCode.startCode + 35`, `EnterCode.pushCode + 0` |
+| SSE `MOVUPS` | 22 | `Evaluate.code + 26`, `EnterCode.splitCode + 310`, `Run.code + 523` |
 | AVX `VMOVUPS` | 2 | `Clone.code + 365`, `IndirectCode.runsCode + 85` |
 | `TZCNT` | 1 | `Compare.code + 207` |
 | `UD2` | 1 | `Clone.slotsCode + 175` |
+| 32-bit `DIV` | 1 | `Division.code32 + 25` |
+| 32-bit `LZCNT` | 1 | `Unary.code + 59` |
 
 A successful execution theorem through an unsupported instruction cannot
 hold under this decoder. Further whole-runtime execution verification

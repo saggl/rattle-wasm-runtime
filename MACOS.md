@@ -210,10 +210,36 @@ Lean-checker replay. These measurements cover x86 only. They are evidence
 that 128 GB is sufficient for this checked configuration, not a bound for
 the Arm model or a larger worker count.
 
-The runner does not run hardware comparisons or mutation tests, and does
+The baseline runner does not run hardware comparisons or mutation tests, and does
 not connect these theorems to a particular runtime routine. Those remain
 separate obligations. No Linux CI platform, pin or existing job changes
 are required for this local Sail check.
+
+### Reviewed byte-instruction extension
+
+Keep the baseline checkout and build above. These commands create a separate
+source tree from the same Git revision and apply only the repository's
+`tests/processor-byte.patch`. Cached source is compared byte-for-byte with
+that result on every invocation; unexpected edits cause a failure. The
+content-addressed source cache is shared by the processor and Sail builds.
+
+```sh
+PATH="$LEAN434/bin:$PATH" python3.14 -B tests/processor_proof.py \
+  --model "$model" --byte-extension "$cache/processor-extensions" \
+  --replay "$cache/sources/exporter-4.34/.lake/build/bin/lean4export"
+PATH="$LEAN434/bin:$PATH" python3.14 -B tests/sail_proof.py \
+  --model "$model" --models "$cache/sail-work" \
+  --work "$cache/sail-extended" --byte-extension "$cache/processor-extensions" --replay
+```
+
+The extended processor suite checks 106 claims, rejects 29 statement
+mutations, and replays 5,604 declarations with con-leche in verified mode.
+The extended Sail build matches its separate 13-theorem statement/axiom
+record, rejects six statement mutations, and replays all 138 Compose and
+SailX86 modules with Lean's checker. Its generated-file hashes are identical
+to the baseline. This establishes correspondence for the two added
+instruction forms under the existing Sail premises. It does not establish
+those premises for a runtime invocation or supply native x86 hardware tests.
 
 Keep these obligations separate:
 

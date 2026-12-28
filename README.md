@@ -1894,10 +1894,13 @@ workflow runs two additional checks inspired by
   matches the byte lists against the ELF. Independent execution proofs
   for the other native routines remain open.
   The [coverage audit](PROCESSOR.md) additionally checks all 97 native
-  code lists: 60 decode completely, while 37 have a proved first decoder
-  gap. Across their supported prefixes, 2,690 instructions have defined
-  semantics. These 97 additional claims are also replayed with con-leche;
-  they do not prove execution of those routines.
+  code lists: the pinned baseline fully decodes 60 lists. A separately built
+  byte `CMP`/`TEST` extension fully decodes 69, with 28 first decoder gaps
+  remaining. Its supported prefixes contain 3,366 instructions with defined
+  semantics. Con-leche replays both suites. The extension includes Sail
+  instruction correspondence and rebuilds its general simulation proof;
+  runtime-specific Sail premises remain open. Decoder coverage does not
+  prove execution of those routines.
 * [Kernel replay](tests/replay.py) uses the project Lean version to export
   the named theorems and their dependencies. It checks the list of
   exported theorems before running nanoda from Lean 4.35.0. Con-leche
