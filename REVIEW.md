@@ -16,7 +16,7 @@ CLI options, output formatting and process exits outside that contract.
 | Which executions does that cover? | [`MixedCalls.observed` and `path_of`](tests/MixedCalls.v), [`Reference.action`](tests/Reference.v) | Trace a return, a trap and a live fuel cut through suspended callers. The iff concerns the metered relation. It does not quantify over all unmetered WasmCert paths. |
 | What differs from WasmCert v1.0? | [`CoreNumbers.calculation`](tests/CoreNumbers.v), [`MemoryLoads`](tests/MemoryLoads.v.in) | Check the explicit rules for 36 numeric operations and five signed loads against Core, especially NaNs, signed zero, shifts and sign extension. |
 | What can a guest observe or change? | [`CapabilitySafety.guards`](tests/CapabilitySafety.v), [`ReadIsolation`](tests/ReadIsolation.v), [`MixedAllocation`](tests/MixedAllocation.v) | Check permission changes during linking, imported memory aliases, overlapping segments and what survives a startup trap. |
-| How much fuel suffices? | [`FuelReplay.minimum`](tests/FuelReplay.v), [AnTT fuel proof](proofs/Fuel.antt) | Distinguish shared limits from default per-call allowances. Check where a saturated step count stops guaranteeing success. |
+| How much fuel suffices? | [`FuelReplay.all_limits` and `minimum`](tests/FuelReplay.v), [AnTT fuel proof](proofs/Fuel.antt) | Check the first fault across shared limits, including zero and the maximum. Distinguish default per-call allowances and the effect of a saturated step count. |
 
 ## Check the connections
 
@@ -72,7 +72,7 @@ python3 -B tests/wasmcert.py "$HOME/tmp/rattle-wasm-runtime/leb128"
 
 On Debian 12 with the [Coq packages](README.md#shared-equations), run
 `python3 -B tests/wasmcert_proof.py`. Check the full `coqchk` context
-separately from the dependencies of the two command theorems. Those
+separately from the dependencies of the three command theorems. Those
 theorems use classical logic, functional extensionality, `sig_forall_dec`
 and `sig_not_dec`.
 

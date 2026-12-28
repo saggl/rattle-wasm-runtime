@@ -16,28 +16,35 @@ Proof.
   cbn [evaluate]. rewrite H. apply IHprefix. lia.
 Qed.
 
-(* Start with a successful report. During replay the shared allowance
-   may run out in any provider, the main start, or a later request. *)
-Section Successful.
-Variable answer : Q.response.
-Variables used pages : nat.
+(* Track the least shared limit even for a trap or rejection, where
+   there is no public counter. Above the saturation point each call
+   starts with the clipped bill, so the required limit is the largest
+   unclipped charge encountered along the way. *)
+Definition cap := 2^64 - 1.
+Definition within (limit : option nat) spent :=
+  forall total, limit = Some total -> spent <= total.
+Definition counted (report : Q.report) need :=
+  match report with
+  | Q.Success (_,used,_) => used = Nat.min need cap
+  | Q.Failure _ => True
+  end.
+Definition at_limit report need n := if lt_dec n need then Q.Failure Exhausted else report.
 
-Definition report := Q.Success (answer,used,pages).
-Definition replayed n := if lt_dec n used then Q.Failure Exhausted else report.
-
-(* A default run bills each call separately. At the maximum counter
-   value we cannot distinguish an exact count from saturation unless
-   the original execution had an explicit word-sized bound. *)
-Definition accurate limit :=
-  used < 2^64 - 1 \/ exists total, limit = Some total /\ total < 2^64.
+Section Replay.
+Variable report : Q.report.
 
 Definition stable (f : fuel -> Q.report) :=
-  forall limit spent, spent < 2^64 -> f (limit,spent) = report ->
-    spent <= used < 2^64 /\
-    forall n, spent <= n -> (n < used \/ accurate limit) -> f (Some n,spent) = replayed n.
+  forall limit spent, spent <= cap -> within limit spent ->
+    report <> Q.Failure Exhausted -> f (limit,spent) = report ->
+    exists need, spent <= need /\ within limit need /\ counted report need /\
+      forall n, spent <= n -> f (Some n,spent) = at_limit report need n.
 
 Lemma failure fault : stable (fun _ => Q.Failure fault).
-Proof. intros limit spent bound done. discriminate. Qed.
+Proof.
+  intros limit spent bound fits _ <-. exists spent.
+  split; [apply Nat.le_refl|]. split; [assumption|]. split; [exact I|].
+  intros n enough. unfold at_limit. destruct (lt_dec n spent); [lia|reflexivity].
+Qed.
 
 (* Charge one entry, then keep the entire continuation. In particular
    a start trap may be expected and continue into a successful batch. *)
@@ -50,30 +57,33 @@ Lemma execute all f s default (k : outcome -> fuel -> Q.report) :
     let cost := snd budget + (allowance - snd out) in
     k (fst out) (fst budget,cond (ltb cost (2^64)) cost (2^64-1))).
 Proof.
-  intros exhausted next limit spent bound.
+  intros exhausted next limit spent bound fits settled.
   cbn [fst snd]. set (a := match limit with Some n => n - spent | None => default end).
   destruct (evaluate a all f [] s) as [out left] eqn:run. cbn [fst snd].
   destruct (accounting _ _ _ _ _ _ _ run) as
     [[_ (g & stack & t & _ & ->)]|(cost & g & stack & t & total & path & terminal)].
-  { rewrite exhausted. discriminate. }
+  { rewrite exhausted. congruence. }
   rewrite bill. unfold billed. replace (a-left) with (S cost) by lia.
   intro ok. set (charge := spent + S cost) in *.
-  destruct (next out limit (Nat.min charge (2^64-1)) ltac:(lia) ok) as [le more].
-  split; [unfold charge in *; lia|].
-  intros n remaining condition.
-  assert (n < used \/ charge <= 2^64-1) as safe.
-  { destruct condition as [short|[small|(m & -> & size)]]; [now left|lia|].
-    right. unfold charge. unfold a in total. lia. }
+  assert (within limit charge) as inside.
+  { intros n eq. specialize (fits n eq). subst limit. unfold charge,a in *. lia. }
+  destruct (next out limit (Nat.min charge cap) (Nat.le_min_r _ _)
+    (fun n eq => Nat.le_trans _ _ _ (Nat.le_min_l _ _) (inside n eq)) settled ok)
+    as (need & start & finish & count & more).
+  exists (Nat.max charge need). split; [unfold charge; lia|]. split.
+  { intros n eq. apply Nat.max_lub; auto. }
+  split.
+  { unfold counted in *. destruct report as [[[value used] pages]|]; [|exact I].
+    rewrite count. lia. }
+  intros n remaining. unfold at_limit.
   destruct (lt_dec n charge) as [short|enough].
   - destruct (cut _ _ _ _ _ _ _ _ path (n-spent) ltac:(unfold charge in short; lia)) as [u stopped].
-    rewrite stopped. cbn [fst]. rewrite exhausted. unfold replayed.
-    destruct (lt_dec n used); [reflexivity|lia].
-  - assert (charge <= 2^64-1) as fits by lia.
-    rewrite Nat.min_l in more by assumption.
-    replace (n-spent) with (cost + S (n-charge)) by (unfold charge in *; lia).
+    rewrite stopped. cbn [fst]. rewrite exhausted. destruct (lt_dec n _); [reflexivity|lia].
+  - replace (n-spent) with (cost + S (n-charge)) by (unfold charge in *; lia).
     rewrite (resume_prefix _ _ _ _ _ _ _ _ path). cbn [evaluate]. rewrite terminal. cbn [fst snd].
     replace (cost + S (n-charge) - (n-charge)) with (S cost) by lia.
-    rewrite bill. unfold billed. fold charge. rewrite Nat.min_l by assumption. apply more; [lia|assumption].
+    rewrite bill. unfold billed. fold charge cap. rewrite more by lia.
+    unfold at_limit. destruct (lt_dec n need), (lt_dec n (Nat.max charge need)); try reflexivity; lia.
 Qed.
 
 Lemma call all addr args s (k : outcome -> fuel -> Q.report) :
@@ -94,9 +104,10 @@ Lemma requests all main hidden quota items :
   forall s results, stable (fun b => Q.requests all main hidden s b quota results items).
 Proof.
   induction items as [|[[name args] selector] items ih]; intros s results.
-  - cbn [Q.requests]. intros limit spent bound ok. unfold report in ok. cbn [snd] in ok.
-    injection ok as value count size. split; [lia|].
-    intros n enough _. unfold replayed. destruct (lt_dec n used); [lia|unfold report; now rewrite value,count,size].
+  - cbn [Q.requests]. intros limit spent bound fits _ <-. exists spent.
+    split; [apply Nat.le_refl|]. split; [assumption|]. split.
+    + cbn [counted snd]. now rewrite Nat.min_l.
+    + intros n enough. unfold at_limit. destruct (lt_dec n spent); [lia|reflexivity].
   - cbn [Q.requests fst snd].
     destruct (Q.request_id _ _ _ _) as [id|]; [|apply failure].
     destruct (at_index _ _) as [m|]; [|apply failure].
@@ -112,9 +123,9 @@ Definition continue (k : list instance -> store -> fuel -> Q.report) r :=
 
 Lemma same f g : (forall b, f b = g b) -> stable g -> stable f.
 Proof.
-  intros eq ok limit spent cap. rewrite eq. intros ran.
-  destruct (ok _ _ cap ran) as [le more]. split; [assumption|].
-  intros n enough condition. now rewrite eq,more.
+  intros eq ok limit spent bound fits settled. rewrite eq. intros ran.
+  destruct (ok _ _ bound fits settled ran) as (need & lower & upper & count & more).
+  exists need. do 3 (split; [assumption|]). intros n enough. now rewrite eq,more.
 Qed.
 
 Lemma startup all addr s (post : outcome -> fuel -> S.result) k :
@@ -158,36 +169,85 @@ Proof.
 Qed.
 
 Theorem invoke plan input mode items quota limit :
+  report <> Q.Failure Exhausted ->
   LinkedRequests.invoke plan input mode items limit quota = report ->
-  forall n, n < used \/ accurate limit ->
-    LinkedRequests.invoke plan input mode items (Some n) quota = replayed n.
+  exists need, within limit need /\ counted report need /\
+    forall n, LinkedRequests.invoke plan input mode items (Some n) quota = at_limit report need n.
 Proof.
   set (finish := fun all s b =>
     continue (fun a t remaining => Q.requests a (length all) (LinkedRequests.hidden mode) t
       remaining quota [] items) (S.instantiate all s b [] input mode)).
   assert (forall all s, stable (finish all s)) as ok.
   { intros all s. unfold finish. apply instantiate. intros. apply requests. }
-  pose proof (providers plan finish ok [] (Initialization.empty quota) limit 0
-    ltac:(apply Nat.neq_0_lt_0, Nat.pow_nonzero; discriminate)) as run.
-  intros success n. exact (proj2 (run success) n (Nat.le_0_l n)).
+  intros settled success.
+  destruct (providers plan finish ok [] (Initialization.empty quota) limit 0 (Nat.le_0_l _)
+    (fun n _ => Nat.le_0_l _) settled success) as (need & _ & upper & count & replay).
+  exists need. split; [assumption|]. split; [assumption|]. intro n. exact (replay n (Nat.le_0_l _)).
 Qed.
 
-End Successful.
+End Replay.
+
+Module R := RuntimeCorrectness.
+
+Theorem threshold inputs input mode items limit quota report :
+  report <> Q.Failure Exhausted ->
+  R.behavior inputs input mode items limit quota report ->
+  exists need, within limit need /\ counted report need /\
+    forall n reply, R.behavior inputs input mode items (Some n) quota reply <->
+      reply = at_limit report need n.
+Proof.
+  destruct (R.from_bytes inputs input) as (plan & main & _ & _ & _ & run).
+  intros settled done.
+  apply (proj1 (proj2 (run limit quota) mode items)) in done.
+  destruct (invoke _ _ _ _ _ _ _ settled done) as (need & upper & count & more).
+  exists need. split; [assumption|]. split; [assumption|].
+  intros n reply. rewrite (proj1 (proj2 (run (Some n) quota) mode items)), more.
+  split; apply eq_sym.
+Qed.
+
+Definition replayed answer used pages := at_limit (Q.Success (answer,used,pages)) used.
+Definition accurate used limit :=
+  used < cap \/ exists total, limit = Some total /\ total < 2^64.
 
 (* Replay the public relation from the very same input bytes. The
    smaller-budget result remains exact even at a saturated counter. *)
-Module R := RuntimeCorrectness.
-
 Theorem minimum inputs input mode items limit quota answer used pages :
   R.behavior inputs input mode items limit quota (Q.Success (answer,used,pages)) ->
   forall n, n < used \/ accurate used limit ->
     forall reply, R.behavior inputs input mode items (Some n) quota reply <->
       reply = replayed answer used pages n.
 Proof.
-  destruct (R.from_bytes inputs input) as (plan & main & _ & _ & _ & run).
   intros success n condition reply.
-  apply (proj1 (proj2 (run limit quota) mode items)) in success.
-  rewrite (proj1 (proj2 (run (Some n) quota) mode items)),
-    (invoke _ _ _ _ _ _ _ _ _ success n condition).
-  split; apply eq_sym.
+  destruct (threshold _ _ _ _ _ _ (Q.Success (answer,used,pages)) ltac:(discriminate) success)
+    as (need & fits & count & more).
+  rewrite more. unfold replayed,at_limit. cbn [counted] in count.
+  destruct (lt_dec n need), (lt_dec n used); try reflexivity.
+  - destruct condition as [short|[small|(total & -> & bound)]]; try lia.
+    specialize (fits total eq_refl). unfold cap in *. lia.
+  - lia.
+Qed.
+
+(* No prior run is required. With fixed inputs and page quota, this
+   classifies all explicit u64 fuel limits, including zero and MAX. *)
+Theorem all_limits inputs input mode items quota :
+  (forall n, n <= cap -> forall reply,
+    R.behavior inputs input mode items (Some n) quota reply <-> reply = Q.Failure Exhausted) \/
+  (exists need report, need <= cap /\ report <> Q.Failure Exhausted /\ counted report need /\
+    forall n reply, R.behavior inputs input mode items (Some n) quota reply <->
+      reply = at_limit report need n).
+Proof.
+  destruct (R.deterministic inputs input mode items (Some cap) quota) as (report & top & only).
+  assert (forall r : Q.report, {r = Q.Failure Exhausted} + {r <> Q.Failure Exhausted}) as classify.
+  { intros [answer|[]]; first [left; reflexivity|right; discriminate]. }
+  destruct (classify report) as [->|settled].
+  - left. intros n bound reply.
+    destruct (R.deterministic inputs input mode items (Some n) quota) as (r & ran & unique).
+    destruct (classify r) as [->|settled].
+    + split; [intro path; symmetry; now apply unique|now intros ->].
+    + destruct (threshold _ _ _ _ _ _ _ settled ran) as (need & fits & _ & more).
+      specialize (fits n eq_refl).
+      exfalso. apply settled. symmetry. apply only. apply more.
+      unfold at_limit. destruct (lt_dec cap need); [lia|reflexivity].
+  - right. destruct (threshold _ _ _ _ _ _ _ settled top) as (need & fits & count & more).
+    exists need,report. exact (conj (fits cap eq_refl) (conj settled (conj count more))).
 Qed.

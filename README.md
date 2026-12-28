@@ -875,6 +875,15 @@ entire replay. At 2⁶⁴ − 1 a default run may have saturated the counter.
 Every smaller limit still exhausts, but the count alone can no longer
 guarantee that a replay will succeed.
 
+[FuelReplay.all_limits](tests/FuelReplay.v) also covers traps, rejected
+commands and runs that exhaust every allowance. Fix the module bytes,
+providers, requests, startup mode and page quota. Either every explicit
+64-bit fuel limit yields `Exhausted`, or there is a least limit that
+produces a different report. Every smaller limit exhausts. Every larger
+limit produces that same report, including the first fault if there is
+one. This classification does not distinguish an infinite loop from
+other causes of exhaustion, such as a full output buffer.
+
 ### Exact results for startup and request batches
 
 [`Reports.public`](proofs/Reports.antt) proves that the public invocation
@@ -2896,8 +2905,8 @@ copies the signature tables and examples into equalities checked by Coq,
 and rechecks every proof file with `coqchk`. CI checks the full context
 for new axioms, including admitted proofs, and for disabled universe,
 recursion or positivity checks. It separately checks the assumptions
-of [`RuntimeCorrectness.from_prepared`](tests/RuntimeCorrectness.v) and
-[`FuelReplay.minimum`](tests/FuelReplay.v).
+of [`RuntimeCorrectness.from_prepared`](tests/RuntimeCorrectness.v),
+[`FuelReplay.minimum` and `FuelReplay.all_limits`](tests/FuelReplay.v).
 For example, WasmCert assumes that a host application exists in its
 progress proof. The combined theorem does not depend on that assumption.
 To reproduce it on Debian 12 with `ca-certificates`, `make`, `python3`,

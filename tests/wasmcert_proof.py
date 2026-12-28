@@ -1195,7 +1195,7 @@ def check_command_assumptions(theorem, report):
 
 def audit_commands(work, paths):
     # Keep these reports separate from the parallel build, one axiom per line.
-    for theorem in ("RuntimeCorrectness.from_prepared", "FuelReplay.minimum"):
+    for theorem in ("RuntimeCorrectness.from_prepared", "FuelReplay.minimum", "FuelReplay.all_limits"):
         (work / "Assumptions.v").write_text(
             f"From Proof Require {theorem.split('.')[0]}.\n"
             "Set Printing Width 10000.\n"
