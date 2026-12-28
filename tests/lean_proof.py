@@ -199,6 +199,7 @@ def main():
     modules = {
         "Integer": "add sub mul divU remU divS remS bitAnd bitOr bitXor shl shrU shrS rotR rotL "
                    "i32 i64 compared relation32 relation64",
+        "Relocate": "result",
         "Native": "deterministic i32 i64",
         "Division": "result",
         "Unary": "result",

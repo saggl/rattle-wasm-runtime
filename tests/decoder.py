@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import re
 from statistics import median
+import struct
 import subprocess
 import sys
 from time import perf_counter_ns
@@ -24,6 +25,50 @@ def lean_bytes(source, name):
     return bytes(int(byte, 16) for byte in literal[1:].split(","))
 
 
+def load_segments(image, rows):
+    """Check the load layout emitted by the pinned static PIE linker."""
+    loads = [row for row in rows if row[0] == "LOAD"]
+    if [row[6:-1] for row in loads] != [["R"], ["R", "E"], ["RW"]] or any(
+            row[0] == "INTERP" for row in rows):
+        raise SystemExit("Expected three static PIE segments for constants, code and data")
+    # This build maps file offsets at the same virtual offsets. Only the
+    # last segment has zero-filled pages. No page belongs to two mappings.
+    end = 0
+    for row in loads:
+        offset, addr, _, size, memory = (int(field, 16) for field in row[1:6])
+        if (offset != addr or addr != end or addr % 4096 or not 0 < size <= memory
+                or offset + size > len(image) or addr + memory > 2**64
+                or (row != loads[-1] and size != memory)):
+            raise SystemExit("Unexpected ELF load mapping")
+        end = addr + memory
+    text, data = (int(row[2], 16) for row in loads[1:])
+
+    return text, data, end
+
+
+def check_relocations(image, segments, startup, source):
+    def constant(name):
+        value, = re.findall(rf"^def {name} : Nat := (0x[0-9a-f]+)$", source, re.MULTILINE)
+        return int(value, 16)
+
+    # The static startup code uses RIP-relative addresses, not section
+    # names or the dynamic linker's choice of relocation table.
+    text, data, end = segments
+    first, stop = constant("first"), constant("stop")
+    if not first < stop <= text or (stop - first) % 24:
+        raise SystemExit("Expected complete Elf64_Rela records in read-only memory")
+    for dest, info, addend in struct.iter_unpack("<QQQ", image[first:stop]):
+        if info != 8 or not data <= dest <= end - 8 or addend >= end:
+            raise SystemExit(f"Unexpected relative relocation at {dest:#x}")
+    pc, code = constant("entry"), lean_bytes(source, "code")
+    addr, body = startup
+    if addr != int.from_bytes(image[24:32], "little") or not addr <= pc <= addr + len(body) - len(code):
+        raise SystemExit("Expected the relocation loop in the ELF entry point _start")
+    if image[pc:pc + len(code)] != code:
+        raise SystemExit("Relocation loop differs from Lean")
+    print(f"Matched {len(code)} startup bytes and checked {(stop - first) // 24} relative relocations")
+
+
 def check_native_code(executable):
     """Match the proved code and relative call targets in the executable ELF segment."""
     lean = Path(__file__).resolve().parents[1] / "lean"
@@ -32,6 +77,8 @@ def check_native_code(executable):
         raise SystemExit("Expected a little-endian x86-64 position-independent ELF")
     listing = subprocess.check_output(["readelf", "-Wls", executable], text=True)
     rows = [line.split() for line in listing.splitlines() if line.strip()]
+    segments = load_segments(image, rows)
+    text, data, _ = segments
 
     def locate(symbol, size=None):
         matches = [row for row in rows if row[-1] == symbol and row[3:5] == ["FUNC", "GLOBAL"]]
@@ -43,16 +90,9 @@ def check_native_code(executable):
         if size <= 0:
             raise SystemExit(f"Unexpected size of {symbol}")
         address = int(matches[0][1], 16)
-        segments = []
-        for row in rows:
-            if row[0] == "LOAD" and row[6:-1] == ["R", "E"]:
-                file_offset, base, _, length = (int(field, 16) for field in row[1:5])
-                start = file_offset + address - base
-                if base <= address and address + size <= base + length:
-                    segments.append(image[start:start + size])
-        if len(segments) != 1 or len(segments[0]) != size:
-            raise SystemExit(f"Expected {symbol} in one executable segment")
-        return address, segments[0]
+        if not text <= address <= data - size:
+            raise SystemExit(f"Expected {symbol} in the executable segment")
+        return address, image[address:address + size]
 
     def match(symbol, source, name="code"):
         expected = lean_bytes(source, name)
@@ -67,6 +107,7 @@ def check_native_code(executable):
         if target - entry != int(offset):
             raise SystemExit(f"{name} call target differs from Lean")
 
+    check_relocations(image, segments, locate("_start"), (lean / "Relocate.lean").read_text())
     match("wasm::integer::constant", (lean / "Constant.lean").read_text())
     match("wasm::integer::unary", (lean / "Unary.lean").read_text())
     match("wasm::memory::load", (lean / "Load.lean").read_text())

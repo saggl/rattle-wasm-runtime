@@ -1337,12 +1337,25 @@ text formatting are outside the proofs.
 
 ### Native code and trusted components
 
-The [native tests](tests/decoder.py) locate twenty symbols with GNU
-`readelf`, translate their virtual addresses through the executable
-ELF load segment and match all 3,785 bytes of fifteen routines against
-Lean. A change to the checked bytes or any of twelve call distances
-fails the build. Run [the build](#build-and-test) and the [Lean checks](#lean-4-checks)
+The [native tests](tests/decoder.py) locate 21 symbols with GNU
+`readelf`. They compare 3,840 bytes with Lean, covering 15 complete
+routines and the relocation loop in `_start`. A change to the checked
+bytes or any of twelve call distances fails the build. Run
+[the build](#build-and-test) and the [Lean checks](#lean-4-checks)
 on the same revision to reproduce both checks.
+
+**Startup relocations.** The pinned executable maps three disjoint
+regions for constants, code and writable data. Its own startup code
+reads 230 relative relocations. The native test checks the load
+mappings and reads the records at the addresses used by the loop.
+Every eight-byte write fits in the data segment.
+[Relocate.result](lean/Relocate.lean) checks the loop's 55 bytes,
+including the three PC-relative addresses and both jumps. For any
+load address where the image fits, the loop applies the records in
+order and preserves every byte outside the writable segment, including
+the code and the relocation table itself. This assumes the mapped bytes
+at loop entry. The Linux loader and the rest of `_start` remain outside
+the proof.
 
 **Command wrapper.** [Wrapper.lean](lean/Wrapper.lean) checks the
 378-byte `wasm::command` symbol. It follows six register and four stack
@@ -1574,13 +1587,14 @@ the same equations from the source. Each kernel checks its own theorem.
 The translations and the interpretation of primitive operations still
 require review. The Lean check treats warnings, including unfinished
 proofs, as errors and requires no additional Lean packages. CI also
-checks the transitive assumptions of the 52 public theorems listed in
+checks the transitive assumptions of the 53 public theorems listed in
 [the script](tests/lean_proof.py). Only `propext`, `Classical.choice`
 and `Quot.sound` are allowed. The
-[native proofs](#native-code-and-trusted-components) cover integer
-operations, signed constants, memory loads and writes, host writes, argument checks and the
-command wrapper. Floating point, control flow and the invocation body
-still need machine-code proofs.
+[native proofs](#native-code-and-trusted-components) cover startup
+relocations, integer operations, signed constants, memory loads and
+writes, host writes, argument checks and the command wrapper. Floating
+point, control flow and the invocation body still need machine-code
+proofs.
 
 ### Independent comparison with WasmCert
 

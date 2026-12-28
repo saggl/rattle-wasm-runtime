@@ -29,7 +29,9 @@ CLI options, output formatting and process exits outside that contract.
    statements. The translation and shared primitives still need review.
 2. Compare the disassembly of the tested executable with the block
    semantics in Lean. [`check_native_code`](tests/decoder.py) checks ELF
-   symbol bytes and relative call targets. Inspect register widths, flags,
+   symbol bytes and relative call targets. Compare the load mappings
+   and the records read by the loop in `_start` with the hypotheses of
+   [`Relocate.result`](lean/Relocate.lean). Inspect register widths, flags,
    stack and heap assumptions, and the contracts for calls out of each
    routine. [`Wrapper.result`](lean/Wrapper.lean) assumes that
    `wasm::execute::invoke` returns the correct report representation.
