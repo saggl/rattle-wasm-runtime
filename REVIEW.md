@@ -34,6 +34,10 @@ CLI options, output formatting and process exits outside that contract.
    Trace `local.tee` and a write to an imported global through
    `RuntimeInstruction.variables`. Check where `slot` gets its bound
    after earlier calls have changed the store.
+   In [RuntimeOperands.result](tests/RuntimeOperands.v.in), trace the
+   operand order of `select` and an integer division by zero. Check how
+   `typed` obtains both operand widths and how `integer_pair` rules out a
+   successful floating-point operation after a failed integer operation.
    Inspect the remaining `ticks` premise in `checked` and how
    [MixedCalls.raw_execution](tests/MixedCalls.v) carries agreement
    through a fuel cut. Check that the host index comes from the

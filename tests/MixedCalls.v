@@ -493,13 +493,15 @@ Proof.
     destruct current as [at_m (bodies & wasm & entry)].
     rewrite at_m in hit. injection hit as <-. rewrite wasm in impl. injection impl as <-.
     rewrite entry in decl. injection decl as <-.
-    assert ((op = 16 \/ op = 17) \/ (32 <= op <= 36) \/
-      (op <> 16 /\ op <> 17 /\ ~ (32 <= op <= 36))) as kind by lia.
-    destruct kind as [call|[variable|other]].
+    assert ((op = 16 \/ op = 17) \/ (32 <= op <= 36) \/ D.operand op \/
+      (op <> 16 /\ op <> 17 /\ ~ (32 <= op <= 36) /\ ~ D.operand op)) as kind.
+    { unfold D.operand,D.O.covered. destruct (D.O.supported op); intuition lia. }
+    destruct kind as [call|[variable|[operand|[direct [indirect [vars rest]]]]]].
     + eapply D.dispatch; [|exact sync|exact found|exact call].
       intros addr id tf provided. exact (proj1 (registered_at _ _ _ ready provided)).
     + eapply D.variables; [exact stable|exact paired|exact sync|exact found|exact variable].
-    + eapply ticks; [split; [exact at_m|now exists bodies]|exact found|lia|lia|lia].
+    + eapply D.stack_step; [exact sync|exact found|exact operand].
+    + eapply ticks; [split; [exact at_m|now exists bodies]|exact found|assumption..].
   - destruct current as [at_m (bodies & wasm & entry)].
     change (nth_error all (fst addr) = Some m) in at_m.
     rewrite loaded in at_m. injection at_m as ->.

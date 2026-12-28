@@ -3,9 +3,10 @@ From Coq Require Import List Arith Lia FunctionalExtensionality.
 From Wasm Require Import datatypes operations typing typing_inversion.
 From Proof Require Import StructuredExecution.
 From Proof Require Import IndexDecoding BodyStream StoreViews HostExecution MeteredCalls EntryExecution.
-From Proof Require CallExecution RuntimeImports Requests RuntimeCycle StateAccess MemoryExecution.
+From Proof Require CallExecution RuntimeImports Requests RuntimeCycle StateAccess MemoryExecution RuntimeOperands.
 Import ListNotations.
 Module R := RuntimeCycle.
+Module O := RuntimeOperands.
 Local Open Scope bool_scope.
 Local Notation result_type := TypingBridge.FrameRules.result_type.
 Local Opaque Nat.pow Nat.div Nat.modulo.
@@ -36,7 +37,7 @@ Record primitives := {
   control : list item -> position -> list nat -> item -> bool -> option (position * list nat);
   apply_memory : option ImportResolution.ResourceAddresses.memory_ref ->
     list nat -> list linear -> nat -> nat -> list nat -> option (list nat * list linear * nat);
-  execute_step : list nat -> item -> option (list nat)
+  arithmetic : O.floating
 }.
 
 Definition global_access (refs : list StoreEffects.global_ref) (values globs : list nat) op bytes :=
@@ -124,13 +125,15 @@ Definition implements ops all m code a prev s op bs :=
   R.project (call_instruction (tick ops) all m code (R.pending a,prev,s) (op,bs)) =
     instruction all m code (frame a) (stack prev) s (op,bs).
 
-(* Only the remaining control, memory and operand steps reached
+Definition operand op := op = 0 \/ O.covered op.
+
+(* Only the remaining control, memory and floating-point steps reached
    before a stop or fuel cut need a correspondence premise. *)
 Definition ticks ops all a prev s :=
   forall m body op bs,
     current all m (frame a) body ->
     nth_error (snd body) (pc (frame a)) = Some (op,bs) ->
-    op <> 16 -> op <> 17 -> ~ (32 <= op <= 36) ->
+    op <> 16 -> op <> 17 -> ~ (32 <= op <= 36) -> ~ operand op ->
     implements ops all m (snd body) a prev s op bs.
 
 Fixpoint checked ops all n (st : machine) : Prop :=
@@ -161,11 +164,11 @@ Proof.
     + destruct (write_byte s x) as [[state result]|[fault state]]; exact I.
 Qed.
 
-(* No call can be hidden in a block marker, a pending end or a return.
-   Recover its typing derivation and the operands before the call. *)
+(* Outside block delimiters and openers the current token is a leaf.
+   Recover the typing derivation and the operands before the step. *)
 Lemma typed_leaf mode bound all m body ctx rs w caller f cfg op bs :
   synced mode bound all m body ctx rs w caller f cfg ->
-  nth_error (snd body) (pc f) = Some (op,bs) -> 12 <= op ->
+  nth_error (snd body) (pc f) = Some (op,bs) -> ~ (2 <= op <= 11) ->
   exists owner ls vs raw i ts,
     bound (fst (address f)) owner /\ bs = bytes raw /\
     FunctionBridge.instruction op raw i /\
@@ -258,15 +261,6 @@ Proof.
   apply functional_extensionality. intros. rewrite LocalValues.read_write. reflexivity.
 Qed.
 
-Lemma last_value (xs : list nat) x :
-  nth_error (xs ++ [x]) (length (xs ++ [x])-1) = Some x /\
-  take (length (xs ++ [x])-1) (xs ++ [x]) = xs.
-Proof.
-  rewrite app_length. cbn [length]. rewrite Nat.add_sub.
-  unfold take. rewrite nth_error_app2,firstn_app,firstn_all,Nat.sub_diag by lia.
-  cbn [firstn nth_error]. now rewrite app_nil_r.
-Qed.
-
 Lemma local ops all m code a prev s op bs j rest :
   IndexDecoding.read bs = Some (j,rest) -> 32 <= op <= 34 ->
   (op <> 32 -> exists xs x, snd (fst a) = xs ++ [x]) ->
@@ -283,7 +277,7 @@ Proof.
   all: unfold LocalValues.local_access; rewrite field,at_index; cbn [fst snd cond eqb Nat.eqb R.project frame view].
   { unfold view. now rewrite rev_app_distr. }
   all: destruct (input ltac:(lia)) as (xs & x & ->).
-  all: destruct (last_value xs x) as [top pop]; rewrite top,pop,rev_app_distr;
+  all: destruct (O.last_value xs x) as [top pop]; rewrite top,pop,rev_app_distr;
     cbn [rev app R.project fst snd frame view cond eqb Nat.eqb]; rewrite write_local; try reflexivity.
   unfold view. now rewrite rev_app_distr.
 Qed.
@@ -310,7 +304,7 @@ Proof.
   - rewrite hit,(nth_error_nth _ _ _ hit).
     cbn [R.project frame fst snd]. unfold view. rewrite rev_app_distr. now destruct s.
   - destruct (write eq_refl) as (xs & y & ->).
-    destruct (last_value xs y) as [top pop]. rewrite top,pop.
+    destruct (O.last_value xs y) as [top pop]. rewrite top,pop.
     cbn [R.project frame fst snd]. unfold view. now rewrite rev_app_distr.
 Qed.
 
@@ -361,4 +355,62 @@ Proof.
       intros _. exact (nonempty _ _ _ _ _ input values).
   - apply in_combine_l,in_seq in H0. lia.
   - apply in_combine_l,in_seq in H. lia.
+Qed.
+
+Lemma fault op : O.division op -> failed_step op = Trap.
+Proof.
+  unfold O.division,failed_step,cond,leb. intros which.
+  match goal with |- (if ?b then _ else _) = _ => assert (b = true) as yes end.
+  { rewrite !Bool.orb_true_iff,!Bool.andb_true_iff,!Nat.leb_le. lia. }
+  now rewrite yes.
+Qed.
+
+Lemma plain ops all m code a prev s op bs :
+  O.covered op ->
+  O.agrees (arithmetic ops) op bs (snd (fst a)) ->
+  implements ops all m code a prev s op bs.
+Proof.
+  destruct a as [[[[[addr args] ret] [ip labels]] values] env].
+  unfold O.covered. intros kind [same fails]. cbn [fst snd] in same,fails.
+  assert (calls : eqb op 16 || eqb op 17 = false).
+  { rewrite Bool.orb_false_iff. unfold eqb. rewrite !Nat.eqb_neq. lia. }
+  assert (no_jump : leb 2 op && leb op 15 = false).
+  { rewrite Bool.andb_false_iff. unfold leb. rewrite !Nat.leb_gt. lia. }
+  assert (flat : structure op = false).
+  { unfold structure,opens,leb,eqb. rewrite !Bool.orb_false_iff,!Bool.andb_false_iff,
+      !Nat.leb_gt,!Nat.eqb_neq. lia. }
+  assert (live : eqb op 0 = false) by (apply Nat.eqb_neq; lia).
+  assert (vars : FrameSteps.variable op = false).
+  { unfold FrameSteps.variable,leb. rewrite Bool.andb_false_iff,!Nat.leb_gt. lia. }
+  assert (shared : global op = false).
+  { unfold global,eqb. rewrite Bool.orb_false_iff,!Nat.eqb_neq. lia. }
+  assert (mem : memory_op op = false).
+  { unfold memory_op,leb. rewrite Bool.andb_false_iff,!Nat.leb_gt. lia. }
+  unfold implements. cbn [R.pending call_instruction tick tick_rule advance instruction
+    ordinary frame view fst snd]. unfold NumericSteps.step,FrameSteps.move,cond.
+  rewrite calls,no_jump,flat,live,vars,shared,mem.
+  unfold FrameSteps.variable in vars. unfold global in shared. unfold memory_op in mem.
+  rewrite vars,shared,mem. cbn [operands frame view fst snd]. rewrite <- same.
+  destruct (O.execute_step _ _ _) as [xs|] eqn:out.
+  - reflexivity.
+  - rewrite (fault op (fails eq_refl)). reflexivity.
+Qed.
+
+Lemma stack_step ops all base w (p : CallExecution.program) m body ctx rs u caller a cfg prev s op bs :
+  synced (linked_scope true true) (CallExecution.bindings_match base w p true m ctx)
+    all m body ctx rs u caller (frame a) cfg ->
+  nth_error (snd body) (pc (frame a)) = Some (op,bs) -> operand op ->
+  implements ops all m (snd body) a prev s op bs.
+Proof.
+  intros sync found [->|kind].
+  - destruct a as [[[[[addr args] ret] [ip labels]] xs] env].
+    unfold implements. cbn [R.pending call_instruction tick tick_rule advance
+      fst snd cond eqb leb Nat.leb Nat.eqb orb andb].
+    rewrite O.unreachable. reflexivity.
+  - assert (leaf : ~ (2 <= op <= 11)) by (unfold O.covered in kind; lia).
+    destruct (typed_leaf _ _ _ _ _ _ _ _ _ _ _ _ _ sync found leaf)
+      as (owner & ls & vs & raw & i & ts & _ & -> & ins & legal & stack).
+    apply plain; [exact kind|].
+    eapply O.result with (tail:=ControlTargets.saved ls); [exact ins|exact legal| |exact kind].
+    unfold ControlTargets.words in stack. rewrite <- stack. now destruct a as [[[[[addr args] ret] control] xs] env].
 Qed.

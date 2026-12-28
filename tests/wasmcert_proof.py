@@ -417,6 +417,24 @@ def instruction_equations():
             equations(specs, "abbrev pub indirect :", "abbrev pub write_byte :"))
 
 
+def runtime_operands():
+    specs = Path(__file__).resolve().parents[1] / "specs"
+    rules = equations(specs / "Floating.antt", "abbrev pub float_unary :")
+    rules += equations(specs / "Lib.antt", "abbrev pub fixed_bits :", "pub data Fault :")
+    clauses = []
+    for rule in rules:
+        lhs, rhs = rule.split(" =", 1)
+        for source, target in (
+            ("(eq ", "(fp_eq "), ("(ne ", "(fp_ne "), ("(lt ", "(fp_lt "), ("(le ", "(fp_le "),
+            ("[ cond (eqb top 0) next first ]", "(cond (eqb top 0) next first :: nil)"),
+            ("[ value ]", "(value :: nil)"),
+            ("[ numeric_constant op bytes ]", "(numeric_constant op bytes :: nil)"),
+        ):
+            rhs = rhs.replace(source, target)
+        clauses.append(lhs + " =" + rhs)
+    return fill("RuntimeOperands", [], [], clauses)
+
+
 def runtime_instruction():
     specs = Path(__file__).resolve().parents[1] / "specs/Lib.antt"
     rules = equations(specs, "abbrev pub global_access :", "abbrev pub Activation :")
@@ -432,7 +450,7 @@ def runtime_instruction():
             rhs = rhs.replace(f"frame.{i}", field)
         if lhs.startswith("advance "):
             rhs = rhs.replace("apply_memory ", "apply_memory ops ")
-            rhs = rhs.replace("execute_step ", "execute_step ops ")
+            rhs = rhs.replace("execute_step ", "RuntimeOperands.execute_step (arithmetic ops) ")
             first, memory = rhs.split("apply_memory ops ")
             first = first.replace("pair.0", "(fst pair)").replace("pair.1", "(snd pair)")
             memory = memory.replace("pair.0", "(fst (fst pair))").replace("pair.1", "(snd (fst pair))")
@@ -1451,6 +1469,7 @@ def prove(work):
         "GuestTransitions": Path(__file__).with_name("GuestTransitions.v").read_text(),
         "MachineTrace": machine_trace(),
         "RuntimeCycle": runtime_cycle(),
+        "RuntimeOperands": runtime_operands(),
         "RuntimeInstruction": runtime_instruction(),
         "MixedExecution": Path(__file__).with_name("MixedExecution.v").read_text(),
         "HostHistory": Path(__file__).with_name("HostHistory.v").read_text(),
