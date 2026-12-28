@@ -2,7 +2,7 @@
 From Coq Require Import List Arith Lia ZArith.
 From Wasm Require Import datatypes operations typing.
 From Proof Require Import IndexDecoding FunctionBridge BodyStream StoreViews.
-From Proof Require IntegerBridge NumericSteps GuestTransitions FrameSteps OffsetEvaluation GlobalValues FrameExecution RuntimeFloat.
+From Proof Require IntegerBridge NumericSteps GuestTransitions FrameSteps OffsetEvaluation GlobalValues FrameExecution RuntimeCycle RuntimeFloat.
 Import ListNotations.
 Local Open Scope bool_scope.
 Local Opaque Nat.pow Nat.div Nat.modulo.
@@ -56,15 +56,6 @@ Proof.
     eapply Nat.lt_le_trans; [apply GlobalValues.little_bound|apply Nat.pow_le_mono_r; lia].
 Qed.
 
-Lemma last_value (xs : list nat) x :
-  nth_error (xs ++ [x]) (length (xs ++ [x])-1) = Some x /\
-  take (length (xs ++ [x])-1) (xs ++ [x]) = xs.
-Proof.
-  rewrite app_length. cbn [length]. rewrite Nat.add_sub.
-  unfold take. rewrite nth_error_app2,firstn_app,firstn_all,Nat.sub_diag by lia.
-  cbn [firstn nth_error]. now rewrite app_nil_r.
-Qed.
-
 Lemma pop xs op bs x :
   op <> 1 -> ~ (65 <= op <= 68) ->
   execute_step (xs ++ [x]) (op,bs) = execute_pop xs op x.
@@ -72,7 +63,7 @@ Proof.
   intros other range.
   assert (leb 65 op && leb op 68 = false) as not_const.
   { apply Bool.andb_false_iff. unfold leb. rewrite !Nat.leb_gt. lia. }
-  destruct (last_value xs x) as [top rest].
+  destruct (RuntimeCycle.last_value xs x) as [top rest]. fold take in rest.
   unfold execute_step,execute_rule,eqb,cond.
   now rewrite (proj2 (Nat.eqb_neq _ _) other),not_const,top,rest.
 Qed.
@@ -95,8 +86,8 @@ Proof.
   change ((match nth_error ((xs ++ [x]) ++ [y]) (length ((xs ++ [x]) ++ [y])-1) with
     | None => None
     | Some v => execute_binary (take (length ((xs ++ [x]) ++ [y])-1) ((xs ++ [x]) ++ [y])) 27 v z end) = Some (xs ++ [cond (eqb z 0) y x])).
-  destruct (last_value (xs ++ [x]) y) as [top rest].
-  destruct (last_value xs x) as [next below].
+  destruct (RuntimeCycle.last_value (xs ++ [x]) y) as [top rest]. fold take in rest.
+  destruct (RuntimeCycle.last_value xs x) as [next below]. fold take in below.
   rewrite top,rest. unfold execute_binary. now rewrite next,below.
 Qed.
 
@@ -350,7 +341,7 @@ Proof.
     rewrite rev_involutive in stack. subst xs. cbn [rev].
     rewrite pop by lia.
     unfold FrameSteps.reduce,FrameSteps.pop,execute_pop.
-    rewrite skip. destruct (last_value (rev tail) x) as [top rest].
+    rewrite skip. destruct (RuntimeCycle.last_value (rev tail) x) as [top rest]. fold take in rest.
     rewrite top,rest. unfold execute_binary. repeat outside. rewrite two.
     destruct pair as [equal failed]. rewrite <- equal.
     destruct (numeric_binary op x y) as [v|].

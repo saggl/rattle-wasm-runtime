@@ -184,6 +184,7 @@ Inductive synced : activation -> config -> Prop :=
     synced f (start_at ref ls vs rest)
 | pending_end f cfg tail :
     current all m f body -> skipn (pc f) code = (11,[]) :: tail ->
+    labels f <> [] ->
     synced (positioned f (control_at body f (11,[]))) cfg ->
     synced f cfg
 | pending_return f vs :
@@ -198,7 +199,7 @@ Lemma return_stack f cfg :
 Proof.
   intros state. destruct state as
     [f ref ls vs instrs [loaded [arity _]] nested [typed _] aligned|
-     f cfg tail loaded here ready|f vs loaded last stack types small].
+     f cfg tail loaded here nonempty ready|f vs loaded last stack types small].
   all: split; [assumption|intro past].
   - destruct aligned as [stack (tree & tail & corr & here & ctx)].
     rewrite skipn_all2 in here by assumption.
@@ -348,9 +349,8 @@ Proof.
   - eapply continuing; [exact (fetch_control _ _ _ _ _ _ _ (proj1 frame) here eq_refl)|exact reduce| |].
     { left. apply cursor; [exact (proj1 frame)|exact (present _ _ _ here)|].
       change (pc f < T.landing code (pc f+1) 0 false). unfold T.landing. lia. }
-    destruct finish as [hit aligned].
-    eapply pending_end; [exact (proj1 frame)|exact hit|].
-    apply (ready _ aligned).
+    destruct finish as [nonempty [hit aligned]].
+    eapply pending_end; [exact (proj1 frame)|exact hit|exact nonempty|apply (ready _ aligned)].
 Qed.
 
 Lemma finish_segment f ref ls vs :
@@ -519,9 +519,9 @@ Proof.
       * right. eexists _,_. split; [exact branch|]. split; [exact jump|].
         unfold MemoryExecution.surround. rewrite map_app, <- !app_assoc. apply rt_refl.
       * unfold T.resumed in resumed. cbn [repeat_body] in resumed.
-        destruct (destination _ _ _ _) as [[k labels'] xs] eqn:land.
-        destruct resumed as [hit linked].
-        eapply pending_end; [exact (proj1 frame)|exact hit|].
+        destruct (destination _ _ _ _) as [[k labels'] xs].
+        destruct resumed as [nonempty [hit linked]].
+        eapply pending_end; [exact (proj1 frame)|exact hit|exact nonempty|].
         apply running; [exact frame|exact (proj1 kept)| |exact linked].
         rewrite map_app,result. exact (proj1 (proj2 kept)).
 Qed.
@@ -773,7 +773,7 @@ Theorem one_step f cfg :
   tc_return C = Some rs -> synced f cfg -> progress f cfg.
 Proof.
   intros declared state. destruct state as
-    [f ref ls vs instrs frame nested typed aligned|f cfg tail loaded here ready|f vs loaded last stack types small].
+    [f ref ls vs instrs frame nested typed aligned|f cfg tail loaded here nonempty ready|f vs loaded last stack types small].
   - destruct aligned as [stack (tree & tail & corr & here & ctx)].
     destruct corr as [|op bs i rest xs ins linked|
       op results tree rest xs ys kind small inner linked|results yes no rest xs ys zs small left right linked].
@@ -839,7 +839,7 @@ Lemma change_store mode bound all m body C rs w caller f cfg :
 Proof.
   intros state. induction state; intros after.
   - eapply running; eassumption.
-  - eapply pending_end; [eassumption|eassumption|apply IHstate].
+  - eapply pending_end; [eassumption|eassumption|eassumption|apply IHstate].
   - eapply pending_return; eassumption.
 Qed.
 

@@ -47,9 +47,12 @@ CLI options, output formatting and process exits outside that contract.
    an imported memory after growth. Follow the offset through `read_exact`
    and `offset`, then compare the byte order and bounds checks in `write`.
    Check why replacing a slot on a failed growth leaves the store intact.
-   Inspect the remaining `ticks` premise in `checked` and how
-   [MixedCalls.raw_execution](tests/MixedCalls.v) carries agreement
-   through a fuel cut. Check that the host index comes from the
+   In [RuntimeControl.result](tests/RuntimeControl.v.in), trace a
+   `br_table` default target through nested blocks. Compare the label
+   retained for a pending `end` with the one kept for a loop. Check
+   how `step_fit` bounds the depth at a loop entry and how
+   [MixedCalls.raw_execution](tests/MixedCalls.v) carries that bound
+   through calls and returns. Check that the host index comes from the
    [loader](tests/MixedLinking.v) and the one-result bound comes from
    [the typed control stack](tests/StructuredExecution.v).
 2. Compare the disassembly of the tested executable with the block

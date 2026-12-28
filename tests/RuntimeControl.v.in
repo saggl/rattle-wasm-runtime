@@ -1,0 +1,436 @@
+(* SPDX-License-Identifier: Apache-2.0 *)
+From Coq Require Import List Arith Lia.
+From Wasm Require Import datatypes operations typing typing_inversion.
+From Proof Require Import IndexDecoding FunctionBridge BodyStream StoreViews MeteredCalls.
+From Proof Require ControlTargets ControlExecution RuntimeCycle StructuredExecution FrameExecution.
+Import ListNotations.
+Local Open Scope bool_scope.
+Local Opaque Nat.pow Nat.div Nat.modulo.
+Module T := ControlTargets.
+Module C := ControlExecution.
+Local Notation take := firstn.
+Definition position := (nat * list T.label)%type.
+Definition transfer_result := option (position * list nat).
+
+Fixpoint skip_items (xs : list token) pc depth alternative :=
+  match xs with
+  | [] => @skip_items [] _ _ _@
+  | item :: rest => @skip_items (item ∷ rest) pc depth alternative@
+  end.
+Definition skip code start depth alternative := @skip code start depth alternative@.
+Fixpoint target_entry n bytes :=
+  match n with
+  | 0 => @target_entry zero bytes@
+  | S remaining => @target_entry (suc left) bytes@
+  end.
+Definition target_label bytes selector := @target_label bytes selector@.
+Definition unwind (values : list nat) base result := @unwind values base result@.
+Definition transfer (code : list token) next (labels : list T.label) values depth returns :
+    transfer_result := @transfer code next labels values depth returns@.
+Definition open_at next (labels : list T.label) (values : list nat) op tag pc :
+    transfer_result := @open_at next labels values op tag pc@.
+Definition open_label code next labels (values : list nat) op bytes :=
+  match bytes with
+  | [] => @open_label _ _ _ _ _ []@
+  | tag :: _ => @open_label code next labels values op (tag ∷ _)@
+  end.
+Definition direct_branch code next labels values bytes returns :=
+  @direct_branch code next labels values bytes returns@.
+Definition control code (where_ : position) (values : list nat) (item : token) returns :=
+  let '(next,labels) := where_ in
+  let '(op,bytes) := item in
+  @control code (next, labels) values (op, bytes) returns@.
+
+(* A nonempty suffix at the modeled landing means the scanner found
+   its delimiter before the input ran out. *)
+Lemma scan xs pc d alt : T.scan xs d alt <> [] ->
+  skip_items xs pc d alt = Some (pc + T.distance xs d alt).
+Proof.
+  revert pc d. induction xs as [|[op bs] xs ih]; intros pc d; [now intros bad; destruct bad|].
+  unfold T.scan. cbn [skip_items T.distance fst]. unfold cond.
+  destruct (eqb op 11) eqn:close.
+  - apply Nat.eqb_eq in close. subst op.
+    destruct (eqb d 0) eqn:depth; cbn [andb].
+    + now rewrite Nat.add_0_r.
+    + cbn [andb]. intros found. rewrite ih by exact found. f_equal. lia.
+  - rewrite Bool.andb_false_r.
+    rewrite (Bool.andb_comm (eqb op 5 && alt)), (Bool.andb_comm (eqb op 5) alt), Bool.andb_assoc.
+    destruct (eqb d 0 && alt && eqb op 5); [reflexivity|].
+    intros found. rewrite ih by exact found. f_equal. lia.
+Qed.
+
+Lemma landing code pc d alt :
+  d <= pc -> T.scan (skipn pc code) d alt <> [] ->
+  skip code pc d alt = Some (T.landing code pc d alt).
+Proof.
+  intros depth found. assert (pc <= length code) as inside.
+  { destruct (le_dec pc (length code)); [assumption|].
+    rewrite skipn_all2 in found by lia. now destruct found. }
+  unfold skip,leb,cond. rewrite (proj2 (Nat.leb_le _ _) depth),
+    (proj2 (Nat.leb_le _ _) inside). now apply scan.
+Qed.
+
+Lemma entries bs ids last d : IndexDecoding.fields bs ids last -> field_at last d [] ->
+  forall x, target_entry (Nat.min x (length ids)) (bytes bs) = Some (nth x ids d).
+Proof.
+  intros fields. induction fields; intros hit [|x]; unfold field_at in *;
+    cbn [length Nat.min target_entry nth]; now rewrite ?H,?hit,?IHfields by assumption.
+Qed.
+
+Lemma table bs ids d x : table_bytes bs ids d ->
+  target_label (bytes bs) x = Some (nth x ids d).
+Proof.
+  intros (mid & last & count & fields & final). unfold target_label,cond,ltb.
+  unfold field_at in count. rewrite count.
+  pose proof (entries _ _ _ _ fields final x) as select.
+  destruct (x <? length ids) eqn:lt.
+  - apply Nat.ltb_lt in lt. now rewrite Nat.min_l in select by lia.
+  - apply Nat.ltb_ge in lt. now rewrite Nat.min_r in select by lia.
+Qed.
+
+Definition pack (p : T.position) : position * list nat :=
+  let '(ip,labels,xs) := p in ((ip,rev labels),rev xs).
+
+Lemma kept (keep : bool) vs discard below :
+  length vs = (if keep then 1 else 0) ->
+  unwind (rev (T.words vs ++ discard ++ below)) (length below) keep =
+    Some (rev (T.words vs ++ below)).
+Proof.
+  destruct keep,vs as [|v [|w ws]]; cbn [length]; try discriminate; intros _.
+  - change (unwind (rev (GlobalValues.word v :: discard ++ below)) (length below) true =
+      Some (rev (GlobalValues.word v :: below))).
+    cbn [rev]. destruct (RuntimeCycle.last_value (rev (discard ++ below)) (GlobalValues.word v))
+      as [top pop]. unfold unwind. rewrite top,pop.
+    cbn [cond]. rewrite rev_app_distr,firstn_app,rev_length,Nat.sub_diag.
+    rewrite <- (rev_length below) at 1. now rewrite firstn_all,app_nil_r.
+  - cbn [T.words map rev app unwind cond].
+    rewrite rev_app_distr,firstn_app,rev_length,Nat.sub_diag.
+    rewrite <- (rev_length below) at 1. now rewrite firstn_all,app_nil_r.
+Qed.
+
+Lemma leaving code next labels vs below (returns : bool) :
+  length vs = (if returns then 1 else 0) ->
+  transfer code next (rev labels) (rev (T.words vs ++ below)) (length labels) returns =
+    Some (pack (length code,[],T.words vs)).
+Proof.
+  intros count. unfold transfer. rewrite rev_length. unfold eqb. rewrite Nat.eqb_refl.
+  pose proof (kept returns vs below [] count) as cut.
+  rewrite !app_nil_r in cut. cbn [length] in cut. now rewrite cut.
+Qed.
+
+Lemma scoped code next inner outer back (keep : bool) vs discard below returns tail :
+  length inner <= next -> T.closes (skipn next code) (length inner) tail ->
+  length vs = (if keep then 1 else 0) ->
+  let labels := inner ++ (back,length below,keep) :: outer in
+  let values := T.words vs ++ discard ++ below in
+  transfer code next (rev labels) (rev values) (length inner) returns =
+    Some (pack (T.jump code next labels values (length inner) returns)).
+Proof.
+  intros depth closed count labels values.
+  assert (skip code next (length inner) false =
+      Some (T.landing code next (length inner) false)) as hit.
+  { apply landing; [assumption|]. now rewrite (T.end_target _ _ _ closed). }
+  unfold labels,values. rewrite (T.jump_scope _ _ _ _ _ _ _ _ _ _ count).
+  unfold transfer,eqb,ltb. rewrite rev_length,app_length. cbn [length].
+  rewrite (proj2 (Nat.eqb_neq (length inner) (length inner + S (length outer))) ltac:(lia)),
+    (proj2 (Nat.ltb_ge (length inner + S (length outer)) (length inner)) ltac:(lia)).
+  replace (length inner + S (length outer) - length inner) with (S (length outer)) by lia.
+  replace (S (length outer) - 1) with (length outer) by lia.
+  rewrite (rev_app_distr inner _). cbn [rev].
+  rewrite nth_error_app1 by (rewrite app_length,rev_length; cbn; lia).
+  rewrite nth_error_app2,rev_length,Nat.sub_diag by (rewrite rev_length; lia).
+  cbn [nth_error cond]. rewrite (kept _ _ _ _ count).
+  replace (S (length outer)) with (length (rev outer ++ [(back,length below,keep)]))
+    by (rewrite app_length,rev_length; cbn; lia).
+  rewrite firstn_app,firstn_all,Nat.sub_diag. cbn [firstn]. rewrite app_nil_r.
+  destruct back; [reflexivity|now rewrite hit].
+Qed.
+
+Local Notation context_at := StructuredExecution.context_at.
+Local Notation target := StructuredExecution.target.
+
+Lemma branch code next labels ls vs rest d returns rs ctx base ts :
+  length labels <= next ->
+  length rs = (if returns : bool then 1 else 0) ->
+  plop2 (context_at ctx rs ls) d ts = true -> map typeof vs = base ++ ts ->
+  T.aligned code (next,labels,T.words vs ++ T.saved ls) ls vs rest ->
+  transfer code next (rev labels) (rev (T.words vs ++ T.saved ls)) d returns =
+    Some (pack (T.jump code next labels (T.words vs ++ T.saved ls) d returns)).
+Proof.
+  intros depth arity typed stack [_ (tree & xs & suffix & after & scopes)].
+  destruct (FrameExecution.split_types _ _ _ stack) as (below & results & -> & _ & types).
+  destruct (StructuredExecution.target_at _ _ _ _ _ typed)
+    as [[-> ->]|(inner & l & outer & -> & -> & ->)].
+  - assert (count : length results = (if returns then 1 else 0)).
+    { now rewrite <- (map_length typeof results),types. }
+    rewrite T.words_app, <- app_assoc, <- (T.same_depth _ _ _ _ scopes),
+      (T.jump_exit _ _ _ _ _ _ count). now apply leaving.
+  - destruct (T.find_target _ _ _ _ _ _ scopes) as
+      (skipped & back & remaining & t & tail & marker & size & -> & _ & _ & _ & limit & closed).
+    rewrite T.words_app,T.saved_app, <- !app_assoc.
+    replace (T.words below ++ T.saved inner ++ T.saved (l::outer))
+      with ((T.words below ++ T.saved inner) ++ T.saved (l::outer)) by now rewrite app_assoc.
+    unfold T.address. rewrite <- size. apply scoped with (tail:=emit t tail).
+    + rewrite app_length in depth. exact (Nat.le_trans _ _ _ (Nat.le_add_r _ _) depth).
+    + rewrite <- size in closed. rewrite after. eapply T.close_body; eassumption.
+    + rewrite <- (map_length typeof results),types. unfold T.keeps,target,C.arity.
+      unfold C.arity in limit. destruct (C.repeat_body l); [reflexivity|].
+      destruct (length (C.outputs l)) as [|[|k]]; try reflexivity; lia.
+Qed.
+
+Definition agrees code ip labels values op bs returns :=
+  structure op = true /\
+  control code (ip+1,rev labels) (rev values) (op,bs) returns =
+    Some (pack (T.advance code ip labels values (op,bs) returns)).
+
+Lemma leaf code ip labels ls vs rest op bs i returns rs ctx ts :
+  2 <= op <= 15 -> FunctionBridge.instruction op bs i ->
+  length labels <= ip -> length rs = (if returns : bool then 1 else 0) ->
+  tc_return ctx = Some rs ->
+  be_typing (context_at ctx rs ls) [i] (Tf (map typeof vs) ts) ->
+  T.aligned code (ip+1,labels,T.words vs ++ T.saved ls) ls vs rest ->
+  agrees code ip labels (T.words vs ++ T.saved ls) op (bytes bs) returns.
+Proof.
+  intros range ins depth arity declared typed aligned.
+  assert (length labels <= ip+1) as bound by lia.
+  destruct ins; try lia.
+  - destruct (Return_typing typed) as (ret & base & input & returns_eq).
+    change (tc_return ctx = Some ret) in returns_eq. rewrite declared in returns_eq.
+    injection returns_eq as <-.
+    destruct (FrameExecution.split_types _ _ _ input) as (below & results & -> & _ & same).
+    assert (count : length results = (if returns then 1 else 0)).
+    { now rewrite <- (map_length typeof results),same. }
+    split; [reflexivity|]. rewrite T.words_app, <- app_assoc.
+    cbn [control T.advance leb Nat.leb eqb Nat.eqb cond]. rewrite rev_length.
+    rewrite leaving by assumption. rewrite <- (T.jump_exit code (ip+1) labels results
+      (T.words below ++ T.saved ls) returns count).
+    unfold T.jump,cond,eqb. now rewrite Nat.eqb_refl.
+  - destruct (Break_typing typed) as (result & base & _ & lookup & input).
+    split; [reflexivity|]. rewrite (T.branch _ _ _ _ _ _ _ H).
+    unfold field_at in H. cbn [control direct_branch leb Nat.leb eqb Nat.eqb cond].
+    unfold direct_branch. rewrite H. eapply branch; eassumption.
+  - destruct (Br_if_typing typed) as (base & result & types & input & _ & lookup).
+    destruct (StateExecution.pop_word _ _ input) as (below & c & -> & same).
+    destruct aligned as [_ after].
+    split; [reflexivity|]. rewrite T.words_app, <- app_assoc.
+    cbn [T.words map rev app]. rewrite (T.conditional _ _ _ _ _ _ _ _ H).
+    unfold field_at in H.
+    destruct (RuntimeCycle.last_value (rev (T.words below ++ T.saved ls))
+      (GlobalValues.word (VAL_int32 c))) as [top pop].
+    cbn [control leb Nat.leb eqb Nat.eqb cond rev]. unfold direct_branch.
+    rewrite top,pop,H,T.condition_word.
+    destruct (C.condition c); [|reflexivity].
+    eapply branch with (rest:=rest); [exact bound|exact arity|exact lookup|rewrite same; exact types|now split].
+  - destruct (Br_table_typing typed) as (base & result & input & targets).
+    rewrite seq.catA in input. destruct (StateExecution.pop_word _ _ input) as (below & c & -> & same).
+    destruct aligned as [_ after].
+    split; [reflexivity|]. rewrite T.words_app, <- app_assoc.
+    cbn [T.words map rev app]. rewrite (T.dispatch _ _ _ _ _ _ _ _ _ H).
+    destruct (RuntimeCycle.last_value (rev (T.words below ++ T.saved ls))
+      (GlobalValues.word (VAL_int32 c))) as [top pop].
+    cbn [control leb Nat.leb eqb Nat.eqb cond rev]. rewrite top,pop,(table _ _ _ _ H).
+    pose proof (StructuredExecution.selected_target _ _ _ _ (Wasm_int.nat_of_uint i32m c) targets) as lookup.
+    eapply branch with (rest:=rest); [exact bound|exact arity|exact lookup|exact same|now split].
+  - apply in_combine_l,in_seq in H0. lia.
+  - apply in_combine_l,in_seq in H0. lia.
+  - apply in_combine_l,in_seq in H. lia.
+Qed.
+
+Lemma close code ip labels xs ret : labels <> [] ->
+  agrees code ip labels xs 11 [] ret.
+Proof.
+  intros nonempty. destruct labels as [|l labels]; [contradiction|].
+  destruct (RuntimeCycle.last_value (rev labels) l) as [top pop].
+  split; [reflexivity|]. cbn [control leb Nat.leb eqb Nat.eqb cond rev]. now rewrite top,pop.
+Qed.
+
+Lemma finish (code : list token) ip labels ls xs op bs ret :
+  skipn ip code = (op,bs) :: skipn (ip+1) code ->
+  T.context code (skipn ip code) labels ls ->
+  agrees code ip labels xs op bs ret.
+Proof.
+  intros hit context. rewrite hit in context.
+  inversion context as [|l outer prev tail tree back more out rest dest arity]; subst.
+  inversion dest; subst.
+  - match goal with d : T.marker _ _ |- _ => inversion d; subst end.
+    + now apply close.
+    + split; [reflexivity|]. cbn [control T.advance leb Nat.leb eqb Nat.eqb cond].
+      rewrite landing; [reflexivity|lia|].
+      match goal with
+      | eq : emit ?arm _ = skipn _ _, body : corresponds ?arm _ |- _ =>
+          rewrite <- eq,(T.scan_body _ _ _ _ _ body); discriminate
+      end.
+  - now apply close.
+Qed.
+
+Lemma enter code ip labels xs op tag ret : op = 2 \/ op = 3 ->
+  agrees code ip labels xs op [tag] ret.
+Proof.
+  intros [->| ->]; split; try reflexivity;
+    cbn [control open_label open_at pack T.advance rev leb Nat.leb eqb Nat.eqb cond get_or nth];
+    try unfold open_at; rewrite rev_length; now destruct (eqb tag 64).
+Qed.
+
+Lemma choose code ip labels xs tag ret test :
+  T.scan (skipn (ip+1) code) 0 true <> [] ->
+  agrees code ip labels (test :: xs) 4 [tag] ret.
+Proof.
+  intros found. split; [reflexivity|].
+  destruct (RuntimeCycle.last_value (rev xs) test) as [top pop].
+  cbn [control open_label T.advance rev leb Nat.leb eqb Nat.eqb cond get_or nth skipn andb].
+  rewrite top,pop,landing by (assumption || lia).
+  destruct (eqb test 0); cbn [cond open_at pack rev]; try unfold open_at; rewrite rev_length;
+    now destruct (eqb tag 64).
+Qed.
+
+Lemma condition code ip labels xs ret tag yes no ctx vs ts :
+  be_typing ctx [BI_if (Tf [] (TypingBridge.BodyRules.block_result tag)) yes no] (Tf (map typeof vs) ts) ->
+  T.scan (skipn (ip+1) code) 0 true <> [] ->
+  agrees code ip labels (T.words vs ++ xs) 4 [tag] ret.
+Proof.
+  intros one found. destruct (If_typing one) as (base & input & _).
+  destruct (StateExecution.pop_word _ _ input) as (below & c & -> & _).
+  rewrite T.words_app, <- app_assoc. now apply choose.
+Qed.
+
+Lemma cursor_suffix {A} (xs : list A) i x :
+  nth_error xs i = Some x -> skipn i xs = x :: skipn (i+1) xs.
+Proof.
+  revert xs. induction i as [|i ih]; intros [|y ys] hit; try discriminate.
+  - now injection hit as ->.
+  - exact (ih ys hit).
+Qed.
+
+(* Only decoded control instructions can occur in a synchronized
+   frame. At a pending end the branch proof retains the label to pop. *)
+Theorem result mode bound all m body ctx rs u caller f cfg op bs :
+  StructuredExecution.synced mode bound all m body ctx rs u caller f cfg ->
+  tc_return ctx = Some rs ->
+  length (labels f) <= pc f ->
+  nth_error (snd body) (pc f) = Some (op,bs) -> 2 <= op <= 15 ->
+  agrees (snd body) (pc f) (labels f) (operands f) op bs (returns f).
+Proof.
+  intros sync declared depth found range.
+  pose proof (cursor_suffix _ _ _ found) as hit.
+  destruct sync as [f ref ls vs instrs [_ [arity _]] nested typed aligned|
+    f cfg tail loaded here nonempty pending|f vs loaded here values types small].
+  - destruct aligned as [stack (tree & tail & corr & here & scopes)].
+    rewrite hit in here. rewrite stack.
+    destruct corr as [|opcode raw i tree rest ins linked|
+      opcode results tree rest xs ys kind small inner linked|
+      results yes no rest xs ys zs small left right linked].
+    + cbn [emit] in here. subst tail. eapply finish; [exact hit|]. rewrite hit. exact scopes.
+    + injection here as -> -> after.
+      destruct (StructuredExecution.split_head _ _ _ _ _ _ typed) as (ts & one & _).
+      eapply leaf with (rest:=rest); [exact range|exact ins|exact depth|exact arity|exact declared|exact one|].
+      split; [reflexivity|]. exists tree,tail. auto.
+    + injection here as -> -> after.
+      destruct kind as [->|[->| ->]]; try solve [apply enter; auto].
+      destruct (StructuredExecution.split_head _ _ _ _ _ _ typed) as (ts & one & _).
+      eapply condition; [exact one|]. rewrite after,(T.scan_body _ _ _ _ _ inner). discriminate.
+    + injection here as -> -> after.
+      destruct (StructuredExecution.split_head _ _ _ _ _ _ typed) as (ts & one & _).
+      eapply condition; [exact one|]. rewrite after,(T.scan_body _ _ _ _ _ left).
+      change (emit no ((11,[]) :: emit rest tail) <> []).
+      rewrite T.emit_append. intros empty. apply app_eq_nil in empty as [_ bad]. discriminate.
+  - rewrite hit in here. injection here as -> -> _. now apply close.
+  - congruence.
+Qed.
+
+(* Lib.skip checks that the nesting depth fits in the prefix already
+   consumed. A loop can move the cursor backwards, so record the same
+   bound at its entry for the suffix of labels the jump will retain. *)
+Fixpoint entries_fit (ls : list T.label) : Prop :=
+  match ls with
+  | [] => True
+  | (back,_,_) :: outer =>
+      (match back with Some ip => length ls <= ip | None => True end) /\
+      entries_fit outer
+  end.
+
+Definition fits (p : T.position) :=
+  length (snd (fst p)) <= fst (fst p) /\ entries_fit (snd (fst p)).
+
+Lemma suffix_fit ls d :
+  entries_fit ls -> entries_fit (skipn d ls) /\
+    match fst (fst (get_or ls d (None,0,false))) with
+    | Some ip => length (skipn d ls) <= ip
+    | None => True
+    end.
+Proof.
+  revert ls. induction d as [|d ih]; intros [|[[back h] keep] ls] ok;
+    cbn [skipn get_or nth fst]; try (now split).
+  - exact (conj ok (proj1 ok)).
+  - exact (ih _ (proj2 ok)).
+Qed.
+
+Lemma jump_fit code ip ls xs d ret :
+  length ls <= ip -> entries_fit ls -> fits (T.jump code ip ls xs d ret).
+Proof.
+  intros depth ok. destruct (suffix_fit _ d ok) as [kept entry].
+  unfold T.jump,cond. destruct (eqb _ _); [split; [apply Nat.le_0_l|exact I]|].
+  unfold fits. cbn [fst snd]. split; [|exact kept].
+  destruct (fst (fst (get_or ls d (None,0,false)))); [exact entry|].
+  unfold T.landing. rewrite skipn_length. lia.
+Qed.
+
+Lemma advance_fit code ip ls xs op bs ret :
+  length ls <= ip -> entries_fit ls ->
+  fits (T.advance code ip ls xs (op,bs) ret).
+Proof.
+  intros depth ok. unfold T.advance,cond.
+  destruct (eqb op 15); [split; [apply Nat.le_0_l|exact I]|].
+  destruct (eqb op 14); [apply jump_fit; auto; lia|].
+  destruct (eqb op 13).
+  { destruct (eqb _ 0); [unfold fits; cbn [fst snd]; split; [lia|assumption]|apply jump_fit; auto; lia]. }
+  destruct (eqb op 12); [apply jump_fit; auto; lia|].
+  unfold fits. destruct (eqb op 11); cbn [fst snd].
+  { split; [rewrite skipn_length; lia|exact (proj1 (suffix_fit _ 1 ok))]. }
+  destruct (eqb op 5); cbn [fst snd]; [split; [unfold T.landing; lia|assumption]|].
+  cbn [fits fst snd entries_fit length]. split.
+  - destruct (_ && _); unfold T.landing; lia.
+  - split; [destruct (eqb op 3); [lia|exact I]|assumption].
+Qed.
+
+Definition valid (f : activation) := length (labels f) <= pc f /\ entries_fit (labels f).
+Definition preserved step :=
+  match step with
+  | More f prev _ => valid f /\ Forall valid prev
+  | Done _ => True
+  end.
+
+Lemma saved all addr f prev s :
+  valid f -> Forall valid prev -> preserved (MeteredCalls.enter all addr f prev s).
+Proof.
+  intros ok callers. unfold MeteredCalls.enter,cond. destruct (nth_error all _) as [m|]; [|exact I].
+  destruct (nth_error (funcs m) _) as [[id [ps rs]]|]; [|exact I].
+  destruct (ltb _ _); [|exact I]. split; [now split|]. now constructor.
+Qed.
+
+Lemma returned xs prev s :
+  Forall valid prev -> preserved (leave xs prev s).
+Proof. intros callers. inversion callers; subst; [exact I|now split]. Qed.
+
+Lemma step_fit all f prev s :
+  valid f -> Forall valid prev -> preserved (step_once all f prev s).
+Proof.
+  intros [depth ok] callers.
+  unfold step_once. destruct (nth_error all _) as [m|]; [|exact I].
+  destruct (code m) as [bodies|data|].
+  - destruct (nth_error bodies _) as [body|]; [|exact I].
+    destruct (nth_error (snd body) _) as [[op bs]|]; [|now apply returned].
+    assert (valid (next f)) as advanced by (split; [change (length (labels f) <= pc f+1); lia|exact ok]).
+    unfold instruction,cond. destruct (eqb op 16 || eqb op 17).
+    + unfold call,cond. destruct (eqb op 16); [now apply saved|].
+      destruct (resolve _ _ _ _ _); [apply saved; assumption|exact I].
+    + destruct (structure op).
+      { split; [apply advance_fit; assumption|exact callers]. }
+      destruct (eqb op 0); [exact I|]. unfold ordinary,cond.
+      destruct (global op); [now split|]. destruct (memory_op op).
+      * destruct (StoreEffects.access _ _ _ _ _) as [[t xs]|]; [now split|exact I].
+      * destruct (NumericSteps.step _ _ _) as [[xs env]|]; [now split|exact I].
+  - destruct (HostExecution.read _ _ _) as [[t [x|]]|]; try now apply returned.
+    exact I.
+  - destruct (HostExecution.write _ _) as [[t [x|]]|]; try now apply returned.
+    exact I.
+Qed.

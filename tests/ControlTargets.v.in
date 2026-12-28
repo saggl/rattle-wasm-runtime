@@ -341,7 +341,7 @@ Definition resumed code p l ls vs :=
   match C.repeat_body l with
   | None =>
       let '(pc,labels,stack) := (p : position) in
-      skipn pc code = (11,[]) :: skipn (pc+1) code /\
+      labels <> [] /\ skipn pc code = (11,[]) :: skipn (pc+1) code /\
       aligned code (advance code pc labels stack (11,[]) false) ls (C.pending l ++ vs) (C.suffix l)
   | Some body => aligned code p (l :: ls) vs body
   end.
@@ -366,7 +366,7 @@ Proof.
   unfold resumed. inversion dest; subst.
   - cbn [advance cond skipn].
     pose proof (forward _ _ _ _ dest_at_pc) as hit.
-    rewrite (advance_pc _ _ _ _ hit), hit. split; [reflexivity|].
+    rewrite (advance_pc _ _ _ _ hit), hit. split; [discriminate|]. split; [reflexivity|].
     split; [rewrite words_app, <- app_assoc; reflexivity|].
     exists t,tail. repeat split; try assumption. now apply (advance_pc _ _ _ _ hit).
   - split; [reflexivity|]. exists tree, ((11,[]) :: emit t tail).
@@ -381,7 +381,7 @@ Lemma finish_label code pc labels stack l ls vs returns :
     ((op = 11 /\ aligned code (advance code pc labels stack (op,[]) returns) ls
       (C.pending l ++ vs) (C.suffix l)) \/
      (op = 5 /\ let '(pc',labels',stack') := advance code pc labels stack (op,[]) returns in
-       skipn pc' code = (11,[]) :: skipn (pc'+1) code /\
+       labels' <> [] /\ skipn pc' code = (11,[]) :: skipn (pc'+1) code /\
        aligned code (advance code pc' labels' stack' (11,[]) returns) ls
          (C.pending l ++ vs) (C.suffix l))).
 Proof.
@@ -401,6 +401,7 @@ Proof.
     assert (hit : skipn (landing code (pc+1) 0 false) code = (11,[]) :: emit rest tail).
     { apply forward. rewrite (advance_pc _ _ _ _ (eq_sym H)).
       eapply close_body; [eassumption|constructor]. }
+    split; [discriminate|].
     split; [rewrite hit; f_equal; symmetry; now apply (advance_pc _ _ _ _ hit)|now apply finish].
 Qed.
 
@@ -521,7 +522,7 @@ Proof.
   - pose proof (unwind _ _ _ _ _ _ _ _ _ returns _ linked arity) as found.
     unfold resumed in found. unfold after_jump, resumed_labels, resumed_values, resumed_code.
     destruct (C.repeat_body l); [exact found|].
-    destruct (jump _ _ _ _ _ _) as [[? ?] ?]. exact (proj2 found).
+    destruct (jump _ _ _ _ _ _) as [[? ?] ?]. exact (proj2 (proj2 found)).
   - eapply rt_trans; [exact (C.branch_step s caller f n inner l ls below vs rest arity)|].
     unfold resumed_labels, resumed_values, resumed_code.
     destruct l as [pending results [body|] suffix].

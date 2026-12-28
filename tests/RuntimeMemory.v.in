@@ -4,7 +4,7 @@ From Wasm Require Import datatypes operations typing typing_inversion.
 From Proof Require Import IndexDecoding FunctionBridge BodyStream StoreViews HostExecution
   StoreEffects MeteredCalls EntryExecution.
 From Proof Require StateAccess StateExecution MemoryExecution LoadBytes MemoryLoads
-  RuntimeOperands FrameExecution GlobalValues.
+  RuntimeCycle FrameExecution GlobalValues.
 Import ListNotations.
 Local Open Scope bool_scope.
 Local Opaque Nat.pow Nat.div Nat.modulo.
@@ -127,7 +127,7 @@ Lemma growth s i max m bs xs n :
   nth_error (memories s) i = Some m -> n < 2^32 ->
   agrees (Some (i,max)) s 64 bs (xs ++ [n]).
 Proof.
-  intros slot small. destruct (RuntimeOperands.last_value xs n) as [top pop].
+  intros slot small. destruct (RuntimeCycle.last_value xs n) as [top pop]. fold take in pop.
   unfold agrees,apply_memory,access,get_or. cbn [fst].
   rewrite lookup,slot,(nth_error_nth _ _ _ slot),top,pop,rev_app_distr.
   cbn [rev app eqb Nat.eqb cond]. rewrite (Nat.mod_small _ _ small).
@@ -157,7 +157,7 @@ Lemma access_rule s i max m op raw a off xs x :
        end.
 Proof.
   intros slot range arg.
-  destruct (RuntimeOperands.last_value xs x) as [top pop].
+  destruct (RuntimeCycle.last_value xs x) as [top pop]. fold take in pop.
   destruct (offset _ _ _ arg) as (n & get & value).
   unfold agrees,apply_memory,access,get_or, memory_access. cbn [fst].
   rewrite lookup,slot,(nth_error_nth _ _ _ slot),top,pop,rev_app_distr,get,value,
@@ -190,7 +190,7 @@ Lemma write s w i max m op raw a off xs base x :
 Proof.
   intros paired slot range arg small.
   apply (access_rule s i max m op raw a off _ x slot ltac:(lia) arg).
-  destruct (RuntimeOperands.last_value xs base) as [top pop].
+  destruct (RuntimeCycle.last_value xs base) as [top pop]. fold take in pop.
   destruct (widths op ltac:(lia)) as [same fits]. rewrite same in fits.
   destruct (LoadBytes.image_bytes _ _ _ _ paired slot) as [_ [_ bound]].
   unfold leb. rewrite (proj2 (Nat.leb_le 54 op) ltac:(lia)),

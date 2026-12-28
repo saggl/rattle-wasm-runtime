@@ -39,6 +39,15 @@ Definition run (instances : list instance) (index : nat * nat) args store
     (budget : fuel) := @run instances index args store budget@.
 End Execution.
 
+Lemma last_value {A} (xs : list A) x :
+  nth_error (xs ++ [x]) (length (xs ++ [x])-1) = Some x /\
+  firstn (length (xs ++ [x])-1) (xs ++ [x]) = xs.
+Proof.
+  rewrite app_length. cbn [length]. rewrite Nat.add_sub.
+  rewrite nth_error_app2,firstn_app,firstn_all,Nat.sub_diag by lia.
+  cbn [firstn nth_error]. now rewrite app_nil_r.
+Qed.
+
 Lemma resume_project xs prev s :
   length xs <= 1 ->
   project (resume xs prev s) = leave (rev xs) (stack prev) s.
@@ -46,10 +55,9 @@ Proof.
   intro small. destruct prev using rev_ind.
   - destruct xs as [|x [|y ys]]; try reflexivity. cbn in small. lia.
   - destruct x as [[[[[addr args] ret] control] saved] locals].
-    unfold resume,stack. rewrite app_length,map_app,rev_app_distr.
-    cbn [length]. rewrite Nat.add_sub.
-    rewrite nth_error_app2 by apply Nat.le_refl.
-    rewrite Nat.sub_diag,firstn_app, Nat.sub_diag,firstn_all. cbn [firstn]. rewrite app_nil_r.
+    unfold resume,stack. rewrite map_app,rev_app_distr.
+    destruct (last_value prev (addr,args,ret,control,saved,locals)) as [top pop].
+    rewrite top,pop.
     destruct xs as [|x [|y ys]]; [reflexivity| |cbn in small; lia].
     cbn [length Nat.sub nth_error project frame view rev map app leave update operands].
     unfold view. now rewrite rev_app_distr.

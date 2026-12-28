@@ -479,6 +479,24 @@ def runtime_memory():
     return fill("RuntimeMemory", [], [], clauses)
 
 
+def runtime_control():
+    lib = Path(__file__).resolve().parents[1] / "specs/Lib.antt"
+    rules = equations(lib, "abbrev pub skip_items :", "abbrev pub Label :")
+    rules += equations(lib, "abbrev pub transfer :", "abbrev pub tick_rule :")
+    clauses = []
+    for rule in rules:
+        lhs, rhs = rule.split(" =", 1)
+        for source, target in (
+            ("let entry : Option ℕ =", "let entry ="), ("item.0", "(fst item)"),
+            ("[ (entry, length values, carry) ]", "((entry, length values, carry) :: nil)"),
+            ("drop start code", "skipn start code"),
+            ("target_entry left rest", "target_entry remaining rest"),
+        ):
+            rhs = rhs.replace(source, target)
+        clauses.append(lhs + " =" + rhs)
+    return fill("RuntimeControl", [], [], clauses)
+
+
 def runtime_instruction():
     specs = Path(__file__).resolve().parents[1] / "specs/Lib.antt"
     rules = equations(specs, "abbrev pub global_access :", "abbrev pub Activation :")
@@ -506,7 +524,7 @@ def runtime_instruction():
             ("refs.globals", "(global_refs refs)"), ("refs.memory", "(memory refs)"),
             ("store.globals", "(globals store)"), ("store.pages_left", "(pages_left store)"),
             ("store.output", "(output store)"), ("store.memories", "(memories store)"),
-            ("control code", "ops code"),
+            ("control code", "RuntimeControl.control code"),
             ("local_access ", "LocalValues.local_access "), ("item.1", "(snd item)"),
             ("addr.0", "(fst addr)"), ("index.1", "(snd index)"), ("m.funcs", "(funcs m)"),
             ("m.refs.table", "(table (refs m))"), ("tab.0", "(fst (fst tab))"),
@@ -1515,6 +1533,7 @@ def prove(work):
         "RuntimeFloat": runtime_float(),
         "RuntimeOperands": runtime_operands(),
         "RuntimeMemory": runtime_memory(),
+        "RuntimeControl": runtime_control(),
         "RuntimeInstruction": runtime_instruction(),
         "MixedExecution": Path(__file__).with_name("MixedExecution.v").read_text(),
         "HostHistory": Path(__file__).with_name("HostHistory.v").read_text(),
