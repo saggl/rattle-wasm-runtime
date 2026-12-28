@@ -119,7 +119,7 @@ private theorem nonzero (x y : Nat) (hx : x < 2^64) (hy : y < 2^64) (ne : x ≠ 
   · rw [decide_eq_true byte]; decide
 
 -- A zero-extended little-endian load from the current input slice.
-private def word : Bytes → Nat
+def word : Bytes → Nat
   | [] => 0
   | b :: bs => b.toNat + 256 * word bs
 
@@ -131,7 +131,7 @@ private theorem fits (xs : Bytes) : word xs < 256^xs.length := by
     rw [word, length_cons, Nat.pow_succ']
     omega
 
-private theorem sameWord (xs ys : Bytes) (len : xs.length = ys.length) :
+theorem sameWord (xs ys : Bytes) (len : xs.length = ys.length) :
     word xs = word ys ↔ xs = ys := by
   refine ⟨?_, congrArg word⟩
   induction xs generalizing ys with
@@ -417,6 +417,12 @@ def bytes (mem : Constant.Memory) (ptr : Nat) (name : List Nat) :=
   ptr + name.length < 2^64 ∧
   ∃ xs, Constant.slice mem ptr xs ∧ xs.map BitVec.toNat = name
 
+theorem mapped (xs ys : Bytes) :
+    xs = ys ↔ xs.map BitVec.toNat = ys.map BitVec.toNat := by
+  refine ⟨congrArg (map BitVec.toNat), fun eq => ?_⟩
+  have := congrArg (map (BitVec.ofNat 8)) eq
+  simpa [List.map_map, Function.comp_def] using this
+
 theorem result (mem : Constant.Memory) (p q : Nat) (xs ys : List Nat)
     (left : bytes mem p xs) (right : bytes mem q ys) (len : xs.length = ys.length) :
     ∃ r, run mem p q xs.length = some r ∧ (r % 2^32 = 0 ↔ xs = ys) := by
@@ -430,8 +436,6 @@ theorem result (mem : Constant.Memory) (p q : Nat) (xs ys : List Nat)
       Constant.readable _ _ _ ax, y, Option.bind_eq_bind, Option.some_bind]
     rfl
   · rw [compared a b len]
-    refine ⟨congrArg (map BitVec.toNat), fun eq => ?_⟩
-    have := congrArg (map (BitVec.ofNat 8)) eq
-    simpa [List.map_map, Function.comp_def] using this
+    exact mapped a b
 
 end Compare

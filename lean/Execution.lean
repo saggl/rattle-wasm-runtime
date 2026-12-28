@@ -68,7 +68,7 @@ def prepared :=
       Step.Contracts l (rsp-352-640) tick p.instances h k.frame.instances
 
 set_option maxRecDepth 4096
-theorem result (limit : Nat) (room : limit+2320 ≤ k.rsp) (user : k.rsp < 2^63)
+theorem result (limit : Nat) (room : limit+2344 ≤ k.rsp) (user : k.rsp < 2^63)
     (spec : prepared p k tick h)
     (t : State) (s : Batch.Store Resources) (budget : Invoke.Fuel) (xs : List Nat)
     (addr : Batch.Address) (args : List Nat) (call : Resolution.Call)
@@ -119,12 +119,12 @@ def installed (j : Input) (rep : RequestLoop.Rep Program Resources) (sp : Nat) :
       let ctx := RequestLoop.context j sp r id
       Live plan ctx r.rsi w.2.1 m ∧ ready plan ctx tick h
 
--- Through instruction and five decode calls we need 3296 bytes,
+-- Through instruction and indirect resolution we need 3320 bytes,
 -- including return addresses. Nested helpers need additional space.
 theorem command (j : Input) (c : RequestLoop.Calls Program Resources) (rep : RequestLoop.Rep Program Resources)
     (a : Invocation.Helpers)
     (limit ret rsp : Nat) (tail : List Nat) (v : Wrapper.Saved)
-    (user : rsp < 2^63) (space : limit + 3296 ≤ rsp)
+    (user : rsp < 2^63) (space : limit + 3320 ≤ rsp)
     (tag : j.mode % 256 = modeByte j.expect) (bound : j.base + j.sources.length*48 < 2^64)
     (load : Installers (RequestLoop.calls c (run tick)) j rep
       (RequestLoop.helpers a (helpers h limit (rsp-528)) limit (rsp-528)) (rsp-528))

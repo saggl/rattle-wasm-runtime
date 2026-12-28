@@ -235,7 +235,16 @@ def check_native_code(executable):
     ])
     leb = (lean / "Leb128.lean").read_text()
     check_target(leb, "decode", instruction, match("wasm::leb128::decode", leb))
-    check_target(instruction_code, "resolve", instruction, locate("wasm::indirect::resolve")[0])
+    indirect = (lean / "IndirectCode.lean").read_text()
+    resolve = match("wasm::indirect::resolve", indirect, "resolveCode")
+    check_target(instruction_code, "resolve", instruction, resolve)
+    check_target(indirect, "lookup", resolve, match("wasm::indirect::lookup", indirect, "lookupCode"))
+    matches = match("wasm::linking::matches", indirect, "matchesCode")
+    check_target(indirect, "matches", resolve, matches)
+    equal = match("core::cmp::impl-PartialEq-for-A-2::eq", indirect, "equalCode")
+    check_target(indirect, "equal", matches, equal)
+    runs = match("core::cmp::scalars::impl-Runs-for-u8::are_equal", indirect, "runsCode")
+    check_target(indirect, "runs", equal, runs)
     check_target(instruction_code, "entry", instruction, locate("wasm::execute::enter")[0])
     check_target(instruction_code, "action", instruction, locate("wasm::execute::tick")[0])
     check_target(report, "resize", batch, resize)
@@ -1394,6 +1403,24 @@ for slot in ("1", "2", "3"):  # Wrong signature, empty entry, outside the table.
     run(composition, 3, b"", "--fuel", "4", "--invoke", "dispatch", slot)
     run(composition, 4, b"", "--fuel", str(dispatch_cost - 1), "--invoke", "deep", "1023", slot)
     run(composition, 3, b"", "--fuel", str(dispatch_cost), "--invoke", "deep", "1023", slot)
+# Cross the scalar and vector signature comparison thresholds. A later
+# segment replaces slot 1 with a function differing at just one parameter.
+signatures = [(n, n - 1) for n in (3, 4, 7, 8, 9, 255, 256, 263, 264)]
+signatures.extend((263, i) for i in (0, 127, 128, 175, 207, 255, 256))
+for size, position in signatures:
+    params = ["i32"] * size
+    params[position] = "i64"
+    dispatch = helper_module("signatures", f"""(module
+      (type $expected (func (param {"i32 " * size}) (result i32)))
+      (func $ok (type $expected) i32.const 42)
+      (func $wrong (param {" ".join(params)}) (result i32) i32.const 7)
+      (table 2 funcref)
+      (elem (i32.const 0) $ok $ok)
+      (elem (i32.const 1) $wrong)
+      (func (export "dispatch") (param i32) (result i32)
+        {"i32.const 0 " * size}local.get 0 call_indirect (type $expected)))""").read_bytes()
+    run(dispatch, 0, b"42\n", "--invoke", "dispatch", "0")
+    run(dispatch, 3, b"", "--invoke", "dispatch", "1")
 for selector in ("1", "4294967295"):
     check_fuel(composition, 5, b"7\n", "--invoke", "table-exit", selector)
 check_fuel(composition, 6, b"7\n7\n", "--invoke", "early", "--invoke", "early")

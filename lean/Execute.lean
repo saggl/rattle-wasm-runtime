@@ -1,6 +1,5 @@
 -- SPDX-License-Identifier: Apache-2.0
-import Guest
-import InstructionCode
+import Indirect
 import Resume
 
 namespace Execute
@@ -27,13 +26,6 @@ structure Call where
 def call (c : Evaluate.Call) (rsp pos ptr n : Nat) (r : Record) (next : Block) : Call :=
   ⟨CycleCode.instructionOffset,c.result,(c.instances,c.count,pos,ptr,n,rsp+272),rsp+224,next,r⟩
 
--- The raw resolve return is RAX (tag), RDX (module), RCX (function).
--- The stack carries a zero-extended i32, even with high selector bits set.
-structure Resolve where
-  target : Nat
-  regs : Wrapper.Registers
-  slot : Nat
-
 structure Enter where
   target : Nat
   result : Nat
@@ -55,13 +47,8 @@ structure Tick where
 
 abbrev Reply := Fin 11 → Nat
 structure Helpers where
-  resolve : Memory → Resolve → Nat × Nat × Nat
   enter : Memory → Enter → Option Exit
   tick : Memory → Tick → Option (Memory × Reply)
-
-def resolve (m : Memory) (base count pos ptr j slot : Nat) : Resolve :=
-  ⟨InstructionCode.resolveOffset,
-    (base,count,pos,m.word ((ptr+56)%2^64),m.word ((ptr+72)%2^64),j),slot%2^32⟩
 
 def enter (sp base count : Nat) (b : Block) (n : Nat) (a : Address) : Enter :=
   ⟨InstructionCode.entryOffset,sp+672,(base,count,sp+512,sp+400,b 19,a.1),a.2,
@@ -99,9 +86,6 @@ def finish (op : Nat) (b : Block) (out : Memory × Reply) : Exit :=
   let (m,r) := out
   (m, if r 1 = 0 then Resume.failed (classify op) (r 0) else resumed b r)
 
-def target (raw : Nat × Nat × Nat) : Option Address :=
-  if raw.1 % 2^32 = 1 then some raw.2 else none
-
 def invoke (h : Helpers) (limit sp base count pos ptr n : Nat) (m : Memory)
     (b : Block) (r : Record) : Option Exit := do
   let op := r.op % 256
@@ -111,7 +95,7 @@ def invoke (h : Helpers) (limit sp base count pos ptr n : Nat) (m : Memory)
     let j := x % 2^32
     if op = 17 then
       let some k := Resume.pop m (operands b) | return (m,Resume.failed 2 (b 19))
-      let some a := target (h.resolve m (resolve m base count pos (b 19) j k))
+      let some a ← Indirect.run m limit sp (Indirect.call m base count pos (b 19) j k)
         | return (m,Resume.failed 1 (b 19))
       h.enter m (enter sp base count b (b 12-1) a)
     else
@@ -150,7 +134,7 @@ structure Ready : Prop where
   indirect : item.1 = 17 → ∀ j width k, Leb128.u32_prefix item.2 = some (j,width) →
     f.2.2.2.2.1[f.2.2.2.2.1.length-1]? = some k →
     let addr := Guest.indirect all inst s.other.2 j (k%2^32)
-    target (h.resolve m (resolve m base all.length pos (b 19) j k)) = addr ∧
+    Indirect.Layout m base pos (b 19) all inst s.other.2 ∧
     ∀ a, addr = some a → returned l (h.enter m (enter sp base all.length b (b 12-1) a))
       (Guest.call_enter all (shorter f) prev s a)
   step : item.1 ≠ 16 → item.1 ≠ 17 →
@@ -188,14 +172,14 @@ private theorem ordinary (limit : Nat)
     simp only [finish,if_neg nz]
     exact ⟨_,_,rfl,live⟩
 
-private theorem calls (limit : Nat) (space : limit+160 ≤ sp) (user : sp < 2^63)
+private theorem calls (limit : Nat) (space : limit+184 ≤ sp) (user : sp < 2^63)
     (live : l.store m (b 19) s) (active : Active m b f)
     (data : Ready l action all h sp base pos ptr n m b r inst code f prev s item)
     (bytes : CycleDispatch.itemAt m r item) (op : item.1 = 16 ∨ item.1 = 17) :
     returned l (invoke h limit sp base all.length pos ptr n m b r)
       (Guest.call_instruction action all inst code (f,prev,s) item) := by
   obtain ⟨opcode,len,bs⟩ := bytes
-  obtain ⟨decoded,small⟩ := Leb128.result m limit sp r.data item.2 bs space user
+  obtain ⟨decoded,small⟩ := Leb128.result m limit sp r.data item.2 bs (by omega) user
   have yes : (Integer.eqb item.1 16 || Integer.eqb item.1 17) = true := by
     simpa [Integer.eqb] using op
   simp only [invoke,opcode,if_pos op,len,decoded,Option.bind_eq_bind,Option.some_bind,
@@ -216,14 +200,15 @@ private theorem calls (limit : Nat) (space : limit+160 ≤ sp) (user : sp < 2^63
       cases top : f.2.2.2.2.1[f.2.2.2.2.1.length-1]? with
       | none => exact ⟨_,_,rfl,rfl,rfl,live⟩
       | some k =>
-        obtain ⟨same,entered⟩ := data.indirect dynamic j width k hit top
-        simp only [same]
+        obtain ⟨layout,entered⟩ := data.indirect dynamic j width k hit top
+        simp only [Indirect.result _ _ _ _ _ _ _ _ _ j k fits space user layout,
+          Option.bind_eq_bind,Option.some_bind]
         cases found : Guest.indirect all inst s.other.2 j (k%2^32) with
         | none => exact ⟨_,_,rfl,rfl,rfl,live⟩
         | some a => exact entered a found
 
 set_option maxRecDepth 4096 in
-theorem result (rsp limit : Nat) (space : limit+1040 ≤ rsp) (user : rsp < 2^63)
+theorem result (rsp limit : Nat) (space : limit+1064 ≤ rsp) (user : rsp < 2^63)
     (live : l.store m (b 19) s) (active : Active m b f)
     (data : Ready l action all h (rsp-880) base pos ptr n m b r inst code f prev s item)
     (bytes : CycleDispatch.itemAt m r item) :

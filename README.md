@@ -98,7 +98,7 @@ under a small x86-64 model. [Execution.command](lean/Execution.lean)
 follows the wrapper through installation calls, request selection,
 function entry, dispatch, host calls and returns to the returned data
 or first error. It assumes correct installation, memory layouts,
-allocation, cleanup, indirect target resolution, callee entry and
+allocation, cleanup, callee entry and
 the helper that executes non-call instructions.
 The model uses handwritten instruction and block semantics.
 Verifying the entire executable remains open.
@@ -1357,10 +1357,10 @@ text formatting are outside the proofs.
 
 ### Native code and trusted components
 
-The [native tests](tests/decoder.py) locate 52 symbols with GNU
-`readelf`. They compare 20,253 bytes with Lean across 28 complete
+The [native tests](tests/decoder.py) locate 56 symbols with GNU
+`readelf`. They compare 21,433 bytes with Lean across 33 complete
 symbol bodies and the relocation loop in `_start`. The build checks
-48 relative target offsets. The proofs below
+52 relative target offsets. The proofs below
 specify which paths and behaviors the byte checks cover. Run
 [the build](#build-and-test) and the [Lean checks](#lean-4-checks)
 on the same revision to reproduce both checks.
@@ -1555,23 +1555,34 @@ and checks all 894 bytes of `run` and 673 bytes of `evaluate`.
   passes its low 32 bits to the resolver. A failed lookup traps.
   For other instructions, `Execute.fault` checks the distinction
   between a trap and an unsupported operation for all 256 opcodes.
+* [Indirect.result](lean/Indirect.lean) checks the resolver, table
+  lookup and signature check against `Guest.indirect`. The last
+  segment covering the slot supplies the address. An absent table,
+  empty slot, unknown type, missing function or signature mismatch
+  rejects the call. A mismatch never restores an older target.
+  [Signature.result](lean/Signature.lean) checks parameter and result
+  byte equality, including overlapping scalar loads and the AVX2
+  path for slices of at least 256 bytes. The [five routines](lean/IndirectCode.lean)
+  cover 1,180 bytes. Native tests overwrite a slot with a function
+  that differs in a single parameter and invoke both slots.
 * [Step.result](lean/Step.lean) connects dispatch to the evaluation
   loop. A successful read supplies one zero-extended byte. A successful
   write resumes with an empty vector. Host faults return immediately.
   For a guest instruction the proof checks the selected record, code
   slice, instance address and advanced machine passed to the callee.
 
-The path through `instruction` and the unsigned decoder requires
-3,296 bytes of stack, including return addresses.
+The path through `instruction` and indirect resolution requires
+3,320 bytes of stack, including return addresses. The decoder returns
+before resolution starts, so these two calls reuse stack space.
 `Execution.installed` assumes readable layouts, representable budgets
 and a correctly represented initial frame given the copied vector.
 `Clone.fresh` requires a successful resize that preserves the source
 and the caller's live data. The copy and slot helpers together use
 208 bytes of stack inside the allowance for `evaluate`. Allocation
 needs additional space.
-`Execute.Ready` assumes correct indirect resolution, callee entry and
-the result of `tick` for non-call instructions. Each assumption applies
-only on the path that calls that helper.
+`Execute.Ready` assumes the instance, type and segment layouts needed
+for indirect calls, correct callee entry and the result of `tick` for
+non-call instructions. Each assumption applies only on the relevant path.
 `Step.Contracts` assumes the input and output buffers are
 separate from live data and that saved frames satisfy `Resume.ready`.
 The latter requires the layout of the restored caller to remain valid
@@ -1816,14 +1827,15 @@ the same equations from the source. Each kernel checks its own theorem.
 The translations and the interpretation of primitive operations still
 require review. The Lean check treats warnings, including unfinished
 proofs, as errors and requires no additional Lean packages. CI also
-checks the transitive assumptions of the 125 public theorems listed in
+checks the transitive assumptions of the 131 public theorems listed in
 [the script](tests/lean_proof.py). Only `propext`, `Classical.choice`
 and `Quot.sound` are allowed. The
 [native proofs](#native-code-and-trusted-components) cover startup
 relocations, integer operations, signed constants, memory loads and
 writes, host writes, provider and export lookup, argument checks and
-copying, function entry, evaluation, dispatch, returns, request batches, invocation and
-the command wrapper. Floating point, guest control flow and module
+copying, function entry, evaluation, dispatch, indirect resolution,
+returns, request batches, invocation and the command wrapper.
+Floating point, guest control flow and module
 installation still need machine-code proofs.
 
 ### Independent comparison with WasmCert

@@ -126,7 +126,7 @@ private theorem output (limit : Nat) (space : limit+560 ≤ rsp) (user : rsp < 2
 
 variable (tick : Guest.Tick) (all : List Instance) (h : Helpers) (base : Nat)
 
--- The three remaining instruction helpers receive the selected
+-- The two remaining instruction helpers receive the selected
 -- instance, borrowed slices and pending frame at their native offsets.
 structure Contracts : Prop where
   view : ∀ m b f prev s, l.active m b (f,prev,s) →
@@ -146,7 +146,7 @@ structure Contracts : Prop where
       (CycleDispatch.advance b) r inst code (Cycle.pending f) prev s item
 
 set_option maxRecDepth 4096
-private theorem action (limit : Nat) (space : limit+1040 ≤ rsp) (user : rsp < 2^63)
+private theorem action (limit : Nat) (space : limit+1064 ≤ rsp) (user : rsp < 2^63)
     (spec : Contracts l rsp tick all h base)
     (m : Memory) (b : Block) (f : Frame) (prev : List Frame) (s : Store)
     (live : l.active m b (f,prev,s)) (work : Work) (task : Task)
@@ -170,7 +170,7 @@ private theorem action (limit : Nat) (space : limit+1040 ≤ rsp) (user : rsp < 
     exact Execute.result l tick all h.instruction base _ _ _ _ _ _ _ _ _ _ _ _ rsp limit
       space user state active ready item
 
-theorem result (limit sp : Nat) (space : limit+1680 ≤ sp) (user : sp+160 < 2^63)
+theorem result (limit sp : Nat) (space : limit+1704 ≤ sp) (user : sp+160 < 2^63)
     (spec : Contracts l (sp-640) tick all h base) :
     Evaluate.contract l (Cycle.cycle (Guest.call_instruction tick)) all (run h limit) (Evaluate.call sp base all.length) := by
   intro m b s live
