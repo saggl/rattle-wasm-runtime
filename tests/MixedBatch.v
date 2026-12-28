@@ -1,10 +1,10 @@
 (* SPDX-License-Identifier: Apache-2.0 *)
-From Coq Require Import Strings.String List Arith Lia.
-From Wasm Require Import datatypes interpreter_func.
+From Coq Require Import Strings.String List Arith Lia NArith.
+From Wasm Require Import datatypes operations interpreter_func.
 From Proof Require Import IndexDecoding HostExecution MeteredCalls EntryExecution.
 From Proof Require LinkedStartup LinkedRequests Requests Initialization StoreEffects
   LinkedStores Instantiation CapabilitySafety MixedExecution MixedLinking MixedCalls MixedData MixedImports
-  MixedAllocation.
+  MixedAllocation MemoryGrowth StateAccess.
 Import ListNotations Instantiation (Success, StartTrap, LinkFailure).
 Module B := MixedImports.
 Module K := MixedLinking.
@@ -40,8 +40,7 @@ Definition start_call all addr s budget reply :=
   exists w p, related all s w p /\
     forall root, exists u m a,
       nth_error all (fst addr) = Some m /\ p addr a (Tf [] []) /\
-      MixedCalls.observed all s w p plan root [] m addr a [] budget reply u /\
-      related all (E.final_store (fst reply)) u p.
+      MixedCalls.observed all s w p plan root [] m addr a [] budget reply u.
 
 Lemma start_call_exact quota all addr s budget reply :
   C.confined plan quota all s -> K.loaded all s ->
@@ -51,7 +50,7 @@ Proof.
   intros safe ready sig. split.
   { intros (w & p & (_ & [linked _] & _) & replay).
     destruct (replay (Build_frame [] (Build_instance [] [] [] [] [])))
-      as (u & m & a & here & entry & seen & _).
+      as (u & m & a & here & entry & seen).
     exact (MixedCalls.replay all s w p plan quota _ [] m addr a [] budget reply u linked safe here entry seen). }
   intros <-.
   destruct (K.assemble _ _ ready) as (w & p & complete & paired & data).
@@ -65,7 +64,7 @@ Proof.
     pose proof (proj1 (MixedCalls.registered_at _ _ _ _ _ _ _ (proj1 paired) entry)) as registered.
     rewrite sig in registered. injection registered as same.
     destruct results; [|discriminate].
-    exists u,m,a. do 3 (split; [assumption|]). now split.
+    exists u,m,a. now split; [|split].
 Qed.
 
 Definition startup all s budget id b extra mode reply :=
@@ -287,12 +286,24 @@ Qed.
 
 (* Charge the pages in all distinct memory objects, including those
    grown during startup. A writer replaces the numeric result list. *)
-Definition success s (budget : fuel) results :=
+Definition pages (ms : list datatypes.memory) :=
+  fold_right Nat.add 0 (map (fun mem => N.to_nat (mem_size mem)) ms).
+
+Lemma page_count ms ws : D.images ms ws -> pages ws = E.allocated ms.
+Proof.
+  revert ws. induction ms as [|m ms ih]; intros [|mem ws] aligned;
+    inversion aligned as [|? ? ? ? pair rest]; subst; [reflexivity|].
+  change (N.to_nat (mem_size mem) + pages ws = E.count m + E.allocated ms).
+  rewrite (MemoryGrowth.page_count mem (E.count m * 65536) (snd m) pair).
+  now rewrite StateAccess.pages,Nat2N.id,(ih _ rest).
+Qed.
+
+Definition success s (budget : fuel) results used :=
   let answer := match output s with
     | None => Q.Numbers results
     | Some (_,data) => Q.Written data
     end in
-  Q.Success (answer,snd budget,E.allocated (memories s)).
+  Q.Success (answer,snd budget,used).
 
 Definition get m (words : list nat) i :=
   match nth_error (global_refs (refs m)) i with
@@ -308,7 +319,7 @@ Qed.
 
 Fixpoint requests all main hidden s budget results (items : list Q.request) reply :=
   match items with
-  | [] => success s budget results = reply
+  | [] => success s budget results (E.allocated (memories s)) = reply
   | (key,args,selector) :: rest =>
     B.choose (B.field all (B.target all main hidden selector) key (R.kind args))
       (fun '(id,m,i) =>
@@ -353,7 +364,7 @@ Qed.
    that store. The first fault ends the derivation. *)
 Fixpoint replay all main hidden root p s w budget results (items : list Q.request) reply :=
   match items with
-  | [] => success s budget results = reply
+  | [] => success s budget results (pages (s_mems w)) = reply
   | (key,args,selector) :: rest =>
     B.choose (B.field all (B.target all main hidden selector) key (R.kind args))
       (fun '(id,m,i) =>
@@ -367,7 +378,6 @@ Fixpoint replay all main hidden root p s w budget results (items : list Q.reques
         B.through id (functions (refs m)) i (fun addr =>
           exists result u,
             K.observed all s w p plan root addr xs budget result u /\
-            related all (E.final_store (fst result)) u p /\
             match fst result with
             | Err (fault,_) => Q.Failure fault = reply
             | Ok (t,value) =>
@@ -387,6 +397,7 @@ Proof.
     intros s w budget results safe ready.
   - pose proof (C.total _ _ _ _ (proj1 safe)) as total. unfold E.budget in total.
     cbn [replay Q.requests success].
+    rewrite (page_count _ _ (D.buffers _ _ _ (proj2 (proj2 ready)))).
     now replace (quota - pages_left s) with (E.allocated (memories s)) by lia.
   - cbn [replay]. rewrite R.request,(B.choice _ _ _ _ (B.request _ _ _ _ _ _ (K.names _ types))).
     destruct (R.lookup_field _ _ _ _ _ _) as [[[id m] i]|]; [|reflexivity].
@@ -394,27 +405,34 @@ Proof.
     + rewrite B.through_exact. set (addr := Q.func_addr id (functions (refs m)) i).
       destruct ready as (complete & paired & data).
       split.
-      { intros ([[[t v]|[fault t]] remaining] & u & seen & after & path);
+      { intros ([[[t v]|[fault t]] remaining] & u & seen & path);
           pose proof (K.replay plan quota _ _ _ _ _ _ _ _ _ _ types complete (proj1 paired) valid (proj1 safe) seen) as ran;
           rewrite ran; [|exact path].
-        exact (proj1 (ih t u remaining _ (proj1 (C.call _ _ _ _ _ _ _ _ _ _ safe ran)) after) path). }
+        pose proof (K.preserved plan quota _ _ _ _ _ _ _ _ _ _ paired data (proj1 safe) ran seen) as kept.
+        exact (proj1 (ih t u remaining _ (proj1 (C.call _ _ _ _ _ _ _ _ _ _ safe ran)) (conj complete kept)) path). }
       destruct (K.dispatch plan quota all s w p root addr xs budget types complete
         paired data (proj1 safe) valid) as (u & steps & next).
       destruct (run _ _ _ _ _) as [out remaining] eqn:ran.
       intros answer. exists (out,remaining),u. split; [exact steps|].
       assert (related all (E.final_store out) u p) as after by now split.
-      split; [exact after|]. destruct out as [[t v]|[fault t]]; [|exact answer].
+      destruct out as [[t v]|[fault t]]; [|exact answer].
       apply ih; [exact (proj1 (C.call _ _ _ _ _ _ _ _ _ _ safe ran))|exact after|exact answer].
     + rewrite get_exact,(D.words _ _ _ (proj2 (proj2 ready))).
       destruct (Q.read_global _ _ _); [now apply ih|reflexivity].
 Qed.
 
+(* For the public interface one witness suffices. The unrestricted
+   model also accepts naturals that have no WasmCert word representation. *)
 Definition answers all main hidden s budget items reply :=
-  requests all main hidden s budget [] items reply /\
-  (Forall Q.supplied items ->
-    (exists w p, related all s w p) /\
-    forall root w p, related all s w p -> forall observed,
-      replay all main hidden root p s w budget [] items observed <-> reply = observed).
+  (Forall Q.supplied items /\
+    exists root w p, related all s w p /\ replay all main hidden root p s w budget [] items reply) \/
+  (~ Forall Q.supplied items /\ requests all main hidden s budget [] items reply).
+
+Lemma supplied_dec items : {Forall Q.supplied items} + {~ Forall Q.supplied items}.
+Proof.
+  apply Forall_dec. intros [[key [xs|]] target]; [|now left].
+  apply Forall_dec. intros n. apply lt_dec.
+Qed.
 
 Lemma answers_exact quota limit all main hidden s budget items reply :
   C.session_ok plan quota limit (all,s,budget) -> K.loaded all s ->
@@ -422,12 +440,15 @@ Lemma answers_exact quota limit all main hidden s budget items reply :
    Q.requests all main hidden s budget quota [] items = reply).
 Proof.
   intros safe ready. unfold answers.
-  pose proof (K.names _ (proj1 (proj2 (proj2 ready)))) as labels.
-  rewrite (requests_exact _ _ _ _ _ _ _ labels _ _ _ safe).
-  split; [tauto|]. intros <-. split; [reflexivity|]. intros supplied. split.
-  - exact (K.assemble _ _ ready).
-  - intros root w p paired observed. exact (replay_exact quota limit all main hidden root p items observed
-      (proj1 (proj2 (proj2 ready))) supplied s w budget [] safe paired).
+  pose proof (proj1 (proj2 (proj2 ready))) as types.
+  rewrite (requests_exact _ _ _ _ _ _ _ (K.names _ types) _ _ _ safe).
+  split.
+  - intros [(words & root & w & p & paired & seen)|[_ done]]; [|assumption].
+    exact (proj1 (replay_exact _ _ _ _ _ _ _ _ _ types words _ _ _ _ safe paired) seen).
+  - intros ran. destruct (supplied_dec items) as [words|bad]; [|now right].
+    destruct (K.assemble _ _ ready) as (w & p & paired).
+    left. split; [assumption|]. exists (Build_frame [] (Build_instance [] [] [] [] [])),w,p.
+    split; [assumption|]. now apply (replay_exact quota limit).
 Qed.
 
 Definition batch input mode items limit quota reply :=
@@ -497,7 +518,7 @@ Proof.
     injection path as <- _ _. exists prev. split; [reflexivity|cbn [length]; lia].
   - cbn [replay] in path. destruct path as [([[id m] i] & found & path)|[_ bad]]; [|discriminate].
     cbn [length]. destruct args as [xs|].
-    + destruct path as (addr & _ & [[[t [x|]]|[fault t]] left] & u & seen & related & path);
+    + destruct path as (addr & _ & [[[t [x|]]|[fault t]] left] & u & seen & path);
         cbn [fst snd Q.append_result] in path; try discriminate.
       * destruct (call_value plan _ _ _ _ _ _ _ _ _ _ _ _ seen) as [v <-].
         replace (map GlobalValues.word prev ++ [GlobalValues.word v])
@@ -522,7 +543,6 @@ Theorem results plan input mode items limit quota values steps pages :
 Proof.
   intros valid [[[[all s] budget]|] [_ path]]; [|discriminate].
   destruct path as [[[[next t] remaining]|] [_ path]]; [|discriminate].
-  destruct (proj2 path valid) as [(w & p & ready) replayed_all].
-  exact (replay_values plan next _ _ (Build_frame [] (Build_instance [] [] [] [] [])) p
-    items values steps pages t w remaining [] (proj2 (replayed_all _ w p ready _) eq_refl)).
+  destruct path as [(_ & root & w & p & _ & seen)|[bad _]]; [|contradiction].
+  exact (replay_values plan next _ _ root p items values steps pages t w remaining [] seen).
 Qed.

@@ -405,6 +405,24 @@ Proof.
   - exact (M.replay all s w p plan quota root results m addr a vs budget reply u linked safe here entry seen).
 Qed.
 
+(* Every observation preserves the store relation, including one supplied
+   by a replay. No separate postcondition is needed in the trace. *)
+Lemma preserved plan quota all s w p root addr args budget reply u :
+  M.ready all s w p -> D.paired_store all s w -> C.confined plan quota all s ->
+  run all addr args s budget = reply ->
+  observed all s w p plan root addr args budget reply u ->
+  let t := StoreEffects.final_store (fst reply) in
+  M.ready all t u p /\ D.paired_store all t u.
+Proof.
+  intros [linked view] data safe ran [(_ & -> & ->)|(m & a & vs & results & _ & _ & _ & seen)].
+  - exact (conj (conj linked view) data).
+  - destruct (M.final_view _ _ _ _ _ _ _ _ _ _ _ _ _ _ seen) as [layout paired].
+    pose proof (proj1 (proj1 (run_safety all addr args s budget
+      (C.images _ _ _ _ safe) (C.capacity _ _ _ _ safe)))) as kept.
+    rewrite ran in kept. split; [split; [exact (M.retained _ _ _ _ _ _ linked kept layout)|exact paired]|].
+    exact (D.retained _ _ _ _ _ data kept layout paired).
+Qed.
+
 Lemma dispatch plan quota all s w p root addr args budget :
   Forall typed all -> covers all p -> M.ready all s w p -> D.paired_store all s w ->
   C.confined plan quota all s -> Requests.words64 args ->
@@ -413,7 +431,11 @@ Lemma dispatch plan quota all s w p root addr args budget :
   exists u, observed all s w p plan root addr args budget reply u /\
     M.ready all t u p /\ D.paired_store all t u.
 Proof.
-  intros types complete [linked view] data safe words reply t.
+  intros types complete ready data safe words reply t.
+  enough (exists u, observed all s w p plan root addr args budget reply u) as [u seen].
+  { exists u. split; [assumption|]. exact (preserved plan quota all s w p root addr args budget
+      reply u ready data safe eq_refl seen). }
+  destruct ready as [linked view].
   pose proof (arguments all s w p addr args types complete linked words) as exact_args.
   destruct (check_args all addr args) eqn:accepted.
   - destruct (proj1 exact_args eq_refl) as (a & vs & results & <- & entry).
@@ -422,16 +444,11 @@ Proof.
     destruct (nth_error all (fst addr)) as [m|] eqn:here; [|discriminate].
     destruct (M.execution all s w p plan quota root results m addr a vs budget linked safe view here entry)
       as [u seen].
-    destruct (M.final_view _ _ _ _ _ _ _ _ _ _ _ _ _ _ seen) as [layout paired].
-    pose proof (proj1 (proj1 (run_safety all addr (map GlobalValues.word vs) s budget
-      (C.images _ _ _ _ safe) (C.capacity _ _ _ _ safe)))) as kept.
-    exists u. split; [right; now exists m,a,vs,results|].
-    split; [split; [exact (M.retained _ _ _ _ _ _ linked kept layout)|exact paired]|].
-    exact (D.retained _ _ _ _ _ data kept layout paired).
+    exists u. right. now exists m,a,vs,results.
   - assert (~ callable p addr args) as invalid by (intros hit; apply exact_args in hit; discriminate).
     pose proof (reject all addr args s budget accepted) as refused.
     fold reply in refused.
-    exists w. split; [now left|]. unfold t. rewrite refused. exact (conj (conj linked view) data).
+    exists w. now left.
 Qed.
 
 Lemma returned plan quota all s addr args budget out left :

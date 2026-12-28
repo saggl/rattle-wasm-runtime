@@ -50,8 +50,9 @@ sides of the Rattle command contract. Its input condition requires
 byte-sized module and buffer contents and 64-bit request arguments.
 `RuntimeCorrectness.from_prepared` applies the execution proof directly
 to those inputs. Its `invoke` function computes the validation decisions
-for every binary provider and the main module from their bytes. The
-command turns the report into a success value or a status code.
+for every binary provider and the main module from their bytes. It
+returns a particular report exactly when the batch rules derive that
+report. The command turns it into a success value or a status code.
 
 [Before startup](tests/MixedAllocation.v), allocation preserves all
 existing globals and the host output. Only bytes and table slots
@@ -2103,9 +2104,11 @@ The comparison starts at the same linked state. Loading a new provider
 can itself fail, for example if its input is too long.
 
 [MixedBatch.batch_exact](tests/MixedBatch.v) extends this equivalence
-to every start and request. The final page count comes from the sizes
-of distinct memory objects, so importing a memory twice cannot double
-the charge. [RuntimeCorrectness.deterministic](tests/RuntimeCorrectness.v)
+to every start and request. The replay sums WasmCert's `mem_size`
+over the final store. [MixedBatch.page_count](tests/MixedBatch.v)
+proves this agrees with the runtime's page accounting, including
+growth. Importing one memory twice cannot double the charge.
+[RuntimeCorrectness.deterministic](tests/RuntimeCorrectness.v)
 proves existence and uniqueness of the report from the raw modules,
 buffers and limits. It needs no assumption that decoding, linking or
 execution succeeds.
@@ -2206,8 +2209,12 @@ final WasmCert store directly to the next request. It reads global
 values from that store and stops at the first fault.
 `MixedBatch.replay_exact` proves both directions for every caller
 frame and matching initial store, including after an expected start
-trap. With 64-bit arguments, every replay yields the computed report
-and that report always has a replay.
+trap. With 64-bit arguments, a single replay suffices to establish the
+report. [MixedLinking.preserved](tests/MixedLinking.v) derives store
+agreement after each observed call. Every such replay yields the
+computed report and that report always has a replay. Only the internal
+model can supply arguments wider than 64 bits. In that case the proof
+uses the guest and host transition rules directly.
 
 The reverse direction uses the metered steps paired with WasmCert
 reductions. WasmCert alone has no such fuel or output policy.

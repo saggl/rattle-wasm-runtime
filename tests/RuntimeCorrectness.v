@@ -88,6 +88,17 @@ Definition behavior inputs input mode items limit pages reply :=
   exists plan main, Forall2 supplied inputs plan /\ admission ([],input) main /\
     MixedBatch.batch plan (S.checked main) mode items limit pages reply.
 
+Lemma fixed_plan inputs input plan main mode items limit pages reply :
+  Forall2 supplied inputs plan -> admission ([],input) main ->
+  (behavior inputs input mode items limit pages reply <->
+    MixedBatch.batch plan (S.checked main) mode items limit pages reply).
+Proof.
+  intros checked decision. split.
+  - intros (other & m & sources & [ok _] & execution).
+    now rewrite (unique_plan _ _ _ checked sources),(S.unique_submission _ _ _ (proj1 decision) ok).
+  - intros path. now exists plan,main.
+Qed.
+
 Record protections plan pages limit : Prop := {
   permissions : C.guarded plan pages limit;
   isolation : ReadIsolation.isolated plan pages limit;
@@ -137,11 +148,8 @@ Proof.
       exact (MixedExecution.trace_exact _ _ _ _ _ _ _ _ _ (proj1 (C.stages _ _ _ _ good path))). }
   intros mode items actual.
   assert (forall reply, behavior inputs input mode items limit pages reply <-> actual = reply) as reports.
-  { intros reply. unfold actual. rewrite <- (MixedBatch.batch_exact _ _ _ _ _ _ reply good approved).
-    split.
-    + intros (other & m & sources & [ok _] & execution).
-      now rewrite (unique_plan _ _ _ checked sources),(S.unique_submission _ _ _ valid ok).
-    + intros path. now exists plan,main. }
+  { intros reply. rewrite (fixed_plan _ _ _ _ _ _ _ _ _ checked decision).
+    now apply MixedBatch.batch_exact. }
   split; [exact reports|]. split.
   - intros result. rewrite Command.exact. split.
     + intros (report & path & received). now rewrite (proj1 (reports _) path).
@@ -235,7 +243,8 @@ Theorem from_prepared sources raw items :
     forall limit pages, protections plan pages limit /\
       forall mode,
         let actual := invoke sources raw mode items limit pages in
-        MixedBatch.batch plan (S.checked main) mode items limit pages actual /\
+        (forall reply, MixedBatch.batch plan (S.checked main) mode items limit pages reply <->
+          actual = reply) /\
         (forall result, command_result inputs input mode items limit pages result <->
           Command.command actual = result) /\
         C.report plan pages limit actual /\ C.limits inputs pages limit actual /\
@@ -253,11 +262,9 @@ Proof.
   unfold invoke. rewrite providers_ok,main_ok.
   intros limit pages. destruct (run limit pages) as [safe reports]. split; [assumption|].
   intro mode. destruct (reports mode items) as [behavior_exact [result [ok limits]]].
-  assert (MixedBatch.batch plan (S.checked main) mode items limit pages
-    (R.invoke plan (S.checked main) mode items limit pages)) as replay.
-  { destruct (proj2 (behavior_exact _) eq_refl) as (other & m & submitted & [valid _] & ran).
-    now rewrite <- (unique_plan _ _ _ paired submitted),
-      <- (S.unique_submission _ _ _ (proj1 decision) valid) in ran. }
+  assert (forall reply, MixedBatch.batch plan (S.checked main) mode items limit pages reply <->
+    R.invoke plan (S.checked main) mode items limit pages = reply) as replay.
+  { intros reply. rewrite <- (fixed_plan _ _ _ _ _ _ _ _ _ paired decision). apply behavior_exact. }
   do 4 (split; [assumption|]). rewrite providers.
-  exact (report_fits _ _ _ _ _ _ _ _ words replay limits).
+  exact (report_fits _ _ _ _ _ _ _ _ words (proj2 (replay _) eq_refl) limits).
 Qed.
