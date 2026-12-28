@@ -171,7 +171,7 @@ Proof.
     + right. exists m,h,0. cbn [fst snd]. rewrite <- app_assoc. split.
       * now rewrite nth_error_app2,Nat.sub_diag by lia.
       * split; [now rewrite only|]. split; [assumption|]. split; [reflexivity|].
-        unfold slot,CombinedStore.offset,MixedExecution.host_address.
+        split; [|reflexivity]. unfold slot,CombinedStore.offset,MixedExecution.host_address.
         now rewrite firstn_app,Nat.sub_diag,firstn_all,app_nil_r,count.
 Qed.
 

@@ -7,7 +7,8 @@ import subprocess
 import tempfile
 
 from wasmcert_proof import (address_equations, argument_equations, batch_equations, command_equations,
-                            constant_equations, equations, export_equations, index_equations,
+                            constant_equations, cycle_equations, equations, execution_equations,
+                            export_equations, index_equations,
                             integer_equations, invoke_equations, load_equations, lookup_equations,
                             prepared_equations, provider_equations, read_equations, request_id_equations,
                             result_type_equations, run_equations, size_equations, store_equations,
@@ -200,7 +201,7 @@ def entries():
     groups = [
         ("result_type", "def result_type : List Nat → Nat", result_type_equations()),
         ("execution", "def execution : Nat → List Instance → State S → Outcome S × Nat",
-         equations(root / "specs/Lib.antt", "abbrev pub execution :", "abbrev pub code_size :")),
+         execution_equations()),
         ("code_size", "def code_size : Implementation → Nat → Option Nat", size_equations()),
         ("run", "def run (instances : List Instance) (index : Address) (args : List Nat)\n"
                 "    (store : Batch.Store S) (budget : Invoke.Fuel) : Outcome S × Invoke.Fuel :=", run_equations()),
@@ -235,22 +236,20 @@ def entries():
 
 
 def cycle_rules():
-    specs = root / "specs/Lib.antt"
     groups = [
-        ("finish_values values store", "call_enter",
+        ("finish_values values store",
          "def finish_values (values : List Nat) (store : Store) : Transition :="),
-        ("resume values callers store", "addresses",
+        ("resume values callers store",
          "def resume (values : List Nat) (callers : List Frame) (store : Store) : Transition :="),
-        ("cycle instances (active, callers, store)", "execution",
+        ("cycle instances (active, callers, store)",
          "def cycle (call_instruction : Instruction) (instances : List Instance) : State → Transition\n"
          "  | (active, callers, store) =>"),
     ]
     # A six-field invocation is a right-nested tuple in Lean.
     fields = [".1", ".2.1", ".2.2.1", ".2.2.2.1", ".2.2.2.2.1", ".2.2.2.2.2"]
     result = []
-    for expected, stop, signature in groups:
+    for (expected, signature), rule in zip(groups, cycle_equations(), strict=True):
         name = expected.split()[0]
-        rule, = equations(specs, f"abbrev pub {name} :", f"abbrev pub {stop} :")
         lhs, rhs = rule.split(" =", 1)
         if lhs != expected:
             raise ValueError(f"Unknown {name} equation: {lhs}")

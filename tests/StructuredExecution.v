@@ -188,7 +188,31 @@ Inductive synced : activation -> config -> Prop :=
     synced f cfg
 | pending_return f vs :
     current all m f body -> skipn (pc f) code = [] -> operands f = words vs ->
-    map typeof vs = rs -> synced f (finish (Some vs)).
+    map typeof vs = rs -> length vs <= 1 -> synced f (finish (Some vs)).
+
+(* The library checks for extra operands before finishing. The
+   top-first machine can omit that check on synchronized frames. *)
+Lemma return_stack f cfg :
+  synced f cfg -> current all m f body /\
+    (length code <= pc f -> length (operands f) <= 1).
+Proof.
+  intros state. destruct state as
+    [f ref ls vs instrs [loaded [arity _]] nested [typed _] aligned|
+     f cfg tail loaded here ready|f vs loaded last stack types small].
+  all: split; [assumption|intro past].
+  - destruct aligned as [stack (tree & tail & corr & here & ctx)].
+    rewrite skipn_all2 in here by assumption.
+    destruct corr; try discriminate. cbn in here. subst tail.
+    inversion ctx; subst.
+    + apply empty_typing in typed. change (map typeof vs = rs) in typed.
+      rewrite stack. cbn [T.saved]. unfold words.
+      rewrite app_nil_r,rev_length,map_length,<- (map_length typeof vs),typed,arity.
+      destruct (returns f); lia.
+    + match goal with d : T.destination _ _ _ _ [] |- _ => inversion d; subst end.
+      match goal with marker : T.marker [] _ |- _ => inversion marker end.
+  - rewrite skipn_all2 in here by assumption. discriminate.
+  - rewrite stack. unfold words. now rewrite rev_length,map_length.
+Qed.
 
 Lemma cursor f dest :
   current all m f body -> pc f < length code -> pc f < fst (fst dest) ->
@@ -467,7 +491,8 @@ Proof.
     eapply continuing with (after:=finish (Some vs)); [exact step| | |].
     + eapply rt_trans; [exact branch|]. rewrite <- result,map_length. apply rt_step,Reference.exit.
     + left. apply cursor; [exact (proj1 frame)|exact valid|exact valid].
-    + apply pending_return; [exact (proj1 frame)|apply skipn_all|reflexivity|assumption].
+    + apply pending_return; [exact (proj1 frame)|apply skipn_all|reflexivity|assumption|].
+      rewrite count. destruct (returns f); lia.
   - assert (count : length vs = arity l).
     { rewrite <- (map_length typeof vs),result. unfold target,arity. now destruct (repeat_body l). }
     pose proof (T.unwind _ _ _ _ _ _ _ _ _ (returns f) _ aligned count) as resumed.
@@ -527,7 +552,8 @@ Proof.
   - left. unfold control_at. rewrite dest.
     apply cursor; [exact (proj1 frame)|exact (present _ _ _ here)|exact (present _ _ _ here)].
   - unfold control_at. rewrite dest. apply pending_return;
-      [exact (proj1 frame)|apply skipn_all|reflexivity|assumption].
+      [exact (proj1 frame)|apply skipn_all|reflexivity|assumption|].
+    rewrite count. destruct (returns f); lia.
 Qed.
 
 Lemma br_progress f ref ls vs rest bs d tail :
@@ -747,7 +773,7 @@ Theorem one_step f cfg :
   tc_return C = Some rs -> synced f cfg -> progress f cfg.
 Proof.
   intros declared state. destruct state as
-    [f ref ls vs instrs frame nested typed aligned|f cfg tail loaded here ready|f vs loaded last stack types].
+    [f ref ls vs instrs frame nested typed aligned|f cfg tail loaded here ready|f vs loaded last stack types small].
   - destruct aligned as [stack (tree & tail & corr & here & ctx)].
     destruct corr as [|op bs i rest xs ins linked|
       op results tree rest xs ys kind small inner linked|results yes no rest xs ys zs small left right linked].

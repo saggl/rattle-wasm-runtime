@@ -1,0 +1,217 @@
+(* SPDX-License-Identifier: Apache-2.0 *)
+From Coq Require Import List Arith Lia.
+From Wasm Require Import datatypes operations typing typing_inversion.
+From Proof Require Import StructuredExecution.
+From Proof Require Import IndexDecoding BodyStream StoreViews HostExecution MeteredCalls EntryExecution.
+From Proof Require CallExecution RuntimeImports Requests RuntimeCycle.
+Import ListNotations.
+Module R := RuntimeCycle.
+Local Open Scope bool_scope.
+Local Notation result_type := TypingBridge.FrameRules.result_type.
+Local Opaque Nat.pow Nat.div Nat.modulo.
+
+Definition indirect instances m entries expected slot :=
+  @indirect instances m entries expected slot@.
+Definition call_enter (instances : list instance) (caller : invocation)
+    (callers : list invocation) store (index : nat * nat) :=
+  let '(addr,params0,ret,control,values,locals) := caller in
+  @call_enter instances caller callers store index@.
+Definition failed_step op := @failed_step op@.
+
+Definition position := (nat * list ControlTargets.label)%type.
+Definition state := (list nat * store * LocalValues.local_state)%type.
+Definition operation :=
+  (bindings -> list item -> position -> state -> list nat -> item -> bool ->
+   option (position * state))%type.
+
+Section Instruction.
+Variable tick : operation.
+Definition call_instruction (instances : list instance) m code (st : machine) (item : item) :=
+  let '(active,callers,store) := st in
+  let '(addr,args,ret,control,values,locals) := active in
+  @call_instruction instances m code (active, callers, store) item@.
+End Instruction.
+
+Lemma selected all m es j k : indirect all m es j k = resolve all m es j k.
+Proof.
+  unfold indirect,resolve. destruct (table (refs m)) as [t|]; [|reflexivity].
+  rewrite latest. destruct (table_lookup _ _ _ _); [|reflexivity].
+  destruct (nth_error (types m) j); [now rewrite RuntimeImports.matches|reflexivity].
+Qed.
+
+Definition accepts_stack all addr xs :=
+  exists ps rs args tail, signature all addr = Some (ps,rs) /\
+    length args = length ps /\ accepts ps args = true /\ xs = rev args ++ tail.
+
+Lemma entered all a prev s addr :
+  accepts_stack all addr (operands (frame a)) ->
+  R.project (call_enter all a prev s addr) = enter all addr (frame a) (stack prev) s.
+Proof.
+  intros (ps & rs & args & tail & sig & arity & valid & values).
+  unfold signature in sig. destruct (nth_error all (fst addr)) as [m|] eqn:here; [|discriminate].
+  destruct (nth_error (funcs m) (snd addr)) as [[id ty]|] eqn:decl; [|discriminate].
+  injection sig as ->.
+  rewrite (enter_call _ _ _ _ _ _ _ _ _ _ _ here decl arity values).
+  destruct a as [[[[[index actual] ret] control] xs] env].
+  change (rev xs = rev args ++ tail) in values.
+  apply (f_equal (rev (A:=nat))) in values. rewrite rev_app_distr,!rev_involutive in values. subst xs.
+  unfold call_enter. rewrite lookup,here,lookup,decl,app_length,<- arity,Nat.add_sub.
+  unfold take,drop. rewrite firstn_app,skipn_app,firstn_all,skipn_all,Nat.sub_diag.
+  cbn [firstn skipn app]. rewrite app_nil_r,valid.
+  unfold leb. rewrite (proj2 (Nat.leb_le _ _) (Nat.le_add_l _ _)).
+  unfold stack. rewrite rev_length,map_length,Nat.leb_antisym.
+  cbn [andb cond]. destruct (length prev <? 1023); [|reflexivity].
+  cbn [negb cond R.project]. unfold stack. rewrite map_app,rev_app_distr,initial_frame. cbn [map rev app frame view].
+  unfold view. now rewrite rev_involutive.
+Qed.
+
+Lemma direct tick all m code a prev s bs j rest :
+  IndexDecoding.read bs = Some (j,rest) ->
+  accepts_stack all (F.address (fst (address (frame a))) (functions (refs m)) j)
+    (operands (frame a)) ->
+  R.project (call_instruction tick all m code (R.pending a,prev,s) (16,bs)) =
+    instruction all m code (frame a) (stack prev) s (16,bs).
+Proof.
+  intros hit ready. destruct a as [[[[[addr args] ret] [ip labels]] xs] env].
+  cbn [call_instruction R.pending fst snd eqb Nat.eqb orb cond].
+  rewrite hit,RuntimeImports.redirect,entered by exact ready.
+  unfold instruction,call. now rewrite (proj1 (ControlTargets.decoded _ _ _ hit)).
+Qed.
+
+Lemma dynamic tick all m code a prev s bs j rest k tail :
+  IndexDecoding.read bs = Some (j,rest) -> operands (frame a) = k :: tail ->
+  (forall addr, resolve all m (entries s) j (k mod 2 ^ 32) = Some addr ->
+    accepts_stack all addr tail) ->
+  R.project (call_instruction tick all m code (R.pending a,prev,s) (17,bs)) =
+    instruction all m code (frame a) (stack prev) s (17,bs).
+Proof.
+  intros hit values ready. destruct a as [[[[[addr args] ret] [ip labels]] xs] env].
+  change (rev xs = k :: tail) in values.
+  apply (f_equal (rev (A:=nat))) in values. rewrite rev_involutive in values. subst xs.
+  cbn [call_instruction R.pending fst snd eqb Nat.eqb orb cond].
+  rewrite hit. cbn [rev]. rewrite app_length. cbn [length]. rewrite Nat.add_sub.
+  rewrite nth_error_app2 by apply Nat.le_refl.
+  unfold take. rewrite firstn_app,Nat.sub_diag,firstn_all. cbn [firstn nth_error]. rewrite app_nil_r.
+  rewrite selected. unfold instruction,call. rewrite (proj1 (ControlTargets.decoded _ _ _ hit)).
+  cbn [frame view fst snd operands eqb Nat.eqb orb cond].
+  unfold view. rewrite rev_app_distr,rev_involutive.
+  cbn [rev app drop skipn get_or nth].
+  destruct (resolve all m (entries s) j (k mod 2 ^ 32)) as [dest|] eqn:chosen; [|reflexivity].
+  rewrite entered; unfold frame,view; rewrite rev_involutive; [reflexivity|].
+  now apply ready.
+Qed.
+
+(* No correspondence premise at calls, returns, host actions, fuel cuts
+   or after a terminal fault. Only tick sites reached by this run matter. *)
+Definition ticks tick all a prev s :=
+  forall m body op bs,
+    current all m (frame a) body ->
+    nth_error (snd body) (pc (frame a)) = Some (op,bs) ->
+    op <> 16 -> op <> 17 ->
+    R.project (call_instruction tick all m (snd body) (R.pending a,prev,s) (op,bs)) =
+      instruction all m (snd body) (frame a) (stack prev) s (op,bs).
+
+Fixpoint checked tick all n (st : machine) : Prop :=
+  match n with
+  | 0 => True
+  | S k =>
+      let '(a,prev,s) := st in
+      ticks tick all a prev s /\
+      match R.cycle (call_instruction tick) all st with
+      | R.Next next => checked tick all k next
+      | _ => True
+      end
+  end.
+
+Lemma host_checked tick all n addr args rs s m :
+  nth_error all (fst addr) = Some m -> (forall bodies, code m <> Wasm bodies) ->
+  checked tick all n (R.initial addr args rs s).
+Proof.
+  intros here host. destruct n as [|n]; [exact I|]. split.
+  - intros owner body op bs [hit (bodies & impl & _)].
+    change (nth_error all (fst addr) = Some owner) in hit.
+    rewrite here in hit. injection hit as <-. now destruct (host bodies).
+  - unfold R.initial,R.cycle. cbn [fst snd]. rewrite lookup,here.
+    destruct (code m) as [bodies|data|]; [now destruct (host bodies)| |].
+    all: unfold cond; destruct (eqb (snd addr) 0); [|exact I];
+      destruct (at_index args 0) as [x|]; [|exact I].
+    + destruct (at_index data x); exact I.
+    + destruct (write_byte s x) as [[state result]|[fault state]]; exact I.
+Qed.
+
+(* No call can be hidden in a block marker, a pending end or a return.
+   Recover its typing derivation and the operands before the call. *)
+Lemma typed_leaf mode bound all m body ctx rs w caller f cfg op bs :
+  synced mode bound all m body ctx rs w caller f cfg ->
+  nth_error (snd body) (pc f) = Some (op,bs) -> 12 <= op ->
+  exists owner ls vs raw i ts,
+    bound (fst (address f)) owner /\ bs = bytes raw /\
+    FunctionBridge.instruction op raw i /\
+    be_typing (context_at ctx rs ls) [i] (Tf (map typeof vs) ts) /\
+    operands f = ControlTargets.words vs ++ ControlTargets.saved ls.
+Proof.
+  intros state found high.
+  assert (exists tail, skipn (pc f) (snd body) = (op,bs) :: tail) as [suffix at_pc].
+  { destruct (skipn (pc f) (snd body)) as [|item tail] eqn:here.
+    - apply (f_equal (length (A:=token))) in here. rewrite skipn_length in here.
+      assert (pc f < length (snd body)) by (apply nth_error_Some; congruence). cbn in here. lia.
+    - rewrite (cursor_index _ _ _ _ here) in found. injection found as ->. eauto. }
+  destruct state as [f ref ls vs instrs [_ [_ [_ linked]]] nested typed aligned|
+    f cfg tail loaded here pending|f vs loaded here values types small].
+  - destruct aligned as [stack (tree & tail & corr & here & scopes)].
+    rewrite at_pc in here.
+    destruct corr as [|opcode raw i rest xs ins _|opcode results tree rest xs ys kind small inner linked'|].
+    + cbn [emit] in here. subst tail. inversion scopes; subst.
+      match goal with d : ControlTargets.destination _ _ _ _ _ |- _ => inversion d; subst; try lia end.
+      match goal with d : ControlTargets.marker _ _ |- _ => inversion d; subst; lia end.
+    + injection here as -> -> _.
+      destruct (split_head _ _ _ _ _ _ typed) as (ts & typed' & _).
+      exists (f_inst ref),ls,vs,raw,i,ts. auto.
+    + injection here as eq _ _. lia.
+    + injection here as eq _ _. lia.
+  - rewrite at_pc in here. injection here as eq _ _. lia.
+  - congruence.
+Qed.
+
+Lemma typed_stack all addr args rs tail :
+  signature all addr = Some (TypingBridge.Indexed.tags_of (Tf (map typeof args) rs)) ->
+  accepts_stack all addr (ControlTargets.words args ++ tail).
+Proof.
+  intros sig. exists (map StackTyping.tag (map typeof args)),(result_tags rs),(map GlobalValues.word args),tail.
+  split; [exact sig|]. split; [now rewrite !map_length|].
+  split; [exact (proj1 (argument_words args))|reflexivity].
+Qed.
+
+(* Typed direct calls use the registered function. For an indirect
+   call the signature is required only when the table lookup succeeds. *)
+Lemma dispatch tick all base w (p : CallExecution.program) m body ctx rs u caller a cfg prev s op bs :
+  (forall addr id tf, p addr id tf ->
+    signature all addr = Some (TypingBridge.Indexed.tags_of tf)) ->
+  synced (linked_scope true true) (CallExecution.bindings_match base w p true m ctx)
+    all m body ctx rs u caller (frame a) cfg ->
+  nth_error (snd body) (pc (frame a)) = Some (op,bs) -> (op = 16 \/ op = 17) ->
+  R.project (call_instruction tick all m (snd body) (R.pending a,prev,s) (op,bs)) =
+    instruction all m (snd body) (frame a) (stack prev) s (op,bs).
+Proof.
+  intros registered sync found kind.
+  destruct (typed_leaf _ _ _ _ _ _ _ _ _ _ _ _ _ sync found ltac:(lia))
+    as (owner & ls & vs & raw & i & ts & [_ [bound [_ [types _]]]] & -> & ins & one & stack).
+  destruct ins; try lia.
+  - destruct (Call_typing one) as (prefix & ps & results & _ & sig & input & _).
+    destruct (FrameExecution.split_types _ _ _ input) as (below & args & -> & _ & <-).
+    destruct (bound _ _ sig) as (id & _ & placed).
+    eapply direct; [exact H|]. rewrite stack,ControlTargets.words_app,<- app_assoc.
+    exact (typed_stack _ _ _ _ _ (registered _ _ _ placed)).
+  - destruct (Call_indirect_typing one) as (ps & results & prefix & _ & _ & sig & input & _).
+    rewrite seq.catA in input. destruct (pop_condition _ _ input) as (stack' & c & -> & typed).
+    destruct (FrameExecution.split_types _ _ _ typed) as (below & args & -> & _ & <-).
+    rewrite !ControlTargets.words_app,<- !app_assoc in stack.
+    eapply dynamic; [exact H|exact stack|]. intros addr hit.
+    apply resolved in hit as (t & size & limit & ty & tab & slot & tag & same).
+    change (tc_types_t (context_at ctx rs ls)) with (tc_types_t ctx) in sig.
+    rewrite types,nth_error_map,sig in tag. injection tag as <-.
+    exact (typed_stack _ _ _ _ _ same).
+  - apply in_combine_l,in_seq in H0. lia.
+  - apply in_combine_l,in_seq in H0. lia.
+  - apply in_combine_l,in_seq in H. lia.
+Qed.

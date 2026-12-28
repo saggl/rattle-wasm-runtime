@@ -1,0 +1,139 @@
+(* SPDX-License-Identifier: Apache-2.0 *)
+From Coq Require Import List Arith Lia.
+From Proof Require Import IndexDecoding BodyStream StoreViews HostExecution MeteredCalls EntryExecution.
+Import ListNotations.
+Local Notation result_type := TypingBridge.FrameRules.result_type.
+Local Opaque Nat.pow.
+
+(* The library keeps the most recent operand, label and caller last.
+   The machine executes the corresponding top-first frame. *)
+Inductive transition :=
+| Next : machine -> transition
+| Finished : store -> option nat -> transition
+| Failed : fault -> store -> transition.
+
+Definition project t :=
+  match t with
+  | Next (a,callers,s) => @project (Next (a, callers, s))@
+  | Failed fault s => @project (Failed fault s)@
+  | Finished s r => @project (Finished s r)@
+  end.
+Definition finish_values (values : list nat) store := @finish_values values store@.
+Definition resume (values : list nat) (callers : list invocation) store :=
+  @resume values callers store@.
+
+Definition operation := (list instance -> instance -> list item -> machine -> item -> transition)%type.
+
+Section Execution.
+Variable call_instruction : operation.
+Definition cycle (instances : list instance) (state : machine) :=
+  let '((addr,args,ret,control,values,locals),callers,store) := state in
+  @cycle instances (active, callers, store)@.
+
+Fixpoint execution n instances (machine : machine) :=
+  match n with
+  | 0 => @execution zero _ machine@
+  | S fuel => @execution (suc fuel) instances machine@
+  end.
+Definition run (instances : list instance) (index : nat * nat) args store
+    (budget : fuel) := @run instances index args store budget@.
+End Execution.
+
+Lemma resume_project xs prev s :
+  length xs <= 1 ->
+  project (resume xs prev s) = leave (rev xs) (stack prev) s.
+Proof.
+  intro small. destruct prev using rev_ind.
+  - destruct xs as [|x [|y ys]]; try reflexivity. cbn in small. lia.
+  - destruct x as [[[[[addr args] ret] control] saved] locals].
+    unfold resume,stack. rewrite app_length,map_app,rev_app_distr.
+    cbn [length]. rewrite Nat.add_sub.
+    rewrite nth_error_app2 by apply Nat.le_refl.
+    rewrite Nat.sub_diag,firstn_app, Nat.sub_diag,firstn_all. cbn [firstn]. rewrite app_nil_r.
+    destruct xs as [|x [|y ys]]; [reflexivity| |cbn in small; lia].
+    cbn [length Nat.sub nth_error project frame view rev map app leave update operands].
+    unfold view. now rewrite rev_app_distr.
+Qed.
+
+(* Only a fetched guest instruction is left to the instruction proof.
+   Host calls and returns are checked here. *)
+Definition pending (a : invocation) : invocation :=
+  let '(addr,args,ret,(ip,labels),xs,env) := a in
+  (addr,args,ret,(ip+1,labels),xs,env).
+
+Definition instructions (op : operation) all a prev s :=
+  forall m body ins,
+    current all m (frame a) body ->
+    nth_error (snd body) (pc (frame a)) = Some ins ->
+    project (op all m (snd body) (pending a,prev,s) ins) =
+      instruction all m (snd body) (frame a) (stack prev) s ins.
+
+Inductive prepared all f s : Prop :=
+| guest m body :
+    current all m f body ->
+    (length (snd body) <= pc f -> length (operands f) <= 1) -> prepared all f s
+| input m data x :
+    nth_error all (fst (address f)) = Some m -> code m = Input data ->
+    snd (address f) = 0 -> arguments f = [x] -> prepared all f s
+| output_call m x :
+    nth_error all (fst (address f)) = Some m -> code m = Output ->
+    snd (address f) = 0 -> arguments f = [x] -> output s <> None -> prepared all f s.
+
+Theorem one op all a prev s :
+  prepared all (frame a) s -> instructions op all a prev s ->
+  project (cycle op all (a,prev,s)) = step_once all (frame a) (stack prev) s.
+Proof.
+  intros frame_ok guest_step.
+  destruct a as [[[[[[id j] args] ret] [ip labels]] xs] env].
+  unfold cycle, step_once.
+  destruct frame_ok as [m body loaded small|m data x here impl zero arg|m x here impl zero arg sink].
+  - destruct loaded as [here (bodies & impl & entry)].
+    change (nth_error all id = Some m) in here.
+    change (nth_error bodies j = Some body) in entry.
+    change (length (snd body) <= ip -> length (rev xs) <= 1) in small.
+    cbn [frame address fst snd pc view]. rewrite lookup,here,impl,lookup,entry.
+    unfold cond,leb. destruct (Nat.leb (length (snd body)) ip) eqn:past.
+    + apply Nat.leb_le in past. rewrite (proj2 (nth_error_None _ _) past).
+      apply resume_project. specialize (small past). now rewrite rev_length in small.
+    + apply Nat.leb_gt in past.
+      destruct (nth_error (snd body) ip) as [ins|] eqn:found.
+      * apply guest_step; [split; [exact here|now exists bodies]|exact found].
+      * apply nth_error_None in found. lia.
+  - change (nth_error all id = Some m) in here.
+    change (j = 0) in zero. change (args = [x]) in arg. subst j args.
+    cbn [frame address fst snd arguments]. rewrite lookup,here,impl,lookup.
+    change (project (match at_index data x with
+      | None => Failed Trap s | Some y => resume [y] prev s end) =
+      host (stack prev) (read s data x)).
+    rewrite lookup. unfold read,cond,ltb,get_or. destruct (x <? length data) eqn:inside.
+    + apply Nat.ltb_lt in inside. rewrite (nth_error_nth' _ 0 inside).
+      apply (resume_project [_]); reflexivity.
+    + apply Nat.ltb_ge in inside. now rewrite (proj2 (nth_error_None _ _) inside).
+  - change (nth_error all id = Some m) in here.
+    change (j = 0) in zero. change (args = [x]) in arg. subst j args.
+    cbn [frame address fst snd arguments]. rewrite lookup,here,impl,lookup.
+    change (project (match write_byte s x with
+      | Err (fault,t) => Failed fault t | Ok (t,_) => resume [] prev t end) =
+      host (stack prev) (write s x)).
+    rewrite (proj2 (write_agrees s x) (or_introl sink)).
+    unfold write_byte,cond. destruct (ltb 255 x); [reflexivity|].
+    destruct (output s) as [[cap buf]|]; [|reflexivity].
+    destruct (ltb (length buf) cap); [apply (resume_project []); cbn; lia|reflexivity].
+Qed.
+
+Definition initial (addr : nat * nat) args results s : machine :=
+  ((addr,args,cond (eqb (result_type results) 64) false true,(0,[]),[],[]),[],s).
+
+Theorem entry op all m addr id ps rs args s budget :
+  nth_error all (fst addr) = Some m -> nth_error (funcs m) (snd addr) = Some (id,(ps,rs)) ->
+  execution op (allowance m addr budget) all (initial addr args rs s) =
+    evaluate (allowance m addr budget) all (start addr args rs) [] s ->
+  run op all addr args s budget = EntryExecution.run all addr args s budget.
+Proof.
+  intros here found same. unfold run,EntryExecution.run. rewrite lookup,here,lookup,found.
+  destruct (code_size (code m) (snd addr)) as [n|] eqn:size; [|reflexivity].
+  unfold EntryExecution.execution. rewrite initial_frame.
+  destruct budget as [limit spent]. unfold allowance in same. rewrite (sized _ _ _ size) in same.
+  unfold initial in same. cbn [fst snd]. destruct limit; [now rewrite same|].
+  rewrite (boundary n 1500000). now rewrite same.
+Qed.

@@ -27,6 +27,15 @@ CLI options, output formatting and process exits outside that contract.
    [`Write.effect`](lean/Write.lean). Check indexing, subtraction, default
    values and the representation of vectors. Each kernel checks its own
    statements. The translation and shared primitives still need review.
+   For calls, compare [the Coq cycle](tests/RuntimeCycle.v.in) with
+   [the Lean cycle](lean/Cycle.lean). Trace the last operand and
+   last caller through `resume_project`. Follow a direct call and an
+   indirect type mismatch through [RuntimeInstruction.dispatch](tests/RuntimeInstruction.v.in).
+   Inspect the remaining `ticks` premise in `checked` and how
+   [MixedCalls.raw_execution](tests/MixedCalls.v) carries agreement
+   through a fuel cut. Check that the host index comes from the
+   [loader](tests/MixedLinking.v) and the one-result bound comes from
+   [the typed control stack](tests/StructuredExecution.v).
 2. Compare the disassembly of the tested executable with the block
    semantics in Lean. [`check_native_code`](tests/decoder.py) checks ELF
    symbol bytes and relative call targets. Compare the load mappings

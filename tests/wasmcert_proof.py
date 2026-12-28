@@ -372,6 +372,74 @@ def write_equations():
     return equations(specs, "abbrev pub write_byte :", "abbrev pub cycle :")
 
 
+def cycle_equations():
+    specs = Path(__file__).resolve().parents[1] / "specs/Lib.antt"
+    return (equations(specs, "abbrev pub finish_values :", "abbrev pub call_enter :") +
+            equations(specs, "abbrev pub resume :", "abbrev pub addresses :") +
+            equations(specs, "abbrev pub cycle :", "abbrev pub execution :"))
+
+
+def execution_equations():
+    specs = Path(__file__).resolve().parents[1] / "specs/Lib.antt"
+    return equations(specs, "abbrev pub execution :", "abbrev pub code_size :")
+
+
+def runtime_cycle():
+    root = Path(__file__).resolve().parents[1]
+    rules = cycle_equations() + execution_equations()
+    rules += equations(root / "proofs/Machine.antt", "abbrev pub project :", "pub pushed :")
+    clauses = []
+    for rule in rules:
+        # Destructure the active frame and the last saved caller at their
+        # binders. Coq nests the six fields in the opposite order to Lean.
+        lhs, rhs = rule.split(" =", 1)
+        rhs = rhs.replace("caller.4", "saved")
+        for i, field in enumerate(("addr", "args", "ret", "control", "values", "locals")):
+            rhs = re.sub(rf"\b(?:active|caller)\.{i}\b", field, rhs)
+        for field in ("addr", "control"):
+            rhs = rhs.replace(field + ".0", f"(fst {field})").replace(field + ".1", f"(snd {field})")
+        rhs = rhs.replace("Some caller ↦", "Some (addr,args,ret,control,saved,locals) ↦")
+        for source, target in (
+            ("m.code", "(code m)"), ("body.1", "(snd body)"), ("machine.2", "(snd machine)"),
+            (" : List ℕ =", " ="), (" : Control =", " ="), (" : Invocation =", " ="),
+            ("[ byte ]", "(byte :: nil)"), ("take i callers", "firstn i callers"),
+            ("Ok state ↦", "Ok (state, _) ↦"),
+        ):
+            rhs = rhs.replace(source, target)
+        clauses.append(lhs + " =" + rhs)
+    return fill("RuntimeCycle", [], [], clauses + entry_terms(run_equations()))
+
+
+def instruction_equations():
+    specs = Path(__file__).resolve().parents[1] / "specs/Lib.antt"
+    return (equations(specs, "abbrev pub failed_step :", "abbrev pub skip_items :") +
+            equations(specs, "abbrev pub call_enter :", "abbrev pub resume :") +
+            equations(specs, "abbrev pub indirect :", "abbrev pub write_byte :"))
+
+
+def runtime_instruction():
+    clauses = []
+    for rule in instruction_equations():
+        lhs, rhs = rule.split(" =", 1)
+        for i, field in enumerate(("addr", "args", "ret", "control", "values", "locals")):
+            rhs = rhs.replace(f"active.{i}", field)
+            rhs = rhs.replace(f"caller.{i}", "params0" if i == 1 else field)
+        for source, target in (
+            ("addr.0", "(fst addr)"), ("index.1", "(snd index)"), ("m.funcs", "(funcs m)"),
+            ("m.refs.table", "(table (refs m))"), ("tab.0", "(fst (fst tab))"),
+            ("lookup m.types", "List.nth_error (types m)"), ("matches_function", "RuntimeImports.matches_function"),
+            ("func_addr", "Requests.func_addr"), ("m.refs.functions", "(functions (refs m))"),
+            ("store.entries", "(entries store)"), ("read_u32 item.1", "IndexDecoding.read (snd item)"),
+            ("tick m.refs", "tick (refs m)"), ("state.0", "(fst (fst state))"),
+            ("state.1", "(snd (fst state))"), ("state.2", "(snd state)"),
+            (" : Invocation =", " ="), ("[ saved ]", "(saved :: nil)"),
+            ("Failed ", "RuntimeCycle.Failed "), ("Next ", "RuntimeCycle.Next "),
+        ):
+            rhs = rhs.replace(source, target)
+        clauses.append(lhs + " =" + rhs)
+    return fill("RuntimeInstruction", [], [], clauses)
+
+
 def host_execution():
     machine = Path(__file__).resolve().parents[1] / "proofs/Machine.antt"
     rules = equations(machine, "abbrev read :", "abbrev slot :")
@@ -797,6 +865,10 @@ def entry_execution():
     rules += equations(machine, "abbrev pub size_of :", "pub linked :")
     rules += equations(machine, "abbrev pub frame :", "abbrev pub project :")
     rules += equations(root / "proofs/Continuations.antt", "abbrev pub view :", "-- Distance to")
+    return fill("EntryExecution", [], [], entry_terms(rules))
+
+
+def entry_terms(rules):
     clauses = []
     for rule in rules:
         for field, term in (
@@ -816,7 +888,7 @@ def entry_execution():
             for i, field in enumerate(("addr", "args", "ret", "control", "values", "locals")):
                 rule = rule.replace(f"a.{i}", field)
         clauses.append(rule)
-    return fill("EntryExecution", [], [], clauses)
+    return clauses
 
 
 def local_values():
@@ -1356,6 +1428,8 @@ def prove(work):
         "CapabilitySafety": Path(__file__).with_name("CapabilitySafety.v").read_text(),
         "GuestTransitions": Path(__file__).with_name("GuestTransitions.v").read_text(),
         "MachineTrace": machine_trace(),
+        "RuntimeCycle": runtime_cycle(),
+        "RuntimeInstruction": runtime_instruction(),
         "MixedExecution": Path(__file__).with_name("MixedExecution.v").read_text(),
         "HostHistory": Path(__file__).with_name("HostHistory.v").read_text(),
         "CombinedStore": Path(__file__).with_name("CombinedStore.v").read_text(),

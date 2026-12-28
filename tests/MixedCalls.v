@@ -3,9 +3,12 @@ From Coq Require Import List Arith Lia Relations.Relation_Operators.
 From Wasm Require Import datatypes operations opsem typing interpreter_func.
 From Proof Require Import IndexDecoding FunctionBridge BodyStream ControlExecution
   HostExecution MeteredCalls EntryExecution StructuredExecution CallExecution.
-From Proof Require MachineTrace CombinedStore MixedExecution HostHistory Reference StateAccess StateExecution
+From Proof Require RuntimeCycle RuntimeInstruction MachineTrace CombinedStore MixedExecution
+  HostHistory Reference StateAccess StateExecution
   StoreEffects MemoryExecution FunctionExecution CallDispatch CapabilitySafety IntegerSteps LinkedPrograms.
 Import ListNotations interpreter_func.EmptyHost.
+Module R := RuntimeCycle.
+Module D := RuntimeInstruction.
 Module B := CombinedStore.
 Module M := MixedExecution.
 Module C := CapabilitySafety.
@@ -34,7 +37,8 @@ Definition external addr a tf :=
   exists m h id,
     nth_error all (fst addr) = Some m /\
     nth_error (funcs m) (snd addr) = Some (id,tags tf) /\
-    M.handles m = [h] /\ tf = host_type h /\ a = B.offset w (slot (fst addr)).
+    M.handles m = [h] /\ tf = host_type h /\ a = B.offset w (slot (fst addr)) /\
+    snd addr = 0.
 
 Definition linked := forall addr a tf, p addr a tf ->
   installed all s w p true true addr a tf \/ external addr a tf.
@@ -44,7 +48,7 @@ Lemma registered_at addr a tf :
   signature all addr = Some (tags tf) /\
   exists cl, nth_error (s_funcs (image w)) a = Some cl /\ cl_type cl = tf.
 Proof.
-  intros ready entry. destruct (ready _ _ _ entry) as [guest|(m & h & id & here & decl & binding & -> & ->)].
+  intros ready entry. destruct (ready _ _ _ entry) as [guest|(m & h & id & here & decl & binding & -> & -> & _)].
   - destruct (registered _ _ _ _ _ _ _ _ _ guest) as [sig (cl & hit & type)].
     split; [assumption|]. exists (B.native cl). split; [now apply B.guest|].
     destruct cl as [|? []]. exact type.
@@ -132,7 +136,7 @@ Inductive current u caller : result_type -> activation -> config -> Prop :=
 | waiting addr a h i m rs :
     nth_error all (fst addr) = Some m -> M.handles m = [h] ->
     host_type h = Tf [T_i32] rs -> a = B.offset w (slot (fst addr)) ->
-    current u caller rs (start addr [index i] (result_tags rs))
+    snd addr = 0 -> current u caller rs (start addr [index i] (result_tags rs))
       (invoke u caller a [VAL_int32 i]).
 
 Lemma enter_target c u caller addr a args rs :
@@ -155,12 +159,12 @@ Proof.
     split; [exact here|]. split; [exact (proj1 entry)|]. split.
     + apply running_guest. eapply enter_active; eassumption.
     + apply B.ordinary,B.steps. now apply Instantiation.enter_function.
-  - destruct foreign as (m & h & id & here & decl & binding & type & address).
+  - destruct foreign as (m & h & id & here & decl & binding & type & address & zero).
     exists m,id,(invoke u caller a args). split; [assumption|]. split; [assumption|].
     split; [|apply rt_refl].
     assert (map typeof args = [T_i32]) as one by (destruct h; now injection type).
     destruct args as [|v [|v' vs]]; try discriminate. destruct v; try discriminate.
-    eapply waiting; [exact here|exact binding|symmetry; exact type|assumption].
+    eapply waiting; [exact here|exact binding|symmetry; exact type|assumption|assumption].
 Qed.
 
 Variables (plan : C.sources) (quota : nat) (root : datatypes.frame) (outputs : result_type).
@@ -314,7 +318,7 @@ Theorem step f prev before :
   length prev <= 1023 -> live u f prev before -> advance f prev before.
 Proof.
   intros ready [safe _] good depth (caller & rs & cfg & plug & suspended & active & ->).
-  destruct active as [rs f cfg guest|addr a h i m rs here binding type found].
+  destruct active as [rs f cfg guest|addr a h i m rs here binding type found zero].
   2: { eapply host_step; eassumption. }
   destruct guest as (m & body & ctx & member & declared & state).
   destruct (one_step _ _ _ _ _ _ _ _ _ _ _ declared state) as
@@ -428,6 +432,22 @@ Definition aligned f prev t cfg u :=
   protected all s t /\ C.confined plan quota all t /\ length prev <= 1023 /\
   layout u = layout w /\ StateAccess.agrees t u /\ live u f prev cfg.
 
+Lemma prepared f prev t cfg u :
+  aligned f prev t cfg u -> R.prepared all f t.
+Proof.
+  intros (_ & safe & _ & _ & _ & caller & rs & here & plug & _ & active & _).
+  destruct active as [rs f inner guest|addr a h i m rs loaded binding type found zero].
+  - destruct guest as (m & body & ctx & _ & _ & state).
+    destruct (return_stack _ _ _ _ _ _ _ _ _ _ _ state) as [current small].
+    eapply R.guest; eassumption.
+  - pose proof (C.granted _ _ _ _ safe _ _ loaded) as grant.
+    unfold M.handles in binding. unfold C.permitted in grant.
+    destruct (code m) as [|bytes|] eqn:impl; try discriminate.
+    + eapply R.input; [exact loaded|exact impl|exact zero|reflexivity].
+    + destruct grant as (cap & data & _ & channel).
+      eapply R.output_call; [exact loaded|exact impl|exact zero|reflexivity|congruence].
+Qed.
+
 Definition edge f prev t cfg g stack state next :=
   M.step plan all f prev t (More g stack state) /\
   moves (weight (f::prev)) (weight (g::stack))
@@ -457,6 +477,47 @@ Proof.
   - rewrite finish in move |- *. split; [assumption|].
     right. exists result,state. auto.
   - rewrite cut in move |- *. split; [assumption|]. now left.
+Qed.
+
+Lemma instructions tick a prev t cfg u :
+  linked -> aligned (EntryExecution.frame a) (stack prev) t cfg u ->
+  D.ticks tick all a prev t ->
+  R.instructions (D.call_instruction tick) all a prev t.
+Proof.
+  intros ready (_ & _ & _ & _ & _ & caller & rs & inner & plug & _ & active & _) ticks.
+  intros m body [op bs] current found.
+  assert ((op = 16 \/ op = 17) \/ (op <> 16 /\ op <> 17)) as kind by lia.
+  destruct kind as [kind|[other other']]; [|eapply ticks; eassumption].
+  remember (EntryExecution.frame a) as f in active,current.
+  destruct active as [rs f inner guest|addr id h i target rs loaded binding type slot_ok zero].
+  - subst f. destruct guest as (owner & fn & ctx & _ & _ & sync).
+    destruct (return_stack _ _ _ _ _ _ _ _ _ _ _ sync) as [[hit (defs & impl & decl)] _].
+    destruct current as [at_m (bodies & wasm & entry)].
+    rewrite at_m in hit. injection hit as <-. rewrite wasm in impl. injection impl as <-.
+    rewrite entry in decl. injection decl as <-.
+    eapply D.dispatch; [|exact sync|exact found|exact kind].
+    intros addr id tf provided. exact (proj1 (registered_at _ _ _ ready provided)).
+  - destruct current as [at_m (bodies & wasm & entry)].
+    change (nth_error all (fst addr) = Some m) in at_m.
+    rewrite loaded in at_m. injection at_m as ->.
+    unfold M.handles in binding. now rewrite wasm in binding.
+Qed.
+
+Theorem raw_execution tick n : linked -> forall a prev t cfg u,
+  aligned (EntryExecution.frame a) (stack prev) t cfg u ->
+  D.checked tick all n (a,prev,t) ->
+  R.execution (D.call_instruction tick) n all (a,prev,t) =
+    evaluate n all (EntryExecution.frame a) (stack prev) t.
+Proof.
+  intros ready. induction n as [|n ih]; intros a prev t cfg u here steps; [reflexivity|].
+  cbn [D.checked] in steps. destruct steps as [ins rest].
+  pose proof (R.one _ _ _ _ _ (prepared _ _ _ _ _ here)
+    (instructions _ _ _ _ _ _ ready here ins)) as same.
+  pose proof (progress _ _ _ _ _ ready here) as more.
+  cbn [R.execution evaluate]. rewrite <- same in more |- *.
+  destruct (R.cycle (D.call_instruction tick) all (a,prev,t)) as [[[g saved] state]|s' r|fault s']; try reflexivity.
+  cbn [R.project] in more. destruct more as (next & v & _ & there).
+  exact (ih _ _ _ _ _ there rest).
 Qed.
 
 Lemma prefix_path n f prev t g stack final :
@@ -731,7 +792,35 @@ Proof.
     congruence.
 Qed.
 
+Definition raw_call addr args :=
+  forall tick m budget, nth_error all (fst addr) = Some m ->
+    (match code m with
+     | Wasm _ => D.checked tick all (allowance m addr budget)
+         (R.initial addr (map word args) (result_tags outputs) s)
+     | _ => True
+     end) ->
+    R.run (D.call_instruction tick) all addr (map word args) s budget =
+      run all addr (map word args) s budget.
+
+Lemma raw_entry addr a args cfg :
+  linked -> p addr a (Tf (map typeof args) outputs) ->
+  aligned (start addr (map word args) (result_tags outputs)) [] s cfg w ->
+  raw_call addr args.
+Proof.
+  intros ready provided here tick m budget loaded steps.
+  pose proof (proj1 (registered_at _ _ _ ready provided)) as sig.
+  unfold signature in sig. rewrite loaded in sig.
+  destruct (nth_error (funcs m) (snd addr)) as [[id ty]|] eqn:decl; [|discriminate].
+  injection sig as ->.
+  eapply R.entry; [exact loaded|exact decl|].
+  unfold R.initial. rewrite <- EntryExecution.initial_frame.
+  eapply raw_execution; [exact ready|rewrite EntryExecution.initial_frame; exact here|].
+  destruct (code m) eqn:impl; [exact steps| |].
+  all: eapply D.host_checked; [exact loaded|congruence].
+Qed.
+
 Definition unmetered addr a args :=
+  raw_call addr args /\
   let f := start addr (map word args) (result_tags outputs) in
   exists cfg, path (at_channel (output s) (invoke w root a args)) (at_channel (output s) cfg) /\
     aligned f [] s cfg w /\
@@ -748,6 +837,7 @@ Theorem without_fuel addr a args :
 Proof.
   intros ready safe paired provided.
   destruct (begin_call _ _ _ ready safe paired provided) as (cfg & here & enter).
+  split; [exact (raw_entry _ _ _ _ ready provided here)|].
   exists cfg. split; [assumption|]. split; [assumption|]. split.
   - intros out states. now apply finite_exact.
   - split; [now apply infinite_exact|]. split; [now apply all_cuts|].
