@@ -484,7 +484,7 @@ Lemma instructions ops a prev t cfg u :
   D.ticks ops all a prev t ->
   R.instructions (D.call_instruction (D.tick ops)) all a prev t.
 Proof.
-  intros ready (_ & _ & _ & stable & paired & caller & rs & inner & plug & _ & active & _) ticks.
+  intros ready ([safe _] & _ & _ & stable & paired & caller & rs & inner & plug & _ & active & _) ticks.
   intros m body [op bs] current found.
   remember (EntryExecution.frame a) as f in active,current.
   destruct active as [rs f inner guest|addr id h i target rs loaded binding type slot_ok zero].
@@ -493,15 +493,14 @@ Proof.
     destruct current as [at_m (bodies & wasm & entry)].
     rewrite at_m in hit. injection hit as <-. rewrite wasm in impl. injection impl as <-.
     rewrite entry in decl. injection decl as <-.
-    assert ((op = 16 \/ op = 17) \/ (32 <= op <= 36) \/ D.operand op \/
-      (op <> 16 /\ op <> 17 /\ ~ (32 <= op <= 36) /\ ~ D.operand op)) as kind.
-    { unfold D.operand,D.O.covered. lia. }
-    destruct kind as [call|[variable|[operand|[direct [indirect [vars rest]]]]]].
+    destruct (D.kind _ _ _ _ _ _ _ _ _ _ _ _ _ sync found)
+      as [call|[variable|[operand|[memory|control]]]].
     + eapply D.dispatch; [|exact sync|exact found|exact call].
       intros addr id tf provided. exact (proj1 (registered_at _ _ _ ready provided)).
     + eapply D.variables; [exact stable|exact paired|exact sync|exact found|exact variable].
     + eapply D.stack_step; [exact sync|exact found|exact operand].
-    + eapply ticks; [split; [exact at_m|now exists bodies]|exact found|assumption..].
+    + eapply D.memory_step; [exact safe|exact paired|exact sync|exact found|exact memory].
+    + eapply ticks; [split; [exact at_m|now exists bodies]|exact found|exact control].
   - destruct current as [at_m (bodies & wasm & entry)].
     change (nth_error all (fst addr) = Some m) in at_m.
     rewrite loaded in at_m. injection at_m as ->.

@@ -2691,11 +2691,19 @@ For float-to-integer conversions the Coq translation interprets
 The primitive interpretation and the translation between proof systems
 remain part of the trust boundary.
 
+[RuntimeMemory.result](tests/RuntimeMemory.v.in) checks all 23 loads
+and stores, `memory.size` and `memory.grow`. It obtains the memory slot
+from the installed bindings and looks up its current contents. The
+proof follows both unsigned fields of the memory argument, checks the
+address and width, and relates sparse page updates to the typed machine.
+An out-of-bounds access traps. A refused growth returns the all-ones
+`i32` and preserves the memory and page budget.
+
 For a typed entry, [MixedCalls.raw_entry](tests/MixedCalls.v) compares
 both versions of `run` for every budget, including the final store and
 fuel counter. Host entries need no instruction premise. For a guest,
-`RuntimeInstruction.checked` still requires agreement for control flow
-and memory instructions reached before a stop or fuel cut.
+`RuntimeInstruction.checked` still requires agreement for structured
+control instructions reached before a stop or fuel cut.
 
 [FrameExecution.from_bytes](tests/FrameExecution.v) derives execution
 for functions made up of constants, `local.get`, `local.set`, `local.tee`,
@@ -3038,7 +3046,7 @@ discrepancies described above.
 
 #### Shared equations
 
-The Coq proofs use 462 distinct equations from the AnTT sources.
+The Coq proofs use 475 distinct equations from the AnTT sources.
 For example, the loop rule puts an empty label on the label stack even
 when the loop returns a value. Coq checks that equation for arbitrary
 loop bodies, enclosing labels and parent stacks.
@@ -3057,6 +3065,7 @@ loop bodies, enclosing labels and parent stacks.
 | [Machine](proofs/Machine.antt) | The interpreter charges for calls, host access, traps and returns. Its input and output rules agree with a WasmCert host for supplied byte buffers. |
 | [Runtime frames](specs/Lib.antt) | The last caller resumes first. Calls, returns and the five variable instructions agree with the top-first machine on typed executions. |
 | [Runtime operands](specs/Lib.antt), [floating-point operations](specs/Floating.antt) and [conversions](specs/Conversions.antt) | The raw stack and typed machine agree on constants, stack operations and all 123 numeric instructions, including traps. |
+| [Runtime memory](specs/Lib.antt) and [growth](specs/Linear.antt) | Both machines select the installed memory, consume the same operands and agree on the result, memory contents, page budget and traps. |
 | [Entry and budgets](specs/Lib.antt) | The entry checks select the decoded body and initialize the frame. The shared counter accounts for each charged step up to a terminal transition or a fuel cut. |
 | [Command contract](specs/Lib.antt) | The input condition matches byte and word ranges. Successful results retain the output byte count. Each failure maps to its own status. |
 | [Invocation and requests](specs/Lib.antt) | A batch can call the main module or an earlier provider. The host receives ordered results, fuel and pages, or the first failure. |

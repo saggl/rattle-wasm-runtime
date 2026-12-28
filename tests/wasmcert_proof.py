@@ -453,6 +453,32 @@ def runtime_operands():
     return fill("RuntimeOperands", [], [], clauses)
 
 
+def runtime_memory():
+    specs = Path(__file__).resolve().parents[1] / "specs"
+    lib = specs / "Lib.antt"
+    rules = equations(lib, "abbrev extend :", "abbrev pub Fits :")
+    rules += equations(lib, "abbrev pub read_u32 :", "abbrev pub byte_vector :")
+    rules += equations(lib, "abbrev pub memarg :", "abbrev pub branch_targets :")
+    rules += equations(lib, "abbrev pub store_bytes :", "abbrev FrameState :")
+    rules += equations(lib, "abbrev memory_store :", "abbrev memory_load :")
+    rules += equations(lib, "abbrev pub memory_access :", "abbrev pub LocalState :")
+    rules += equations(specs / "Linear.antt", "abbrev pub grow :")
+    rules += equations(lib, "abbrev pub apply_memory :\n", "abbrev pub Entry :")
+    clauses = []
+    for rule in rules:
+        lhs, rhs = rule.split(" =", 1)
+        for source, target in (
+            (" + by", " + delta"), ("leb by ", "leb delta "), (" - by", " - delta"),
+            ("m.0", "(count m)"), ("m.1", "(maximum m)"), ("m.2", "(snd m)"),
+            ("arg.1", "(snd (fst arg))"), ("step.0", "(fst (fst step))"),
+            ("step.1", "(snd (fst step))"), ("step.2", "(snd step)"),
+            ("[ (count m) ]", "((count m) :: nil)"), ("[ (snd (fst step)) ]", "((snd (fst step)) :: nil)"),
+        ):
+            rhs = rhs.replace(source, target)
+        clauses.append(lhs + " =" + rhs)
+    return fill("RuntimeMemory", [], [], clauses)
+
+
 def runtime_instruction():
     specs = Path(__file__).resolve().parents[1] / "specs/Lib.antt"
     rules = equations(specs, "abbrev pub global_access :", "abbrev pub Activation :")
@@ -467,12 +493,11 @@ def runtime_instruction():
         for i, field in enumerate(("values", "store", "locals")):
             rhs = rhs.replace(f"frame.{i}", field)
         if lhs.startswith("advance "):
-            rhs = rhs.replace("apply_memory ", "apply_memory ops ")
             rhs = rhs.replace("execute_step ", "RuntimeOperands.execute_step ")
-            first, memory = rhs.split("apply_memory ops ")
+            first, memory = rhs.split("apply_memory ")
             first = first.replace("pair.0", "(fst pair)").replace("pair.1", "(snd pair)")
             memory = memory.replace("pair.0", "(fst (fst pair))").replace("pair.1", "(snd (fst pair))")
-            rhs = first + "apply_memory ops " + memory.replace("pair.2", "(snd pair)")
+            rhs = first + "RuntimeMemory.apply_memory " + memory.replace("pair.2", "(snd pair)")
             rhs = re.sub(r"\bpair\b", "updated", rhs)
         for i, field in enumerate(("addr", "args", "ret", "control", "values", "locals")):
             rhs = rhs.replace(f"active.{i}", field)
@@ -481,7 +506,7 @@ def runtime_instruction():
             ("refs.globals", "(global_refs refs)"), ("refs.memory", "(memory refs)"),
             ("store.globals", "(globals store)"), ("store.pages_left", "(pages_left store)"),
             ("store.output", "(output store)"), ("store.memories", "(memories store)"),
-            ("control code", "control ops code"), ("advance refs frame", "advance ops refs frame"),
+            ("control code", "ops code"),
             ("local_access ", "LocalValues.local_access "), ("item.1", "(snd item)"),
             ("addr.0", "(fst addr)"), ("index.1", "(snd index)"), ("m.funcs", "(funcs m)"),
             ("m.refs.table", "(table (refs m))"), ("tab.0", "(fst (fst tab))"),
@@ -1489,6 +1514,7 @@ def prove(work):
         "RuntimeCycle": runtime_cycle(),
         "RuntimeFloat": runtime_float(),
         "RuntimeOperands": runtime_operands(),
+        "RuntimeMemory": runtime_memory(),
         "RuntimeInstruction": runtime_instruction(),
         "MixedExecution": Path(__file__).with_name("MixedExecution.v").read_text(),
         "HostHistory": Path(__file__).with_name("HostHistory.v").read_text(),

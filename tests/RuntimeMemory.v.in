@@ -1,0 +1,265 @@
+(* SPDX-License-Identifier: Apache-2.0 *)
+From Coq Require Import List Arith Lia.
+From Wasm Require Import datatypes operations typing typing_inversion.
+From Proof Require Import IndexDecoding FunctionBridge BodyStream StoreViews HostExecution
+  StoreEffects MeteredCalls EntryExecution.
+From Proof Require StateAccess StateExecution MemoryExecution LoadBytes MemoryLoads
+  RuntimeOperands FrameExecution GlobalValues.
+Import ListNotations.
+Local Open Scope bool_scope.
+Local Opaque Nat.pow Nat.div Nat.modulo.
+
+Definition extend byte (v : option (nat * nat)) :=
+  match v with
+  | None => @extend _ None@
+  | Some (high,size) => @extend byte (Some (high, size))@
+  end.
+Fixpoint unsigned limit input :=
+  match input with
+  | [] => @unsigned _ []@
+  | byte :: rest => @unsigned limit (byte ∷ rest)@
+  end.
+Definition u32_prefix := @u32_prefix@.
+Definition read_u32 input := @read_u32 input@.
+Definition memarg bytes := @memarg bytes@.
+
+Local Notation alignment := TypingBridge.Operators.alignment.
+Local Notation address := LoadBytes.address.
+Local Notation memory_load := LoadBytes.memory_load.
+Local Notation target_type := ImportResolution.ResourceAddresses.memory_ref.
+Definition store_bytes (m : linear) addr width value := @store_bytes m addr width value@.
+Definition access_width op := @access_width op@.
+Definition memory_store (stack : list nat) (m : linear) offset size value :=
+  @memory_store stack m offset size value@.
+Definition memory_access (stack : list nat) (m : linear) op bytes :=
+  @memory_access stack m op bytes@.
+Definition grow (m : linear) delta left := @grow m by left@.
+Definition apply_memory (target : option target_type) (values : list nat)
+    (memories : list linear) left op bytes :=
+  @apply_memory target values memories left op bytes@.
+
+Lemma unsigned_field bits bs : unsigned (2^bits) bs =
+  option_map (fun n => (IndexDecoding.index (take n bs), n)) (IndexDecoding.width false bits bs).
+Proof.
+  revert bits. induction bs as [|b rest ih]; intros bits; [reflexivity|].
+  cbn [unsigned IndexDecoding.width terminal].
+  unfold cond. destruct (ltb b 128) eqn:low.
+  - cbn [andb]. destruct (ltb b (2^bits)); [|reflexivity].
+    cbn [option_map take firstn IndexDecoding.index cond]. now rewrite low.
+  - assert (ltb 128 (2^bits) = ltb 7 bits) as more.
+    { apply Bool.eq_true_iff_eq. unfold ltb. rewrite !Nat.ltb_lt.
+      change 128 with (2^7). symmetry. apply Nat.pow_lt_mono_r_iff. lia. }
+    rewrite more. destruct (ltb 7 bits) eqn:high; [|reflexivity].
+    apply Nat.ltb_lt in high.
+    assert (2^bits / 128 = 2^(bits-7)) as shrink.
+    { replace bits with (bits-7+7) at 1 by lia. change 128 with (2^7). rewrite Nat.pow_add_r,Nat.div_mul by (apply Nat.pow_nonzero; discriminate). reflexivity. }
+    rewrite shrink,ih. destruct (IndexDecoding.width _ _ _) as [n|]; [|reflexivity].
+    rewrite Nat.add_1_r. cbn [option_map extend take firstn IndexDecoding.index cond].
+    now rewrite low,Nat.add_1_r.
+Qed.
+
+Lemma read_exact bs : read_u32 bs = IndexDecoding.read bs.
+Proof.
+  unfold read_u32,u32_prefix,IndexDecoding.read. rewrite unsigned_field.
+  now destruct (IndexDecoding.width _ _ _).
+Qed.
+
+Lemma offset raw a off : argument raw a off ->
+  exists n, memarg (bytes raw) = Some (a,off,n) /\
+    IndexDecoding.index (StoreEffects.skip (bytes raw)) = off.
+Proof.
+  intros (rest & first & second).
+  destruct (ControlTargets.decoded _ _ _ first) as [_ tail].
+  destruct (ControlTargets.decoded _ _ _ second) as [value _].
+  unfold field_at in first,second. rewrite <- read_exact in first,second.
+  unfold read_u32 in first,second. unfold memarg.
+  destruct (u32_prefix (bytes raw)) as [[x n]|]; [|discriminate].
+  injection first as <- ->.
+  destruct (u32_prefix (bytes rest)) as [[y m]|]; [|discriminate].
+  injection second as <- _. exists (n+m). now rewrite tail.
+Qed.
+
+Lemma widths op : 40 <= op <= 62 ->
+  access_width op = MemoryLoads.width op /\ 0 < access_width op <= 8.
+Proof.
+  intros range. replace op with (40 + (op - 40)) in * by lia.
+  remember (op-40) as k.
+  do 23 (destruct k as [|k]; [vm_compute; intuition lia|]). lia.
+Qed.
+
+Lemma prefix n k v : n <= k ->
+  take n (little_endian k v) = little_endian n v.
+Proof.
+  unfold take. revert k v. induction n as [|n ih]; intros [|k] v size;
+    try reflexivity; [lia|]. cbn [firstn little_endian]. f_equal. apply ih. lia.
+Qed.
+
+Lemma unchanged {A} (xs : list A) i x : nth_error xs i = Some x -> set xs i x = xs.
+Proof.
+  revert i. induction xs as [|y ys ih]; intros [|i] hit; try discriminate.
+  - injection hit as ->. reflexivity.
+  - cbn [set]. now rewrite ih.
+Qed.
+
+(* Project just the two fields that a memory instruction can change.
+   The machine takes its operands from the opposite end of the list. *)
+Definition project s (out : list nat * list linear * nat) :=
+  let '(values,ms,leftover) := out in (StoreEffects.update s ms leftover, rev values).
+
+Definition agrees target s op bs xs :=
+  let out := apply_memory target xs (memories s) (pages_left s) op bs in
+  option_map (project s) out = StoreEffects.access target s op bs (rev xs) /\
+  (out = None -> op <= 62).
+
+Lemma pages m : length (flat m) / 65536 = count m.
+Proof. rewrite flat_length,Nat.div_mul; [reflexivity|discriminate]. Qed.
+
+Lemma size s i max m bs xs :
+  nth_error (memories s) i = Some m -> agrees (Some (i,max)) s 63 bs xs.
+Proof.
+  intros slot. unfold agrees,apply_memory,access,get_or.
+  rewrite lookup,slot,(nth_error_nth _ _ _ slot),pages.
+  cbn [memory_access eqb Nat.eqb cond option_map project].
+  rewrite rev_app_distr. split; [now destruct s|discriminate].
+Qed.
+
+Lemma growth s i max m bs xs n :
+  nth_error (memories s) i = Some m -> n < 2^32 ->
+  agrees (Some (i,max)) s 64 bs (xs ++ [n]).
+Proof.
+  intros slot small. destruct (RuntimeOperands.last_value xs n) as [top pop].
+  unfold agrees,apply_memory,access,get_or. cbn [fst].
+  rewrite lookup,slot,(nth_error_nth _ _ _ slot),top,pop,rev_app_distr.
+  cbn [rev app eqb Nat.eqb cond]. rewrite (Nat.mod_small _ _ small).
+  unfold grow,StoreEffects.grow. rewrite pages. unfold count,maximum.
+  rewrite (Bool.andb_comm (leb _ (snd (fst m))) (leb _ 65536)).
+  destruct (_ && _ && _) eqn:ok; cbn [cond fst snd option_map project];
+    rewrite rev_app_distr; split; try discriminate.
+  - reflexivity.
+  - rewrite (unchanged _ _ _ slot). now destruct s.
+Qed.
+
+Lemma access_rule s i max m op raw a off xs x :
+  nth_error (memories s) i = Some m -> 40 <= op <= 62 -> argument raw a off ->
+  agrees (Some (i,max)) s op (bytes raw) (xs ++ [x]) <->
+  option_map (project s)
+    (match (if leb 54 op
+            then memory_store xs m off (MemoryLoads.width op) x
+            else memory_load xs m op off (MemoryLoads.width op) x) with
+     | None => None
+     | Some (stack, None) => Some (stack, memories s, pages_left s)
+     | Some (stack, Some next) => Some (stack, set (memories s) i next, pages_left s)
+     end) =
+  if leb op 53 then StoreEffects.load s m op (x + off) (rev xs)
+  else match rev xs with
+       | [] => None
+       | base :: tail => save s i m op (base + off) x tail
+       end.
+Proof.
+  intros slot range arg.
+  destruct (RuntimeOperands.last_value xs x) as [top pop].
+  destruct (offset _ _ _ arg) as (n & get & value).
+  unfold agrees,apply_memory,access,get_or, memory_access. cbn [fst].
+  rewrite lookup,slot,(nth_error_nth _ _ _ slot),top,pop,rev_app_distr,get,value,
+    (proj1 (widths _ range)).
+  unfold cond,eqb. rewrite (proj2 (Nat.eqb_neq op 63) ltac:(lia)),
+    (proj2 (Nat.eqb_neq op 64) ltac:(lia)).
+  cbn [fst snd rev app]. intuition.
+Qed.
+
+Lemma read s w i max m op raw a off xs x :
+  StateAccess.agrees s w -> nth_error (memories s) i = Some m ->
+  40 <= op <= 53 -> argument raw a off -> x < 2^32 ->
+  agrees (Some (i,max)) s op (bytes raw) (xs ++ [x]).
+Proof.
+  intros paired slot range arg small.
+  apply (access_rule s i max m op raw a off _ x slot ltac:(lia) arg).
+  unfold leb. rewrite (proj2 (Nat.leb_gt 54 op) ltac:(lia)),
+    (proj2 (Nat.leb_le op 53) ltac:(lia)).
+  rewrite (LoadBytes.exact_load _ _ _ _ _ _ _ _ paired slot range),
+    (Nat.mod_small _ _ small).
+  unfold StoreEffects.load,cond.
+  destruct (leb _ _); [|reflexivity].
+  cbn [option_map project fst snd]. rewrite rev_involutive. now destruct s.
+Qed.
+
+Lemma write s w i max m op raw a off xs base x :
+  StateAccess.agrees s w -> nth_error (memories s) i = Some m ->
+  54 <= op <= 62 -> argument raw a off -> base < 2^32 ->
+  agrees (Some (i,max)) s op (bytes raw) ((xs ++ [base]) ++ [x]).
+Proof.
+  intros paired slot range arg small.
+  apply (access_rule s i max m op raw a off _ x slot ltac:(lia) arg).
+  destruct (RuntimeOperands.last_value xs base) as [top pop].
+  destruct (widths op ltac:(lia)) as [same fits]. rewrite same in fits.
+  destruct (LoadBytes.image_bytes _ _ _ _ paired slot) as [_ [_ bound]].
+  unfold leb. rewrite (proj2 (Nat.leb_le 54 op) ltac:(lia)),
+    (proj2 (Nat.leb_gt op 53) ltac:(lia)).
+  rewrite rev_app_distr. cbn [rev app].
+  unfold memory_store,save,address,store_bytes.
+  rewrite top,pop,(Nat.mod_small _ _ small), <- flat_length, prefix by lia.
+  unfold cond,leb,ltb. rewrite (proj2 (Nat.leb_le _ 8) (proj2 fits)).
+  destruct (base + off + MemoryLoads.width op <=? length (flat m)) eqn:ok.
+  - apply Nat.leb_le in ok. rewrite (proj2 (Nat.ltb_lt (base+off) (2^32)) ltac:(lia)).
+    reflexivity.
+  - now rewrite Bool.andb_false_r.
+Qed.
+
+Lemma memory_item op raw i : FunctionBridge.instruction op raw i ->
+  40 <= op <= 64 -> StateExecution.item op raw i.
+Proof.
+  intros ins range. apply StateExecution.classified; [assumption|].
+  destruct ins; try lia; try reflexivity.
+  - apply in_combine_l,in_seq in H0. lia.
+  - pose proof (in_combine_r _ _ _ _ H0) as possible.
+    cbn [StackTyping.accesses In] in possible.
+    repeat destruct possible as [<-|possible]; try contradiction; reflexivity.
+  - apply in_combine_l,in_seq in H. lia.
+Qed.
+
+Lemma word32 x : GlobalValues.word (VAL_int32 x) < 2^32.
+Proof. exact (NumericSteps.bits_bound (VAL_int32 x)). Qed.
+
+(* Use the current memory in the installed slot. Growth may have
+   changed the page count since installation, but preserves the slot. *)
+Theorem result base s w env m owner C op raw i vs ts tail xs :
+  protects base s -> StateAccess.agrees s w ->
+  StateExecution.links (map maximum (memories base)) env m owner (tc_global C) (tc_memory C) ->
+  FunctionBridge.instruction op raw i -> 40 <= op <= 64 ->
+  be_typing C [i] (Tf (map typeof vs) ts) ->
+  rev xs = ControlTargets.words vs ++ tail ->
+  agrees (memory (refs m)) s op (bytes raw) xs.
+Proof.
+  intros safe same [_ linked] ins range typed stack.
+  assert (tc_memory C <> [] -> exists slot max mem,
+    memory (refs m) = Some (slot,max) /\ nth_error (memories s) slot = Some mem) as present.
+  { intros used. destruct (linked used) as (slot & limit & max & hit & _ & index & _).
+    rewrite <- (ceilings _ _ safe),nth_error_map in index.
+    destruct (nth_error (memories s) slot) as [mem|] eqn:current; [|discriminate].
+    exists slot,max,mem. split; assumption. }
+  destruct (memory_item _ _ _ ins range) as
+    [| | | |op raw a off t pack arg row|op raw a off t pack arg row]; try lia.
+  - destruct (Current_memory_typing typed) as [used _].
+    destruct (present used) as (slot & max & mem & -> & hit). now apply (size _ _ _ mem).
+  - destruct (Grow_memory_typing typed) as (below & used & _ & input).
+    destruct (present used) as (slot & max & mem & -> & hit).
+    destruct (StateExecution.pop_word _ _ input) as (before & c & -> & _).
+    rewrite ControlTargets.words_app, <- app_assoc in stack.
+    apply (f_equal (rev (A:=nat))) in stack. rewrite rev_involutive in stack. subst xs.
+    cbn [ControlTargets.words rev map app]. eapply growth; [exact hit|apply word32].
+  - destruct (Load_typing typed) as (below & input & _ & used & _).
+    destruct (present used) as (slot & max & mem & -> & hit).
+    destruct (StateExecution.pop_word _ _ input) as (before & c & -> & _).
+    rewrite ControlTargets.words_app, <- app_assoc in stack.
+    apply (f_equal (rev (A:=nat))) in stack. rewrite rev_involutive in stack. subst xs.
+    cbn [ControlTargets.words rev map app].
+    eapply read; [exact same|exact hit|exact (StateAccess.load_number _ _ _ row)|exact arg|apply word32].
+  - destruct (Store_typing typed) as (input & used & _).
+    destruct (present used) as (slot & max & mem & -> & hit).
+    destruct (FrameExecution.split_types _ _ _ input) as
+      (below & [|[k|k|k|k] [|v [|x extra]]] & -> & _ & types); try discriminate.
+    rewrite ControlTargets.words_app, <- app_assoc in stack.
+    apply (f_equal (rev (A:=nat))) in stack. rewrite rev_involutive in stack. subst xs.
+    cbn [ControlTargets.words rev map app].
+    eapply write; [exact same|exact hit|exact (proj1 (StateAccess.store_shape _ _ _ row))|exact arg|apply word32].
+Qed.

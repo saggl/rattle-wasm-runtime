@@ -43,6 +43,10 @@ CLI options, output formatting and process exits outside that contract.
    step, how the Coq translation interprets `truncate` and what
    `RuntimeOperands.fallback` does with a second operand on a trap.
    For signed zeros and NaNs, trace both orders through `extreme_exact`.
+   In [RuntimeMemory.result](tests/RuntimeMemory.v.in), trace a store to
+   an imported memory after growth. Follow the offset through `read_exact`
+   and `offset`, then compare the byte order and bounds checks in `write`.
+   Check why replacing a slot on a failed growth leaves the store intact.
    Inspect the remaining `ticks` premise in `checked` and how
    [MixedCalls.raw_execution](tests/MixedCalls.v) carries agreement
    through a fuel cut. Check that the host index comes from the
