@@ -1800,9 +1800,18 @@ Fresh builds fetch the pinned toolchain layer from
 The script verifies the digest before extraction and runs the compiler
 inside bubblewrap. It never runs the container image.
 
-Rattle is an unmaintained research preview. Its [trusted base and known gaps](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/docs/THREAT_MODEL.md)
+This build uses Anthropic's research preview. Its [trusted base and known gaps](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/docs/THREAT_MODEL.md)
 apply, including the assumptions about the machine, scheduling and resource
 exhaustion.
+
+**Comparing compilers.** [Rattle Foundation](https://github.com/rattle-foundation/rattle)
+is a volunteer continuation with its own [threat model](https://github.com/rattle-foundation/rattle/blob/9e57822798fe1ee3dd8db771fc9cd88ac631c053/rattle/docs/THREAT_MODEL.md).
+Manually running [Check WebAssembly runtime](.github/workflows/check.yml)
+also builds the same source, specs and proofs with
+[Preview 4](https://github.com/rattle-foundation/rattle/releases/tag/v0.1.0-preview.4).
+It runs `cargo-rattle prove` offline, compares the executables and runs
+the WasmCert examples on the candidate. A different binary needs its
+own native checks. Pushes and pull requests keep the pinned build.
 
 ### Lean 4 checks
 

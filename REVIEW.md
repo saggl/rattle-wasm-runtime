@@ -7,6 +7,17 @@ failure. Start with [`command`](src/main.rt) and its
 parsed requests in memory. The unconfined `main` handles files, parsing
 CLI options, output formatting and process exits outside that contract.
 
+## Phase 3 review
+
+The project owner reported the independent review complete on 28 December
+2026. The [review checkpoint](https://github.com/saggl/rattle-wasm-runtime/tree/a827db5e652e452d814a6441429840fa7baee937)
+and [its CI run](https://github.com/saggl/rattle-wasm-runtime/actions/runs/52271574195)
+identify the source and build used for the review package. The tested
+executable had SHA-256
+`8ce261666efae99a7d3ebccb554a76c4d6f3bef817c21b84d4702dba02d5aac4`.
+The [native assumptions](README.md#native-code-and-trusted-components)
+remain open. Later compiler builds require a fresh comparison.
+
 ## Trace a claim
 
 | Question | Where to start | What to check |
