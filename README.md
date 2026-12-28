@@ -53,6 +53,9 @@ to those inputs. Its `invoke` function computes the validation decisions
 for every binary provider and the main module from their bytes. The
 command turns the report into a success value or a status code.
 
+[Before startup](tests/MixedAllocation.v), allocation preserves all
+existing globals and the host output. Only bytes and table slots
+covered by the module's segments can change in imported resources.
 Every guest step preserves memories and globals outside the executing
 module's bindings. Changing data outside the bindings of the modules
 a call enters cannot affect its result or fuel use. The proof covers
@@ -2077,8 +2080,8 @@ execution succeeds.
 [GuestTransitions](tests/GuestTransitions.v) checks call dispatch,
 including indirect calls through the final table after all segment
 writes. It uses the [shared integer rules](#lean-4-checks) for
-bounded unary and binary integer operands. The mixed proof still shares control,
-state, other numeric and allocation primitives with the translated model.
+bounded unary and binary integer operands. The mixed proof still shares
+control, state and some numeric primitives with the translated model.
 
 [CombinedStore](tests/CombinedStore.v) preserves guest function addresses
 and puts the installed byte capabilities after the guest closures.
@@ -2118,6 +2121,20 @@ A named request can only select a provider before the main instance.
 An unqualified request requires a visible main instance. These rules
 also cover an empty provider name and a hidden main after a startup trap.
 
+[MixedAllocation.exact](tests/MixedAllocation.v) characterizes allocation
+by the initial values, destination addresses, segment intervals and
+resulting store. Every initializer reads the globals that existed
+before allocation. Segment offsets are i32 values. Their end positions
+use unbounded addition. Empty segments can start at the end of the
+destination. Allocation fails exactly when no such store exists.
+
+`MixedAllocation.staged` proves that every successful installation at
+a reachable stage preserves the old globals and the host channel.
+Each existing memory keeps its size and limit. Every byte and table
+slot outside the selected segment intervals keeps its value, including
+when several instances share a resource. The guarantee holds up to
+entry into the start function, which can perform its own writes.
+
 For every start function, `MixedBatch.start_call` obtains a WasmCert
 invocation with no parameters or results. A start can refer to an
 earlier definition. When a provider is added, the proof reconstructs
@@ -2126,8 +2143,8 @@ the store from the new runtime state. Within a batch of requests,
 final WasmCert store directly to the next request. It reads global
 values from that store and stops at the first fault. The theorem
 covers every caller frame, including after an expected start trap.
-The proof uses the installed instances and bindings, the runtime's
-initialization functions and its resource policy. It does not derive
+The proof still shares sparse byte writes, function address calculation,
+host provider setup and resource policy with the runtime. It does not derive
 the whole mixed linking decision from an independent WasmCert loader
 or show that every possible reference execution occurs in the runtime.
 

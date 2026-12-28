@@ -1123,6 +1123,7 @@ def prove(work):
         "MixedData": Path(__file__).with_name("MixedData.v").read_text(),
         "MixedImports": Path(__file__).with_name("MixedImports.v").read_text(),
         "MixedLinking": Path(__file__).with_name("MixedLinking.v").read_text(),
+        "MixedAllocation": Path(__file__).with_name("MixedAllocation.v").read_text(),
         "MixedBatch": Path(__file__).with_name("MixedBatch.v").read_text(),
         "ReadIsolation": Path(__file__).with_name("ReadIsolation.v").read_text(),
         "Command": command_proof(),

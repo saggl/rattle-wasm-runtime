@@ -3,7 +3,8 @@ From Coq Require Import List Arith Lia.
 From Wasm Require Import datatypes interpreter_func.
 From Proof Require Import IndexDecoding HostExecution MeteredCalls EntryExecution.
 From Proof Require LinkedStartup LinkedRequests Requests Initialization StoreEffects
-  LinkedStores Instantiation CapabilitySafety MixedExecution MixedLinking MixedCalls MixedData MixedImports.
+  LinkedStores Instantiation CapabilitySafety MixedExecution MixedLinking MixedCalls MixedData MixedImports
+  MixedAllocation.
 Import ListNotations Instantiation (Success, StartTrap, LinkFailure).
 Module B := MixedImports.
 Module K := MixedLinking.
@@ -96,11 +97,10 @@ Definition instantiate all s budget key (input : S.payload) mode reply :=
       (fun imported =>
         let cost := Initialization.pages (ModuleContext.memory source) in
         if lt_dec (pages_left s) cost then S.Failed Exhausted = reply
-        else match Initialization.initialize (length all) imported s source extra with
-        | None => S.missing all s budget mode = reply
-        | Some (b,t) => startup (S.append all d b)
-            (LinkedAllocation.reserved t (pages_left s - cost)) budget (length all) b extra mode reply
-        end)
+        else B.choose (MixedAllocation.allocation (length all) imported s source extra)
+          (fun '(b,t) => startup (S.append all d b)
+            (LinkedAllocation.reserved t (pages_left s - cost)) budget (length all) b extra mode reply)
+          (S.missing all s budget mode = reply))
       (S.missing all s budget mode = reply)
   end.
 
@@ -119,6 +119,7 @@ Proof.
   destruct (lt_dec (pages_left s) (Initialization.pages (ModuleContext.memory source))) as [short|fits].
   { rewrite (proj2 (Nat.ltb_lt _ _) short) in prepared. now rewrite prepared. }
   rewrite (proj2 (Nat.ltb_ge _ _) (proj1 (Nat.nlt_ge _ _) fits)) in prepared.
+  rewrite (B.choice _ _ _ _ (MixedAllocation.exact (length all) imported s source extra)).
   destruct (Initialization.initialize _ _ _ _ _) as [[b t]|]; [|now rewrite prepared].
   destruct prepared as [made ->].
   destruct (K.allocated _ _ d _ _ ready valid made) as [installed starts].

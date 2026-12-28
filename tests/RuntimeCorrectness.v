@@ -1,7 +1,7 @@
 (* SPDX-License-Identifier: Apache-2.0 *)
 From Coq Require Import List Arith.
 From Proof Require CoreModule LinkedStartup LinkedRequests Requests CapabilitySafety MixedBatch ReadIsolation
-  HostHistory Command MixedExecution MachineTrace MixedCalls MixedLinking CheckedModule.
+  HostHistory Command MixedExecution MachineTrace MixedCalls MixedLinking MixedAllocation CheckedModule.
 Import ListNotations.
 Module S := LinkedStartup.
 Module R := LinkedRequests.
@@ -91,6 +91,7 @@ Definition behavior inputs input mode items limit pages reply :=
 Record protections plan pages limit : Prop := {
   permissions : C.guarded plan pages limit;
   isolation : ReadIsolation.isolated plan pages limit;
+  initialization : MixedAllocation.isolated plan pages limit;
   host_calls : HostHistory.recorded plan pages limit;
   linking : MixedLinking.linked plan pages limit;
   simulations : MixedCalls.simulated plan pages limit;
@@ -128,6 +129,7 @@ Proof.
   { constructor.
     - now apply C.guards.
     - now apply ReadIsolation.staged.
+    - now apply MixedAllocation.staged.
     - now apply HostHistory.staged.
     - now apply MixedLinking.staged.
     - now apply MixedCalls.staged.
