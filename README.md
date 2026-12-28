@@ -71,9 +71,10 @@ and requested exports resolve, including re-exports and missing fields.
 The [loader proof](tests/MixedLinking.v) supplies the initial
 matching closures, tables, globals and memories for every successful
 installation and after calls with the public 64-bit argument format.
-[Coq replays](tests/MixedBatch.v) each startup and threads the
-resulting store through all requests, including indirect calls
-to byte capabilities.
+[Coq replays](tests/MixedBatch.v) each startup and passes the
+resulting store from one request to the next, including indirect calls
+to byte capabilities. For every matching starting store, the metered
+replay rules admit exactly the runtime model's report.
 
 The [reference rules](tests/Reference.v) use WasmCert reductions and
 explicit rules for 36 numeric instructions and five signed loads.
@@ -2122,7 +2123,15 @@ and writes in this store. It uses WasmCert reductions with the explicit
 [Core corrections](tests/Reference.v). Returns and traps reach the
 corresponding result and channel. A fuel, depth or output limit stops
 at a live prefix. The next invocation can reuse the resulting store
-and function addresses. This proves a forward simulation.
+and function addresses.
+
+Each `MixedCalls.charged` step pairs a [guest or authorized host
+transition](tests/MixedExecution.v) with a WasmCert reduction path
+through the current frame and suspended callers. `MixedCalls.path_of`
+joins the entry, live steps and final transition into one path.
+`MixedCalls.replay` recovers the invocation result and its exact
+fuel charge from this evidence. A fuel cut leaves the next operation
+unexecuted. A terminal step consumes one more unit of fuel.
 
 [MixedLinking.staged](tests/MixedLinking.v) constructs the closures and
 resolves function imports at every stage, including before startup.
@@ -2172,8 +2181,14 @@ earlier definition. When a provider is added, the proof reconstructs
 the store from the new runtime state. Within a batch of requests,
 `MixedBatch.replay` keeps the same function addresses and passes each
 final WasmCert store directly to the next request. It reads global
-values from that store and stops at the first fault. The theorem
-covers every caller frame, including after an expected start trap.
+values from that store and stops at the first fault.
+`MixedBatch.replay_exact` proves both directions for every caller
+frame and matching initial store, including after an expected start
+trap. With 64-bit arguments, every replay yields the computed report
+and that report always has a replay.
+
+The reverse direction uses the metered steps paired with WasmCert
+reductions. WasmCert alone has no such fuel or output policy.
 The proof still shares sparse byte writes, function address calculation,
 host provider setup and resource policy with the runtime. It does not derive
 the whole mixed linking decision from an independent WasmCert loader

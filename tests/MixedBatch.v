@@ -37,11 +37,10 @@ Definition related all s w p :=
 (* For each start, obtain an initial store from the loader and replay
    the call for every possible caller frame. *)
 Definition start_call all addr s budget reply :=
-  M.invocation plan all addr [] s budget reply /\
   exists w p, related all s w p /\
     forall root, exists u m a,
       nth_error all (fst addr) = Some m /\ p addr a (Tf [] []) /\
-      MixedCalls.observed all s w p root [] m addr a [] budget reply u /\
+      MixedCalls.observed all s w p plan root [] m addr a [] budget reply u /\
       related all (E.final_store (fst reply)) u p.
 
 Lemma start_call_exact quota all addr s budget reply :
@@ -49,15 +48,19 @@ Lemma start_call_exact quota all addr s budget reply :
   signature all addr = Some (TypingBridge.Indexed.tags_of (Tf [] [])) ->
   (start_call all addr s budget reply <-> run all addr [] s budget = reply).
 Proof.
-  intros safe ready sig. unfold start_call. rewrite (M.invocation_exact _ _ _ _ _ _ _ _ safe).
-  split; [tauto|]. intros <-. split; [reflexivity|].
+  intros safe ready sig. split.
+  { intros (w & p & (_ & [linked _] & _) & replay).
+    destruct (replay (Build_frame [] (Build_instance [] [] [] [] [])))
+      as (u & m & a & here & entry & seen & _).
+    exact (MixedCalls.replay all s w p plan quota _ [] m addr a [] budget reply u linked safe here entry seen). }
+  intros <-.
   destruct (K.assemble _ _ ready) as (w & p & complete & paired & data).
   exists w,p. split; [now split|]. intros root.
   destruct (K.dispatch plan quota all s w p root addr [] budget
     (proj1 (proj2 (proj2 ready))) complete paired data safe (Forall_nil _))
     as (u & [(denied & _)|(m & a & vs & results & args & here & entry & seen)] & next).
   - exfalso. apply denied. destruct (complete _ _ sig) as (a & entry).
-    now exists a, (@nil value), (@nil value_type).
+    now exists a,[],[].
   - destruct vs; [|discriminate].
     pose proof (proj1 (MixedCalls.registered_at _ _ _ _ _ _ _ (proj1 paired) entry)) as registered.
     rewrite sig in registered. injection registered as same.
@@ -285,7 +288,7 @@ Fixpoint replay all main hidden root p s w budget results (items : list Q.reques
         end
       | Some xs =>
         exists result u,
-          K.observed all s w p root (B.F.address id (functions (refs m)) i) xs budget result u /\
+          K.observed all s w p plan root (B.F.address id (functions (refs m)) i) xs budget result u /\
           related all (E.final_store (fst result)) u p /\
           match fst result with
           | Err (fault,_) => Q.Failure fault = reply
@@ -295,12 +298,12 @@ Fixpoint replay all main hidden root p s w budget results (items : list Q.reques
       end) (Q.Failure Unsupported = reply)
   end.
 
-Lemma replayed quota limit all main hidden root p items :
+Theorem replay_exact quota limit all main hidden root p items reply :
   Forall K.typed all -> Forall Q.supplied items ->
   forall s w budget results,
     C.session_ok plan quota limit (all,s,budget) -> related all s w p ->
-    replay all main hidden root p s w budget results items
-      (Q.requests all main hidden s budget quota results items).
+    (replay all main hidden root p s w budget results items reply <->
+      Q.requests all main hidden s budget quota results items = reply).
 Proof.
   intros types words. induction words as [|[[key args] selector] rest valid _ ih];
     intros s w budget results safe ready.
@@ -312,13 +315,18 @@ Proof.
     destruct args as [xs|].
     + rewrite <- RuntimeImports.redirect. set (addr := Q.func_addr id (functions (refs m)) i).
       destruct ready as (complete & paired & data).
+      split.
+      { intros ([[[t v]|[fault t]] remaining] & u & seen & after & path);
+          pose proof (K.replay plan quota _ _ _ _ _ _ _ _ _ _ types complete (proj1 paired) valid (proj1 safe) seen) as ran;
+          rewrite ran; [|exact path].
+        exact (proj1 (ih t u remaining _ (proj1 (C.call _ _ _ _ _ _ _ _ _ _ safe ran)) after) path). }
       destruct (K.dispatch plan quota all s w p root addr xs budget types complete
         paired data (proj1 safe) valid) as (u & steps & next).
       destruct (run _ _ _ _ _) as [out remaining] eqn:ran.
-      exists (out,remaining),u. split; [exact steps|].
+      intros answer. exists (out,remaining),u. split; [exact steps|].
       assert (related all (E.final_store out) u p) as after by now split.
-      split; [exact after|]. destruct out as [[t v]|[fault t]]; [|reflexivity].
-      apply ih; [exact (proj1 (C.call _ _ _ _ _ _ _ _ _ _ safe ran))|exact after].
+      split; [exact after|]. destruct out as [[t v]|[fault t]]; [|exact answer].
+      apply ih; [exact (proj1 (C.call _ _ _ _ _ _ _ _ _ _ safe ran))|exact after|exact answer].
     + rewrite get_exact,(D.words _ _ _ (proj2 (proj2 ready))).
       destruct (Q.read_global _ _ _); [now apply ih|reflexivity].
 Qed.
@@ -327,7 +335,8 @@ Definition answers all main hidden s budget items reply :=
   requests all main hidden s budget [] items reply /\
   (Forall Q.supplied items ->
     (exists w p, related all s w p) /\
-    forall root w p, related all s w p -> replay all main hidden root p s w budget [] items reply).
+    forall root w p, related all s w p -> forall observed,
+      replay all main hidden root p s w budget [] items observed <-> reply = observed).
 
 Lemma answers_exact quota limit all main hidden s budget items reply :
   C.session_ok plan quota limit (all,s,budget) -> K.loaded all s ->
@@ -339,7 +348,7 @@ Proof.
   rewrite (requests_exact _ _ _ _ _ _ _ labels _ _ _ safe).
   split; [tauto|]. intros <-. split; [reflexivity|]. intros supplied. split.
   - exact (K.assemble _ _ ready).
-  - intros root w p paired. exact (replayed quota limit all main hidden root p items
+  - intros root w p paired observed. exact (replay_exact quota limit all main hidden root p items observed
       (proj1 (proj2 (proj2 ready))) supplied s w budget [] safe paired).
 Qed.
 
@@ -382,14 +391,13 @@ End Execution.
 (* A successful numeric reply contains at most one word per request.
    Recover each word from the WasmCert value that produced it, including
    globals read after earlier calls. *)
-Lemma call_value all s w p root addr args budget t x left u :
-  K.observed all s w p root addr args budget (Ok (t,Some x),left) u ->
+Lemma call_value plan all s w p root addr args budget t x left u :
+  K.observed all s w p plan root addr args budget (Ok (t,Some x),left) u ->
   exists v, GlobalValues.word v = x.
 Proof.
-  intros [[_ [bad _]]|(m & a & vs & outputs & _ & _ & _ &
-    k & g & stack & state & cfg & _ & _ & _ & _ & _ & [[_ bad]|[_ [_ [_ end_result]]]])];
-    try discriminate.
-  destruct end_result as [[bad _]|([values|] & final & returned & _)]; try discriminate.
+  intros [[_ [bad _]]|(m & a & vs & outputs & _ & _ & _ & seen)]; [discriminate|].
+  destruct (MixedCalls.path_of _ _ _ _ _ _ _ _ _ _ _ _ _ _ seen) as
+    [(g & stack & t0 & cfg & bad & _)|([values|] & final & returned & _)]; try discriminate.
   cbn [fst FrameExecution.returned ControlTargets.words] in returned.
   injection returned as _ hit. symmetry in hit.
   change (nth_error (rev (map GlobalValues.word values)) 0 = Some x) in hit.
@@ -400,9 +408,9 @@ Qed.
 Definition numeric (items : list Q.request) results :=
   exists vs, results = map GlobalValues.word vs /\ length vs <= length items.
 
-Lemma replay_values all main hidden root p items values steps pages :
+Lemma replay_values plan all main hidden root p items values steps pages :
   forall s w budget prev,
-    replay all main hidden root p s w budget (map GlobalValues.word prev) items
+    replay plan all main hidden root p s w budget (map GlobalValues.word prev) items
       (Q.Success (Q.Numbers values,steps,pages)) ->
     exists vs, values = map GlobalValues.word vs /\ length vs <= length prev + length items.
 Proof.
@@ -413,7 +421,7 @@ Proof.
     cbn [length]. destruct args as [xs|].
     + destruct path as ([[[t [x|]]|[fault t]] left] & u & seen & related & path);
         cbn [fst snd Q.append_result] in path; try discriminate.
-      * destruct (call_value _ _ _ _ _ _ _ _ _ _ _ _ seen) as [v <-].
+      * destruct (call_value plan _ _ _ _ _ _ _ _ _ _ _ _ seen) as [v <-].
         replace (map GlobalValues.word prev ++ [GlobalValues.word v])
           with (map GlobalValues.word (prev ++ [v])) in path by now rewrite map_app.
         destruct (ih _ _ _ _ path) as (vs & eq & count). exists vs. split; [assumption|].
@@ -437,6 +445,6 @@ Proof.
   intros valid [[[[all s] budget]|] [_ path]]; [|discriminate].
   destruct path as [[[[next t] remaining]|] [_ path]]; [|discriminate].
   destruct (proj2 path valid) as [(w & p & ready) replayed_all].
-  exact (replay_values next _ _ (Build_frame [] (Build_instance [] [] [] [] [])) p
-    items values steps pages t w remaining [] (replayed_all _ w p ready)).
+  exact (replay_values plan next _ _ (Build_frame [] (Build_instance [] [] [] [] [])) p
+    items values steps pages t w remaining [] (proj2 (replayed_all _ w p ready _) eq_refl)).
 Qed.

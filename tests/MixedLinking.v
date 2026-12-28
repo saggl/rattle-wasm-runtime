@@ -378,19 +378,39 @@ Proof.
     exact (proj1 (argument_words vs)).
 Qed.
 
-Definition observed all s w p root addr args budget reply u :=
+Definition observed all s w p plan root addr args budget reply u :=
   (~ callable p addr args /\ reply = (Err (Unsupported,s),budget) /\ u = w) \/
   exists m a vs results,
     map GlobalValues.word vs = args /\ nth_error all (fst addr) = Some m /\
     p addr a (Tf (map typeof vs) results) /\
-    M.observed all s w p root results m addr a vs budget reply u.
+    M.observed all s w p plan root results m addr a vs budget reply u.
+
+Lemma reject all addr args s budget :
+  check_args all addr args = false -> run all addr args s budget = (Err (Unsupported,s),budget).
+Proof.
+  unfold check_args,signature,run. rewrite lookup.
+  destruct (nth_error all _); [rewrite lookup|reflexivity].
+  destruct (nth_error (funcs _) _) as [[id [ps rs]]|]; [|reflexivity].
+  destruct (code_size _ _); [|reflexivity]. cbn [snd]. now intros ->.
+Qed.
+
+Lemma replay plan quota all s w p root addr args budget reply u :
+  Forall typed all -> covers all p -> M.linked all s w p -> Requests.words64 args ->
+  C.confined plan quota all s -> observed all s w p plan root addr args budget reply u ->
+  run all addr args s budget = reply.
+Proof.
+  intros types complete linked words safe [(invalid & -> & _)|(m & a & vs & results & <- & here & entry & seen)].
+  - apply reject. destruct (check_args all addr args) eqn:ok; [|reflexivity].
+    exfalso. apply invalid. now apply (arguments _ _ _ _ _ _ types complete linked words).
+  - exact (M.replay all s w p plan quota root results m addr a vs budget reply u linked safe here entry seen).
+Qed.
 
 Lemma dispatch plan quota all s w p root addr args budget :
   Forall typed all -> covers all p -> M.ready all s w p -> D.paired_store all s w ->
   C.confined plan quota all s -> Requests.words64 args ->
   let reply := run all addr args s budget in
   let t := StoreEffects.final_store (fst reply) in
-  exists u, observed all s w p root addr args budget reply u /\
+  exists u, observed all s w p plan root addr args budget reply u /\
     M.ready all t u p /\ D.paired_store all t u.
 Proof.
   intros types complete [linked view] data safe words reply t.
@@ -402,18 +422,15 @@ Proof.
     destruct (nth_error all (fst addr)) as [m|] eqn:here; [|discriminate].
     destruct (M.execution all s w p plan quota root results m addr a vs budget linked safe view here entry)
       as [u seen].
-    destruct (M.final_view _ _ _ _ _ _ _ _ _ _ _ _ _ seen) as [layout paired].
+    destruct (M.final_view _ _ _ _ _ _ _ _ _ _ _ _ _ _ seen) as [layout paired].
     pose proof (proj1 (proj1 (run_safety all addr (map GlobalValues.word vs) s budget
       (C.images _ _ _ _ safe) (C.capacity _ _ _ _ safe)))) as kept.
     exists u. split; [right; now exists m,a,vs,results|].
     split; [split; [exact (M.retained _ _ _ _ _ _ linked kept layout)|exact paired]|].
     exact (D.retained _ _ _ _ _ data kept layout paired).
   - assert (~ callable p addr args) as invalid by (intros hit; apply exact_args in hit; discriminate).
-    assert (reply = (Err (Unsupported,s),budget)) as refused.
-    { unfold reply,run. unfold check_args,signature in accepted. rewrite lookup.
-      destruct (nth_error all _); [rewrite lookup|reflexivity].
-      destruct (nth_error (funcs _) _) as [[id [ps rs]]|]; [|reflexivity].
-      destruct (code_size _ _); [|reflexivity]. cbn [snd] in accepted. now rewrite accepted. }
+    pose proof (reject all addr args s budget accepted) as refused.
+    fold reply in refused.
     exists w. split; [now left|]. unfold t. rewrite refused. exact (conj (conj linked view) data).
 Qed.
 
@@ -601,7 +618,7 @@ Theorem calls plan pages limit all s budget :
     let reply := run all addr (map GlobalValues.word args) s budget in
     exists m a u, nth_error all (fst addr) = Some m /\
       p addr a (Tf (map typeof args) results) /\
-      M.observed all s w p root results m addr a args budget reply u /\
+      M.observed all s w p plan root results m addr a args budget reply u /\
       M.ready all (StoreEffects.final_store (fst reply)) u p.
 Proof.
   intros good path.

@@ -334,6 +334,37 @@ Proof.
 Qed.
 End Current.
 
+(* One charge pairs a guest or authorized host transition with the
+   corresponding path in the combined store, including the suspended
+   callers. The last live state is still present when fuel runs out. *)
+Inductive charged : activation -> list activation -> store -> config ->
+    nat -> activation -> list activation -> store -> config -> Prop :=
+| pause f prev t before : charged f prev t before 0 f prev t before
+| charge f prev t before u g stack state next n last saved final after :
+    layout u = layout w -> StateAccess.agrees t u -> live u f prev before ->
+    M.step plan all f prev t (More g stack state) ->
+    path (at_channel (output t) before) (at_channel (output state) next) ->
+    charged g stack state next n last saved final after ->
+    charged f prev t before (S n) last saved final after.
+
+Lemma resume f prev t before n g stack final after :
+  charged f prev t before n g stack final after -> C.confined plan quota all t ->
+  prefix all f prev t n g stack final /\ C.confined plan quota all final.
+Proof.
+  induction 1 as [|f prev t before u g stack state next n last saved final after
+    fixed paired active step reduced rest ih]; intros safe; [split; [constructor|assumption]|].
+  pose proof (M.replay_step _ _ _ _ _ _ _ safe step) as move.
+  destruct (ih (M.advance _ _ _ _ _ _ _ _ _ safe move)) as [steps permit].
+  split; [econstructor; eassumption|assumption].
+Qed.
+
+Lemma reductions f prev t before n g stack final after :
+  charged f prev t before n g stack final after ->
+  path (at_channel (output t) before) (at_channel (output final) after).
+Proof.
+  induction 1; [apply rt_refl|eapply rt_trans; eassumption].
+Qed.
+
 Lemma prefix_path n f prev t g stack final :
   linked -> prefix all f prev t n g stack final -> length prev <= 1023 ->
   forall u before, protected all s t -> C.confined plan quota all t ->
@@ -341,12 +372,12 @@ Lemma prefix_path n f prev t g stack final :
   exists last after,
     protected all s final /\ C.confined plan quota all final /\
     layout last = layout w /\ StateAccess.agrees final last /\ live last g stack after /\
-    path (at_channel (output t) before) (at_channel (output final) after).
+    charged f prev t before n g stack final after.
 Proof.
   intros ready run. induction run as
     [f prev state|f prev state g callers t n last stack final move run ih];
     intros bound u before safe good fixed same active.
-  - exists u,before. do 5 (split; [assumption|]). apply rt_refl.
+  - exists u,before. do 5 (split; [assumption|]). constructor.
   - destruct (step _ _ fixed same _ _ _ ready safe good bound active) as
       [other stack' next final' after actual agrees stable reduced live'|result state' stop _ _ _|stop _];
       try congruence.
@@ -355,7 +386,9 @@ Proof.
     destruct (ih (proj2 (proj1 ok) bound) final' after (proj2 ok s safe)
       (M.advance _ _ _ _ _ _ _ _ _ good actual) stable agrees live')
       as (u' & cfg & sound & permission & layout' & view & active' & more).
-    exists u',cfg. do 5 (split; [assumption|]). eapply rt_trans; eassumption.
+    exists u',cfg. do 5 (split; [assumption|]).
+    pose proof (M.next_step _ _ _ f prev state good) as move. rewrite actual in move.
+    eapply charge; [exact fixed|exact same|exact active|exact move|exact reduced|exact more].
 Qed.
 
 (* For any finite allowance, compare the actual invocation in a store
@@ -365,18 +398,65 @@ Definition observed m addr a args budget reply u :=
   let n := allowance m addr budget in
   let f := start addr (map word args) (result_tags outputs) in
   let initial := at_channel (output s) (invoke w root a args) in
-  exists k g stack t cfg, prefix all f [] s k g stack t /\
+  exists k g stack t cfg first, charged f [] s first k g stack t cfg /\
     layout u = layout w /\ StateAccess.agrees t u /\ live u g stack cfg /\
-    path initial (at_channel (output t) cfg) /\
+    path initial (at_channel (output s) first) /\
     ((k = n /\ reply = (Err (Exhausted,t),billed (fst budget) (snd budget) n)) \/
      (k < n /\ snd reply = billed (fst budget) (snd budget) (S k) /\
-      step_once all g stack t = Done (fst reply) /\
+      M.step plan all g stack t (Done (fst reply)) /\
       ((fst reply = Err (Exhausted,t) /\
          (length stack = 1023 \/ exists cap data, output t = Some (cap,data) /\ length data = cap)) \/
        (exists result state, fst reply = FrameExecution.returned state result /\
          StateAccess.agrees state u /\
          (match result with Some vs => map typeof vs = outputs | None => True end) /\
-         path initial (at_channel (output state) (tt,u,root,FunctionExecution.result_code result)))))).
+         path (at_channel (output t) cfg)
+           (at_channel (output state) (tt,u,root,FunctionExecution.result_code result)))))).
+
+Lemma linked_entry m addr a args budget :
+  linked -> nth_error all (fst addr) = Some m -> p addr a (Tf (map typeof args) outputs) ->
+  run all addr (map word args) s budget =
+    expected all m addr (map word args) (result_tags outputs) s budget.
+Proof.
+  intros ready loaded provided.
+  pose proof (proj1 (registered_at _ _ _ ready provided)) as sig.
+  unfold signature in sig. rewrite loaded in sig.
+  destruct (nth_error (funcs m) (snd addr)) as [[id ty]|] eqn:decl; [|discriminate].
+  injection sig as ->.
+  assert (exists size, code_size (code m) (snd addr) = Some size) as sized.
+  { destruct (ready _ _ _ provided) as [guest|(owner & h & j & hit & _ & handles & _)].
+    - destruct guest as (owner & j & groups & tree & body & inst & ctx & hit & [_ [_ (bodies & wasm & entry)]] & _).
+      rewrite loaded in hit. injection hit as <-. rewrite wasm. cbn [code_size]. rewrite lookup,entry. eauto.
+    - rewrite loaded in hit. injection hit as <-. unfold M.handles in handles.
+      destruct (code m); [discriminate|now exists 0|now exists 0]. }
+  destruct sized as [size body].
+  exact (entry _ _ _ _ _ _ _ _ _ _ loaded decl body (proj1 (argument_words args))).
+Qed.
+
+(* Any observed path carries its metered prefix. Resume that prefix with
+   exactly the remaining fuel to recover the outcome and the final bill. *)
+Theorem replay m addr a args budget reply u :
+  linked -> C.confined plan quota all s ->
+  nth_error all (fst addr) = Some m -> p addr a (Tf (map typeof args) outputs) ->
+  observed m addr a args budget reply u ->
+  run all addr (map word args) s budget = reply.
+Proof.
+  intros ready safe loaded provided (k & g & stack & t & cfg & first & charges & _ & _ & _ & _ & ended).
+  destruct (resume _ _ _ _ _ _ _ _ _ charges safe) as [steps permit].
+  rewrite (linked_entry m addr a args budget ready loaded provided).
+  destruct budget as [limit spent]. unfold expected.
+  set (n := allowance m addr (limit,spent)) in *.
+  destruct ended as [(-> & ->)|(short & billed_steps & done & _)].
+  - pose proof (resume_prefix _ _ _ _ _ _ _ _ steps 0) as cut.
+    rewrite Nat.add_0_r in cut. rewrite cut. cbn [evaluate fst snd].
+    now rewrite Nat.sub_0_r,bill.
+  - apply (M.replay_step _ _ _ _ _ _ _ permit) in done.
+    set (left := n - S k).
+    pose proof (resume_prefix _ _ _ _ _ _ _ _ steps (S left)) as finish.
+    replace (k + S left) with n in finish by (unfold left; lia).
+    rewrite finish. cbn [evaluate]. rewrite done. cbn [fst snd] in *.
+    rewrite bill. replace (n-left) with (S k) by (unfold left; lia).
+    rewrite <- billed_steps. now destruct reply.
+Qed.
 
 Theorem execution m addr a args budget :
   linked -> C.confined plan quota all s -> StateAccess.agrees s w ->
@@ -387,14 +467,7 @@ Proof.
   destruct (enter_target (output s) w root _ _ _ _ ready eq_refl provided)
     as (target & id & cfg & here & decl & entered & reduction).
   rewrite loaded in here. injection here as <-.
-  assert (exists size, code_size (code m) (snd addr) = Some size) as sized.
-  { destruct (ready _ _ _ provided) as [guest|(owner & h & j & hit & _ & handles & _)].
-    - destruct guest as (owner & j & groups & tree & body & inst & ctx & hit & [_ [_ (bodies & wasm & entry)]] & _).
-      rewrite loaded in hit. injection hit as <-. rewrite wasm. cbn [code_size]. rewrite lookup,entry. eauto.
-    - rewrite loaded in hit. injection hit as <-. unfold M.handles in handles.
-      destruct (code m); [discriminate|now exists 0|now exists 0]. }
-  destruct sized as [size body].
-  rewrite (entry _ _ _ _ _ _ _ _ _ _ loaded decl body (proj1 (argument_words args))).
+  rewrite (linked_entry m addr a args budget ready loaded provided).
   unfold observed. set (n := allowance m addr budget).
   set (f := start addr (map word args) (result_tags outputs)).
   assert (live w f [] cfg) as begun.
@@ -405,26 +478,44 @@ Proof.
     as (k & g & stack & t & run & bound & ended).
   destruct (prefix_path _ _ _ _ _ _ _ ready run (Nat.le_0_l _) w cfg good safe eq_refl same begun)
     as (u & last & sound & permit & fixed & view & active & steps).
-  exists u,k,g,stack,t,last. do 4 (split; [assumption|]).
-  assert (path (at_channel (output s) (invoke w root a args)) (at_channel (output t) last)) as prefix_ok
-    by (eapply rt_trans; eassumption).
-  split; [exact prefix_ok|].
+  exists u,k,g,stack,t,last,cfg. do 5 (split; [assumption|]).
   destruct ended as [cut|(short & done & bill)]; [now left|right].
-  do 3 (split; [assumption|]).
+  do 2 (split; [assumption|]). split.
+  { rewrite <- done. now apply (M.next_step _ _ quota). }
   destruct (step _ _ fixed view _ _ _ ready sound permit bound active)
     as [next prev state final after more _ _ _ _|result state stop paired reduced typed|stop exhausted].
   - congruence.
   - right. exists result,state. injection (eq_trans (eq_sym done) stop) as eq.
-    split; [exact eq|]. split; [assumption|]. split; [assumption|].
-    eapply rt_trans; eassumption.
+    split; [exact eq|]. exact (conj paired (conj typed reduced)).
   - left. injection (eq_trans (eq_sym done) stop) as eq. split; [exact eq|exact exhausted].
+Qed.
+
+(* Erase the charges and compose the entry, live frames and terminal
+   transition into a path starting at the actual WasmCert invocation. *)
+Theorem path_of m addr a args budget reply u :
+  observed m addr a args budget reply u ->
+  let initial := at_channel (output s) (invoke w root a args) in
+  (exists f prev t cfg, fst reply = Err (Exhausted,t) /\ live u f prev cfg /\
+    path initial (at_channel (output t) cfg)) \/
+  (exists result state, fst reply = FrameExecution.returned state result /\
+    (match result with Some vs => map typeof vs = outputs | None => True end) /\
+    path initial (at_channel (output state) (tt,u,root,FunctionExecution.result_code result))).
+Proof.
+  intros (k & g & stack & t & cfg & first & charges & _ & _ & active & enter & ended) initial.
+  assert (path initial (at_channel (output t) cfg)) as reached
+    by (eapply rt_trans; [exact enter|exact (reductions _ _ _ _ _ _ _ _ _ charges)]).
+  destruct ended as [(_ & ->)|(_ & _ & _ & [(cut & _)|(result & state & done & _ & typed & last)])].
+  - left. now exists g,stack,t,cfg.
+  - left. now exists g,stack,t,cfg.
+  - right. exists result,state. split; [exact done|]. split; [exact typed|].
+    eapply rt_trans; eassumption.
 Qed.
 
 Lemma final_view m addr a args budget reply u :
   observed m addr a args budget reply u ->
   layout u = layout w /\ StateAccess.agrees (StoreEffects.final_store (fst reply)) u.
 Proof.
-  intros (k & g & stack & t & cfg & _ & fixed & view & _ & _ & done).
+  intros (k & g & stack & t & cfg & first & _ & fixed & view & _ & _ & done).
   split; [assumption|]. destruct done as [(_ & ->)|(_ & _ & _ & [(-> & _)|(result & state & -> & paired & _)])];
     try exact view. now destruct result.
 Qed.
@@ -464,7 +555,7 @@ Definition simulated plan pages limit :=
     let reply := run all addr (map word args) s budget in
     let final := StoreEffects.final_store (fst reply) in
     exists m u, nth_error all (fst addr) = Some m /\
-      observed all s w p root results m addr a args budget reply u /\
+      observed all s w p plan root results m addr a args budget reply u /\
       ready all final u p /\ C.stage plan pages limit (all,final,snd reply).
 
 Theorem staged plan pages limit :
@@ -476,7 +567,7 @@ Proof.
   unfold signature in entry. destruct (nth_error all (fst addr)) as [m|] eqn:here; [|discriminate].
   destruct (execution all s w p plan pages root results m addr a args budget
     linked_ok safe paired here provided) as [u seen].
-  destruct (final_view _ _ _ _ _ _ _ _ _ _ _ _ _ seen) as [fixed view].
+  destruct (final_view _ _ _ _ _ _ _ _ _ _ _ _ _ _ seen) as [fixed view].
   exists m,u. split; [reflexivity|]. split; [exact seen|]. split.
   - split; [|exact view]. eapply retained; [exact linked_ok| |exact fixed].
     exact (proj1 (proj1 (run_safety all addr (map word args) s budget
