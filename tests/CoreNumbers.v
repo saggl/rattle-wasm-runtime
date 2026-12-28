@@ -127,6 +127,19 @@ Inductive calculation : basic_instruction -> list value -> option value -> Prop 
     is_int_t t = true -> is_int_t (typeof x) = false ->
     calculation (BI_cvtop t CVO_convert (typeof x) (Some SX_S)) [x] (trunc_signed t x).
 
+(* Different derivations cannot choose different widths, precisions
+   or NaN results for the same instruction and operands. *)
+Lemma unique i args x y :
+  calculation i args x -> calculation i args y -> x = y.
+Proof.
+  intros first other. destruct first; inversion other; subst; try reflexivity.
+  all: repeat match goal with
+    | p : FloatSteps.pair _ _ _ |- _ => inversion p; subst; clear p
+    | h : shift_result _ _ _ _ _ |- _ =>
+        apply shift_exact in h; [|assumption|assumption]
+    end; congruence.
+Qed.
+
 Definition evaluated i vs t :=
   exists op out,
     FunctionBridge.numeric op (Some i) /\ calculation i vs out /\
@@ -319,15 +332,18 @@ Proof.
     now apply conversion.
 Qed.
 
+(* A single stack and local environment suffice to recover the
+   typed result. Equality of raw words includes every NaN payload. *)
 Theorem execute C op bs i vs ts :
   FunctionBridge.instruction op bs i -> enabled i = true ->
   be_typing C [i] (Tf (map typeof vs) ts) ->
   FunctionBridge.numeric op (Some i) /\
-  exists below args t out, vs = below ++ args /\ ts = map typeof below ++ [t] /\
-    calculation i args out /\
-    (match out with None => NumericExecution.can_trap i = true | Some v => typeof v = t end) /\
-    forall tail env, step (op,bytes bs) (words args ++ tail) env =
-      option_map (fun v => (word v :: tail,env)) out.
+  exists below args t, vs = below ++ args /\ ts = map typeof below ++ [t] /\
+    (exists out, calculation i args out) /\
+    forall out tail env, calculation i args out <->
+      (match out with None => NumericExecution.can_trap i = true | Some v => typeof v = t end) /\
+      step (op,bytes bs) (words args ++ tail) env =
+        option_map (fun v => (word v :: tail,env)) out.
 Proof.
   intros ins valid legal.
   assert (kind : NumericExecution.numeric_kind i = true) by (destruct i; try discriminate; reflexivity).
@@ -335,7 +351,17 @@ Proof.
   destruct (typed _ _ _ _ legal valid) as
     (below & args & t & input & output & n & out & row & reference & types & move).
   assert (op = n) by (rewrite (NumericExecution.number _ _ actual), (NumericExecution.number _ _ row); reflexivity).
-  subst n. split; [assumption|]. exists below,args,t,out. auto 6.
+  subst n. split; [assumption|]. exists below,args,t.
+  split; [assumption|]. split; [assumption|]. split; [now exists out|].
+  intros other tail env. split.
+  - intros rule. rewrite (unique _ _ _ _ rule reference). split; [exact types|apply move].
+  - intros [ty result]. change (bytes []) with (@nil nat) in result.
+    rewrite move in result.
+    assert (out = other); [|congruence].
+    destruct out as [v|],other as [u|]; try discriminate; [|reflexivity].
+    injection result as bits.
+    rewrite <- (MemoryExecution.decode_global v), <- (MemoryExecution.decode_global u).
+    now rewrite types,ty,bits.
 Qed.
 
 Print Assumptions execute.

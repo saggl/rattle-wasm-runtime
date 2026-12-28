@@ -624,7 +624,8 @@ Proof.
     intros us types. apply running; [exact frame|exact nested|now rewrite types|].
     split; [reflexivity|exact (proj2 after)].
   - destruct (CoreNumbers.execute _ _ _ _ _ _ ins extra one) as
-      (row & below & args & t & out & -> & -> & calc & types & move).
+      (row & below & args & t & -> & -> & [out calc] & exact_step).
+    destruct (proj1 (exact_step out (words below ++ T.saved ls) (locals f)) calc) as [types move].
     pose proof (at_cursor _ _ _ _ _ _ (proj1 frame) here) as hit.
     rewrite T.words_app, <- app_assoc in stack.
     destruct out as [v|].

@@ -2614,9 +2614,17 @@ The two reference modes have different guarantees.
   `ModuleExecution.all_supported` proves by induction on the decoded
   tree that this mode needs no instruction filter.
 
-The second mode proves a forward simulation to the project's reference
-rules. Some floating-point primitives are shared. Proving independent
-agreement with the full W3C semantics remains open.
+For the 36 numeric instructions, `CoreNumbers.execute` proves both
+directions for a typed instruction and its operands. A result satisfies
+the reference rule exactly when it has the required type and the
+interpreter pushes its raw bits. A trap corresponds to a failed stack
+step. The proof works with any remaining stack and locals.
+`CoreNumbers.unique` rules out a second result, including one that
+differs only in the payload of a NaN.
+
+The whole execution proof gives a forward simulation to the project's
+reference rules. Some floating-point primitives are shared. Proving
+independent agreement with the full W3C semantics remains open.
 
 #### Float-to-integer truncation
 
