@@ -195,13 +195,28 @@ private theorem sized (m : Memory) (pos j : Nat) (code : Entry.Implementation)
         show 8*(j*6) = 48*j by omega,
         Nat.mod_eq_of_lt (show m.word (pos+72)+48*j+40 < 2^64 by omega),n,fits]
 
-private def accepts (m : Memory) (p arg len : Nat) : Option (Option Bool) := do
-  let params := m.word ((p+8) % 2^64)
-  let count := m.word ((p+16) % 2^64)
-  let results := m.word ((p+24) % 2^64)
-  let n := m.word ((p+32) % 2^64)
-  let tag := if n = 0 then 64 else (m.raw results).toNat
-  let (rax,_) ← Arguments.run Arguments.code (Request.heap m) params count arg len
+abbrev TypePair := List Nat × List Nat
+abbrev Descriptor := (Nat × Nat) × (Nat × Nat)
+
+def read (m : Memory) (p : Nat) : Descriptor :=
+  ((m.word (p%2^64),m.word ((p+8)%2^64)),
+   (m.word ((p+16)%2^64),m.word ((p+24)%2^64)))
+
+def describes (m : Memory) (d : Descriptor) (sig : TypePair) :=
+  Compare.bytes m.byte d.1.1 sig.1 ∧ d.1.2 = sig.1.length ∧
+  Compare.bytes m.byte d.2.1 sig.2 ∧ d.2.2 = sig.2.length
+
+theorem declared (m : Memory) (p : Nat) (decl : Entry.Declaration)
+    (room : p+40 < 2^64) (data : signature m p decl) :
+    describes m (read m (p+8)) decl.2 := by
+  simp only [describes,read,Nat.mod_eq_of_lt (show p+8 < 2^64 by omega),
+    Nat.mod_eq_of_lt (show p+8+8 < 2^64 by omega),Nat.mod_eq_of_lt (show p+8+16 < 2^64 by omega),
+    Nat.mod_eq_of_lt (show p+8+24 < 2^64 by omega)]
+  exact data
+
+def checkArgs (m : Memory) (d : Descriptor) (arg len : Nat) : Option (Option Bool) := do
+  let tag := if d.2.2 = 0 then 64 else (m.raw d.2.1).toNat
+  let (rax,_) ← Arguments.run Arguments.code (Request.heap m) d.1.1 d.1.2 arg len
   return if rax % 256 = 0 then none else some (decide (tag ≠ 64))
 
 private theorem first (m : Memory) (ptr : Nat) (xs : List Nat)
@@ -214,17 +229,15 @@ private theorem first (m : Memory) (ptr : Nat) (xs : List Nat)
 
 def flag (results : List Nat) := cond (Integer.eqb (Entry.result_type results) 64) false true
 
-private theorem accepted (m : Memory) (p arg : Nat) (decl : Entry.Declaration) (xs : List (BitVec 64))
-    (room : p+40 < 2^64) (data : signature m p decl)
-    (words : Arguments.words (Request.heap m) arg xs) (bound : arg+8*xs.length < 2^64) :
-    accepts m p arg xs.length = some
-      (if Arguments.accepts decl.2.1 (xs.map BitVec.toNat) then some (flag decl.2.2) else none) := by
+theorem accepted (m : Memory) (d : Descriptor) (arg : Nat) (sig : TypePair) (xs : List (BitVec 64))
+    (data : describes m d sig) (words : Arguments.words (Request.heap m) arg xs)
+    (bound : arg+8*xs.length < 2^64) :
+    checkArgs m d arg xs.length = some
+      (if Arguments.accepts sig.1 (xs.map BitVec.toNat) then some (flag sig.2) else none) := by
   obtain ⟨⟨space,params,stored,same⟩,count,results,len⟩ := data
-  have fit : m.word (p+8)+params.length < 2^64 := by simpa [← same] using space
+  have fit : d.1.1+params.length < 2^64 := by simpa [← same] using space
   have scan := Arguments.result (Request.heap m) _ _ _ _ stored words fit bound
-  simp only [accepts,Nat.mod_eq_of_lt (show p+8 < 2^64 by omega),
-    Nat.mod_eq_of_lt (show p+16 < 2^64 by omega),Nat.mod_eq_of_lt (show p+24 < 2^64 by omega),
-    Nat.mod_eq_of_lt (show p+32 < 2^64 by omega),count,len,first _ _ _ results]
+  simp only [checkArgs,count,len,first _ _ _ results]
   rw [← same,List.length_map,scan]
   cases Arguments.accepts (params.map BitVec.toNat) (xs.map BitVec.toNat) <;>
     simp [flag,Integer.eqb]
@@ -238,7 +251,7 @@ def inspect (m : Memory) (base count i j arg len : Nat) : Option (Option (Nat ×
   let n := m.word ((pos+56) % 2^64)
   if j ≥ n then return none
   let some length := size m pos j | return none
-  let some ret ← accepts m (table+8*((j*5) % 2^64)) arg len | return none
+  let some ret ← checkArgs m (read m (table+8*((j*5) % 2^64)+8)) arg len | return none
   return some (length,ret)
 
 def selected (all : List Instance) (i j : Nat) (args : List Nat) : Option (Nat × Bool) := do
@@ -249,7 +262,7 @@ def selected (all : List Instance) (i j : Nat) (args : List Nat) : Option (Nat �
   else none
 
 section
-attribute [local irreducible] size accepts Memory.word
+attribute [local irreducible] size checkArgs Memory.word
 theorem checkedEntry (m : Memory) (base i j arg : Nat) (all : List Instance) (xs : List (BitVec 64))
     (data : layout m base all) (words : Arguments.words (Request.heap m) arg xs)
     (bound : arg+8*xs.length < 2^64) :
@@ -275,7 +288,7 @@ theorem checkedEntry (m : Memory) (base i j arg : Nat) (all : List Instance) (xs
     | some decl =>
       have good := (List.getElem?_eq_some_iff.mp func).choose
       obtain ⟨sizeOk,small⟩ := sized m _ j _ place implementation
-      have call := accepted m (m.word (base+208*i+40)+40*j) arg decl xs (by omega) (slots _ _ func) words bound
+      have call := accepted m _ arg _ xs (declared _ _ _ (by omega) (slots _ _ func)) words bound
       have stride : 8*((j*5) % 2^64) = 40*j := by rw [Nat.mod_eq_of_lt (by omega)]; omega
       rw [if_neg (Nat.not_le.mpr good),sizeOk,stride,call]
       simp only [Option.bind_eq_bind,Option.some_bind]

@@ -122,7 +122,14 @@ CLI options, output formatting and process exits outside that contract.
    [Signature.result](lean/Signature.lean), compare the last scalar load
    and the AVX2 mask with the [native blocks](lean/IndirectCode.lean).
    Trace a 263-byte signature with a mismatch in byte 256.
-   Inspect the remaining helper premises in `Execute.Ready`.
+   In [Enter.result](lean/Enter.lean), compare a direct call with an
+   indirect call that consumes the same arguments plus a selector.
+   Trace a rejected argument with 1,023 callers to check fault priority.
+   For a full buffer, follow the 128-byte resize stride and the eight
+   writes through `Enter.pushed` and `Enter.reloaded` to `Resume.load`.
+   Check the live byte in word 5 and the new length in word 12.
+   Inspect the vector and layout premises in `Enter.Ready` and the
+   remaining instruction helper in `Execute.Ready`.
 3. Review the [trusted components](README.md#native-code-and-trusted-components)
    and [Rattle's verdict recheck](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/bootstrap/recheck/README.md).
    The standard build uses the distributed compiler. A separate two-kernel

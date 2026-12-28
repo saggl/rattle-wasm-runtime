@@ -1,6 +1,5 @@
 -- SPDX-License-Identifier: Apache-2.0
-import Indirect
-import Resume
+import Enter
 
 namespace Execute
 open Invocation (Memory)
@@ -9,7 +8,6 @@ open Cycle (Store Item)
 open CycleDispatch (Record operands callers Active)
 open Evaluate (Block)
 open Resume (Layout Exit returned)
-open Batch (Address)
 open Command.Fault
 
 -- R11 receives the transition. RDI, RSI, RDX, RCX, R8 and R9 carry
@@ -26,14 +24,6 @@ structure Call where
 def call (c : Evaluate.Call) (rsp pos ptr n : Nat) (r : Record) (next : Block) : Call :=
   ⟨CycleCode.instructionOffset,c.result,(c.instances,c.count,pos,ptr,n,rsp+272),rsp+224,next,r⟩
 
-structure Enter where
-  target : Nat
-  result : Nat
-  regs : Wrapper.Registers
-  index : Nat
-  frame : Fin 16 → Nat
-  prev : Results.Buffer
-
 structure Tick where
   target : Nat
   result : Nat
@@ -47,12 +37,9 @@ structure Tick where
 
 abbrev Reply := Fin 11 → Nat
 structure Helpers where
-  enter : Memory → Enter → Option Exit
+  resize : Results.Resize
+  vectors : Enter.Vectors
   tick : Memory → Tick → Option (Memory × Reply)
-
-def enter (sp base count : Nat) (b : Block) (n : Nat) (a : Address) : Enter :=
-  ⟨InstructionCode.entryOffset,sp+672,(base,count,sp+512,sp+400,b 19,a.1),a.2,
-    fun i => if i = 5 then b 5 % 256 else if i = 12 then n else b (i.castLE (by decide)),callers b⟩
 
 def tick (sp pos ptr n : Nat) (b : Block) (r : Record) : Tick :=
   ⟨InstructionCode.actionOffset,sp+512,((pos+120)%2^64,ptr,n,sp+400,sp+432,b 2),
@@ -97,9 +84,9 @@ def invoke (h : Helpers) (limit sp base count pos ptr n : Nat) (m : Memory)
       let some k := Resume.pop m (operands b) | return (m,Resume.failed 2 (b 19))
       let some a ← Indirect.run m limit sp (Indirect.call m base count pos (b 19) j k)
         | return (m,Resume.failed 1 (b 19))
-      h.enter m (enter sp base count b (b 12-1) a)
+      Enter.run h.vectors h.resize limit sp m (Enter.call sp base count b (b 12-1) a)
     else
-      h.enter m (enter sp base count b (b 12) (Resolution.address m pos (b 0) j))
+      Enter.run h.vectors h.resize limit sp m (Enter.call sp base count b (b 12) (Resolution.address m pos (b 0) j))
   else
     return finish op b (← h.tick m (tick sp pos ptr n b r))
 
@@ -129,14 +116,15 @@ structure Ready : Prop where
   functions : Resolution.functions m pos inst.refs.functions
   direct : item.1 = 16 → ∀ j width, Leb128.u32_prefix item.2 = some (j,width) →
     let a := Batch.func_addr f.1.1 inst.refs.functions j
-    returned l (h.enter m (enter sp base all.length b (b 12) a))
-      (Guest.call_enter all f prev s a)
+    Enter.Ready l h.vectors h.resize (sp-576) base m (Enter.call sp base all.length b (b 12) a)
+      (b 19) all f prev s
   indirect : item.1 = 17 → ∀ j width k, Leb128.u32_prefix item.2 = some (j,width) →
     f.2.2.2.2.1[f.2.2.2.2.1.length-1]? = some k →
     let addr := Guest.indirect all inst s.other.2 j (k%2^32)
     Indirect.Layout m base pos (b 19) all inst s.other.2 ∧
-    ∀ a, addr = some a → returned l (h.enter m (enter sp base all.length b (b 12-1) a))
-      (Guest.call_enter all (shorter f) prev s a)
+    ∀ a, addr = some a →
+      Enter.Ready l h.vectors h.resize (sp-576) base m (Enter.call sp base all.length b (b 12-1) a)
+        (b 19) all (shorter f) prev s
   step : item.1 ≠ 16 → item.1 ≠ 17 →
     ∃ after v, h.tick m (tick sp pos ptr n b r) = some (after,v) ∧
       match advanced action inst code f s item with
@@ -172,7 +160,17 @@ private theorem ordinary (limit : Nat)
     simp only [finish,if_neg nz]
     exact ⟨_,_,rfl,live⟩
 
-private theorem calls (limit : Nat) (space : limit+184 ≤ sp) (user : sp < 2^63)
+private theorem popped (xs : List Nat) (data : Results.stored m (operands b) xs) :
+    Results.stored m ⟨b 10,b 11,b 12-1⟩ (xs.take (xs.length-1)) := by
+  obtain ⟨len,cap,room,words⟩ := data
+  simp only [operands] at len cap room
+  simp only [Results.stored,List.length_take,Nat.min_eq_left (Nat.sub_le _ _)]
+  refine ⟨by omega,by omega,room,?_⟩
+  intro i hi
+  rw [List.getElem_take]
+  exact words _ _
+
+private theorem calls (limit : Nat) (space : limit+576 ≤ sp) (user : sp < 2^63)
     (live : l.store m (b 19) s) (active : Active m b f)
     (data : Ready l action all h sp base pos ptr n m b r inst code f prev s item)
     (bytes : CycleDispatch.itemAt m r item) (op : item.1 = 16 ∨ item.1 = 17) :
@@ -194,21 +192,24 @@ private theorem calls (limit : Nat) (space : limit+184 ≤ sp) (user : sp < 2^63
     · have ne : item.1 ≠ 17 := by omega
       simp only [if_neg ne,show Integer.eqb item.1 17 = false by simp [Integer.eqb,ne],
         cond_false,active.instanceId,Resolution.function m pos f.1.1 j _ data.room data.functions]
-      exact data.direct plain j width hit
+      exact Enter.result l h.vectors h.resize base m all f prev s limit sp b (b 12) _
+        space user live active.stack (data.direct plain j width hit)
     · simp only [if_pos dynamic,show Integer.eqb item.1 17 = true by simp [Integer.eqb,dynamic],
         cond_true,Cycle.get_elem?,(Resume.popped _ _ _ active.stack).1]
       cases top : f.2.2.2.2.1[f.2.2.2.2.1.length-1]? with
       | none => exact ⟨_,_,rfl,rfl,rfl,live⟩
       | some k =>
         obtain ⟨layout,entered⟩ := data.indirect dynamic j width k hit top
-        simp only [Indirect.result _ _ _ _ _ _ _ _ _ j k fits space user layout,
+        simp only [Indirect.result _ _ _ _ _ _ _ _ _ j k fits (show limit+184 ≤ sp by omega) user layout,
           Option.bind_eq_bind,Option.some_bind]
         cases found : Guest.indirect all inst s.other.2 j (k%2^32) with
         | none => exact ⟨_,_,rfl,rfl,rfl,live⟩
-        | some a => exact entered a found
+        | some a =>
+          exact Enter.result l h.vectors h.resize base m all (shorter f) prev s limit sp b (b 12-1) a
+            space user live (popped _ _ _ active.stack) (entered a found)
 
 set_option maxRecDepth 4096 in
-theorem result (rsp limit : Nat) (space : limit+1064 ≤ rsp) (user : rsp < 2^63)
+theorem result (rsp limit : Nat) (space : limit+1456 ≤ rsp) (user : rsp < 2^63)
     (live : l.store m (b 19) s) (active : Active m b f)
     (data : Ready l action all h (rsp-880) base pos ptr n m b r inst code f prev s item)
     (bytes : CycleDispatch.itemAt m r item) :

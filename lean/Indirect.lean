@@ -79,24 +79,7 @@ private theorem scanned (m : Memory) (ptr table slot : Nat) (parts : List Segmen
     rw [show cursor+1+i = cursor+(i+1) by omega]
     exact items (i+1) x (by simpa using h)
 
-abbrev TypePair := List Nat × List Nat
-abbrev Descriptor := (Nat × Nat) × (Nat × Nat)
-
-private def read (m : Memory) (p : Nat) : Descriptor :=
-  ((m.word (p%2^64),m.word ((p+8)%2^64)),
-   (m.word ((p+16)%2^64),m.word ((p+24)%2^64)))
-
-def describes (m : Memory) (d : Descriptor) (sig : TypePair) :=
-  Compare.bytes m.byte d.1.1 sig.1 ∧ d.1.2 = sig.1.length ∧
-  Compare.bytes m.byte d.2.1 sig.2 ∧ d.2.2 = sig.2.length
-
-private theorem declared (m : Memory) (p : Nat) (decl : Entry.Declaration)
-    (room : p+40 < 2^64) (data : Run.signature m p decl) :
-    describes m (read m (p+8)) decl.2 := by
-  simp only [describes,read,Nat.mod_eq_of_lt (show p+8 < 2^64 by omega),
-    Nat.mod_eq_of_lt (show p+8+8 < 2^64 by omega),Nat.mod_eq_of_lt (show p+8+16 < 2^64 by omega),
-    Nat.mod_eq_of_lt (show p+8+24 < 2^64 by omega)]
-  exact data
+open Run (TypePair Descriptor describes read)
 
 -- R8 points to the four copied words. Each equality call sees the
 -- corresponding descriptor pair at RSP + 16 or RSP + 32 in matches.
@@ -116,25 +99,24 @@ private theorem sameResult (m : Memory) (limit sp : Nat) (a b : Descriptor) (x y
     Option.bind_eq_bind,Option.some_bind,Guest.list_eq]
   cases (x.1 == y.1) <;> rfl
 
-private def check (m : Memory) (limit sp base count : Nat) (a : Address) (d : Descriptor) :
-    Option Bool := do
-  guard (limit+64 ≤ sp ∧ sp < 2^63)
-  if a.1 ≥ count then return false
+-- Both matches and enter read the two slice descriptors from the
+-- same 40-byte declaration in the defining instance.
+def lookup (m : Memory) (base count : Nat) (a : Address) : Option Descriptor := do
+  if a.1 ≥ count then none
   let owner := base+8*((a.1*26)%2^64)
-  if a.2 ≥ m.word ((owner+56)%2^64) then return false
+  if a.2 ≥ m.word ((owner+56)%2^64) then none
   let p := m.word ((owner+40)%2^64)+8*((a.2*5)%2^64)
-  same m limit (sp-64) (read m (p+8)) d
+  return read m (p+8)
 
 section
 attribute [local irreducible] Memory.word same
-theorem matched (m : Memory) (limit sp base : Nat) (all : List Instance)
-    (a : Address) (d : Descriptor) (sig : TypePair)
-    (space : limit+88 ≤ sp) (user : sp < 2^63)
-    (layout : Run.layout m base all) (expected : describes m d sig) :
-    check m limit sp base all.length a d = some (Guest.matches_function all a sig) := by
+theorem found (m : Memory) (base : Nat) (all : List Instance) (a : Address)
+    (layout : Run.layout m base all) :
+    match all[a.1]?.bind (fun inst => inst.other.funcs[a.2]?) with
+    | none => lookup m base all.length a = none
+    | some decl => ∃ d, lookup m base all.length a = some d ∧ describes m d decl.2 := by
   obtain ⟨room,items⟩ := layout
-  simp only [check,guard,show limit+64 ≤ sp by omega,user,and_self,if_true,pure_bind,
-    Guest.matches_function,Batch.indexed]
+  simp only [lookup]
   cases hit : all[a.1]? with
   | none => rw [if_pos (List.getElem?_eq_none_iff.mp hit)]; rfl
   | some owner =>
@@ -145,14 +127,41 @@ theorem matched (m : Memory) (limit sp base : Nat) (all : List Instance)
     simp only [if_neg (Nat.not_le.mpr inside),Nat.mod_eq_of_lt (show a.1*26 < 2^64 by omega),
       show 8*(a.1*26) = 208*a.1 by omega,Nat.mod_eq_of_lt (show pos+56 < 2^64 by unfold pos; omega),
       Nat.mod_eq_of_lt (show pos+40 < 2^64 by unfold pos; omega),len]
+    simp only [Option.some_bind]
     cases found : owner.other.funcs[a.2]? with
     | none => rw [if_pos (List.getElem?_eq_none_iff.mp found)]; rfl
     | some decl =>
       have valid := (List.getElem?_eq_some_iff.mp found).choose
-      have actual := declared _ _ _ (by omega) (funcs _ _ found)
+      have actual := Run.declared _ _ _ (by omega) (funcs _ _ found)
       simp only [if_neg (Nat.not_le.mpr valid),Nat.mod_eq_of_lt (show a.2*5 < 2^64 by omega),
         show 8*(a.2*5) = 40*a.2 by omega]
-      exact sameResult m limit _ _ _ _ _ actual expected (by omega) (by omega)
+      exact ⟨_,rfl,actual⟩
+
+private def check (m : Memory) (limit sp base count : Nat) (a : Address) (d : Descriptor) :
+    Option Bool := do
+  guard (limit+64 ≤ sp ∧ sp < 2^63)
+  let some actual := lookup m base count a | return false
+  same m limit (sp-64) actual d
+
+theorem matched (m : Memory) (limit sp base : Nat) (all : List Instance)
+    (a : Address) (d : Descriptor) (sig : TypePair)
+    (space : limit+88 ≤ sp) (user : sp < 2^63)
+    (layout : Run.layout m base all) (expected : describes m d sig) :
+    check m limit sp base all.length a d = some (Guest.matches_function all a sig) := by
+  have data := found m base all a layout
+  simp only [check,guard,show limit+64 ≤ sp by omega,user,and_self,if_true,pure_bind,
+    Guest.matches_function,Batch.indexed]
+  cases hit : all[a.1]? with
+  | none => simp only [hit,Option.none_bind] at data; rw [data]; rfl
+  | some owner =>
+    simp only [hit,Option.some_bind] at data ⊢
+    cases decl : owner.other.funcs[a.2]? with
+    | none => rw [decl] at data; rw [data]; rfl
+    | some item =>
+      rw [decl] at data
+      obtain ⟨v,present,actual⟩ := data
+      rw [present]
+      exact sameResult m limit (sp-64) _ _ _ _ actual expected (by omega) (by omega)
 end
 
 -- RDI, RSI, RDX, RCX, R8 and R9 carry instances, count, current

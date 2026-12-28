@@ -12,9 +12,7 @@ open Results (Buffer Resize)
 open Resume (Layout Exit returned)
 open Command.Result
 
-structure Helpers where
-  resize : Resize
-  instruction : Execute.Helpers
+abbrev Helpers := Execute.Helpers
 
 def empty : Buffer := ⟨16,0,0⟩
 
@@ -47,7 +45,7 @@ def perform (h : Helpers) (limit : Nat) (c : Evaluate.Call) (rsp : Nat) (m : Mem
   | .emit x => write h.resize limit rsp m b x
   | .leave => Resume.run h.resize limit rsp m (operands b) (callers b) (b 19)
   | .execute pos ptr n item next =>
-    Execute.run h.instruction limit m (Execute.call c rsp pos ptr n item next)
+    Execute.run h limit m (Execute.call c rsp pos ptr n item next)
 
 -- Evaluate passes the same temporary at RSP + 160 in RDX and R11.
 -- The private cycle frame takes 640 bytes including saved words and RET.
@@ -126,8 +124,8 @@ private theorem output (limit : Nat) (space : limit+560 ≤ rsp) (user : rsp < 2
 
 variable (tick : Guest.Tick) (all : List Instance) (h : Helpers) (base : Nat)
 
--- The two remaining instruction helpers receive the selected
--- instance, borrowed slices and pending frame at their native offsets.
+-- The instruction path receives the selected instance, borrowed
+-- slices and pending frame at their native offsets.
 structure Contracts : Prop where
   view : ∀ m b f prev s, l.active m b (f,prev,s) →
     CycleDispatch.layout m base all ∧ Active m b f
@@ -142,11 +140,11 @@ structure Contracts : Prop where
     all[f.1.1]? = some inst →
     CycleDispatch.stream m ptr n code → CycleDispatch.itemAt m r item →
     Active m (CycleDispatch.advance b) (Cycle.pending f) →
-    Execute.Ready l tick all h.instruction (rsp-880) base (base+208*f.1.1) ptr n m
+    Execute.Ready l tick all h (rsp-880) base (base+208*f.1.1) ptr n m
       (CycleDispatch.advance b) r inst code (Cycle.pending f) prev s item
 
 set_option maxRecDepth 4096
-private theorem action (limit : Nat) (space : limit+1064 ≤ rsp) (user : rsp < 2^63)
+private theorem action (limit : Nat) (space : limit+1456 ≤ rsp) (user : rsp < 2^63)
     (spec : Contracts l rsp tick all h base)
     (m : Memory) (b : Block) (f : Frame) (prev : List Frame) (s : Store)
     (live : l.active m b (f,prev,s)) (work : Work) (task : Task)
@@ -167,10 +165,10 @@ private theorem action (limit : Nat) (space : limit+1064 ≤ rsp) (user : rsp < 
       (spec.view _ _ _ _ _ live).2.stack (spec.leave _ _ _ _ _ live selected)
   · obtain ⟨hit,rfl,data,item,rfl,active⟩ := same
     have ready := spec.instruction _ _ _ _ _ _ _ _ _ _ _ live selected hit data item active
-    exact Execute.result l tick all h.instruction base _ _ _ _ _ _ _ _ _ _ _ _ rsp limit
+    exact Execute.result l tick all h base _ _ _ _ _ _ _ _ _ _ _ _ rsp limit
       space user state active ready item
 
-theorem result (limit sp : Nat) (space : limit+1704 ≤ sp) (user : sp+160 < 2^63)
+theorem result (limit sp : Nat) (space : limit+2096 ≤ sp) (user : sp+160 < 2^63)
     (spec : Contracts l (sp-640) tick all h base) :
     Evaluate.contract l (Cycle.cycle (Guest.call_instruction tick)) all (run h limit) (Evaluate.call sp base all.length) := by
   intro m b s live
