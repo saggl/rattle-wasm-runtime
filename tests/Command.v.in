@@ -40,6 +40,14 @@ Definition Arguments args :=
 Definition Inputs (items : list Q.request) := @Inputs items@.
 Definition Prepared providers input items := @Prepared providers input items@.
 
+Definition ReportFits report :=
+  match report with
+  | Q.Failure _ => @ReportFits (Err _)@
+  | Q.Success (Numbers values,steps,pages) => @ReportFits (Ok (Numbers values, steps, pages))@
+  | Q.Success (Written data,steps,pages) =>
+    let bytes := data in @ReportFits (Ok (Written bytes, steps, pages))@
+  end.
+
 Lemma bounded xs width : 0 < width ->
   ((forall i, get_or xs i 0 < width) <-> Forall (fun n => n < width) xs).
 Proof.

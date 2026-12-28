@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: Apache-2.0 *)
-From Coq Require Import List.
+From Coq Require Import List Arith.
 From Proof Require CoreModule LinkedStartup LinkedRequests Requests CapabilitySafety MixedBatch ReadIsolation
   HostHistory Command MixedExecution MachineTrace MixedCalls MixedLinking CheckedModule.
 Import ListNotations.
@@ -7,6 +7,7 @@ Module S := LinkedStartup.
 Module R := LinkedRequests.
 Module C := CapabilitySafety.
 Module Q := Requests.
+Local Opaque Nat.pow.
 
 (* Pin each accepted binary to the module described by the Core grammar.
    The same provider plan is used for every request and resource limit. *)
@@ -190,6 +191,36 @@ Proof.
   f_equal. exact (proj1 ok).
 Qed.
 
+(* Only the lengths and limits crossing the native interface need to
+   fit. The general execution theorem still quantifies over all budgets. *)
+Definition capacities (sources : list (list nat * Command.provider)) (items : list Q.request) pages :=
+  length items < 2 ^ 64 /\ pages < 2 ^ 64 /\
+  forall key cap, In (key,Command.Sink cap) sources -> cap < 2 ^ 64.
+
+Lemma report_fits inputs plan input mode items limit pages reply :
+  Forall Q.supplied items ->
+  MixedBatch.batch plan input mode items limit pages reply ->
+  C.limits inputs pages limit reply ->
+  capacities (map Command.encode inputs) items pages -> Command.ReportFits reply.
+Proof.
+  intros supplied replay limits (count & quota & sinks).
+  destruct reply as [[[[values|data] steps] used]|fault]; [| |exact I].
+  - destruct (MixedBatch.results _ _ _ _ _ _ _ _ _ supplied replay) as (vs & -> & size).
+    destruct limits as [spent [_ [bound _]]]. cbn [Command.ReportFits].
+    split.
+    + unfold Command.Words. apply Command.bounded.
+      * apply Nat.neq_0_lt_0,Nat.pow_nonzero. discriminate.
+      * exact (proj2 (EntryExecution.argument_words vs)).
+    + rewrite map_length. exact (conj (Nat.le_lt_trans _ _ _ size count)
+        (conj spent (Nat.le_lt_trans _ _ _ bound quota))).
+  - destruct limits as [spent [_ [bound (i & key & cap & writer & size & good)]]].
+    cbn [Command.ReportFits]. split.
+    + unfold Command.Octets. apply Command.bounded; [apply Nat.lt_0_succ|exact good].
+    + split; [|exact (conj spent (Nat.le_lt_trans _ _ _ bound quota))].
+      apply (Nat.le_lt_trans _ _ _ size). apply (sinks key).
+      exact (in_map Command.encode _ _ (nth_error_In _ _ writer)).
+Qed.
+
 (* Apply the execution theorem directly to the natural-number vectors
    in the Rattle contract. Neither bytes nor arguments are truncated. *)
 Theorem from_prepared sources raw items :
@@ -205,7 +236,8 @@ Theorem from_prepared sources raw items :
         MixedBatch.batch plan (S.checked main) mode items limit pages actual /\
         (forall result, command_result inputs input mode items limit pages result <->
           Command.command actual = result) /\
-        C.report plan pages limit actual /\ C.limits inputs pages limit actual.
+        C.report plan pages limit actual /\ C.limits inputs pages limit actual /\
+        (capacities sources items pages -> Command.ReportFits actual).
 Proof.
   intros prepared. apply Command.prepared in prepared as (providers & bytes & words).
   set (inputs := map Command.decode sources) in *.
@@ -218,9 +250,12 @@ Proof.
   exists inputs,input,plan,main. do 8 (split; [assumption|]).
   unfold invoke. rewrite providers_ok,main_ok.
   intros limit pages. destruct (run limit pages) as [safe reports]. split; [assumption|].
-  intro mode. destruct (reports mode items) as [_ result]. split; [|exact result].
-  destruct (C.supplied_plan inputs) as (other & submitted & valid).
-  rewrite <- (unique_plan _ _ _ paired (proj1 (exact_plan _ _) submitted)) in valid.
-  apply (MixedBatch.batch_exact _ _ _ _ _ _ _ valid (C.checked _ _ _ (proj1 decision))).
-  reflexivity.
+  intro mode. destruct (reports mode items) as [behavior_exact [result [ok limits]]].
+  assert (MixedBatch.batch plan (S.checked main) mode items limit pages
+    (R.invoke plan (S.checked main) mode items limit pages)) as replay.
+  { destruct (proj2 (behavior_exact _) eq_refl) as (other & m & submitted & [valid _] & ran).
+    now rewrite <- (unique_plan _ _ _ paired submitted),
+      <- (S.unique_submission _ _ _ (proj1 decision) valid) in ran. }
+  do 4 (split; [assumption|]). rewrite providers.
+  exact (report_fits _ _ _ _ _ _ _ _ words replay limits).
 Qed.

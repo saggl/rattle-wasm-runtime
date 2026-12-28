@@ -376,3 +376,65 @@ Proof.
   - exact (K.started _ _ _ _ _ _ _ _ _ _ safe ready valid made).
 Qed.
 End Execution.
+
+(* A successful numeric reply contains at most one word per request.
+   Recover each word from the WasmCert value that produced it, including
+   globals read after earlier calls. *)
+Lemma call_value all s w p root addr args budget t x left u :
+  K.observed all s w p root addr args budget (Ok (t,Some x),left) u ->
+  exists v, GlobalValues.word v = x.
+Proof.
+  intros [[_ [bad _]]|(m & a & vs & outputs & _ & _ & _ &
+    k & g & stack & state & cfg & _ & _ & _ & _ & _ & [[_ bad]|[_ [_ [_ end_result]]]])];
+    try discriminate.
+  destruct end_result as [[bad _]|([values|] & final & returned & _)]; try discriminate.
+  cbn [fst FrameExecution.returned ControlTargets.words] in returned.
+  injection returned as _ hit. symmetry in hit.
+  change (nth_error (rev (map GlobalValues.word values)) 0 = Some x) in hit.
+  apply nth_error_In in hit.
+  apply (proj2 (in_rev _ _)) in hit. apply in_map_iff in hit as (v & eq & _). now exists v.
+Qed.
+
+Definition numeric (items : list Q.request) results :=
+  exists vs, results = map GlobalValues.word vs /\ length vs <= length items.
+
+Lemma replay_values all main hidden root p items values steps pages :
+  forall s w budget prev,
+    replay all main hidden root p s w budget (map GlobalValues.word prev) items
+      (Q.Success (Q.Numbers values,steps,pages)) ->
+    exists vs, values = map GlobalValues.word vs /\ length vs <= length prev + length items.
+Proof.
+  induction items as [|[[key args] selector] rest ih]; intros s w budget prev path.
+  - cbn [replay] in path. unfold success in path. destruct (output s) as [[cap data]|]; [discriminate|].
+    injection path as <- _ _. exists prev. split; [reflexivity|cbn [length]; lia].
+  - cbn [replay] in path. destruct path as [([[id m] i] & found & path)|[_ bad]]; [|discriminate].
+    cbn [length]. destruct args as [xs|].
+    + destruct path as ([[[t [x|]]|[fault t]] left] & u & seen & related & path);
+        cbn [fst snd Q.append_result] in path; try discriminate.
+      * destruct (call_value _ _ _ _ _ _ _ _ _ _ _ _ seen) as [v <-].
+        replace (map GlobalValues.word prev ++ [GlobalValues.word v])
+          with (map GlobalValues.word (prev ++ [v])) in path by now rewrite map_app.
+        destruct (ih _ _ _ _ path) as (vs & eq & count). exists vs. split; [assumption|].
+        rewrite app_length in count. cbn [length] in count. lia.
+      * destruct (ih _ _ _ _ path) as (vs & eq & count). exists vs. split; [assumption|lia].
+    + unfold get,GlobalValues.words in path.
+      destruct (nth_error _ _) as [ref|]; [|discriminate].
+      rewrite nth_error_map in path. destruct (nth_error _ _) as [g|]; [|discriminate].
+      cbn [option_map] in path.
+      replace (map GlobalValues.word prev ++ [GlobalValues.word (g_val g)])
+        with (map GlobalValues.word (prev ++ [g_val g])) in path by now rewrite map_app.
+      destruct (ih _ _ _ _ path) as (vs & eq & count). exists vs. split; [assumption|].
+      rewrite app_length in count. cbn [length] in count. lia.
+Qed.
+
+Theorem results plan input mode items limit quota values steps pages :
+  Forall Q.supplied items ->
+  batch plan input mode items limit quota (Q.Success (Q.Numbers values,steps,pages)) ->
+  numeric items values.
+Proof.
+  intros valid [[[[all s] budget]|] [_ path]]; [|discriminate].
+  destruct path as [[[[next t] remaining]|] [_ path]]; [|discriminate].
+  destruct (proj2 path valid) as [(w & p & ready) replayed_all].
+  exact (replay_values next _ _ (Build_frame [] (Build_instance [] [] [] [] [])) p
+    items values steps pages t w remaining [] (replayed_all _ w p ready)).
+Qed.

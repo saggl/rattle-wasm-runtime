@@ -2368,6 +2368,14 @@ Inputs items = All (λ item. Arguments item.1) items
 abbrev pub Prepared : Providers → List ℕ → Requests → Type 0
 Prepared providers input items = Sources providers × Octets input × Inputs items
 
+-- Widths of the live fields returned by invoke on the x86-64 target.
+abbrev pub ReportFits : Result Report Fault → Type 0
+ReportFits (Err _) = ⊤
+ReportFits (Ok (Numbers values, steps, pages)) =
+    Words values × (length values < 2 ^ 64) × (steps < 2 ^ 64) × (pages < 2 ^ 64)
+ReportFits (Ok (Written bytes, steps, pages)) =
+    Octets bytes × (length bytes < 2 ^ 64) × (steps < 2 ^ 64) × (pages < 2 ^ 64)
+
 -- Only successful invocations release results and usage counters.
 abbrev pub command : Result Report Fault → Result (Response × ℕ × ℕ × ℕ) ℕ
 command (Err Unsupported) = Err 1

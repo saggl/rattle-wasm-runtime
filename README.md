@@ -1347,6 +1347,17 @@ writable bytes above the stack limit. This includes both return addresses.
 The body of `invoke`, its additional stack requirements and the conversion
 of CLI inputs to argument words remain outside the proof.
 
+[Coq](tests/RuntimeCorrectness.v) and Lean share the three
+[`ReportFits` equations](specs/Lib.antt). When the request count,
+page limit and sink capacities fit in 64 bits, Coq proves that the
+computed report meets these bounds. [MixedBatch.results](tests/MixedBatch.v)
+recovers each numeric result from a WasmCert value and proves there is
+at most one word per request. Output bytes come from the bounded sink.
+`Wrapper.representable` proves that these field widths are necessary
+and sufficient to represent the report with 64-bit registers and an
+abstract vector of 8-bit bytes or 64-bit words. Whether the compiled
+callee constructs that representation remains open.
+
 **Signed constants.** [Constant.lean](lean/Constant.lean) checks all
 108 bytes of `wasm::integer::constant`. For any readable slice,
 `Constant.result` follows the conditional branches and the backward
@@ -1426,7 +1437,8 @@ the count modulo the word width.
 For every budget, a trace or live prefix describes exactly the result
 the evaluator returns. Coq instantiates the argument with the actual
 step rules of the model. [Command.lean](lean/Command.lean) checks the
-twelve input equations and five result cases from [Lib.antt](specs/Lib.antt).
+twelve input equations, three report bounds and five result cases from
+[Lib.antt](specs/Lib.antt).
 It proves that the input condition holds exactly when every module
 and input buffer can be represented as 8-bit vectors and every request
 argument as a 64-bit vector, preserving every element. Coq proves the
@@ -1455,7 +1467,7 @@ the same equations from the source. Each kernel checks its own theorem.
 The translations and the interpretation of primitive operations still
 require review. The Lean check treats warnings, including unfinished
 proofs, as errors and requires no additional Lean packages. CI also
-checks the transitive assumptions of the 33 public theorems listed in
+checks the transitive assumptions of the 35 public theorems listed in
 [the script](tests/lean_proof.py). Only `propext`, `Classical.choice`
 and `Quot.sound` are allowed. The
 [native proofs](#native-code-and-trusted-components) cover comparisons,
@@ -2491,7 +2503,7 @@ discrepancies described above.
 
 #### Shared equations
 
-The Coq proofs use 401 distinct equations from the AnTT sources.
+The Coq proofs use 404 distinct equations from the AnTT sources.
 For example, the loop rule puts an empty label on the label stack even
 when the loop returns a value. Coq checks that equation for arbitrary
 loop bodies, enclosing labels and parent stacks.

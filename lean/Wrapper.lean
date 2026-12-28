@@ -324,4 +324,57 @@ theorem result (invoke : Arguments → Option Returned) (args : Arguments)
   · intro reply
     rw [decoded, Option.some.injEq, exact_result]
 
+def boundedRegs (r : Regs) :=
+  r.rax < 2^64 ∧ r.rdx < 2^64 ∧ r.rcx < 2^64 ∧ r.rsi < 2^64 ∧
+  r.rdi < 2^64 ∧ r.r8 < 2^64 ∧ r.r9 < 2^64
+
+-- An abstract view containing one vector at a given descriptor.
+-- This does not allocate memory or assume a physical pointer layout.
+private def buffer {w : Nat} (xs : List (BitVec w)) (a b : Nat) : Heap :=
+  fun width x y len =>
+    if x = a ∧ y = b then
+      if h : w = width then
+        if n : xs.length = len then some ⟨h ▸ xs, by subst width; exact n⟩
+        else none
+      else none
+    else none
+
+-- Exact feasibility of the report representation. The two opaque
+-- descriptor fields are arbitrary machine words on success.
+theorem representable (report : Report) (a b : BitVec 64) :
+    ReportFits report ↔ ∃ r heap, boundedRegs r ∧ reportAt heap r report ∧
+      (∀ value, report = .Ok value → r.rdx = a.toNat ∧ r.rcx = b.toNat) := by
+  rcases report with ⟨⟨(_|_),steps,pages⟩⟩ | ⟨fault⟩
+  · rename_i values
+    constructor
+    · rintro ⟨words, len, fuel, size⟩
+      obtain ⟨xs, eq⟩ := (Command.bounded 64 values).mp words
+      subst values
+      refine ⟨⟨0,a.toNat,b.toNat,xs.length,steps,pages,0⟩, buffer xs a.toNat b.toNat,
+        ⟨by simp,a.isLt,b.isLt,by simpa using len,fuel,size,by simp⟩, ?_, by simp⟩
+      exact ⟨rfl,rfl,rfl,⟨xs,rfl⟩,by simp [buffer],rfl⟩
+    · rintro ⟨r,heap,⟨_,_,_,len,fuel,size,_⟩,⟨_,rfl,rfl,xs,_,rfl⟩,_⟩
+      exact ⟨(Command.bounded 64 _).mpr ⟨xs.val,rfl⟩,by simpa [xs.property] using len,fuel,size⟩
+  · rename_i bytes
+    constructor
+    · rintro ⟨octets, len, fuel, size⟩
+      obtain ⟨xs, eq⟩ := (Command.bounded 8 bytes).mp octets
+      subst bytes
+      refine ⟨⟨1,a.toNat,b.toNat,xs.length,steps,pages,0⟩, buffer xs a.toNat b.toNat,
+        ⟨by simp,a.isLt,b.isLt,by simpa using len,fuel,size,by simp⟩, ?_, by simp⟩
+      exact ⟨rfl,rfl,rfl,⟨xs,rfl⟩,by simp [buffer],rfl⟩
+    · rintro ⟨r,heap,⟨_,_,_,len,fuel,size,_⟩,⟨_,rfl,rfl,xs,_,rfl⟩,_⟩
+      exact ⟨(Command.bounded 8 _).mpr ⟨xs.val,rfl⟩,by simpa [xs.property] using len,fuel,size⟩
+  · constructor
+    · intro _
+      let dl := match fault with
+        | .Unsupported => 2
+        | .Trap => 1
+        | .Exhausted => 0
+      refine ⟨⟨2,dl,0,0,0,0,0⟩, fun _ _ _ _ => none, ?_, ?_, by simp⟩
+      · cases fault <;> simp [dl,boundedRegs]
+      · cases fault <;> simp [dl,reportAt]
+    · intro _
+      exact True.intro
+
 end Wrapper

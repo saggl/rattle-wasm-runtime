@@ -57,6 +57,13 @@ def Inputs : List Request → Prop
 def Prepared : Providers → List Nat → List Request → Prop
   | providers, input, items => Sources providers ∧ Octets input ∧ Inputs items
 
+def ReportFits : Report → Prop
+  | (Err _) => True
+  | (Ok (Numbers values, steps, pages)) =>
+    Words values ∧ (length values < 2 ^ 64) ∧ (steps < 2 ^ 64) ∧ (pages < 2 ^ 64)
+  | (Ok (Written bytes, steps, pages)) =>
+    Octets bytes ∧ (length bytes < 2 ^ 64) ∧ (steps < 2 ^ 64) ∧ (pages < 2 ^ 64)
+
 def command : Report → Reply
   | (Err Unsupported) => Err 1
   | (Err Trap) => Err 3
@@ -69,7 +76,7 @@ def command : Report → Reply
 def Fits (w : Nat) (xs : List Nat) :=
   ∃ vs : List (BitVec w), vs.map BitVec.toNat = xs
 
-private theorem bounded (w : Nat) (xs : List Nat) :
+theorem bounded (w : Nat) (xs : List Nat) :
     (∀ i, get_or xs i 0 < 2 ^ w) ↔ Fits w xs := by
   induction xs with
   | nil =>

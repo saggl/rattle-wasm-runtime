@@ -40,12 +40,13 @@ def command_cases():
         "Arguments": "Option (List Nat) → Prop",
         "Inputs": "List Request → Prop",
         "Prepared": "Providers → List Nat → List Request → Prop",
+        "ReportFits": "Report → Prop",
         "command": "Report → Reply",
     }
     result = []
     previous = None
     for rule in prepared_equations() + command_equations():
-        lhs, rhs = rule.split(" = ", 1)
+        lhs, rhs = rule.split(" =", 1)
         name, args = lhs.split(" ", 1)
         if name != previous:
             if result:
@@ -60,7 +61,7 @@ def command_cases():
         rhs = rhs.replace("Unit {0}", "True").replace("⊤", "True").replace(" × ", " ∧ ")
         rhs = rhs.replace("(i : ℕ) →", "∀ i,").replace("λ item.", "fun item =>")
         rhs = rhs.replace("Supplied item.1", "Supplied item.2").replace("Arguments item.1", "Arguments item.2.1")
-        result.append(f"  | {args} => {rhs}")
+        result.append(f"  | {args} =>{rhs}")
     return "\n".join(result)
 
 
@@ -140,8 +141,8 @@ def main():
         "Native": "deterministic i32 i64",
         "Dispatch": "i32 i64",
         "Constant": "result within signed",
-        "Command": "prepared exact_result unique",
-        "Wrapper": "result",
+        "Command": "bounded prepared exact_result unique",
+        "Wrapper": "representable result",
         "Machine": "exact_result",
     }
     with tempfile.TemporaryDirectory() as tmp:
