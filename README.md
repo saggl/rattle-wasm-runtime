@@ -1828,6 +1828,29 @@ Only the pinned executable is installed.
 
 ### Lean 4 checks
 
+[Claims.lean](lean/Claims.lean) checks six theorem types against the
+reviewed statements for argument values and reads, relocation, prepared
+inputs, command results and native execution. CI changes one premise or
+conclusion in each expected type and requires Lean to reject the change.
+Definitions shared with the proof still need separate review.
+
+The manual [Independent Lean checks](.github/workflows/independent.yml)
+workflow runs two additional checks inspired by
+[Anthropic's proof audits](https://github.com/anthropics/crypto-notes/tree/a9d52cd52f439085d5bcb306a8c318cd258878e9/tools/lean).
+
+* The [processor comparison](tests/Processor.lean) uses Lean 4.34.1 and
+  [note 000015](https://github.com/anthropics/crypto-notes/tree/a9d52cd52f439085d5bcb306a8c318cd258878e9/notes/000015-processor-model)
+  to check the lengths, operations and operands of all 32 instructions in
+  `wasm::execute::accepts` and 12 in the startup relocation loop.
+  The normal build matches these same byte lists against the ELF.
+  Relating the hand-written block effects to execution in this model
+  and replaying its patched Sail proofs remain open.
+* [Kernel replay](tests/replay.py) uses the project Lean version to export
+  the named theorems and their dependencies. It checks the list of
+  exported theorems before running con-leche and nanoda from Lean 4.35.0.
+  This checks the proof terms. The exporter, statements and their
+  correspondence with the runtime still need review.
+
 [Lean](lean/Integer.lean) checks all 50 binary integer opcodes against
 its built-in bit vectors. The proofs cover every pair of `i32` or `i64`
 operands, including signed and unsigned comparisons, wrapping arithmetic,

@@ -17,15 +17,12 @@ def replay(exporter, env, modules, theorems):
     names = {0: ""}
     missing = set(theorems)
     with export.open("rb") as stream:
-        for line in stream:
-            if not line.startswith((b'{"in":', b'{"thm":')):
-                continue
-            row = json.loads(line)
+        for row in map(json.loads, stream):
             if "in" in row:
                 part = row.get("str") or row["num"]
                 parent = names[part["pre"]]
                 names[row["in"]] = (parent + "." if parent else "") + str(part.get("str", part.get("i")))
-            else:
+            elif "thm" in row:
                 missing.discard(names[row["thm"]["name"]])
     if missing:
         raise ValueError(f"Missing exported theorems: {sorted(missing)}")
@@ -38,5 +35,7 @@ def replay(exporter, env, modules, theorems):
         "unpermitted_axiom_hard_error": True, "nat_extension": True, "string_extension": True,
         "print_axioms": False, "print_success_message": True,
     }))
-    subprocess.run(["con-leche", "--verified", "--jobs=2", export], check=True)
-    subprocess.run(["nanoda_bin", config], check=True)
+    leche = subprocess.run(["con-leche", "--verified", "--jobs=2", export])
+    nanoda = subprocess.run(["nanoda_bin", config])
+    leche.check_returncode()
+    nanoda.check_returncode()
