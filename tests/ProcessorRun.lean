@@ -1,0 +1,128 @@
+-- SPDX-License-Identifier: Apache-2.0
+import Isa.LinkSound
+import Isa.AbiLemmas
+
+open Isa Isa.Core Isa.X86
+namespace ProcessorRun
+
+def codeEnv (bs : List Byte) (base : W) : Env where
+  code a := (Isa.X86.decode (bs.drop (a - base).toNat)).map fun p => (p.1, a + BitVec.ofNat 64 p.2)
+  sym _ := 0
+
+def image (bs : List Byte) : Image := ⟨false, bs, [], []⟩
+
+-- If the finite code decoder takes a step, fetching the same loaded bytes does too.
+theorem fetch_eq (bs : List Byte) (base : W) (s : State)
+    (loaded : (image bs).In base s.mem) (i : Instr) (nx : W)
+    (h : (codeEnv bs base).code s.rip = some (i,nx)) :
+    (X86.fetch s.mem).code s.rip = some (i,nx) := by
+  obtain ⟨⟨inst,n⟩, dec, eq⟩ := Option.map_eq_some_iff.mp h
+  cases eq
+  have fetched := Isa.Link.fetch_code (I := image bs) loaded (by simp [image])
+    (a := (s.rip-base).toNat) (by exact dec)
+  have back : base + BitVec.ofNat 64 (s.rip-base).toNat = s.rip := by
+    rw [BitVec.ofNat_toNat, BitVec.setWidth_eq, BitVec.add_comm, BitVec.sub_add_cancel]
+  have result := fetched.1
+  change (X86.fetch s.mem).code (base + BitVec.ofNat 64 (s.rip-base).toNat) =
+    some (inst, base + BitVec.ofNat 64 ((s.rip-base).toNat + n)) at result
+  simpa only [← Isa.Link.at_add, back] using result
+
+-- A loaded image and non-overwriting stores suffice to transfer a finite run.
+theorem step_loaded (bs : List Byte) (base : W) (s out : State) (e : Event)
+    (o : Observer) (u : Loc → W) (loaded : (image bs).In base s.mem)
+    (h : step ((codeEnv bs base).seenBy o) u s = some (out, e)) :
+    stepM X86.fetch o u s = some (out, e) ∧
+      (Isa.Link.Misses (image bs) base e → (image bs).In base out.mem) := by
+  cases c : (codeEnv bs base).code s.rip with
+  | none => simp [step, Env.seenBy, c] at h
+  | some p =>
+    obtain ⟨i, nx⟩ := p
+    have fetched := fetch_eq bs base s loaded i nx c
+    simp only [step, Env.seenBy, c, Option.map_some] at h
+    constructor
+    · simp only [stepM, step, Env.seenBy, fetched, Option.map_some]
+      exact h
+    · cases semEq : sem (i.seenBy o) with
+      | none => simp [semEq] at h
+      | some μ =>
+        simp only [semEq] at h
+        exact Isa.Link.in_step loaded h
+
+theorem run_loaded (bs : List Byte) (base : W) (o : Observer) (n : Nat)
+    (u : Nat → Loc → W) (s out : State) (es : List Event)
+    (loaded : (image bs).In base s.mem)
+    (h : run ((codeEnv bs base).seenBy o) n u s = some (out, es))
+    (stores : ∀ e ∈ es, Isa.Link.Misses (image bs) base e) :
+    runM X86.fetch o n u s = some (out, es) := by
+  induction n generalizing u s es with
+  | zero => exact h
+  | succ n ih =>
+    simp only [run] at h
+    cases a : step ((codeEnv bs base).seenBy o) (u 0) s with
+    | none => simp [a] at h
+    | some p =>
+      obtain ⟨s1,e⟩ := p
+      simp only [a] at h
+      cases b : run ((codeEnv bs base).seenBy o) n (fun t => u (t + 1)) s1 with
+      | none => simp [b] at h
+      | some q =>
+        obtain ⟨s2, rest⟩ := q
+        simp only [b, Option.some.injEq, Prod.mk.injEq] at h
+        obtain ⟨rfl, rfl⟩ := h
+        have st := step_loaded bs base s s1 e o (u 0) loaded a
+        exact Isa.Link.runM_cons st.1
+          (ih _ _ _ (st.2 (stores e (by simp))) b (fun x hx => stores x (by simp [hx])))
+
+-- Finite read-only executions, universally quantified over unspecified values.
+def ReadOnlyRun (env : Env) (s out : State) : Prop :=
+  ∀ u, ∃ n es, run env n u s = some (out, es) ∧ ∀ e ∈ es, e.isStore = false
+
+theorem ReadOnlyRun.one {env : Env} {s out : State} {e : Event}
+    (h : ∀ u, step env u s = some (out,e)) (readonly : e.isStore = false) :
+    ReadOnlyRun env s out := by
+  intro u
+  exact ⟨1, [e], by simp [run, h], by simpa using readonly⟩
+
+theorem ReadOnlyRun.trans {env : Env} {s mid out : State}
+    (a : ReadOnlyRun env s mid) (b : ReadOnlyRun env mid out) : ReadOnlyRun env s out := by
+  intro u
+  obtain ⟨n, xs, ha, sa⟩ := a u
+  obtain ⟨k, ys, hb, sb⟩ := b (fun t => u (t+n))
+  exact ⟨n+k, xs++ys, Isa.Abi.run_append env n k u s mid out xs ys ha hb,
+    fun e he => (List.mem_append.mp he).elim (sa e) (sb e)⟩
+
+def zeroState (s : State) (nx : W) : State :=
+  { s with
+    reg := (fun l => if l = 17 then 1 else if l = 0 ∨ l = 16 ∨ l = 18 ∨ l = 19 then 0 else s.reg l)
+    rip := nx }
+
+theorem xor0 (env : Env) (s : State) (u : Loc → W) (nx : W)
+    (code : env.code s.rip = some ({mn := .s .xor, ops := [.r 0 32, .r 0 32]}, nx)) :
+    step env u s = some (zeroState s nx, ⟨s.rip, 0, 0, false, []⟩) := by
+  rw [step, code]
+  let v := W.ext (s.reg 0) 0 32 ^^^ W.ext (s.reg 0) 0 32
+  change (some (⟨setAll s.reg [(0, W.ext v 0 32), (16, 0), (19, 0),
+    (17, W.ofBool (W.ext v 0 32 = 0)), (18, W.ext v 31 1)], s.mem, nx⟩,
+    ⟨s.rip, 0, 0, false, []⟩) : Option (State × Event)) = _
+  simp [v, setAll, zeroState, W.ext, W.ofBool]
+  funext l
+  by_cases a : l = 0 <;> by_cases b : l = 16 <;>
+    by_cases c : l = 17 <;> by_cases d : l = 18 <;>
+    by_cases e : l = 19 <;> simp_all
+
+def retState (s : State) : State :=
+  { s with
+    reg := fun l => if l = 4 then s.reg 4 + 8 else s.reg l
+    rip := s.mem.word (s.reg 4) 8 0 }
+
+theorem ret (env : Env) (s : State) (u : Loc → W) (nx : W)
+    (code : env.code s.rip = some ({mn := .s .ret}, nx)) :
+    step env u s = some (retState s, ⟨s.rip, s.reg 4, 8, false, []⟩) := by
+  rw [step, code]
+  change (if ((s.reg 4).toNat % 1 == 0) && true then
+    some (retState s, ⟨s.rip, s.reg 4, 8, false, []⟩) else none : Option (State × Event)) = _
+  simp [Nat.mod_one]
+
+
+#print axioms run_loaded
+end ProcessorRun

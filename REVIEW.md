@@ -25,6 +25,35 @@ same source, specifications and proofs, but its executable had SHA-256
 `2a625e613a11a3cab24aba393fc2a5dc8f31cc89e54e6a40ba35d5843df031f9`.
 Keep the two builds separate when reviewing disassembly and call targets.
 
+## Phase 4: independent argument execution
+
+[ProcessorArguments.result](tests/ProcessorArguments.lean) now follows all
+32 instructions of the 93-byte `wasm::execute::accepts` routine in the
+independent processor model, including fetch from the loaded bytes. Trace
+the input registers and byte/word representations through `scan`, the
+two failure returns and `finish`. The specification is generated from the
+existing AnTT argument equations by [the runner](tests/processor_proof.py).
+Review `accepts_eq` as well as the final theorem.
+
+[ProcessorRun.run_loaded](tests/ProcessorRun.lean) connects the finite byte
+decoder to memory fetch at every step. Its store premise preserves the
+code image. For `accepts`, the proof establishes that every event is a
+non-store. Check that the return uses the original stack word and that
+the expanded [protected statement](tests/ProcessorClaims.lean) includes
+memory, RSP and saved-register preservation. Seven altered statements
+are rejected, and con-leche checks the theorem's exported dependencies.
+
+The model has total byte memory and modular addresses. Input lists must
+match that memory, and their lengths must fit the 64-bit counters. Mapped
+pages, canonical addresses, ELF loading and the caller's establishment of
+these premises are separate obligations. The older `Arguments` proof's
+exact read trace has not yet been connected to this independent trace.
+
+The [native Sail build](MACOS.md#native-x86-correspondence-checks) checks
+the pinned upstream x86 correspondence and its statement/axiom record.
+It does not yet discharge the runtime-specific system and access premises.
+Startup relocation and the remaining native execution proofs are open.
+
 ## Trace a claim
 
 | Question | Where to start | What to check |

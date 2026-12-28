@@ -1660,6 +1660,21 @@ match and reads a word only for an `i32` or `f32` parameter, where the
 word must fit in 32 bits. `Arguments.within` bounds all reads by the
 two slices.
 
+[ProcessorArguments.result](tests/ProcessorArguments.lean) also proves the
+return value using note 000015's independent instruction semantics and
+instruction fetch from memory. It uses the same argument equations,
+requires the two list lengths to fit the machine counters, and includes
+empty lists, mismatched lengths and early rejection. For every choice of
+unspecified processor values, execution terminates with the specified
+Boolean in RAX, leaves memory unchanged, restores RIP from the eight-byte
+stack word, advances RSP by eight, and preserves RBX, RBP, RSI, RDI and
+R12–R15. Every recorded event is a non-store.
+
+This theorem assumes the code and input representations are already in
+the model's total byte memory. It does not establish mapped pages,
+canonical addresses or operating-system behavior. Exact read-address
+agreement and bounds still use the handwritten `Arguments` model above.
+
 Coq and Lean use the same three [argument equations](specs/Lib.antt).
 For linked guest and host functions,
 [MixedLinking.arguments](tests/MixedLinking.v) proves that a call
@@ -1836,6 +1851,11 @@ reviewed statements for argument values and reads, relocation, prepared
 inputs, command results and native execution. CI changes one premise or
 conclusion in each expected type and requires Lean to reject the change.
 Definitions shared with the proof still need separate review.
+[ProcessorClaims.lean](tests/ProcessorClaims.lean) additionally protects
+the independent argument-execution theorem, spelling out its return
+conditions. Seven mutations must fail with type mismatches: an extra
+equal-length premise, changed memory preservation, return-address width,
+stack increment, store prohibition, observer or specification input.
 
 The manual [Independent Lean checks](.github/workflows/independent.yml)
 workflow runs two additional checks inspired by
@@ -1846,10 +1866,13 @@ workflow runs two additional checks inspired by
   to check the lengths, operations and operands of all 32 instructions in
   `wasm::execute::accepts` and 12 in the startup relocation loop.
   Each instruction must decode from its own bytes and have a defined
-  operation in the model. Con-leche replays both decoder proofs in
-  verified mode. The normal build matches the byte lists against the ELF.
-  Relating the hand-written block effects to execution in this model
-  and replaying its patched Sail proofs remain open.
+  operation in the model. [ProcessorArguments](tests/ProcessorArguments.lean)
+  proves the complete `accepts` execution, and
+  [ProcessorRun.run_loaded](tests/ProcessorRun.lean) transfers finite
+  decoded-code runs to memory-fetching runs when stores preserve the code.
+  Con-leche replays all four theorems in verified mode. The normal build
+  matches the byte lists against the ELF. Independent execution proofs
+  for relocation and the other native routines remain open.
 * [Kernel replay](tests/replay.py) uses the project Lean version to export
   the named theorems and their dependencies. It checks the list of
   exported theorems before running nanoda from Lean 4.35.0. Con-leche
@@ -1857,6 +1880,13 @@ workflow runs two additional checks inspired by
   replay covers only the newer processor proofs.
   This checks the proof terms. The exporter, statements and their
   correspondence with the runtime still need review.
+
+The [local Sail check](MACOS.md#native-x86-correspondence-checks) reproduced
+the patched x86 model's generated hashes, built the upstream correspondence
+proofs, matched all 11 statement and axiom reports, and replayed all 138
+Compose and SailX86 modules with Lean's checker. Connecting the runtime's
+new execution theorem to Sail's system and access premises remains open.
+This does not constitute a physical-processor or Linux-process proof.
 
 [Lean](lean/Integer.lean) checks all 50 binary integer opcodes against
 its built-in bit vectors. The proofs cover every pair of `i32` or `i64`

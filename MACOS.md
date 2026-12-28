@@ -249,6 +249,11 @@ processor decoder theorems passed with Lean 4.34.1 and con-leche accepted
 4,013 declarations in verified mode. These counts describe the starting
 proof suite, not a complete native execution proof.
 
+After adding independent `accepts` execution, the processor runner checked
+four theorem exports, rejected seven new statement mutations and replayed
+5,171 declarations with con-leche in verified mode. The 143-theorem runtime
+suite and its original six protected statements remain separate.
+
 The full native Coq run also passed, including `coqchk`, its context audit
 and the command-theorem assumption checks. The AnTT compiler and native
 executable tests still require the retained Linux x86-64 CI jobs.
