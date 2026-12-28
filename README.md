@@ -36,8 +36,9 @@ checks acceptance and rejection against a [separate byte grammar](tests/CoreModu
 and WasmCert typing with Core 1.0 side conditions. For every valid
 encoding, the loader gets the same module the grammar describes.
 The proof covers all eleven standard sections. Coq also proves that the
-[name checker](tests/UnicodeNames.v.in) recognizes exactly sequences of
-UTF-8 scalar encodings. The [instantiation comparison](#from-validation-to-instantiation)
+[Rattle library's byte rules](tests/LibraryNames.v.in) accept exactly
+[sequences of UTF-8 scalar encodings](tests/UnicodeNames.v.in).
+The [instantiation comparison](#from-validation-to-instantiation)
 checks imports, global values, memory bytes and table entries.
 
 [RuntimeCorrectness.from_bytes](tests/RuntimeCorrectness.v) connects
@@ -2577,9 +2578,14 @@ section's length-delimited name to a supplied UTF-8 checker.
 [UnicodeNames](tests/UnicodeNames.v.in) supplies a checker for this
 parameter and for imports and exports. It selects a candidate width from
 the first byte and checks the scalar equations from
-[Binary.antt](proofs/Binary.antt). The proof covers arbitrary sequences.
-The native and Coq tests share examples at length and surrogate boundaries,
-including truncated, overlong and out-of-range encodings.
+[Binary.antt](proofs/Binary.antt). Rattle's library checks one byte at a
+time, tracking the previous byte and how many continuation bytes remain.
+`Binary.library_name` proves that the seven equations translated into Coq
+implement the library predicate `is_utf8`. [LibraryNames.agrees](tests/LibraryNames.v.in)
+proves that these equations and the scalar checker agree on every input,
+including incomplete sequences. [CheckedModule.decision](tests/CheckedModule.v.in)
+uses this equality for the module's names. The native tests also cover
+truncated, overlong, surrogate and out-of-range encodings.
 
 [ModuleContext](tests/ModuleContext.v.in) connects the decoded sections
 in `context_from_bytes`. Whenever the translated context decoder
@@ -2654,7 +2660,7 @@ discrepancies described above.
 
 #### Shared equations
 
-The Coq proofs use 411 distinct equations from the AnTT sources.
+The Coq proofs use 418 distinct equations from the AnTT sources.
 For example, the loop rule puts an empty label on the label stack even
 when the loop returns a value. Coq checks that equation for arbitrary
 loop bodies, enclosing labels and parent stacks.
@@ -2749,9 +2755,9 @@ python3 -B tests/wasmcert_proof.py
 
 **What remains open.** AnTT and Coq check separate theorems. The
 translation script and the interpretation of AnTT terms in Coq still
-require review. The general framing proof accepts a name predicate.
-Agreement between the Coq and compiled AnTT scanners and a full review
-of the separate grammar against the W3C specification remain open. The comparison uses
+require review. The name comparison covers the library specification.
+The compiled UTF-8 routine and a full comparison of the separate grammar
+against the W3C specification remain open. The comparison uses
 WasmCert's instruction constructors directly where its experimental
 v1.0 parser differs from Core. The Coq proofs inherit classical logic,
 functional extensionality and equality of dependent transports

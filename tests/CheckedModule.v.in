@@ -1,10 +1,10 @@
 (* SPDX-License-Identifier: Apache-2.0 *)
-From Coq Require Import List Arith Lia.
+From Coq Require Import List Arith Lia Logic.FunctionalExtensionality.
 From Wasm Require Import datatypes operations instantiation_func.
 From Proof Require Import IndexDecoding FunctionBridge BodyStream CodeSection ContextDecoding
   ModuleContext ModuleValidation.
 From Proof Require LinkedStores SectionPayloads UnicodeNames ModuleEncoding ModuleExecution ModuleUniqueness
-  LinkedStartup CoreModule ControlTargets.
+  LinkedStartup CoreModule ControlTargets LibraryNames.
 Import ListNotations.
 Local Open Scope bool_scope.
 Local Opaque Nat.pow Nat.div Nat.modulo.
@@ -106,7 +106,9 @@ Proof. destruct d, xs; cbn [resource length]; congruence || reflexivity. Qed.
 Theorem matches name input item :
   S.validates (name,input) item -> checked_module (bytes input) = S.checked item.
 Proof.
-  intros [_ valid]. unfold checked_module. destruct item as [key|d wasm accepted]; cbn [snd] in valid.
+  intros [_ valid]. unfold checked_module.
+  rewrite (functional_extensionality _ _ LibraryNames.agrees).
+  destruct item as [key|d wasm accepted]; cbn [snd] in valid.
   - now rewrite (proj1 valid).
   - destruct valid as [_ (ts & fs & gs & es & ds & fts & defs & ins & outs &
       [[xs layout] paired glob _ _] & _ & -> & _)].

@@ -1,0 +1,138 @@
+(* SPDX-License-Identifier: Apache-2.0 *)
+From Coq Require Import List Arith Lia ZArith.
+From Proof Require Import IndexDecoding BodyStream UnicodeNames.
+Import ListNotations.
+Local Open Scope bool_scope.
+
+(* Binary.library_name identifies these transitions with Text.Str.is_utf8.
+   The counter records how many continuation bytes are still required. *)
+Definition trailing b := @trailing b@.
+Definition lower b := @lower b@.
+Definition upper b := @upper b@.
+Definition allowed_byte b n prev := @allowed_byte b n prev@.
+Fixpoint text bs n prev :=
+  match bs with
+  | [] => @text [] n _@
+  | b::rest => @text (b ∷ rest) n prev@
+  end.
+Definition name_test bs := @name_test bs@.
+
+Lemma leading a p : allowed_byte a 0 p = true <-> a < 128 \/ 194 <= a <= 244.
+Proof.
+  unfold allowed_byte,ltb,leb. cbn [cond eqb Nat.eqb].
+  now rewrite Bool.orb_true_iff,Bool.andb_true_iff,Nat.ltb_lt,!Nat.leb_le.
+Qed.
+
+Lemma following b n a : allowed_byte b (S n) a = true <->
+  128 <= b < 192 /\
+  (a = 224 -> 160 <= b) /\ (a = 240 -> 144 <= b) /\
+  (a = 237 -> b <= 159) /\ (a = 244 -> b <= 143).
+Proof.
+  unfold allowed_byte,lower,upper,leb.
+  replace (eqb (S n) 0) with false by reflexivity. unfold cond,eqb.
+  rewrite Bool.andb_true_iff,!Nat.leb_le.
+  repeat match goal with
+    | |- context[if Nat.eqb a ?k then _ else _] =>
+      let h := fresh in destruct (Nat.eqb a k) eqn:h; [apply Nat.eqb_eq in h|apply Nat.eqb_neq in h]
+  end; lia.
+Qed.
+
+(* Build the arithmetic statement by following the Boolean operators.
+   Searching through expanded Unicode constants during rewriting would
+   make even the three-byte case impractical in unary arithmetic. *)
+Lemma both a b P Q : (a = true <-> P) -> (b = true <-> Q) -> (a && b = true <-> P /\ Q).
+Proof. intros x y. now rewrite Bool.andb_true_iff,x,y. Qed.
+
+Lemma either a b P Q : (a = true <-> P) -> (b = true <-> Q) -> (a || b = true <-> P \/ Q).
+Proof. intros x y. now rewrite Bool.orb_true_iff,x,y. Qed.
+
+Ltac bounds t :=
+  lazymatch t with
+  | ?a && ?b => let x := bounds a in let y := bounds b in constr:(both a b _ _ x y)
+  | ?a || ?b => let x := bounds a in let y := bounds b in constr:(either a b _ _ x y)
+  | allowed_byte ?b 0 ?p => constr:(leading b p)
+  | allowed_byte ?b (S ?n) ?p => constr:(following b n p)
+  | eqb ?a ?b => constr:(Nat.eqb_eq a b)
+  | leb ?a ?b => constr:(Nat.leb_le a b)
+  | ltb ?a ?b => constr:(Nat.ltb_lt a b)
+  end.
+
+Ltac scalar_bounds :=
+  cbn [scalar payload]; try unfold continuation;
+  lazymatch goal with
+  | |- ?x = ?y =>
+    let a := bounds x in let b := bounds y in
+    apply Bool.eq_true_iff_eq;
+    refine (iff_trans a (iff_trans _ (iff_sym b)))
+  end;
+  cbv beta iota delta [Nat.of_num_uint Nat.of_uint Nat.of_uint_acc];
+  repeat rewrite Nat.tail_mul_spec;
+  zify;
+  split; intros ok; decompose [and] ok; clear ok; repeat split; intros; try assumption; try reflexivity; lia.
+
+Lemma pair a b p : 128 <= a < 224 ->
+  allowed_byte a 0 p && allowed_byte b 1 a = scalar (payload [a;b]) [a;b].
+Proof. intros. scalar_bounds. Qed.
+
+Lemma triple a b c p : 224 <= a < 240 ->
+  allowed_byte a 0 p && allowed_byte b 2 a && allowed_byte c 1 b =
+  scalar (payload [a;b;c]) [a;b;c].
+Proof. intros. scalar_bounds. Qed.
+
+Lemma quad a b c d p : 240 <= a ->
+  allowed_byte a 0 p && allowed_byte b 3 a && allowed_byte c 2 b && allowed_byte d 1 c =
+  scalar (payload [a;b;c;d]) [a;b;c;d].
+Proof. intros. scalar_bounds. Qed.
+
+Lemma incomplete a rest c : length (a::rest) < size a -> scalar c (a::rest) = false.
+Proof.
+  intros short. destruct (scalar c (a::rest)) eqn:ok; [|reflexivity].
+  destruct (unique_chunk _ _ ok []) as (b & bs & same & count & _).
+  injection same as -> _. lia.
+Qed.
+
+Lemma short_text bs n p : length bs < n -> text bs n p = false.
+Proof.
+  revert n p. induction bs as [|b rest ih]; intros [|n] p short; try lia; [reflexivity|].
+  cbn [length] in short. change (allowed_byte b (S n) p && text rest (n-0) b = false).
+  rewrite Nat.sub_0_r, (ih n b) by lia. now rewrite Bool.andb_false_r.
+Qed.
+
+(* Once a scalar ends, the preceding byte no longer affects the test.
+   A truncated last chunk fails even if the remaining bytes form a
+   prefix of a longer legal encoding. *)
+Lemma scan_text fuel : forall input prev, length input <= fuel ->
+  scan fuel input = text input 0 prev.
+Proof.
+  induction fuel as [|fuel ih]; intros [|a rest] prev len; try reflexivity; [inversion len|].
+  cbn [scan].
+  change (text (a::rest) 0 prev) with (allowed_byte a 0 prev && text rest (trailing a) a).
+  assert (trailing a + 1 = size a) as count.
+  { unfold trailing,cond,size. now destruct (ltb a 128),(ltb a 224),(ltb a 240). }
+  destruct (lt_dec (length (a::rest)) (size a)) as [short|enough].
+  { rewrite firstn_all2 by lia. rewrite (incomplete _ _ _ short). cbn [andb].
+    cbn [length] in short. rewrite short_text by lia. now rewrite Bool.andb_false_r. }
+  cbn [length] in len,enough. unfold size in *. unfold trailing,cond.
+  destruct (ltb a 128) eqn:ascii.
+  { cbn [firstn skipn scalar payload]. unfold eqb. rewrite Nat.eqb_refl,ascii.
+    assert (allowed_byte a 0 prev = true) as yes by (apply leading; left; now apply Nat.ltb_lt).
+    rewrite yes. apply ih. lia. }
+  apply Nat.ltb_ge in ascii.
+  destruct (ltb a 224) eqn:small.
+  { apply Nat.ltb_lt in small. destruct rest as [|b rest]; cbn [length] in *; [lia|].
+    cbn [firstn skipn text cond eqb Nat.eqb Nat.sub].
+    rewrite <- (pair a b prev) by lia. rewrite Bool.andb_assoc,(ih rest b) by lia. reflexivity. }
+  apply Nat.ltb_ge in small.
+  destruct (ltb a 240) eqn:medium.
+  { apply Nat.ltb_lt in medium. destruct rest as [|b [|c rest]]; cbn [length] in *; try lia.
+    cbn [firstn skipn text cond eqb Nat.eqb Nat.sub].
+    rewrite <- (triple a b c prev) by lia. rewrite !Bool.andb_assoc,(ih rest c) by lia. reflexivity. }
+  apply Nat.ltb_ge in medium. destruct rest as [|b [|c [|d rest]]]; cbn [length] in *; try lia.
+  cbn [firstn skipn text cond eqb Nat.eqb Nat.sub].
+  rewrite <- (quad a b c d prev) by lia. rewrite !Bool.andb_assoc,(ih rest d) by lia. reflexivity.
+Qed.
+
+Theorem agrees input : name_test input = utf8 input.
+Proof. unfold name_test,utf8. symmetry. now apply scan_text. Qed.
+
+Print Assumptions agrees.

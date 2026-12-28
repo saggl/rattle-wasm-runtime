@@ -4,10 +4,10 @@ from RattleGenerated.Prelude use ThisTarget
 mod Binary ⦃this_target : ThisTarget⦄ where
 
 from Rattle.core.specs.Lemmas.Auto use auto
-from Rattle.core.specs.Text.Str use is_utf8
+from Rattle.core.specs.Text.Str use is_utf8, passes
 from Rattle.core.specs.Lemmas.Text.Str use test_in, test_out
 use Rattle.core.specs.Text.Utf8 as U
-from std.Path use subst, sym
+from std.Path use ap, subst, sym
 from std.Logic use inl, inr
 use Rattle.wasm.crate.proofs.Imports as I
 use Rattle.wasm.specs as W
@@ -237,6 +237,38 @@ canonical c [ a, b, d ] ok =
     (grind auto, grind auto)
 canonical c [ a, b, d, e ] ok = (inr (grind auto), grind auto)
 canonical c bs ok = grind auto
+
+-- Expose the library's byte transitions to the Coq comparison. The
+-- previous byte restricts the range of the first continuation only.
+abbrev trailing : ℕ → ℕ
+trailing b = cond (ltb b 128) 0 (cond (ltb b 224) 1 (cond (ltb b 240) 2 3))
+
+abbrev lower : ℕ → ℕ
+lower b = cond (eqb b 224) 160 (cond (eqb b 240) 144 128)
+
+abbrev upper : ℕ → ℕ
+upper b = cond (eqb b 237) 159 (cond (eqb b 244) 143 191)
+
+abbrev allowed_byte : ℕ → ℕ → ℕ → Bool
+allowed_byte b n prev =
+    cond (eqb n 0) (ltb b 128 || (leb 194 b && leb b 244))
+        (leb (lower prev) b && leb b (upper prev))
+
+abbrev text : List ℕ → ℕ → ℕ → Bool
+text [] n _ = eqb n 0
+text (b ∷ rest) n prev =
+    allowed_byte b n prev && text rest (cond (eqb n 0) (trailing b) (n - 1)) b
+
+abbrev name_test : List ℕ → Bool
+name_test bs = text bs 0 0
+
+text_agrees : (bs : List ℕ) (n prev : ℕ) → text bs n prev ≡ passes bs n prev
+text_agrees [] n prev = refl
+text_agrees (b ∷ rest) n prev =
+    ap (λ ok. allowed_byte b n prev && ok) (text_agrees rest (cond (eqb n 0) (trailing b) (n - 1)) b)
+
+pub library_name : (bs : List ℕ) → name_test bs ≡ is_utf8 bs
+library_name bs = text_agrees bs 0 0
 
 -- A name is a concatenation of zero or more such encodings.
 abbrev pub Spelling : List ℕ → List ℕ → Type 0

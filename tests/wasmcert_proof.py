@@ -245,6 +245,12 @@ def module_validation():
     return fill("ModuleValidation", [], definitions, clauses) + shared_sections()
 
 
+def library_names():
+    binary = Path(__file__).resolve().parents[1] / "proofs/Binary.antt"
+    rules = equations(binary, "abbrev trailing :", "text_agrees :")
+    return fill("LibraryNames", [], [], rules)
+
+
 def checked_module():
     root = Path(__file__).resolve().parents[1]
     specs = root / "specs/Lib.antt"
@@ -261,7 +267,7 @@ def checked_module():
              "let f = ctx ps groups (TypingBridge.FrameRules.result_type rs)"),
             ("project f", "I.project f"), ("f.ret", "(I.result f)"),
             ("func.1", "(snd func)"), ("body.0", "(fst body)"), ("body.1", "(snd body)"),
-            ("decode_module input", "ModuleValidation.decode UnicodeNames.utf8 input"),
+            ("decode_module input", "ModuleValidation.decode LibraryNames.name_test input"),
             ("Some m ↦", "Some (m, extra) ↦"), ("(Some m) None", "(Some (m, extra)) None"),
             ("import_counts ", "I.import_counts "), ("m.imports", "(imported m)"),
             ("m.types", "(signatures m)"), ("m.functions", "(declarations m)"),
@@ -1143,6 +1149,7 @@ def prove(work):
         "CoreInitializers": Path(__file__).with_name("CoreInitializers.v").read_text(),
         "CoreSections": Path(__file__).with_name("CoreSections.v").read_text(),
         "CoreModule": Path(__file__).with_name("CoreModule.v").read_text(),
+        "LibraryNames": library_names(),
         "CheckedModule": checked_module(),
         "BindingSafety": Path(__file__).with_name("BindingSafety.v").read_text(),
         "CapabilitySafety": Path(__file__).with_name("CapabilitySafety.v").read_text(),
