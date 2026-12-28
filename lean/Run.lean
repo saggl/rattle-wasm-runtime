@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: Apache-2.0
-import Evaluate
+import Clone
 
 namespace Run
 open Invocation
@@ -8,7 +8,6 @@ open Transfer (rel)
 
 -- wasm::execute::run
 def acceptsOffset : Nat := 896
-def cloneOffset : Int := -121472
 def evaluateOffset : Nat := 992
 
 def code : List Nat :=
@@ -127,7 +126,7 @@ private def sixteen := [0xb8,16,0,0,0]
 private def init :=
   imm 64 16 ++ imm 72 0 ++ imm 80 0 ++
   [0x48,0x8d,0x7c,0x24,64,0x48,0x8b,0x74,0x24,32,0x48,0x8b,0x54,0x24,40,0xe8] ++
-  rel 484 cloneOffset ++ [0x48,0x8b,0xf0,0x83,0xfb,64,0xbb,0,0,0,0,0x0f,0x95,0xc3,
+  rel 484 Clone.cloneOffset ++ [0x48,0x8b,0xf0,0x83,0xfb,64,0xbb,0,0,0,0,0x0f,0x95,0xc3,
    0x48,0x8b,0x44,0x24,16] ++ pair 88 0 0 [0x48,0x8b,0x44,0x24,24] ++
   pair 104 6 2 ++ pair 120 1 3 ++ zero ++ pair 136 0 0 sixteen ++ zero ++ pair 152 0 0 zero ++
   sixteen ++ pair 168 0 0 zero ++ zero ++ pair 184 0 0 sixteen ++ zero ++ pair 200 0 0 zero ++
@@ -369,22 +368,15 @@ theorem saturation (b : Invoke.Fuel) (limit left : Nat) (fits : b.2 < 2^64)
     change _ = 2^64-1
     omega
 
-structure Clone where
-  target : Int
-  dest : Nat
-  empty : Resolution.Triple
-  src : Nat
-  len : Nat
-
 structure Helpers where
-  clone : Memory → Clone → Wrapper.Regs × Memory
+  resize : Results.Resize
   cycle : Evaluate.Helper
 
 -- The sixteen words of the entry frame, followed by the empty
 -- caller vector and the current store. The flag is the low byte
 -- of word five, where cycle later returns its transition tag.
-def machine (i j : Nat) (r : Wrapper.Regs) (ret : Bool) (ptr : Nat) : Evaluate.Block :=
-  fun k => [i,j,r.rax,r.rdx,r.rcx,ret.toNat,0,16,0,0,16,0,0,16,0,0,16,0,0,ptr][k.val]?.getD 0
+def machine (i j : Nat) (r : Results.Buffer) (ret : Bool) (ptr : Nat) : Evaluate.Block :=
+  fun k => [i,j,r.ptr,r.cap,r.len,ret.toNat,0,16,0,0,16,0,0,16,0,0,16,0,0,ptr][k.val]?.getD 0
 
 def invalid (m : Memory) (ptr : Nat) (b : Resolution.Triple) : Evaluate.Exit :=
   (⟨1,2,ptr,0,b.1,b.2.1,b.2.2⟩,m)
@@ -399,7 +391,7 @@ def run (h : Helpers) (limit sp : Nat) (m : Memory) (a : Resolution.Call) : Opti
   let (base,count,i,j,arg,len) := a.regs
   let some (n,ret) ← inspect m base count i j arg len | return invalid m a.stack.1 a.fuel
   let rsp := sp-288
-  let (r,after) := h.clone m ⟨cloneOffset,rsp+64,(16,0,0),arg,len⟩
+  let (r,after) ← Clone.run h.resize limit rsp m (rsp+64) (16,0,0) arg len
   let b := machine i j r ret a.stack.1
   let cost := fuel a.fuel n
   return finish a.fuel cost (← Evaluate.run h.cycle limit rsp base count cost after b)
@@ -423,7 +415,7 @@ theorem started (h : Helpers) (limit sp : Nat) (m : Memory) (base i j arg ptr : 
       | none => some (invalid m ptr r)
       | some (n,ret) => do
         let rsp := sp-288
-        let (regs,after) := h.clone m ⟨cloneOffset,rsp+64,(16,0,0),arg,xs.length⟩
+        let (regs,after) ← Clone.run h.resize limit rsp m (rsp+64) (16,0,0) arg xs.length
         let out ← Evaluate.run h.cycle limit rsp base all.length (allowance b n)
           after (machine i j regs ret ptr)
         return finish r (allowance b n) out := by

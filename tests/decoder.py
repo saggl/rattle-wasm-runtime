@@ -96,9 +96,9 @@ def check_native_code(executable):
             raise SystemExit(f"Expected {symbol} in the executable segment")
         return address, image[address:address + size]
 
-    def match(symbol, source, name="code"):
+    def match(symbol, source, name="code", *, address=None):
         expected = lean_bytes(source, name)
-        address, data = locate(symbol)
+        address, data = locate(symbol, address=address)
         if data != expected:
             raise SystemExit(f"Executable bytes for {symbol} differ from Lean")
         print(f"Matched {len(expected)} bytes of {symbol} at {address:#x} against Lean")
@@ -205,7 +205,13 @@ def check_native_code(executable):
     evaluate = match("wasm::execute::evaluate", evaluate_code)
     check_target(resolution, "run", batch, run)
     check_target(run_code, "accepts", run, accepts)
-    check_target(run_code, "clone", run, locate("alloc::vec::editing::with_clones", 518)[0])
+    clone_code = (lean / "Clone.lean").read_text()
+    clone = match("alloc::vec::editing::with_clones", clone_code)
+    check_target(clone_code, "clone", run, clone)
+    # Three add_slots specializations have the same size.
+    match("alloc::vec::slots::impl-Vec-Slot-T-A::add_slots", clone_code, "slotsCode",
+          address=clone + relative_offset(clone_code, "slots"))
+    check_target(clone_code, "spare", clone, locate("alloc::vec::impl-Vec-T-A::clone_into_spare", 461)[0])
     check_target(run_code, "evaluate", run, evaluate)
     check_target(evaluate_code, "cycle", evaluate, locate("wasm::execute::cycle")[0])
     check_target(report, "resize", batch, resize)

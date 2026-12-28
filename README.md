@@ -98,7 +98,7 @@ under a small x86-64 model. [Execution.command](lean/Execution.lean)
 follows the wrapper through installation calls, request selection,
 function entry and the evaluation loop to the returned data or first
 error. It assumes correct installation, memory layouts, allocation,
-argument copying, cleanup and one interpreter step (`cycle`). The
+cleanup and one interpreter step (`cycle`). The
 model uses handwritten instruction and block semantics. Verifying
 the entire executable remains open.
 
@@ -1356,10 +1356,10 @@ text formatting are outside the proofs.
 
 ### Native code and trusted components
 
-The [native tests](tests/decoder.py) locate 44 symbols with GNU
-`readelf`. They compare 10,953 bytes with Lean across 22 complete
+The [native tests](tests/decoder.py) locate 46 symbols with GNU
+`readelf`. They compare 11,648 bytes with Lean across 24 complete
 symbol bodies and the relocation loop in `_start`. The build checks
-39 relative target offsets. The proofs below
+41 relative target offsets. The proofs below
 specify which paths and behaviors the byte checks cover. Run
 [the build](#build-and-test) and the [Lean checks](#lean-4-checks)
 on the same revision to reproduce both checks.
@@ -1507,6 +1507,14 @@ and checks all 894 bytes of `run` and 673 bytes of `evaluate`.
   body indices and the argument check. A missing entry or mismatched
   arguments returns `Unsupported` without charging fuel. A host function
   has code size zero.
+* [Clone.result](lean/Clone.lean) checks the 518-byte `with_clones`
+  and the 177-byte `add_slots` specialization used by `run`. With
+  no arguments the vector stays empty. Otherwise the allocator must
+  supply separate space for at least four words or the argument count,
+  whichever is larger. `Clone.effect` checks the overlapping first and
+  last writes and the 64-byte loop for longer vectors. Each word reads
+  back as the supplied argument. Bytes outside the copied range stay
+  unchanged by the copy.
 * `Run.limit` gives a shared call the unspent part of its limit, or zero
   if already spent. Without a shared limit it gives the call the larger
   of 1,500,001 and the code size plus one. `Run.saturation` caps the
@@ -1521,8 +1529,12 @@ and checks all 894 bytes of `run` and 673 bytes of `evaluate`.
   execution or a live cut for any deterministic cycle.
 
 The five frames require 1,616 bytes before further calls.
-`Execution.installed` assumes readable layouts, representable budgets,
-successful argument cloning and a correctly represented initial frame.
+`Execution.installed` assumes readable layouts, representable budgets
+and a correctly represented initial frame given the copied vector.
+`Clone.fresh` requires a successful resize that preserves the source
+and the caller's live data. The copy and slot helpers together use
+208 bytes of stack inside the allowance for `evaluate`. Allocation
+needs additional space.
 `Evaluate.contract` requires each `cycle` to implement one transition
 and preserve the live data needed by its callers. These obligations
 and the earlier assumptions about installers, allocation, cleanup and
@@ -1762,16 +1774,15 @@ the same equations from the source. Each kernel checks its own theorem.
 The translations and the interpretation of primitive operations still
 require review. The Lean check treats warnings, including unfinished
 proofs, as errors and requires no additional Lean packages. CI also
-checks the transitive assumptions of the 106 public theorems listed in
+checks the transitive assumptions of the 109 public theorems listed in
 [the script](tests/lean_proof.py). Only `propext`, `Classical.choice`
 and `Quot.sound` are allowed. The
 [native proofs](#native-code-and-trusted-components) cover startup
 relocations, integer operations, signed constants, memory loads and
-writes, host writes, provider and export lookup, argument checks,
-function entry, evaluation, request batches, invocation and the
-command wrapper. Floating point,
-guest control flow and module installation still need machine-code
-proofs.
+writes, host writes, provider and export lookup, argument checks and
+copying, function entry, evaluation, request batches, invocation and
+the command wrapper. Floating point, guest control flow and module
+installation still need machine-code proofs.
 
 ### Independent comparison with WasmCert
 

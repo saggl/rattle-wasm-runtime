@@ -57,7 +57,11 @@ CLI options, output formatting and process exits outside that contract.
    each call and store.
    Follow the single-call obligation into [`Execution.command`](lean/Execution.lean).
    Check a rejected argument, a host function and a Wasm body in
-   [`Run.checkedEntry`](lean/Run.lean). Trace the shared and default
+   [`Run.checkedEntry`](lean/Run.lean). Compare the slot allocation and
+   the source and destination ranges in [`Clone.result`](lean/Clone.lean)
+   for zero, one and seventeen arguments. Check that the selected
+   `add_slots` uses eight-byte elements and that the middle loop leaves
+   no gap for any destination alignment. Trace the shared and default
    allowances through `Run.limit` and `Run.saturation`. Compare the
    160-byte copies and the byte at offset 40 with
    [`Evaluate.result`](lean/Evaluate.lean). Use [`Entry.trace`](lean/Entry.lean)

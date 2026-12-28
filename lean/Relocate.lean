@@ -73,16 +73,23 @@ theorem wordFits (m : Memory) (p : Nat) : word m p < 2^64 := below m p 8
 private def store (m : Memory) (p value : Nat) : Memory :=
   fun i => if p ≤ i ∧ i < p + 8 then BitVec.ofNat 8 (value / 256^(i-p)) else m i
 
-private theorem read_same {m original : Memory} {bound : Nat}
-    (same : ∀ i, i < bound → m i = original i) (p n : Nat) (room : p + n ≤ bound) :
-    little m p n = little original p n := by
-  induction n generalizing p with
+private theorem sameBytes {m original : Memory} (p q n : Nat)
+    (same : ∀ i, i < n → m (p+i) = original (q+i)) :
+    little m p n = little original q n := by
+  induction n generalizing p q with
   | zero => rfl
-  | succ n ih => rw [little, little, same _ (by omega), ih _ (by omega)]
+  | succ n ih =>
+    rw [little,little,show m p = original q from same 0 (Nat.zero_lt_succ n),ih (p+1) (q+1)]
+    intro i hi
+    simpa only [Nat.add_assoc,Nat.add_comm 1 i] using same (i+1) (by omega)
+
+theorem wordAt {m original : Memory} (p q : Nat)
+    (same : ∀ i, i < 8 → m (p+i) = original (q+i)) :
+    word m p = word original q := sameBytes _ _ _ same
 
 theorem wordBefore {m original : Memory} {bound : Nat}
     (same : ∀ i, i < bound → m i = original i) (p : Nat) (room : p + 8 ≤ bound) :
-    word m p = word original p := read_same same p 8 room
+    word m p = word original p := wordAt _ _ (fun i hi => same _ (by omega))
 
 def unchanged (m original : Memory) (base lo hi : Nat) :=
   ∀ i, i < base+lo ∨ base+hi ≤ i → m i = original i
@@ -130,7 +137,7 @@ theorem written (m : Memory) (p : Nat) (xs : List Nat) (fits : ∀ x ∈ xs, x <
     refine ⟨⟨?_,tail⟩,?_⟩
     · have kept : ∀ i, i < p+8 → writeWords (store m p x) (p+8) xs i = store m p x i :=
         fun i h => outside i (.inl h)
-      exact (read_same kept p 8 (by omega)).trans (stored m p x bound)
+      exact (wordBefore kept p (by omega)).trans (stored m p x bound)
     · intro i h
       rw [List.length_cons] at h
       rw [writeWords, outside i (by omega), store, if_neg (by omega)]
@@ -179,9 +186,9 @@ private theorem execute (original m : Memory) (base pos endAt lo hi : Nat)
     simp only [List.length_cons] at length
     have read : ∀ i, i < base+lo → m i = original i := fun i h => same i (.inl h)
     have d : word m pos = dest :=
-      (read_same read pos 8 (by omega)).trans dst
+      (wordBefore read pos (by omega)).trans dst
     have a : word m (pos+16) = addend :=
-      (read_same read (pos+16) 8 (by omega)).trans src
+      (wordBefore read (pos+16) (by omega)).trans src
     let next := store m (base+dest) (base+addend)
     have kept : unchanged next original base lo hi := by
       intro i outside

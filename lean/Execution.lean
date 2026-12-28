@@ -24,8 +24,7 @@ private theorem billed (r : Resolution.Triple) (b : Invoke.Fuel) (n left : Nat)
       exact (by decide : (2:Nat)^64-1 < 2^64)
 
 -- A cycle must preserve the layout of the installed instances and
--- the live request and results buffers. The layout also covers the
--- initial frame after cloning arguments. No outcome is assumed.
+-- the live request and results buffers.
 def restored (t : State) (xs : List Nat) (l : Evaluate.Layout S) :=
   ∀ m ptr s, l.store m ptr s → Results.valid (Live p k ptr s) m t.buf xs
 
@@ -53,9 +52,11 @@ def prepared :=
     arg ≠ 0 → arg + 8*vs.length < 2^64 → Arguments.words (Request.heap t.mem) arg vs →
     Run.selected p.instances i j (vs.map BitVec.toNat) = some (n,ret) →
     let rsp := k.rsp-288
-    let out := h.clone t.mem ⟨Run.cloneOffset,rsp+64,(16,0,0),arg,vs.length⟩
+    let keep := fun m => Results.valid (Live p k t.ptr s) m t.buf xs
+    Clone.fresh h.resize rsp t.mem arg vs.length keep ∧
+    ∀ (b : Results.Buffer) m, b.ptr ≠ 0 → Results.stored m b (vs.map BitVec.toNat) → keep m →
     ∃ l : Evaluate.Layout S,
-      l.active out.2 (Run.machine i j out.1 ret t.ptr)
+      l.active m (Run.machine i j b ret t.ptr)
         (Run.initial (i,j) (vs.map BitVec.toNat) ret,[],s) ∧
       restored p k t xs l ∧
       Evaluate.contract l cycle p.instances h.cycle
@@ -81,44 +82,47 @@ theorem result (limit : Nat) (room : limit+640 ≤ k.rsp) (user : k.rsp < 2^63)
   | none => exact ⟨_,rfl,rfl,rfl⟩
   | some info =>
     obtain ⟨n,ret⟩ := info
-    obtain ⟨l,active,stable,one⟩ := start _ _ _ _ _ _ nz bound words hit
+    obtain ⟨fresh,init⟩ := start _ _ _ _ _ _ nz bound words hit
+    obtain ⟨b,m,cloned,ptr,stored,kept⟩ := Clone.result h.resize limit (k.rsp-288)
+      t.mem arg vs _ ok.2 (by omega) (by omega) bound words fresh
+    obtain ⟨l,active,stable,one⟩ := init b m ptr stored kept
     obtain ⟨e,executed,correct⟩ := Evaluate.result l cycle p.instances h.cycle limit (k.rsp-288)
       k.frame.instances (Run.allowance budget n) (by omega) (by omega) one _ _ _ active
-    simp only [executed,Option.bind_eq_bind,Option.some_bind]
+    simp only [cloned,executed,Option.bind_eq_bind,Option.some_bind]
     have size := (Run.checkedEntry t.mem k.frame.instances i j arg p.instances vs
       data words bound).2 n ret hit
     have fits := Run.fits budget n ok.1.2.2.2 size
     exact ⟨_,rfl,finished p k t xs l budget _ e _ fits
       (Entry.remaining _ _ _ _) ok.1 stable correct⟩
 
-def helpers (resize : Results.Resize) (limit sp : Nat) : RequestLoop.Helpers :=
-  ⟨Run.run h limit (sp-448),resize⟩
+def helpers (limit sp : Nat) : RequestLoop.Helpers :=
+  ⟨Run.run h limit (sp-448),h.resize⟩
 
-def ready (resize : Results.Resize) :=
+def ready :=
   prepared p k cycle h ∧
   ∀ t s budget xs, valid p k t s budget xs → xs.length < p.items.length →
-    Results.growth resize k.rsp (Live p k t.ptr s) t.mem t.buf xs
+    Results.growth h.resize k.rsp (Live p k t.ptr s) t.mem t.buf xs
 
-def installed (j : Input) (rep : RequestLoop.Rep Program S) (resize : Results.Resize) (sp : Nat) :=
+def installed (j : Input) (rep : RequestLoop.Rep Program S) (sp : Nat) :=
   ∀ m r w id, represents rep m r w → itemsAt m j.requests j.items →
     RequestLoop.bounded w.2.2 ∧ ∃ owns,
       let plan := RequestLoop.plan j (Entry.run cycle) w.1 owns
       let ctx := RequestLoop.context j sp r id
-      Live plan ctx r.rsi w.2.1 m ∧ ready plan ctx cycle h resize
+      Live plan ctx r.rsi w.2.1 m ∧ ready plan ctx cycle h
 
 -- Command, invoke, requests, run and evaluate need 1616 bytes
 -- including return addresses. Calls inside those frames need more.
 theorem command (j : Input) (c : RequestLoop.Calls Program S) (rep : RequestLoop.Rep Program S)
-    (a : Invocation.Helpers) (resize : Results.Resize)
+    (a : Invocation.Helpers)
     (limit ret rsp : Nat) (tail : List Nat) (v : Wrapper.Saved)
     (user : rsp < 2^63) (space : limit + 1616 ≤ rsp)
     (tag : j.mode % 256 = modeByte j.expect) (bound : j.base + j.sources.length*48 < 2^64)
     (load : Installers (RequestLoop.calls c (Entry.run cycle)) j rep
-      (RequestLoop.helpers a (helpers h resize limit (rsp-528)) limit (rsp-528)) (rsp-528))
-    (start : installed cycle h j rep resize (rsp-528)) :
+      (RequestLoop.helpers a (helpers h limit (rsp-528)) limit (rsp-528)) (rsp-528))
+    (start : installed cycle h j rep (rsp-528)) :
     let k := caller j rsp ret tail v
     let s := Wrapper.before rsp j.args tail
-    let rh := helpers h resize limit (rsp-528)
+    let rh := helpers h limit (rsp-528)
     let enter := arrive (RequestLoop.helpers a rh limit (rsp-528)) k limit
     j.conditions ∧
     ∃ state heap regs, enter j.args = some (state,heap) ∧
@@ -127,7 +131,7 @@ theorem command (j : Input) (c : RequestLoop.Calls Program S) (rep : RequestLoop
       ∀ reply, Wrapper.readReply heap regs = some reply ↔
         Command.recover reply = some (Invoke.invoke (RequestLoop.calls c (Entry.run cycle))
           j.sources j.input j.expect j.items j.budget j.pages) := by
-  apply RequestLoop.command (helpers h resize limit (rsp-528)) j c (Entry.run cycle) rep a
+  apply RequestLoop.command (helpers h limit (rsp-528)) j c (Entry.run cycle) rep a
     limit ret rsp tail v user (by omega) tag bound load
   intro m r w id ok items
   obtain ⟨fits,owns,live,spec,growth⟩ := start _ _ _ id ok items

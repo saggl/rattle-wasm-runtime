@@ -347,7 +347,7 @@ def main():
     modules = {
         "Integer": "add sub mul divU remU divS remS bitAnd bitOr bitXor shl shrU shrS rotR rotL "
                    "i32 i64 compared relation32 relation64",
-        "Relocate": "dwordFits wordFits wordBefore written result",
+        "Relocate": "dwordFits wordFits wordAt wordBefore written result",
         "Native": "deterministic i32 i64",
         "Division": "result",
         "Unary": "result",
@@ -376,6 +376,7 @@ def main():
         "Machine": "exact_result",
         "Entry": "trace remaining",
         "Evaluate": "tag steps result",
+        "Clone": "effect result",
         "Run": "checkedEntry entry limit saturation fits started",
         "Execution": "result command",
     }
