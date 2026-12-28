@@ -75,6 +75,15 @@ the group selector, length, immediate extension, operand width, high-byte
 mapping and flag-only operation. Sail's system, state-relation, access and
 feature premises still apply.
 
+Con-leche independently accepts the two Sail family proofs and all 8,927
+exported declarations in verified mode. The larger export including
+`simulates` and `walks` hits the pinned checker's fixed reduction-fuel limit
+at the existing `SailX86.Fp.components` theorem. That full replay is not an
+independent-kernel success. All 138 extended Compose/SailX86 modules do
+pass Lean-checker replay, which uses Lean's own kernel.
+Nanoda also overflows its stack on the full export, including in its
+single-thread mode with the maximum macOS process stack.
+
 ## Remaining decoder gaps with the extension
 
 These are the first gaps in the 28 incomplete lists, grouped by encoding.

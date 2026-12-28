@@ -229,7 +229,8 @@ PATH="$LEAN434/bin:$PATH" python3.14 -B tests/processor_proof.py \
   --replay "$cache/sources/exporter-4.34/.lake/build/bin/lean4export"
 PATH="$LEAN434/bin:$PATH" python3.14 -B tests/sail_proof.py \
   --model "$model" --models "$cache/sail-work" \
-  --work "$cache/sail-extended" --byte-extension "$cache/processor-extensions" --replay
+  --work "$cache/sail-extended" --byte-extension "$cache/processor-extensions" --replay \
+  --exporter "$cache/sources/exporter-4.34/.lake/build/bin/lean4export"
 ```
 
 The extended processor suite checks 106 claims, rejects 29 statement
@@ -240,6 +241,17 @@ SailX86 modules with Lean's checker. Its generated-file hashes are identical
 to the baseline. This establishes correspondence for the two added
 instruction forms under the existing Sail premises. It does not establish
 those premises for a runtime invocation or supply native x86 hardware tests.
+
+`--exporter` additionally exports the two new Sail family proofs and checks
+them with con-leche in verified mode: 8,927 declarations accepted. An
+848 MiB export also containing `simulates` and `walks` exhausted con-leche's
+fixed reduction fuel at `SailX86.Fp.components`, after 105 seconds and
+12.0 GiB peak resident memory. More RAM does not resolve that checker limit;
+the full simulation has Lean-kernel replay, not successful con-leche replay.
+Nanoda also overflows its stack on this full export, including with one
+thread and the maximum macOS process stack; that attempt reached 12.2 GiB
+resident memory before failing. Neither failure is a successful proof replay.
+Use a fresh Sail `--work` directory if the reviewed patch changes.
 
 Keep these obligations separate:
 

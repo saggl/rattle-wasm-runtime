@@ -13,6 +13,7 @@ import subprocess
 from lean_proof import check_assumptions
 from processor_model import baseline, byte_extension
 from processor_proof import check_statement
+from replay import check_exported
 
 
 def generated(models, records):
@@ -84,7 +85,11 @@ def main():
     parser.add_argument("--work", type=Path, required=True, help="dedicated persistent build directory")
     parser.add_argument("--replay", action="store_true", help="also replay all Compose and SailX86 modules with leanchecker")
     parser.add_argument("--byte-extension", type=Path, help="cache for the pinned model plus reviewed byte CMP/TEST patch")
+    parser.add_argument("--exporter", type=Path,
+                        help="replay the two added Sail family proofs with lean4export and con-leche (requires --byte-extension)")
     args = parser.parse_args()
+    if args.exporter and not args.byte_extension:
+        parser.error("--exporter requires --byte-extension")
     model, models, work = (p.resolve() for p in (args.model, args.models, args.work))
     version = subprocess.check_output(["lean", "--version"], text=True)
     if not version.startswith("Lean (version 4.34.1,"):
@@ -119,6 +124,14 @@ def main():
             (".r (reg8 h.rex (reg4 h.r (regF bs h.k))) 8", ".r (reg4 h.r (regF bs h.k)) 8"),
             ("sI .test", "sI .and"),
         ], cwd=work)
+    if args.exporter:
+        claims = ["SailX86.cmpImmByte", "SailX86.testRegByte"]
+        export = work / "byte-claims.ndjson"
+        with export.open("wb") as stream:
+            subprocess.run(["lake", "env", args.exporter.resolve(), "SailX86.AluInc", "--", *claims],
+                           cwd=work, env=env, stdout=stream, check=True)
+        check_exported(export, claims)
+        subprocess.run(["con-leche", "--verified", "--jobs=2", export], check=True)
     if args.replay:
         modules = [f"{folder}.{p.stem}" for folder in ("Compose", "SailX86")
                    for p in sorted((work / folder).glob("*.lean"))]
