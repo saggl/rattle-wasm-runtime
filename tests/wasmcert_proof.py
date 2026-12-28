@@ -714,11 +714,16 @@ def metered_calls():
     return fill("MeteredCalls", [], [], clauses)
 
 
+def argument_equations():
+    specs = Path(__file__).resolve().parents[1] / "specs/Lib.antt"
+    return equations(specs, "abbrev pub accepts :", "abbrev pub fixed_bits :")
+
+
 def entry_execution():
     root = Path(__file__).resolve().parents[1]
     specs = root / "specs/Lib.antt"
     machine = root / "proofs/Machine.antt"
-    rules = equations(specs, "abbrev pub accepts :", "abbrev pub fixed_bits :")
+    rules = argument_equations()
     rules += equations(specs, "abbrev pub at_index :", "abbrev pub func_addr :")
     rules += equations(specs, "abbrev pub code_size :", "-- Shared limit")
     rules += equations(specs, "abbrev pub run :", "abbrev pub Request :")

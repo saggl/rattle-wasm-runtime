@@ -85,7 +85,7 @@ and on general execution remains open.
 
 The comparison excludes file handling, CLI formatting and the behavior
 of the physical processor and operating system. Lean checks the compiled
-[command wrapper, integer operations, signed constants and memory loads](#native-code-and-trusted-components)
+[command wrapper, argument checks, integer operations, signed constants and memory loads](#native-code-and-trusted-components)
 under a small x86-64 model. The wrapper proof assumes the invocation
 it calls returns a correctly represented report.
 
@@ -1327,9 +1327,9 @@ text formatting are outside the proofs.
 
 ### Native code and trusted components
 
-The [native tests](tests/decoder.py) locate eleven symbols with GNU
+The [native tests](tests/decoder.py) locate twelve symbols with GNU
 `readelf`, translate their virtual addresses through the executable
-ELF load segment and match all 2,888 bytes of ten routines against
+ELF load segment and match all 2,981 bytes of eleven routines against
 Lean. A change to the checked bytes or any of six call distances
 fails the build. Run [the build](#build-and-test) and the [Lean checks](#lean-4-checks)
 on the same revision to reproduce both checks.
@@ -1360,6 +1360,21 @@ at most one word per request. Output bytes come from the bounded sink.
 and sufficient to represent the report with 64-bit registers and an
 abstract vector of 8-bit bytes or 64-bit words. Whether the compiled
 callee constructs that representation remains open.
+
+**Argument checking.** [Arguments.result](lean/Arguments.lean) checks
+the 93-byte `wasm::execute::accepts` loop on readable, nonwrapping
+slices of type tags and argument words. It proves the exact return
+value in RAX and the addresses read. The loop checks that the counts
+match and reads a word only for an `i32` or `f32` parameter, where the
+word must fit in 32 bits. `Arguments.within` bounds all reads by the
+two slices.
+
+Coq and Lean use the same three [argument equations](specs/Lib.antt).
+For linked guest and host functions,
+[MixedLinking.arguments](tests/MixedLinking.v) proves that a call
+passes this check at its resolved address exactly when a registered
+function accepts WasmCert values with those bit patterns. A missing
+target or invalid argument list leaves the store and budget unchanged.
 
 **Signed constants.** [Constant.lean](lean/Constant.lean) checks all
 108 bytes of `wasm::integer::constant`. For any readable slice,

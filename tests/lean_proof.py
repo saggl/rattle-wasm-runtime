@@ -6,8 +6,9 @@ import re
 import subprocess
 import tempfile
 
-from wasmcert_proof import (command_equations, constant_equations, equations, integer_equations,
-                            load_equations, prepared_equations, read_equations, trace_equations)
+from wasmcert_proof import (argument_equations, command_equations, constant_equations, equations,
+                            integer_equations, load_equations, prepared_equations, read_equations,
+                            trace_equations)
 
 
 root = Path(__file__).resolve().parents[1]
@@ -44,6 +45,15 @@ def load_definitions():
         rhs = rhs.replace("Some", "some").replace("None", "none").replace("↦", "=>")
         rhs = rhs.replace("elim (", "match (").replace(") [\n", ") with\n").replace("]))", "))")
         result.append(f"  | {args.replace(' ', ', ')} =>{rhs}")
+    return "\n".join(result)
+
+
+def argument_cases():
+    result = ["def accepts : List Nat → List Nat → Bool"]
+    for rule in argument_equations():
+        lhs, rhs = rule.split(" =", 1)
+        params, args = re.fullmatch(r"accepts (\[\]|\(.*?\)) (.+)", lhs).groups()
+        result.append(f"  | {params}, {args} =>{rhs}".replace("∷", "::"))
     return "\n".join(result)
 
 
@@ -151,6 +161,7 @@ def check_assumptions(theorems, report):
 def main():
     check("Integer.lean", definitions(), "specs/Integer.antt")
     check("Load.lean", load_definitions(), "specs/Linear.antt")
+    check("Arguments.lean", argument_cases(), "specs/Lib.antt")
     check("Command.lean", command_cases(), "specs/Lib.antt")
     check("Machine.lean", machine_definitions(), "proofs/Machine.antt")
     modules = {
@@ -163,6 +174,7 @@ def main():
         "Dispatch": "i32 i64 arithmetic32 arithmetic64 result",
         "Constant": "result within signed",
         "Load": "result within",
+        "Arguments": "result within",
         "Command": "bounded prepared exact_result unique",
         "Wrapper": "representable result",
         "Machine": "exact_result",

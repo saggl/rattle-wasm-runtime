@@ -56,7 +56,8 @@ Proof.
   destruct (K.dispatch plan quota all s w p root addr [] budget
     (proj1 (proj2 (proj2 ready))) complete paired data safe (Forall_nil _))
     as (u & [(denied & _)|(m & a & vs & results & args & here & entry & seen)] & next).
-  - unfold K.denied in denied. rewrite sig in denied. discriminate.
+  - exfalso. apply denied. destruct (complete _ _ sig) as (a & entry).
+    now exists a, (@nil value), (@nil value_type).
   - destruct vs; [|discriminate].
     pose proof (proj1 (MixedCalls.registered_at _ _ _ _ _ _ _ (proj1 paired) entry)) as registered.
     rewrite sig in registered. injection registered as same.

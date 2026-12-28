@@ -346,16 +346,40 @@ Proof.
   exact (D.links _ _ _ _ _ _ _ paired here shape).
 Qed.
 
-(* Only the CLI's word bound is needed. A bad address, wrong arity or
-   oversized i32 argument fails without changing the state. *)
-Definition denied all addr args :=
+(* A call can start exactly when a registered closure has a tuple
+   of WasmCert arguments with the supplied bit patterns. *)
+Definition callable (p : program) addr args :=
+  exists a vs results,
+    map GlobalValues.word vs = args /\ p addr a (Tf (map typeof vs) results).
+
+Definition check_args all addr args :=
   match signature all addr with
-  | None => True
-  | Some (params,_) => accepts params args = false
+  | None => false
+  | Some (params,_) => accepts params args
   end.
 
+Theorem arguments all s w p addr args :
+  Forall typed all -> covers all p -> M.linked all s w p -> Requests.words64 args ->
+  (check_args all addr args = true <-> callable p addr args).
+Proof.
+  intros types complete linked words. unfold check_args. split.
+  - unfold signature.
+    destruct (nth_error all (fst addr)) as [m|] eqn:here; [|discriminate].
+    destruct (nth_error (funcs m) (snd addr)) as [[id sig]|] eqn:decl; [|discriminate].
+    destruct (proj2 (proj1 (Forall_forall _ _) types m (nth_error_In _ _ here)) _ _ _ decl)
+      as [[params results] ->].
+    cbn [snd TypingBridge.Indexed.tags_of]. intros accepted.
+    destruct (Requests.arguments _ _ words accepted) as (vs & <- & <-).
+    destruct (complete addr (Tf (map typeof vs) results)) as [a entry];
+      [unfold signature; now rewrite here,decl|].
+    now exists a,vs,results.
+  - intros (a & vs & results & <- & entry).
+    rewrite (proj1 (M.registered_at _ _ _ _ _ _ _ linked entry)).
+    exact (proj1 (argument_words vs)).
+Qed.
+
 Definition observed all s w p root addr args budget reply u :=
-  (denied all addr args /\ reply = (Err (Unsupported,s),budget) /\ u = w) \/
+  (~ callable p addr args /\ reply = (Err (Unsupported,s),budget) /\ u = w) \/
   exists m a vs results,
     map GlobalValues.word vs = args /\ nth_error all (fst addr) = Some m /\
     p addr a (Tf (map typeof vs) results) /\
@@ -370,28 +394,13 @@ Lemma dispatch plan quota all s w p root addr args budget :
     M.ready all t u p /\ D.paired_store all t u.
 Proof.
   intros types complete [linked view] data safe words reply t.
-  assert (denied all addr args \/ exists m a vs results,
-    args = map GlobalValues.word vs /\ nth_error all (fst addr) = Some m /\
-    p addr a (Tf (map typeof vs) results)) as choice.
-  { unfold denied,signature.
-    destruct (nth_error all (fst addr)) as [m|] eqn:here; [|now left].
-    destruct (nth_error (funcs m) (snd addr)) as [[id sig]|] eqn:decl; [|now left].
-    destruct (proj2 (proj1 (Forall_forall _ _) types m (nth_error_In _ _ here)) _ _ _ decl)
-      as [[params results] ->].
-    cbn [snd TypingBridge.Indexed.tags_of].
-    destruct (accepts _ _) eqn:accepted; [|now left]. right.
-    destruct (Requests.arguments _ _ words accepted) as (vs & <- & <-).
-    destruct (complete addr (Tf (map typeof vs) results)) as [a entry];
-      [unfold signature; now rewrite here,decl|].
-    now exists m,a,vs,results. }
-  destruct choice as [invalid|(m & a & vs & results & -> & here & entry)].
-  - assert (reply = (Err (Unsupported,s),budget)) as refused.
-    { unfold reply,run. unfold denied,signature in invalid. rewrite lookup.
-      destruct (nth_error all _); [rewrite lookup|reflexivity].
-      destruct (nth_error (funcs _) _) as [[id [ps rs]]|]; [|reflexivity].
-      destruct (code_size _ _); [|reflexivity]. cbn [snd] in invalid. now rewrite invalid. }
-    exists w. split; [now left|]. unfold t. rewrite refused. exact (conj (conj linked view) data).
-  - destruct (M.execution all s w p plan quota root results m addr a vs budget linked safe view here entry)
+  pose proof (arguments all s w p addr args types complete linked words) as exact_args.
+  destruct (check_args all addr args) eqn:accepted.
+  - destruct (proj1 exact_args eq_refl) as (a & vs & results & <- & entry).
+    pose proof (proj1 (M.registered_at _ _ _ _ _ _ _ linked entry)) as sig.
+    unfold signature in sig.
+    destruct (nth_error all (fst addr)) as [m|] eqn:here; [|discriminate].
+    destruct (M.execution all s w p plan quota root results m addr a vs budget linked safe view here entry)
       as [u seen].
     destruct (M.final_view _ _ _ _ _ _ _ _ _ _ _ _ _ seen) as [layout paired].
     pose proof (proj1 (proj1 (run_safety all addr (map GlobalValues.word vs) s budget
@@ -399,6 +408,13 @@ Proof.
     exists u. split; [right; now exists m,a,vs,results|].
     split; [split; [exact (M.retained _ _ _ _ _ _ linked kept layout)|exact paired]|].
     exact (D.retained _ _ _ _ _ data kept layout paired).
+  - assert (~ callable p addr args) as invalid by (intros hit; apply exact_args in hit; discriminate).
+    assert (reply = (Err (Unsupported,s),budget)) as refused.
+    { unfold reply,run. unfold check_args,signature in accepted. rewrite lookup.
+      destruct (nth_error all _); [rewrite lookup|reflexivity].
+      destruct (nth_error (funcs _) _) as [[id [ps rs]]|]; [|reflexivity].
+      destruct (code_size _ _); [|reflexivity]. cbn [snd] in accepted. now rewrite accepted. }
+    exists w. split; [now left|]. unfold t. rewrite refused. exact (conj (conj linked view) data).
 Qed.
 
 Lemma returned plan quota all s addr args budget out left :
