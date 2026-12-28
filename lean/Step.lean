@@ -1,34 +1,20 @@
 -- SPDX-License-Identifier: Apache-2.0
-import Resume
+import Execute
 import OutputMemory
 
 namespace Step
 open Invocation (Memory)
 open Entry (Frame Instance)
-open Cycle (Store Task Instruction)
+open Cycle (Store Task)
 open CycleDispatch (Work Active operands callers)
 open Evaluate (Block)
 open Results (Buffer Resize)
 open Resume (Layout Exit returned)
 open Command.Result
 
--- R11 receives the transition. RDI, RSI, RDX, RCX, R8 and R9 carry
--- the instance slice, selected instance, code slice and pending machine.
--- The seventh argument points to the three copied instruction words.
-structure Call where
-  target : Nat
-  result : Nat
-  regs : Wrapper.Registers
-  stack : Nat
-  machine : Block
-  item : CycleDispatch.Record
-
 structure Helpers where
   resize : Resize
-  instruction : Memory → Call → Option Exit
-
-def call (c : Evaluate.Call) (rsp pos ptr n : Nat) (r : CycleDispatch.Record) (next : Block) : Call :=
-  ⟨CycleCode.instructionOffset,c.result,(c.instances,c.count,pos,ptr,n,rsp+272),rsp+224,next,r⟩
+  instruction : Execute.Helpers
 
 def empty : Buffer := ⟨16,0,0⟩
 
@@ -60,7 +46,8 @@ def perform (h : Helpers) (limit : Nat) (c : Evaluate.Call) (rsp : Nat) (m : Mem
   | .read x => read h.resize limit rsp m b x
   | .emit x => write h.resize limit rsp m b x
   | .leave => Resume.run h.resize limit rsp m (operands b) (callers b) (b 19)
-  | .execute pos ptr n item next => h.instruction m (call c rsp pos ptr n item next)
+  | .execute pos ptr n item next =>
+    Execute.run h.instruction limit m (Execute.call c rsp pos ptr n item next)
 
 -- Evaluate passes the same temporary at RSP + 160 in RDX and R11.
 -- The private cycle frame takes 640 bytes including saved words and RET.
@@ -137,11 +124,10 @@ private theorem output (limit : Nat) (space : limit+560 ≤ rsp) (user : rsp < 2
       Option.bind_eq_bind,Option.some_bind,tag,if_neg bad,List.foldl_nil]
     exact fault l m _ s f live
 
-variable (exec : Instruction) (all : List Instance) (h : Helpers) (base : Nat)
+variable (tick : Guest.Tick) (all : List Instance) (h : Helpers) (base : Nat)
 
--- The instruction helper is given the selected record, the pending
--- machine with PC advanced, and the original caller's result pointer.
--- No helper decides which operation, error or return this step takes.
+-- The three remaining instruction helpers receive the selected
+-- instance, borrowed slices and pending frame at their native offsets.
 structure Contracts : Prop where
   view : ∀ m b f prev s, l.active m b (f,prev,s) →
     CycleDispatch.layout m base all ∧ Active m b f
@@ -156,42 +142,42 @@ structure Contracts : Prop where
     all[f.1.1]? = some inst →
     CycleDispatch.stream m ptr n code → CycleDispatch.itemAt m r item →
     Active m (CycleDispatch.advance b) (Cycle.pending f) →
-    returned l (h.instruction m
-      (call (Evaluate.call (rsp+640) base all.length) rsp (base+208*f.1.1) ptr n r
-        (CycleDispatch.advance b)))
-      (exec all inst code (Cycle.pending f,prev,s) item)
+    Execute.Ready l tick all h.instruction (rsp-880) base (base+208*f.1.1) ptr n m
+      (CycleDispatch.advance b) r inst code (Cycle.pending f) prev s item
 
 set_option maxRecDepth 4096
-private theorem action (limit : Nat) (space : limit+560 ≤ rsp) (user : rsp < 2^63)
-    (spec : Contracts l rsp exec all h base)
+private theorem action (limit : Nat) (space : limit+1040 ≤ rsp) (user : rsp < 2^63)
+    (spec : Contracts l rsp tick all h base)
     (m : Memory) (b : Block) (f : Frame) (prev : List Frame) (s : Store)
     (live : l.active m b (f,prev,s)) (work : Work) (task : Task)
     (selected : Cycle.select all f = task)
     (same : CycleDispatch.agrees m base b f all work task) :
     returned l (perform h limit (Evaluate.call (rsp+640) base all.length) rsp m b work)
-      (Cycle.perform exec all f prev s task) := by
+      (Cycle.perform (Guest.call_instruction tick) all f prev s task) := by
   have state : l.store m (b 19) s := l.current _ _ _ live
   cases work <;> cases task <;> simp only [CycleDispatch.agrees] at same <;> try contradiction
   · rw [same]
     exact fault l _ _ _ _ state
   · obtain ⟨rfl,byte⟩ := same
-    exact input l h.resize rsp limit space user m b prev s _ byte (spec.read _ _ _ _ _ _ live selected)
+    exact input l h.resize rsp limit (by omega) user m b prev s _ byte (spec.read _ _ _ _ _ _ live selected)
   · obtain ⟨rfl,fits⟩ := same
-    exact output l h.resize rsp limit space user m b prev s _ fits state
+    exact output l h.resize rsp limit (by omega) user m b prev s _ fits state
       (spec.write _ _ _ _ _ _ live selected)
-  · exact Resume.result l h.resize limit rsp m _ _ _ _ prev s space user
+  · exact Resume.result l h.resize limit rsp m _ _ _ _ prev s (by omega) user
       (spec.view _ _ _ _ _ live).2.stack (spec.leave _ _ _ _ _ live selected)
   · obtain ⟨hit,rfl,data,item,rfl,active⟩ := same
-    exact spec.instruction _ _ _ _ _ _ _ _ _ _ _ live selected hit data item active
+    have ready := spec.instruction _ _ _ _ _ _ _ _ _ _ _ live selected hit data item active
+    exact Execute.result l tick all h.instruction base _ _ _ _ _ _ _ _ _ _ _ _ rsp limit
+      space user state active ready item
 
-theorem result (limit sp : Nat) (space : limit+1200 ≤ sp) (user : sp+160 < 2^63)
-    (spec : Contracts l (sp-640) exec all h base) :
-    Evaluate.contract l (Cycle.cycle exec) all (run h limit) (Evaluate.call sp base all.length) := by
+theorem result (limit sp : Nat) (space : limit+1680 ≤ sp) (user : sp+160 < 2^63)
+    (spec : Contracts l (sp-640) tick all h base) :
+    Evaluate.contract l (Cycle.cycle (Guest.call_instruction tick)) all (run h limit) (Evaluate.call sp base all.length) := by
   intro m b s live
   obtain ⟨f,prev,t⟩ := s
   obtain ⟨data,active⟩ := spec.view _ _ _ _ _ live
   have same := CycleDispatch.selected m base b f all data active
-  have done := action l (sp-640) exec all h base limit (by omega) (by omega) spec
+  have done := action l (sp-640) tick all h base limit (by omega) (by omega) spec
     m b f prev t live _ _ rfl same
   rw [show sp-640+640 = sp by omega] at done
   rw [Cycle.dispatch]

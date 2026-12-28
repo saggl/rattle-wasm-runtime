@@ -86,8 +86,12 @@ CLI options, output formatting and process exits outside that contract.
    for both an empty and a nonempty caller stack. Compare `Resume.caller`
    with the memory preserved by a resize. In the output path, check
    [`OutputMemory.effect`](lean/OutputMemory.lean) against the buffer
-   and descriptor addresses before and after the write. Inspect
-   `Step.Contracts.instruction` for the remaining guest execution premise.
+   and descriptor addresses before and after the write.
+   Trace a five-byte type index through [Leb128.result](lean/Leb128.lean)
+   and [Execute.result](lean/Execute.lean). Check the selector width
+   and operand count passed to `resolve` and `enter`. Compare the
+   failure tags for all 256 opcodes with [Guest.failed_step](lean/Guest.lean).
+   Inspect the remaining helper premises in `Execute.Ready`.
 3. Review the [trusted components](README.md#native-code-and-trusted-components)
    and [Rattle's verdict recheck](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/bootstrap/recheck/README.md).
    The standard build uses the distributed compiler. A separate two-kernel

@@ -83,7 +83,7 @@ def globals (m : Memory) (pos : Nat) (xs : List GlobalRef) :=
 def values (m : Memory) (ptr : Nat) (xs : List Nat) :=
   vector m (ptr+32) 8 xs fun p x => m.word p = x
 
-private def address (m : Memory) (pos id index : Nat) : Address :=
+def address (m : Memory) (pos id index : Nat) : Address :=
   let ptr := m.word ((pos+120) % 2^64)
   let count := m.word ((pos+136) % 2^64)
   if index ≥ count then (id,index-count) else
@@ -99,7 +99,7 @@ private def read (m : Memory) (pos store index : Nat) : Option Nat := do
     let j := m.word ((refs + 8*((index*2) % 2^64)) % 2^64)
     if j ≥ len then none else some (m.word ((ptr+8*j) % 2^64))
 
-private theorem function (m : Memory) (pos id index : Nat) (xs : List Address)
+theorem function (m : Memory) (pos id index : Nat) (xs : List Address)
     (room : pos + 208 < 2^64) (data : functions m pos xs) :
     address m pos id index = func_addr id xs index := by
   obtain ⟨len,space,slots⟩ := data

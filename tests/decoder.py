@@ -226,7 +226,18 @@ def check_native_code(executable):
     check_blocks("wasm::execute::resume", resume, body, [
         (name, resume_code) for name in ("start", "finish", "restore")
     ])
-    check_target(cycle_code, "instruction", cycle, locate("wasm::execute::instruction")[0])
+    instruction, body = locate("wasm::execute::instruction")
+    check_target(cycle_code, "instruction", cycle, instruction)
+    instruction_code = (lean / "InstructionCode.lean").read_text()
+    check_blocks("wasm::execute::instruction", instruction, body, [
+        (name, instruction_code) for name in ("start", "immediate", "dynamic", "direct", "enter",
+                                               "tick", "failure", "resume", "cleanup", "bad")
+    ])
+    leb = (lean / "Leb128.lean").read_text()
+    check_target(leb, "decode", instruction, match("wasm::leb128::decode", leb))
+    check_target(instruction_code, "resolve", instruction, locate("wasm::indirect::resolve")[0])
+    check_target(instruction_code, "entry", instruction, locate("wasm::execute::enter")[0])
+    check_target(instruction_code, "action", instruction, locate("wasm::execute::tick")[0])
     check_target(report, "resize", batch, resize)
     check_target(request, "lookup", batch, provider)
     exports = (lean / "Export.lean").read_text()

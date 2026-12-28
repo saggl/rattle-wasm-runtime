@@ -98,7 +98,8 @@ under a small x86-64 model. [Execution.command](lean/Execution.lean)
 follows the wrapper through installation calls, request selection,
 function entry, dispatch, host calls and returns to the returned data
 or first error. It assumes correct installation, memory layouts,
-allocation, cleanup and execution of the selected guest instruction.
+allocation, cleanup, indirect target resolution, callee entry and
+the helper that executes non-call instructions.
 The model uses handwritten instruction and block semantics.
 Verifying the entire executable remains open.
 
@@ -1356,10 +1357,10 @@ text formatting are outside the proofs.
 
 ### Native code and trusted components
 
-The [native tests](tests/decoder.py) locate 48 symbols with GNU
-`readelf`. They compare 17,303 bytes with Lean across 26 complete
+The [native tests](tests/decoder.py) locate 52 symbols with GNU
+`readelf`. They compare 20,253 bytes with Lean across 28 complete
 symbol bodies and the relocation loop in `_start`. The build checks
-44 relative target offsets. The proofs below
+48 relative target offsets. The proofs below
 specify which paths and behaviors the byte checks cover. Run
 [the build](#build-and-test) and the [Lean checks](#lean-4-checks)
 on the same revision to reproduce both checks.
@@ -1542,21 +1543,36 @@ and checks all 894 bytes of `run` and 673 bytes of `evaluate`.
   one 128-byte caller and appends the last result, if present, to
   its operand stack. The proof uses the same vector growth and word
   write as the request loop.
+* [Leb128.result](lean/Leb128.lean) checks the 161-byte unsigned
+  decoder used for function and type indices. For every readable
+  slice, the result agrees with `u32_prefix`, including failure.
+  Success gives a value below 2³² and a positive width within the slice.
+  Five recursive frames suffice.
+* [Execute.result](lean/Execute.lean) checks the 2,789-byte
+  [instruction dispatcher](lean/InstructionCode.lean) against
+  [the call rules](lean/Guest.lean). A direct call selects an imported
+  or local function address. An indirect call pops a selector and
+  passes its low 32 bits to the resolver. A failed lookup traps.
+  For other instructions, `Execute.fault` checks the distinction
+  between a trap and an unsupported operation for all 256 opcodes.
 * [Step.result](lean/Step.lean) connects dispatch to the evaluation
   loop. A successful read supplies one zero-extended byte. A successful
   write resumes with an empty vector. Host faults return immediately.
   For a guest instruction the proof checks the selected record, code
   slice, instance address and advanced machine passed to the callee.
 
-The seven frames through `resume` require 2,816 bytes before further calls.
+The path through `instruction` and the unsigned decoder requires
+3,296 bytes of stack, including return addresses.
 `Execution.installed` assumes readable layouts, representable budgets
 and a correctly represented initial frame given the copied vector.
 `Clone.fresh` requires a successful resize that preserves the source
 and the caller's live data. The copy and slot helpers together use
 208 bytes of stack inside the allowance for `evaluate`. Allocation
 needs additional space.
-`Step.Contracts` assumes that the selected guest instruction implements
-`call_instruction`. It also assumes the input and output buffers are
+`Execute.Ready` assumes correct indirect resolution, callee entry and
+the result of `tick` for non-call instructions. Each assumption applies
+only on the path that calls that helper.
+`Step.Contracts` assumes the input and output buffers are
 separate from live data and that saved frames satisfy `Resume.ready`.
 The latter requires the layout of the restored caller to remain valid
 when the operand vector changes. These assumptions and those about
@@ -1800,7 +1816,7 @@ the same equations from the source. Each kernel checks its own theorem.
 The translations and the interpretation of primitive operations still
 require review. The Lean check treats warnings, including unfinished
 proofs, as errors and requires no additional Lean packages. CI also
-checks the transitive assumptions of the 117 public theorems listed in
+checks the transitive assumptions of the 125 public theorems listed in
 [the script](tests/lean_proof.py). Only `propext`, `Classical.choice`
 and `Quot.sound` are allowed. The
 [native proofs](#native-code-and-trusted-components) cover startup

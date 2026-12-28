@@ -61,7 +61,7 @@ def returned (l : Layout) (out : Option Exit) (t : Transition) :=
 
 attribute [local irreducible] Invocation.Memory.word
 
-private theorem popped (m : Memory) (v : Buffer) (xs : List Nat)
+theorem popped (m : Memory) (v : Buffer) (xs : List Nat)
     (data : Results.stored m v xs) :
     pop m v = xs[xs.length-1]? ∧ ∀ x, pop m v = some x → x < 2^64 := by
   obtain ⟨len,cap,room,words⟩ := data

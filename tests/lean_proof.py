@@ -8,8 +8,8 @@ import tempfile
 
 from wasmcert_proof import (address_equations, argument_equations, batch_equations, command_equations,
                             constant_equations, cycle_equations, equations, execution_equations,
-                            export_equations, index_equations,
-                            integer_equations, invoke_equations, load_equations, lookup_equations,
+                            export_equations, index_equations, instruction_equations, integer_equations,
+                            invoke_equations, load_equations, lookup_equations,
                             prepared_equations, provider_equations, read_equations, request_id_equations,
                             result_type_equations, run_equations, size_equations, store_equations,
                             trace_equations, write_equations)
@@ -235,6 +235,28 @@ def entries():
     return "\n\n".join(parts)
 
 
+def leb_rules():
+    specs = root / "specs/Lib.antt"
+    rules = equations(specs, "abbrev extend :", "abbrev pub Fits :")
+    rules += equations(specs, "abbrev pub read_u32 :", "abbrev pub byte_vector :")
+    patterns = [
+        ("extend _ None", "def extend : Nat → Option (Nat × Nat) → Option (Nat × Nat)\n  | _, none =>"),
+        ("extend byte (Some (high, size))", "  | byte, some (high, size) =>"),
+        ("unsigned _ []", "\ndef unsigned : Nat → List Nat → Option (Nat × Nat)\n  | _, [] =>"),
+        ("unsigned limit (byte ∷ rest)", "  | limit, byte :: rest =>"),
+        ("u32_prefix", "\ndef u32_prefix : List Nat → Option (Nat × Nat) :="),
+        ("read_u32 input", "\ndef read_u32 (input : List Nat) : Option (Nat × List Nat) :="),
+    ]
+    result = []
+    for (expected, signature), rule in zip(patterns, rules, strict=True):
+        lhs, rhs = rule.split(" =", 1)
+        if lhs != expected:
+            raise ValueError(f"Unknown LEB128 equation: {lhs}")
+        rhs = rhs.replace("elim ", "match ").replace(" [\n", " with\n").removesuffix("\n    ]")
+        result.append(signature + rhs.replace("↦", "=>").replace("Some", "some").replace("None", "none"))
+    return "\n".join(result)
+
+
 def cycle_rules():
     groups = [
         ("finish_values values store",
@@ -245,16 +267,27 @@ def cycle_rules():
          "def cycle (call_instruction : Instruction) (instances : List Instance) : State → Transition\n"
          "  | (active, callers, store) =>"),
     ]
+    return frame_rules(groups, cycle_equations())
+
+
+def frame_rules(groups, rules):
     # A six-field invocation is a right-nested tuple in Lean.
     fields = [".1", ".2.1", ".2.2.1", ".2.2.2.1", ".2.2.2.2.1", ".2.2.2.2.2"]
     result = []
-    for (expected, signature), rule in zip(groups, cycle_equations(), strict=True):
+    for (expected, signature), rule in zip(groups, rules, strict=True):
         name = expected.split()[0]
         lhs, rhs = rule.split(" =", 1)
         if lhs != expected:
             raise ValueError(f"Unknown {name} equation: {lhs}")
         rhs = re.sub(r"\b(active|caller)\.(\d)(?:\.(\d))?",
                      lambda m: m[1] + fields[int(m[2])] + (f".{int(m[3])+1}" if m[3] else ""), rhs)
+        rhs = rhs.replace("m.funcs", "m.other.funcs").replace("m.types", "m.other.types")
+        rhs = rhs.replace("store.entries", "store.other.2")
+        rhs = re.sub(r"\b(state|part)\.(\d)", lambda m: m[1] + [".1", ".2.1", ".2.2"][int(m[2])], rhs)
+        rhs = re.sub(r"\b(index|sig|addr|item|tab)\.(\d)", lambda m: m[1] + f".{int(m[2])+1}", rhs)
+        rhs = rhs.replace("f.1.0", "f.2.1").replace("f.1.1", "f.2.2")
+        rhs = rhs.replace("list_eq eqb", "list_eq").replace("lookup m.other.types", "get_elem? m.other.types")
+        rhs = re.sub(r"\bat\b", "offset", rhs)
         rhs = rhs.replace("body.1", "body.2").replace("m.code", "m.other.code")
         rhs = rhs.replace(" : Invocation", " : Frame").replace("ℕ", "Nat")
         rhs = rhs.replace("elim ", "match ").replace(" [\n", " with\n").replace("↦", "=>")
@@ -264,6 +297,30 @@ def cycle_rules():
         rhs = re.sub(r"^ +\]\n?", "", rhs, flags=re.M).rstrip()
         result.append(signature + rhs)
     return "\n\n".join(result)
+
+
+def guest_rules():
+    specs = root / "specs/Lib.antt"
+    groups = [
+        ("matches_function instances addr sig",
+         "def matches_function (instances : List Instance) (addr : Address) (sig : List Nat × List Nat) : Bool :="),
+        ("table_lookup [] _ _ found",
+         "def table_lookup : List Segment → Nat → Nat → Option Address → Option Address\n  | [], _, _, found =>"),
+        ("table_lookup (part ∷ rest) table index found", "  | part :: rest, table, index, found =>"),
+        ("failed_step op", "def failed_step (op : Nat) : Command.Fault :="),
+        ("call_enter instances caller callers store index",
+         "def call_enter (instances : List Instance) (caller : Frame) (callers : List Frame)\n"
+         "    (store : Store) (index : Address) : Transition :="),
+        ("indirect instances m entries expected slot",
+         "def indirect (instances : List Instance) (m : Instance) (entries : List Segment)\n"
+         "    (expected slot : Nat) : Option Address :="),
+        ("call_instruction instances m code (active, callers, store) item",
+         "def call_instruction (tick : Tick) : Cycle.Instruction\n"
+         "  | instances, m, code, (active, callers, store), item =>"),
+    ]
+    rules = equations(specs, "abbrev pub matches_function :", "abbrev pub within_limits :")
+    rules += equations(specs, "abbrev pub table_lookup :", "abbrev pub indirect :")
+    return frame_rules(groups, rules + instruction_equations()).replace("\n\n  | part", "\n  | part")
 
 
 def invocation():
@@ -376,6 +433,8 @@ def main():
     check("Batch.lean", batch(), "specs/Lib.antt")
     check("Entry.lean", entries(), "specs/Lib.antt")
     check("Cycle.lean", cycle_rules(), "specs/Lib.antt")
+    check("Leb128.lean", leb_rules(), "specs/Lib.antt")
+    check("Guest.lean", guest_rules(), "specs/Lib.antt")
     check("Machine.lean", machine_definitions(), "proofs/Machine.antt")
     modules = {
         "Integer": "add sub mul divU remU divS remS bitAnd bitOr bitXor shl shrU shrS rotR rotL "
@@ -402,7 +461,7 @@ def main():
         "Request": "entered finished result arguments decoded item",
         "Export": "result item",
         "Batch": "indexed step",
-        "Resolution": "item",
+        "Resolution": "function item",
         "RequestCode": "matched",
         "Results": "report written appended",
         "RequestLoop": "batch entered command",
@@ -415,7 +474,11 @@ def main():
         "CycleCode": "matched",
         "CycleDispatch": "selected",
         "ResumeCode": "matched",
-        "Resume": "terminal result",
+        "Resume": "popped terminal result",
+        "Leb128": "result",
+        "InstructionCode": "matched",
+        "Guest": "last resolved",
+        "Execute": "fault result",
         "OutputMemory": "effect",
         "Step": "result",
         "Execution": "result command",

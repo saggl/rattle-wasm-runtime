@@ -212,7 +212,7 @@ private def start :=
 private def spills (move : Nat → Nat → List Nat) :=
   move 2 8 ++ move 9 96 ++ move 1 104 ++ move 7 112
 
-private def pair (d a b : Nat) (between : List Nat := []) :=
+def pair (d a b : Nat) (between : List Nat := []) :=
   [0x66,0x48+a/8,0x0f,0x6e,0xc0+a%8] ++ between ++ [0x66,0x4c+b/8,0x0f,0x6e,0xf0+b%8,
    0xc4,0xc1,0x79,0x6c,0xc6,0x0f,0x11] ++ slot 0 d
 
@@ -222,10 +222,13 @@ private def terminal (tag : Nat) :=
   zero ++ pair 392 0 0 [0xb8,tag,0,0,0] ++
   (List.range 7).flatMap (fun i => zero ++ pair (408+16*i) 0 0 zero)
 
-private def returned (src : Nat) :=
-  load 0 0 ++ copies (fun d => [0x44,0x0f,0x10] ++ slot 56 (src+d) ++
+def returnBlock (src : Nat) :=
+  copies (fun d => [0x44,0x0f,0x10] ++ slot 56 (src+d) ++
     [0x44,0x0f,0x11] ++ (if d = 0 then [0x38] else
-      if d < 128 then [0x78,d] else [0xb8] ++ disp d)) ++
+      if d < 128 then [0x78,d] else [0xb8] ++ disp d))
+
+private def returned (src : Nat) :=
+  load 0 0 ++ returnBlock src ++
   [0x48,0x81,0xc4,8,2,0,0,0x41,0x5d,0x41,0x5c,0x5d,0x5b,0xc3]
 
 private def finish :=
