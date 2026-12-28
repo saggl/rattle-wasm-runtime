@@ -260,3 +260,10 @@ The 143-theorem runtime suite, its six protected statements and its
 The full native Coq run also passed, including `coqchk`, its context audit
 and the command-theorem assumption checks. The AnTT compiler and native
 executable tests still require the retained Linux x86-64 CI jobs.
+
+The subsequent [coverage audit](PROCESSOR.md) added 97 kernel-checked
+prefix claims, bringing the processor export to 102 claims and 5,592
+declarations accepted by con-leche. Four further statement mutations
+were rejected, for 20 processor mutations in total. The audit found the first
+unsupported encoding in 37 of the 97 code lists; those gaps are recorded
+as failures to decode, not successful execution checks.

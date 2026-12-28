@@ -74,6 +74,15 @@ types are rejected, and con-leche replays all five processor claims in
 verified mode. Mapped pages, canonical addresses, the initial ELF image,
 and the rest of `_start` remain separate obligations.
 
+Before extending these proofs to another routine, consult the
+[independent coverage audit](PROCESSOR.md). It checks all 97 code lists
+used by the ELF tests and records the first decoder gap in 37 of them.
+For each claim, trace `scan` from the exact literal bytes to either full
+consumption or the first rejected encoding. A supported prefix proves
+neither the semantics of its unexamined suffix nor a complete execution.
+The representative protected statements reject altered byte and
+instruction counts and any change between completion and a decoder gap.
+
 ## Trace a claim
 
 | Question | Where to start | What to check |

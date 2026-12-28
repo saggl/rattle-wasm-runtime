@@ -4,6 +4,7 @@
 import argparse
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 
@@ -13,8 +14,46 @@ from replay import check_exported
 
 
 ROOT = Path(__file__).resolve().parents[1]
+MODEL_REV = "a9d52cd52f439085d5bcb306a8c318cd258878e9"
 THEOREMS = ["argumentsDecoded", "relocationDecoded", "ProcessorRun.run_loaded",
             "ProcessorArguments.result", "ProcessorRelocate.result"]
+
+
+def coverage():
+    """Check every literal code list also consumed by the native ELF tests."""
+    inputs = {}
+    for path in sorted((ROOT / "lean").glob("*.lean")):
+        source = path.read_text()
+        for name in re.findall(r"^def (\w+) : List Nat :=", source, re.MULTILINE):
+            if re.fullmatch(r"code\d*|\w*Code|caller", name):
+                key = f"{path.stem}.{name}"
+                if key in inputs:
+                    raise ValueError(f"Ambiguous native code definition: {key}")
+                inputs[key] = lean_bytes(source, name)
+    cases, claims, seen = [], [], set()
+    for line in (ROOT / "tests/processor_coverage.tsv").read_text().splitlines():
+        if not line or line.startswith("#"):
+            continue
+        name, size, offset, count, reason = line.split()
+        if name in seen or name not in inputs or reason not in {"complete", "decode"}:
+            raise ValueError(f"Invalid or duplicate processor coverage record: {line}")
+        data = inputs[name]
+        size, offset, count = map(int, (size, offset, count))
+        if size != len(data) or not 0 <= count <= offset <= size or (reason == "complete") != (offset == size):
+            raise ValueError(f"Stale processor coverage record: {line}")
+        seen.add(name)
+        label = name.replace(".", "_")
+        cases.append(f"def {label} : List Byte := [{', '.join(map(str, data))}].map (BitVec.ofNat 8)\n"
+                     f"theorem checked_{label} : scan {label}.length {label} = "
+                     f"({offset}, {count}, .{reason}) := by decide +kernel\n"
+                     f"#print axioms checked_{label}\n")
+        claims.append(f"ProcessorCoverage.checked_{label}")
+    if seen != inputs.keys():
+        raise ValueError(f"Missing processor coverage records: {sorted(inputs.keys() - seen)}")
+    source = (ROOT / "tests/ProcessorCoverage.lean").read_text()
+    if source.count("-- CASES\n") != 1:
+        raise ValueError("Missing or duplicate coverage marker")
+    return source.replace("-- CASES\n", "\n".join(cases)), claims
 
 
 def main():
@@ -26,6 +65,13 @@ def main():
     if not version.startswith("Lean (version 4.34.1,"):
         raise SystemExit(f"Expected Lean 4.34.1, got {version.strip()}")
     model = args.model.resolve()
+    revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=model, text=True).strip()
+    if revision != MODEL_REV:
+        raise ValueError(f"Expected processor-model revision {MODEL_REV}, got {revision}")
+    status = subprocess.check_output(["git", "status", "--porcelain", "--untracked-files=normal", "--", "."],
+                                     cwd=model.parent, text=True)
+    if status:
+        raise ValueError(f"Processor note has local source changes:\n{status}")
     subprocess.run(["lake", "build", "+Isa.LinkSound:olean", "+Isa.AbiLemmas:olean"], cwd=model, check=True)
     literals = []
     for module, name in [("Arguments", "arguments"), ("Relocate", "relocation")]:
@@ -36,11 +82,15 @@ def main():
         raise ValueError("Missing or duplicate processor input marker")
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
+        inventory, coverage_claims = coverage()
+        theorems = [*THEOREMS, *coverage_claims]
+        (work / "ProcessorCoverage.lean").write_text(inventory)
         (work / "Processor.lean").write_text(source.replace("-- INPUTS\n", "\n".join(literals) + "\n"))
         for module in ["ProcessorRun", "ProcessorMemory", "ProcessorRelocate"]:
             (work / f"{module}.lean").write_text((ROOT / f"tests/{module}.lean").read_text())
         (work / "Relocate.lean").write_text((ROOT / "lean/Relocate.lean").read_text())
-        (work / "ProcessorSuite.lean").write_text("import ProcessorArguments\nimport ProcessorRelocate\n")
+        (work / "ProcessorSuite.lean").write_text(
+            "import ProcessorArguments\nimport ProcessorRelocate\nimport ProcessorCoverage\n")
         arguments = (ROOT / "tests/ProcessorArguments.lean").read_text()
         if arguments.count("-- ARGUMENT SPECIFICATION\n") != 1:
             raise ValueError("Missing or duplicate argument specification marker")
@@ -57,6 +107,7 @@ def main():
                                ("ProcessorArguments", ["ProcessorArguments.result"]),
                                ("ProcessorMemory", []),
                                ("ProcessorRelocate", ["ProcessorRelocate.result"]),
+                               ("ProcessorCoverage", coverage_claims),
                                ("ProcessorSuite", [])]:
             checked = subprocess.run([*lean, "-o", work / f"{module}.olean", work / f"{module}.lean"],
                                      env=env, text=True, stdout=subprocess.PIPE, check=True)
@@ -66,9 +117,9 @@ def main():
         if args.replay:
             export = work / "processor.ndjson"
             with export.open("wb") as stream:
-                subprocess.run([args.replay.resolve(), "ProcessorSuite", "--", *THEOREMS],
+                subprocess.run([args.replay.resolve(), "ProcessorSuite", "--", *theorems],
                                env=env, stdout=stream, check=True)
-            check_exported(export, THEOREMS)
+            check_exported(export, theorems)
             subprocess.run(["con-leche", "--verified", "--jobs=2", export], check=True)
 
 
@@ -92,6 +143,13 @@ def check_claims(lean, env):
         ("+ 55 ∧", "+ 50 ∧"),
         ("e.addr.toNat + e.size ≤ base+hi", "e.addr.toNat ≤ base+hi"),
         ("Observer.standard", "[]"),
+    ])
+
+    check_statement(lean, env, "ProcessorCoverageClaims", [
+        ("(93, 32, .complete)", "(92, 32, .complete)"),
+        ("(93, 32, .complete)", "(93, 31, .complete)"),
+        ("(93, 32, .complete)", "(93, 32, .decode)"),
+        ("(4, 1, .decode)", "(4, 1, .complete)"),
     ])
 
 

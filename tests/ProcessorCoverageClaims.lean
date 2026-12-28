@@ -1,0 +1,10 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Keep an accepted complete body and a concrete decoder gap distinct.
+import ProcessorCoverage
+open ProcessorCoverage
+attribute [local irreducible] scan
+
+example : scan Arguments_code.length Arguments_code = (93, 32, .complete) :=
+  @checked_Arguments_code
+example : scan Unary_code.length Unary_code = (4, 1, .decode) :=
+  @checked_Unary_code
