@@ -30,11 +30,19 @@ Definition request_id instances main trapped selector :=
   | None => @request_id _ main trapped None@
   | Some name => @request_id instances main _ (Some name)@
   end.
-Fixpoint requests instances main trapped store (budget : fuel) pages results (items : list request) :=
+
+(* Use one translation for both the top-first evaluator and the runtime
+   loop. Specialize the fixpoint so existing proofs can reduce one item. *)
+Definition runner := (list instance -> nat * nat -> list nat -> store -> fuel -> outcome * fuel)%type.
+Definition request_loop := (list instance -> nat -> bool -> store -> fuel -> nat ->
+  list nat -> list request -> report)%type.
+Definition requests_with (run : runner) : request_loop :=
+  fix requests instances main trapped store (budget : fuel) pages results (items : list request) :=
   match items with
   | [] => @requests _ _ _ store budget pages results []@
   | item :: rest => @requests instances main trapped store budget pages results (item ∷ rest)@
   end.
+Definition requests := Eval unfold requests_with in (requests_with run).
 
 (* Every field name of a decoded instance is unique. The reference
    requests below use export membership, independently of lookup order. *)

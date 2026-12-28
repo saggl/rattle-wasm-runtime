@@ -728,11 +728,11 @@ def linked_requests():
     rule, = invoke_equations()
     lhs, rhs = rule.split(" =", 1)
     for field, term in (
-        ("load_providers ([], empty_store pages, (budget, 0))", "S.load_providers ([], Initialization.empty pages, (budget, 0))"),
+        ("load_providers ([], empty_store pages, (budget, 0))", "load_providers ([], Initialization.empty pages, (budget, 0))"),
         ("Ok world", "S.Loaded (all,s,remaining)"), ("world.0", "all"),
-        ("instantiate world", "S.instantiate all s remaining"), ("Ok (instances,", "S.Loaded (instances,"),
+        ("instantiate world", "instantiate all s remaining"), ("Ok (instances,", "S.Loaded (instances,"),
         ("Err fault ↦ Err fault", "S.Failed fault ↦ Q.Failure fault"),
-        ("requests instances", "Q.requests instances"), ("Success ↦", "Instantiation.Success ↦"),
+        ("Success ↦", "Instantiation.Success ↦"),
     ):
         rhs = rhs.replace(field, term)
     return fill("LinkedRequests", [], [], [lhs + " =" + rhs])
@@ -1547,6 +1547,7 @@ def prove(work):
         "MixedBatch": Path(__file__).with_name("MixedBatch.v").read_text(),
         "ReadIsolation": Path(__file__).with_name("ReadIsolation.v").read_text(),
         "Command": command_proof(),
+        "RuntimeBatch": Path(__file__).with_name("RuntimeBatch.v").read_text(),
         "RuntimeCorrectness": Path(__file__).with_name("RuntimeCorrectness.v").read_text(),
         "FuelReplay": Path(__file__).with_name("FuelReplay.v").read_text(),
         "CallExample": call_example(),
@@ -1574,6 +1575,7 @@ def prove(work):
     print("Checked global values, sparse memory reads and shared table entries before startup")
     print("Checked loads, Core sign extension, growth, local updates, structured control and calls")
     print("Checked mixed guest and byte-host closures, nested calls and live fuel cuts")
+    print("Checked the runtime loop for provider and main starts and every public request")
     print("Checked unique batch reports, host permissions and resource limits from supplied bytes")
 
 

@@ -50,10 +50,12 @@ ordered results or output bytes and usage counts, or the first failure.
 sides of the Rattle command contract. Its input condition requires
 byte-sized module and buffer contents and 64-bit request arguments.
 `RuntimeCorrectness.from_prepared` applies the execution proof directly
-to those inputs. Its `invoke` function computes the validation decisions
-for every binary provider and the main module from their bytes. It
-returns a particular report exactly when the batch rules derive that
-report. The command turns it into a success value or a status code.
+to those inputs. Its `invoke` function validates the binary providers
+and main module from their bytes. It uses the [translated runtime
+loop](tests/RuntimeBatch.v) for each start function and requested call.
+Coq proves that the loop yields a particular report exactly when the
+batch rules derive that report. The command turns it into a success
+value or a status code.
 
 [Before startup](tests/MixedAllocation.v), allocation preserves all
 existing globals and the host output. Only bytes and table slots
@@ -2711,6 +2713,16 @@ that both versions of `run` give the same result or fault, store and
 fuel counter for every budget. The proof derives agreement at each
 instruction from the typing and store invariants. It covers both
 guest and host entries, including a cut in a nested call.
+
+[RuntimeBatch.exact](tests/RuntimeBatch.v) extends the comparison to
+the whole command. Both evaluators use the same translated provider,
+instantiation and request rules. One runs the library's `cycle` with
+the last operand on top. The other runs `step_once` with the first
+operand on top. For every public argument list, Coq proves that a
+rejection before entry leaves the store and budget unchanged or that
+the loader supplies a typed entry. The proof carries the resulting
+state through provider starts, the main start and every later request.
+This includes a trapping start when the host expects that trap.
 
 [FrameExecution.from_bytes](tests/FrameExecution.v) derives execution
 for functions made up of constants, `local.get`, `local.set`, `local.tee`,

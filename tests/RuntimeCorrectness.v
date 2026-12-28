@@ -1,6 +1,6 @@
 (* SPDX-License-Identifier: Apache-2.0 *)
 From Coq Require Import List Arith.
-From Proof Require CoreModule LinkedStartup LinkedRequests Requests CapabilitySafety MixedBatch ReadIsolation
+From Proof Require CoreModule LinkedStartup LinkedRequests Requests CapabilitySafety MixedBatch RuntimeBatch ReadIsolation
   HostHistory Command MixedExecution MachineTrace MixedCalls MixedLinking MixedAllocation CheckedModule.
 Import ListNotations.
 Module S := LinkedStartup.
@@ -100,6 +100,7 @@ Proof.
 Qed.
 
 Record protections plan pages limit : Prop := {
+  suitable : Forall C.suitable plan;
   permissions : C.guarded plan pages limit;
   isolation : ReadIsolation.isolated plan pages limit;
   initialization : MixedAllocation.isolated plan pages limit;
@@ -138,6 +139,7 @@ Proof.
   split; [exact (guest_exact _ _ _ _ checked good valid)|].
   intros limit pages. split.
   { constructor.
+    - exact good.
     - now apply C.guards.
     - now apply ReadIsolation.staged.
     - now apply MixedAllocation.staged.
@@ -187,7 +189,7 @@ Definition prepare (source : list nat * Command.provider) :=
        end).
 
 Definition invoke sources raw :=
-  R.invoke (map prepare sources) (CheckedModule.checked_module raw).
+  RuntimeBatch.invoke (map prepare sources) (CheckedModule.checked_module raw).
 
 Lemma computed_plan inputs plan :
   Forall2 supplied inputs plan -> map prepare (map Command.encode inputs) = plan.
@@ -261,7 +263,10 @@ Proof.
   exists inputs,input,plan,main. do 8 (split; [assumption|]).
   unfold invoke. rewrite providers_ok,main_ok.
   intros limit pages. destruct (run limit pages) as [safe reports]. split; [assumption|].
-  intro mode. destruct (reports mode items) as [behavior_exact [result [ok limits]]].
+  intro mode.
+  rewrite (RuntimeBatch.exact plan pages limit _ mode items
+    (suitable _ _ _ safe) (C.checked _ _ _ (proj1 decision)) words).
+  destruct (reports mode items) as [behavior_exact [result [ok limits]]].
   assert (forall reply, MixedBatch.batch plan (S.checked main) mode items limit pages reply <->
     R.invoke plan (S.checked main) mode items limit pages = reply) as replay.
   { intros reply. rewrite <- (fixed_plan _ _ _ _ _ _ _ _ _ paired decision). apply behavior_exact. }

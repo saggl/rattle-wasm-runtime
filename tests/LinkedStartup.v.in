@@ -16,9 +16,12 @@ Inductive result :=
 
 (* Input is the result of checked_module. An accepted module consists of
    the source and extra fields used by the decoder and validator. *)
-Definition instantiate (instances : list instance) (store : store) (budget : fuel) (name : list nat)
-    (input : option (ModuleContext.decoded * ModuleValidation.remaining)) (expect : expect) :=
+Definition payload := option (ModuleContext.decoded * ModuleValidation.remaining).
+Definition installer := (list instance -> store -> fuel -> list nat -> payload -> expect -> result)%type.
+Definition instantiate_with (run : Requests.runner) : installer :=
+  fun instances store budget name input expect =>
   @instantiate (instances, store, budget) name input expect@.
+Definition instantiate := Eval unfold instantiate_with in (instantiate_with run).
 
 Definition load all s budget d mode :=
   instantiate all s budget (L.name d) (Some (L.source d,L.sections d)) mode.
@@ -218,7 +221,6 @@ Proof.
     exact (after_call _ _ _ _ _ _ _ _ _ _ _ later paired).
 Qed.
 
-Definition payload := option (ModuleContext.decoded * ModuleValidation.remaining).
 Inductive provider :=
 | WasmModule : payload -> provider
 | Bytes : list nat -> provider
@@ -238,12 +240,15 @@ Definition output_provider (state : session) name limit :=
 
 (* A provider list rejects duplicate names before instantiating the new
    provider. No uniqueness check is imposed on the final unnamed module. *)
-Fixpoint load_providers (state : session) (items : list (list nat * provider)) :=
+Definition loader := (session -> list (list nat * provider) -> result)%type.
+Definition load_with (instantiate : installer) : loader :=
+  fix load_providers (state : session) (items : list (list nat * provider)) :=
   let '(instances,store,budget) := state in
   match items with
   | [] => @load_providers world []@
   | item :: rest => @load_providers world (item ∷ rest)@
   end.
+Definition load_providers := Eval unfold load_with in (load_with instantiate).
 
 Lemma keys ps bases w env s history all p objects :
   world ps bases w env s history all p objects ->

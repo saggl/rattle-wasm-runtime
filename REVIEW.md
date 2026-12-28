@@ -55,6 +55,12 @@ CLI options, output formatting and process exits outside that contract.
    through calls and returns. Check that the host index comes from the
    [loader](tests/MixedLinking.v) and the one-result bound comes from
    [the typed control stack](tests/StructuredExecution.v).
+   In [RuntimeBatch.exact](tests/RuntimeBatch.v), follow a provider
+   start, a main start that traps as expected and a later call to the
+   provider. Check which store and budget reach that call. Compare
+   `RuntimeBatch.run` with `EntryExecution.run` on a rejected argument
+   and a zero fuel limit. Confirm that `RuntimeCorrectness.invoke` uses
+   the runtime loop for all three entry points.
 2. Compare the disassembly of the tested executable with the block
    semantics in Lean. [`check_native_code`](tests/decoder.py) checks ELF
    symbol bytes and relative call targets. Compare the load mappings

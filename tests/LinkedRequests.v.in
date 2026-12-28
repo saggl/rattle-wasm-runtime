@@ -295,8 +295,11 @@ Proof.
 Qed.
 End Batch.
 
-Definition invoke providers input expect items budget pages :=
+Definition invoke_with (load_providers : S.loader) (instantiate : S.installer)
+    (requests : Q.request_loop) providers input expect items budget pages :=
   @invoke providers input expect items budget pages@.
+Definition invoke := Eval unfold invoke_with in
+  (invoke_with S.load_providers S.instantiate Q.requests).
 
 Definition hidden mode :=
   match mode with Instantiation.Success => false | _ => true end.
