@@ -59,9 +59,9 @@ follows the same execution through WasmCert stores and frames, including
 failed imports and out-of-bounds segments. For mixed programs,
 [Coq](tests/MixedCalls.v) follows guest and host calls in one WasmCert
 store. The [loader proof](tests/MixedLinking.v) supplies the initial
-correspondence when guests use only functions and byte capabilities.
-Guests with data bindings still need a separate proof that their
-globals, memories and tables match the reference store.
+correspondence for functions and tables, including indirect calls
+to byte capabilities. Guests with globals or linear memory still need
+a separate proof that those resources match the reference store.
 
 The [reference rules](tests/Reference.v) use WasmCert reductions and
 explicit rules for 36 numeric instructions and five signed loads.
@@ -1982,7 +1982,11 @@ and function addresses. This proves a forward simulation.
 
 [MixedLinking.staged](tests/MixedLinking.v) constructs the closures and
 resolves function imports at every stage, including before startup.
-For guests with no global, memory or table bindings, `MixedLinking.calls`
+[MixedTables](tests/MixedTables.v) tracks the owner of each imported
+table and resolves its slots after all element segments are applied.
+Later writes can replace an earlier entry with a host function. Empty
+slots and indices outside the table give the same failed lookup.
+For guests with no globals or linear memory, `MixedLinking.calls`
 derives the complete initial correspondence for any typed entry and
 budget. The host can still supply several input buffers and a bounded
 writer. For stateful guests, the simulation requires matching data

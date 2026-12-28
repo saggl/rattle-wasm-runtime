@@ -1020,6 +1020,7 @@ def prove(work):
         "HostHistory": Path(__file__).with_name("HostHistory.v").read_text(),
         "CombinedStore": Path(__file__).with_name("CombinedStore.v").read_text(),
         "MixedCalls": Path(__file__).with_name("MixedCalls.v").read_text(),
+        "MixedTables": Path(__file__).with_name("MixedTables.v").read_text(),
         "MixedLinking": Path(__file__).with_name("MixedLinking.v").read_text(),
         "ReadIsolation": Path(__file__).with_name("ReadIsolation.v").read_text(),
         "Command": fill("Command", [], [], command_equations()),
