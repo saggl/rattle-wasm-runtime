@@ -18,6 +18,20 @@ jobs:
           path: notes
           sparse-checkout: notes/000015-processor-model/lean/Isa
           persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: leanprover/lean4export
+          ref: 076e8e57707e813375e8f9da8bf989799ace9680
+          path: exporter
+          persist-credentials: false
+      - &kernels
+        name: Get independent kernels
+        run: |
+          archive=lean-4.35.0-linux.tar.zst
+          curl -fsSL --retry 3 "https://github.com/leanprover/lean4/releases/download/v4.35.0/$archive" -o "$archive"
+          echo "7289597a44543246c9227b8cae501767e095ce17f6d448b95fc4a8dc97268f6d  $archive" | sha256sum --check
+          tar --zstd -xf "$archive" lean-4.35.0-linux/bin/{con-leche,nanoda_bin}
+          echo "$PWD/lean-4.35.0-linux/bin" >> "$GITHUB_PATH"
       - name: Check instruction encodings and operands with note 000015
         run: |
           archive=lean-4.34.1-linux.tar.zst
@@ -28,9 +42,13 @@ jobs:
           sed -n '/^def code : List Nat :=/,/\]/p' lean/Arguments.lean | sed 's/def code/def arguments/' > inputs
           sed -n '/^def code : List Nat :=/,/\]/p' lean/Relocate.lean | sed 's/def code/def relocation/' >> inputs
           sed '/^-- INPUTS$/r inputs' tests/Processor.lean > "$RUNNER_TEMP/Processor.lean"
-          cd notes/notes/000015-processor-model/lean
-          lake build +Isa.X86.Decode:olean
-          lake env lean -DwarningAsError=true "$RUNNER_TEMP/Processor.lean"
+          (cd exporter && lake build lean4export)
+          model="$PWD/notes/notes/000015-processor-model/lean"
+          (cd "$model" && lake build +Isa.X86.Decode:olean +Isa.Sem:olean)
+          export LEAN_PATH="$RUNNER_TEMP:$model/.lake/build/lib/lean"
+          lean -DwarningAsError=true --root="$RUNNER_TEMP" -o "$RUNNER_TEMP/Processor.olean" "$RUNNER_TEMP/Processor.lean"
+          exporter/.lake/build/bin/lean4export Processor -- argumentsDecoded relocationDecoded > processor.ndjson
+          con-leche --verified --jobs=2 processor.ndjson
 
   replay:
     runs-on: ubuntu-26.04
@@ -45,17 +63,14 @@ jobs:
           ref: 20c4a64aa1b76f7c79a6db15d089084359f8c3dc
           path: exporter
           persist-credentials: false
-      - name: Export with the project toolchain and replay with con-leche and nanoda
+      - *kernels
+      - name: Export with the project toolchain and replay with nanoda
         run: |
-          archive=lean-4.35.0-linux.tar.zst
-          curl -fsSL --retry 3 "https://github.com/leanprover/lean4/releases/download/v4.35.0/$archive" -o "$archive"
-          echo "7289597a44543246c9227b8cae501767e095ce17f6d448b95fc4a8dc97268f6d  $archive" | sha256sum --check
-          tar --zstd -xf "$archive" lean-4.35.0-linux/bin/{con-leche,nanoda_bin}
           version=$(sed 's/^leanprover\/lean4:v//' lean/lean-toolchain)
           archive="lean-$version-linux.tar.zst"
           curl -fsSL --retry 3 "https://github.com/leanprover/lean4/releases/download/v$version/$archive" -o "$archive"
           echo "af71a2569a9f68337de2434829b3008cd8e32c436e9cb6bd8c84a2c2ba3585c9  $archive" | sha256sum --check
           tar --zstd -xf "$archive"
-          export PATH="$PWD/lean-$version-linux/bin:$PWD/lean-4.35.0-linux/bin:$PATH"
+          export PATH="$PWD/lean-$version-linux/bin:$PATH"
           (cd exporter && lake build lean4export)
           python3 -B tests/lean_proof.py --replay exporter/.lake/build/bin/lean4export

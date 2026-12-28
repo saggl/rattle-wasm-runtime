@@ -1842,12 +1842,16 @@ workflow runs two additional checks inspired by
   [note 000015](https://github.com/anthropics/crypto-notes/tree/a9d52cd52f439085d5bcb306a8c318cd258878e9/notes/000015-processor-model)
   to check the lengths, operations and operands of all 32 instructions in
   `wasm::execute::accepts` and 12 in the startup relocation loop.
-  The normal build matches these same byte lists against the ELF.
+  Each instruction must decode from its own bytes and have a defined
+  operation in the model. Con-leche replays both decoder proofs in
+  verified mode. The normal build matches the byte lists against the ELF.
   Relating the hand-written block effects to execution in this model
   and replaying its patched Sail proofs remain open.
 * [Kernel replay](tests/replay.py) uses the project Lean version to export
   the named theorems and their dependencies. It checks the list of
-  exported theorems before running con-leche and nanoda from Lean 4.35.0.
+  exported theorems before running nanoda from Lean 4.35.0. Con-leche
+  from that release rejects Lean 4.15's definition of `Nat.ble`, so its
+  replay covers only the newer processor proofs.
   This checks the proof terms. The exporter, statements and their
   correspondence with the runtime still need review.
 

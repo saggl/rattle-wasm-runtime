@@ -1,6 +1,7 @@
 -- SPDX-License-Identifier: Apache-2.0
 -- Compare the two byte lists checked against the ELF by tests/decoder.py.
 import Isa.X86.Decode
+import Isa.Sem
 
 open Isa.Core Isa.X86 Isa.X86.Dec
 
@@ -11,10 +12,12 @@ open Isa.Core Isa.X86 Isa.X86.Dec
 private def matchesCode : Bytes → List (Nat × Instr) → Bool
   | bs, [] => bs.isEmpty
   | bs, (n, expected) :: rest =>
-    match decode bs with
+    -- Each exact slice can use Isa.X86.decode_append at any following address.
+    match decode (bs.take n) with
     | none => false
     | some (inst, len) =>
-      len == n && inst == expected && matchesCode (bs.drop n) rest
+      len == n && inst == expected && (sem inst).isSome &&
+        matchesCode (bs.drop n) rest
 
 private def ins (n : Nat) (op : SMn) (args : List Operand) : Nat × Instr :=
   (n, { mn := .s op, ops := args })
