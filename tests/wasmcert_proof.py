@@ -884,17 +884,43 @@ def instruction_index(grammar, index):
     # Core §5.4 gives two productions for if. Else and end delimit
     # instruction sequences and have their own rows in the index.
     productions = re.findall(r"^     \\hex\{([0-9A-F]{2})\}([^&]+)&\\Rightarrow& ([^~\s]+)", grammar, re.M)
+    operands = {
+        "": "Empty",
+        r"~~\X{rt}{:}\Bblocktype~~(\X{in}{:}\Binstr)^\ast~~\hex{0B}": "BlockType",
+        (r"~~\X{rt}{:}\Bblocktype~~(\X{in}_1{:}\Binstr)^\ast~~"
+         r"\hex{05}~~(\X{in}_2{:}\Binstr)^\ast~~\hex{0B}"): "BlockType",
+        r"~~l{:}\Blabelidx": "Index",
+        r"~~l^\ast{:}\Bvec(\Blabelidx)~~l_N{:}\Blabelidx": "LabelVector",
+        r"~~x{:}\Bfuncidx": "Index",
+        r"~~x{:}\Btypeidx~~\hex{00}": "IndirectCall",
+        r"~~x{:}\Blocalidx": "LocalIndex",
+        r"~~x{:}\Bglobalidx": "Index",
+        r"~~m{:}\Bmemarg": "MemArg",
+        r"~~\hex{00}": "ZeroByte",
+        r"~~n{:}\Bi32": "Signed32",
+        r"~~n{:}\Bi64": "Signed64",
+        r"~~z{:}\Bf32": "Float32Bits",
+        r"~~z{:}\Bf64": "Float64Bits",
+    }
     names = {}
+    forms = ["Reserved"] * 256
     for code, body, name in productions:
         op = int(code, 16)
-        if op in names and (name != names[op] or name != r"\IF" or r"\hex{05}" not in body):
-            raise ValueError(f"Unexpected duplicate production for {op:#x}")
-        if name in (r"\IF", r"\BLOCK", r"\LOOP") and not body.rstrip().endswith(r"\hex{0B}"):
-            raise ValueError(f"Unexpected delimiter for {name}")
+        body = "".join(body.split())
+        if body not in operands:
+            raise ValueError(f"Unknown Core immediate at {op:#x}: {body}")
+        if op in names:
+            if (name != names[op] or name != r"\IF" or forms[op] != "BlockType"
+                    or r"\hex{05}" not in body):
+                raise ValueError(f"Unexpected duplicate production for {op:#x}")
+        elif r"\hex{05}" in body:
+            raise ValueError("Missing if production without else")
         names[op] = name
+        forms[op] = operands[body]
     if len(productions) != 171 or len(names) != 170 or 5 in names or 11 in names:
         raise ValueError("Unexpected Core 1.0 instruction grammar")
     names.update({5: r"\ELSE", 11: r"\END"})
+    forms[5] = forms[11] = "Empty"
     memory, numeric, effects = [], [], []
     rows = [line for line in index.splitlines() if r"\hex{" in line]
     if len(rows) != 192:
@@ -918,7 +944,7 @@ def instruction_index(grammar, index):
     for op, (effect, row) in enumerate(zip(effects, expected, strict=True), 0x28):
         if effect != row:
             raise ValueError(f"Stack effect for {op:#x} differs from Core: {row} vs {effect}")
-    return sorted(names), memory, numeric
+    return sorted(names), forms, memory, numeric
 
 
 def core_instructions():
@@ -927,7 +953,7 @@ def core_instructions():
         root = f"spec-{rev}/document/core"
         grammar = archive.extractfile(f"{root}/binary/instructions.rst").read().decode()
         index = archive.extractfile(f"{root}/appendix/index-instructions.rst").read().decode()
-    ops, memory, numeric = instruction_index(grammar, index)
+    ops, forms, memory, numeric = instruction_index(grammar, index)
     return Path(__file__).with_name("CoreInstructions.v").read_text() + f"""
 Example indexed_memory : memory_ops = [{"; ".join(memory)}].
 Proof. reflexivity. Qed.
@@ -936,15 +962,16 @@ Example indexed_numeric : numeric_ops = [{"; ".join(numeric)}].
 Proof. reflexivity. Qed.
 
 Definition indexed_opcodes := [{"; ".join(map(str, ops))}].
-Local Transparent Nat.pow Nat.div Nat.modulo.
+Definition indexed_forms := [{"; ".join(forms)}].
+
+Theorem indexed_widths : matches_index indexed_forms.
+Proof. intros bs limit. reflexivity. Qed.
 
 Theorem indexed_immediates op :
   op < 256 ->
-  (In op indexed_opcodes <-> exists bs limit n, immediate op bs limit = Some n).
+  (In op indexed_opcodes <-> exists bs limit n, immediate op bs limit = Some n /\\ n <= length bs).
 Proof.
-  refine (index_exact indexed_opcodes _ _ op).
-  - reflexivity.
-  - intros. reflexivity.
+  exact (index_exact indexed_forms indexed_opcodes indexed_widths eq_refl op).
 Qed.
 """
 
@@ -1310,7 +1337,7 @@ def prove(work):
     audit.check_returncode()
     check_context(audit.stdout)
     audit_commands(work, paths)
-    print("Checked the 172 assigned bytes, 84 reserved bytes and numeric and memory opcodes against Core 1.0")
+    print("Checked all 256 immediate rules and the numeric and memory opcodes against Core 1.0")
     print("Checked 159 non-control and 11 control instruction typing rules and whole-function typing")
     print("Checked AnTT module framing, imports, tables, memories, globals and function validation")
     print("Checked exports, start, element and data sections against WasmCert module validation")

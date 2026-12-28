@@ -1783,9 +1783,16 @@ of the comparison. The runtime validates the flat tokens directly.
   [binary grammar](https://github.com/WebAssembly/spec/blob/977f97014c962f7bd1291fcc6d28b41a924882bf/document/core/binary/instructions.rst)
   and [instruction index](https://github.com/WebAssembly/spec/blob/977f97014c962f7bd1291fcc6d28b41a924882bf/document/core/appendix/index-instructions.rst)
   from the [same revision](tests/core-version) as the official tests.
-  Coq checks that exactly 172 byte values, including `else` and `end`,
-  allow an immediate in some context. The other 84 always fail.
-  It also checks the constructors for all 123 numeric operators and
+  For every byte, input suffix and local count, `indexed_widths`
+  checks which immediate the decoder reads and how many bytes it needs.
+  The comparison uses the operand form in each production, including
+  the required zero after a type index in `call_indirect`. For ordinary
+  instructions, `operand_exact` proves that the field fits and passes
+  the local index check exactly when the corresponding prefix has a
+  grammar derivation with an in-range local index. The separate tree
+  proof checks nesting. Exactly 172 byte values, including `else` and
+  `end`, admit a complete immediate in some context. The other 84
+  always fail. Coq checks the constructors for all 123 numeric operators and
   23 loads and stores against the translated mnemonics. The script
   compares the stack effects for bytes 0x28 through 0xBF. These checks
   cover opcode assignments and types. The meaning of each operation

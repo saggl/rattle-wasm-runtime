@@ -338,30 +338,90 @@ Qed.
 
 Print Assumptions expression_exact.
 
-(* Test membership with the empty block type or a zero immediate.
-   The negative direction quantifies over every possible suffix and
-   local bound, including those for which the probe alone would miss. *)
-Definition sample op := if opens op then [64] else repeat 0 8.
-Definition recognized op :=
-  match immediate op (sample op) 1 with Some _ => true | None => false end.
+(* Classify each immediate by its production in §5.4. The table comes
+   from the specification. It contains no opcode ranges from the decoder.
+   The flat parser checks the returned width against the available bytes,
+   so even a fixed-width field may run past the end here. *)
+Inductive operand :=
+| Reserved | Empty | BlockType | Index | LocalIndex | IndirectCall
+| LabelVector | MemArg | ZeroByte | Signed32 | Signed64 | Float32Bits | Float64Bits.
 
-Lemma index_exact ops :
-  filter recognized (seq 0 256) = ops ->
-  (forall bs limit,
-    let absent := filter (fun op => negb (recognized op)) (seq 0 256) in
-    map (fun op => immediate op bs limit) absent = repeat None (length absent)) ->
-  forall op, op < 256 ->
-    (In op ops <-> exists bs limit n, immediate op bs limit = Some n).
+Definition operand_width bs limit form : option nat :=
+  match form with
+  | Reserved => None
+  | Empty => Some 0
+  | BlockType =>
+      match bs with
+      | [] => None
+      | t :: _ => if block_tag t then Some 1 else None
+      end
+  | Index => option_map (fun n => n) (width false 32 bs)
+  | LocalIndex =>
+      match width false 32 bs with
+      | Some n => if negb (IndexDecoding.index bs <? limit) then None else Some n
+      | None => None
+      end
+  | IndirectCall =>
+      match width false 32 bs with
+      | Some n => match nth_error bs n with Some 0 => Some (n + 1) | _ => None end
+      | None => None
+      end
+  | LabelVector => table bs
+  | MemArg => fields 2 bs
+  | ZeroByte => match bs with 0 :: _ => Some 1 | _ => None end
+  | Signed32 => width true 32 bs
+  | Signed64 => width true 64 bs
+  | Float32Bits => Some 4
+  | Float64Bits => Some 8
+  end.
+
+Definition matches_index forms := forall bs limit,
+  map (fun op => immediate op bs limit) (seq 0 256) = map (operand_width bs limit) forms.
+
+Lemma widths forms op bs limit :
+  matches_index forms -> op < 256 ->
+  immediate op bs limit = operand_width bs limit (nth op forms Reserved).
 Proof.
-  intros <- rejected op bound. rewrite filter_In.
+  intros all bound.
+  rewrite <- map_nth, <- all.
+  (* Byte 255 is reserved, so either default reduces to None. *)
+  change (immediate op bs limit =
+    nth op (map (fun i => immediate i bs limit) (seq 0 256)) (immediate 255 bs limit)).
+  rewrite (map_nth (fun i => immediate i bs limit)), seq_nth by assumption. reflexivity.
+Qed.
+
+(* For non-structural instructions also characterize the checked prefix
+   in terms of actual fields, including branch vectors and padded LEBs. *)
+Theorem operand_exact forms op xs limit n :
+  matches_index forms -> op < 256 -> stop op = false -> opens op = false ->
+  (operand_width (bytes xs) limit (nth op forms Reserved) = Some n /\ n <= length xs <->
+    exists raw tail i, xs = raw ++ tail /\ n = length raw /\ local_ok limit op raw /\ atom op raw i).
+Proof.
+  intros matched bound marker scope. rewrite <- (widths _ _ _ _ matched bound).
+  split.
+  - intros [hit room].
+    destruct (immediate_cut _ _ _ _ marker scope room hit) as [ok [i code]].
+    exists (firstn n xs),(skipn n xs),i. split; [now rewrite firstn_skipn|].
+    split; [now rewrite firstn_length, Nat.min_l|]. split; [assumption|now apply atom_exact].
+  - intros (raw & tail & i & -> & -> & ok & code).
+    split; [exact (proj2 (boundary _ _ _ _ tail (proj1 (atom_exact _ _ _) code) ok))|].
+    rewrite app_length. lia.
+Qed.
+
+Lemma index_exact forms ops :
+  matches_index forms ->
+  filter (fun op => match nth op forms Reserved with Reserved => false | _ => true end)
+    (seq 0 256) = ops ->
+  forall op, op < 256 ->
+    (In op ops <-> exists bs limit n, immediate op bs limit = Some n /\ n <= length bs).
+Proof.
+  intros match_all <- op bound. rewrite filter_In.
   assert (byte : In op (seq 0 256)) by (apply in_seq; lia).
   split.
-  - intros [_ present]. unfold recognized in present.
-    destruct (immediate op (sample op) 1) as [n|] eqn:ok; [now exists (sample op),1,n|discriminate].
-  - intros (bs & limit & n & ok). split; [assumption|].
-    destruct (recognized op) eqn:hit; [reflexivity|].
-    pose proof (in_map (fun op => immediate op bs limit) _ op
-      (proj2 (filter_In (fun op => negb (recognized op)) op (seq 0 256))
-        (conj byte (proj2 (Bool.negb_true_iff _) hit)))) as bad.
-    cbv beta in bad. rewrite ok, rejected in bad. apply repeat_spec in bad. discriminate.
+  - intros [_ present]. set (form := nth op forms Reserved) in *.
+    exists (match form with BlockType => [64] | _ => repeat 0 8 end),1.
+    rewrite (widths _ _ _ _ match_all bound). fold form.
+    destruct form; try discriminate; (eexists; split; [reflexivity|simpl; lia]).
+  - intros (bs & limit & n & ok & _). rewrite (widths _ _ _ _ match_all bound) in ok.
+    split; [assumption|]. destruct (nth op forms Reserved); try discriminate; reflexivity.
 Qed.
