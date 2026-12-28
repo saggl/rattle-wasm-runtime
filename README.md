@@ -59,9 +59,9 @@ follows the same execution through WasmCert stores and frames, including
 failed imports and out-of-bounds segments. For mixed programs,
 [Coq](tests/MixedCalls.v) follows guest and host calls in one WasmCert
 store. The [loader proof](tests/MixedLinking.v) supplies the initial
-correspondence for functions and tables, including indirect calls
-to byte capabilities. Guests with globals or linear memory still need
-a separate proof that those resources match the reference store.
+matching closures, tables, globals and memories for every successful
+installation and after calls with the public 64-bit argument format.
+This includes indirect calls to byte capabilities.
 
 The [reference rules](tests/Reference.v) use WasmCert reductions and
 explicit rules for 36 numeric instructions and five signed loads.
@@ -1986,12 +1986,15 @@ resolves function imports at every stage, including before startup.
 table and resolves its slots after all element segments are applied.
 Later writes can replace an earlier entry with a host function. Empty
 slots and indices outside the table give the same failed lookup.
-For guests with no globals or linear memory, `MixedLinking.calls`
-derives the complete initial correspondence for any typed entry and
-budget. The host can still supply several input buffers and a bounded
-writer. For stateful guests, the simulation requires matching data
-bindings and store contents. Deriving these for every mixed load and
-relating the whole mixed batch to WasmCert remain open.
+
+[MixedData](tests/MixedData.v) constructs the matching globals and
+memories. It checks initializer values and types, imported input lengths,
+shared memory limits and overlapping data segments. `MixedLinking.calls`
+then derives the simulation for any typed entry at a reachable stage.
+This includes states after startup and earlier calls. Previous request
+arguments must fit the public 64-bit representation. The capability
+proof still covers arbitrary natural numbers internally. Relating the
+whole mixed batch to WasmCert remains open.
 
 [MeteredCalls](tests/MeteredCalls.v.in) checks the call and evaluation
 equations in [Machine.antt](proofs/Machine.antt). For any fuel budget,

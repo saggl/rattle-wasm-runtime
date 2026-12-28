@@ -4,13 +4,14 @@ From Wasm Require Import datatypes operations instantiation_spec interpreter_fun
 From Proof Require Import IndexDecoding FunctionBridge BodyStream ContextDecoding HostExecution
   MeteredCalls EntryExecution CallExecution ModuleExecution.
 From Proof Require LinkedExecution LinkedStartup MixedCalls MixedExecution CombinedStore
-  CapabilitySafety RuntimeImports Initialization StateAccess BindingSafety MixedTables.
+  CapabilitySafety RuntimeImports Initialization StateAccess BindingSafety MixedTables MixedData.
 Import ListNotations interpreter_func.EmptyHost.
 Module C := CapabilitySafety.
 Module L := LinkedExecution.
 Module M := MixedCalls.
 Module S := LinkedStartup.
 Module R := RuntimeImports.
+Module D := MixedData.
 Module T := MixedTables.
 Module I := Initialization.
 Local Notation tags := TypingBridge.Indexed.tags_of.
@@ -80,8 +81,8 @@ Proof.
     intros [|j] t found; [injection found as <-; now exists addr,a|exact (at_i j t found)].
 Qed.
 
-Definition unbound m :=
-  global_refs (refs m) = [] /\ memory (refs m) = None.
+Definition typed m :=
+  forall j id sig, nth_error (funcs m) j = Some (id,sig) -> exists tf, sig = tags tf.
 
 (* Build closure slices in provider order. Passing the final number of
    native functions as a parameter keeps host addresses fixed even when
@@ -97,7 +98,7 @@ Definition simple all obj :=
   let m := L.guest_instance obj in
   In m all /\ MixedExecution.handles m = [] /\
   inst_tab (L.owner obj) = match table (refs m) with Some t => [fst (fst t)] | None => [] end /\
-  (unbound m -> L.global_types obj = [] /\ L.memory_types obj = []).
+  D.shape m (L.owner obj) (L.global_types obj) (L.memory_types obj).
 
 Definition library all :=
   exists n, forall offset, exists fs p objects, length fs = n /\ covers all p /\ T.indexed all p /\
@@ -176,22 +177,30 @@ Definition owner ts vs base count b :=
     (match memory b with Some m => [fst m] | None => [] end)
     (map (fun slot => fst (fst slot)) (global_refs b)).
 
+Definition loaded all s :=
+  library all /\ T.valid all (entries s) /\ Forall typed all /\ exists w, D.paired_store all s w.
+
 Lemma allocate all s d b out t :
-  library all -> T.valid all (entries s) ->
+  loaded all s ->
   BindingSafety.approved (LinkedStores.source d) (LinkedStores.sections d) ->
   R.imports all s d = Some b ->
   I.initialize (length all) b s (LinkedStores.source d) (LinkedStores.sections d) = Some (out,t) ->
-  library (S.append all d out) /\ T.valid (S.append all d out) (entries t).
+  loaded (S.append all d out) t.
 Proof.
   destruct d as [name source extra]. cbn [LinkedStores.source LinkedStores.sections].
-  intros [n previous] tables_ok (input & key & wasm & _ & ts & fs & gs & es & ds & fts & defs & ins & outs &
-    encoded & -> & _ & _ & legal) bound init.
+  intros ([n previous] & tables_ok & types_before & prior_store & data_before) valid.
+  destruct (BindingSafety.decoded _ _ valid) as [raw decoded].
+  destruct valid as (input & key & wasm & _ & ts & fs & gs & es & ds & fts & defs & ins & outs &
+    encoded & -> & _ & _ & legal).
+  intros bound init.
   pose proof (legal eq_refl) as typed.
   destruct (ModuleExecution.fields _ _ _ _ _ _ _ _ _ _ _ encoded) as [xs bytes_ok].
   pose proof (SectionPayloads.function_types _ _ _ _ _ _ _ _ _ bytes_ok) as declared.
   pose proof (SectionPayloads.imported_types _ _ _ _ _ _ _ _ _ bytes_ok) as imps.
   pose proof (I.function_count _ _ _ _ _ _ _ _ _ _ _ encoded) as count.
   cbn [LinkedStores.source LinkedStores.sections] in *.
+  destruct (D.allocated all s prior_store name _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ data_before
+    (I.decoded_bounds _ _ _ decoded) encoded typed bound init) as [declared_globals paired_data].
   pose proof bound as resolved. unfold R.imports in bound. cbn [LinkedStores.source] in bound.
   destruct (BindingSafety.imports _ _ _ _ _ _ _ _ imps bound) as [globals_len mem].
   rewrite (SectionPayloads.type_tags _ _ _ _ _ _ _ _ _ bytes_ok) in bound.
@@ -199,7 +208,12 @@ Proof.
   change (functions b = used) in refs_used. rewrite <- refs_used in imports.
   destruct (T.initialized _ _ name _ _ _ _ _ _ _ _ _ _ _ tables_ok bytes_ok resolved imports init)
     as [refs_ok placed].
-  split; [|exact placed]. rewrite <- refs_ok in imports.
+  split.
+  2: { split; [exact placed|]. split; [|exact paired_data].
+    apply Forall_app. split; [assumption|]. constructor; [|constructor].
+    intros j id sig hit.
+    destruct (paired _ _ _ _ _ declared hit) as (tf & _ & _ & same). now exists tf. }
+  rewrite <- refs_ok in imports.
   destruct (functions_typed _ _ _ _ _ _ _ _ _ _ _ _ name out encoded typed)
     as [types_ok (ctx & sigs & decl & vars & mems & entries)].
   set (m := guest name source extra out) in *.
@@ -243,112 +257,100 @@ Proof.
         -- rewrite sigs. exact (conj eq_refl (conj types_ok slots)).
   - apply Forall_app. split; [now apply earlier|]. constructor; [|constructor].
     split; [apply in_or_app; now right; left|]. split; [reflexivity|].
-    split; [reflexivity|]. intros [none absent].
-    destruct (BindingSafety.initialized _ _ _ _ _ _ _ init) as [local empty].
+    split; [reflexivity|]. unfold D.shape,obj.
+    cbn [L.global_types L.memory_types L.owner L.guest_instance].
+    split; [reflexivity|]. split; [rewrite vars; exact (eq_sym declared_globals)|].
+    split; [reflexivity|]. intros absent.
+    destruct (BindingSafety.initialized _ _ _ _ _ _ _ init) as [_ empty].
     destruct (empty absent) as [before after].
-    pose proof (ModuleExecution.globals_encoded _ _ _ _ _ _ _ _ _ _ _ encoded) as globs.
-    change (global_refs out = []) in none.
-    rewrite none,globals_len in local.
-    assert (gs = []) as -> by (apply length_zero_iff_nil;
-      rewrite <- (ModuleValidation.paired_length _ _ _ globs); cbn [length] in local; lia).
-    assert (ext_t_globs ins = []) as no_vars by (apply length_zero_iff_nil; cbn [length] in local; lia).
-    unfold obj. cbn [L.global_types L.memory_types L.owner L.guest_instance].
-    rewrite vars,mems,no_vars,(proj1 (mem before)). cbn [ModuleValidation.build mod_mems]. rewrite after.
-    now split.
+    rewrite mems,(proj1 (mem before)). cbn [ModuleValidation.build mod_mems]. now rewrite after.
 Qed.
 
-(* Without guest memory or global bindings, the loader registers only
-   input lengths. Even trapped and interrupted calls preserve them. *)
-Definition plain all := forall m, In m all -> MixedExecution.handles m = [] -> unbound m.
-Definition lengths s := memories s = [] /\ Forall (fun n => n < 2 ^ 32) (globals s).
-Definition loaded all s := library all /\ T.valid all (entries s) /\ (plain all -> lengths s).
+(* Choose the actual final offset. No assumption about dispatch,
+   signatures, or the existence of closures is left to the caller. *)
+Definition compiled all s :=
+  exists fs p objects bases, covers all p /\ Forall (simple all) objects /\
+    T.valid all (entries s) /\ length bases = length all /\ T.projects bases p /\
+    forall w, s_funcs w = fs -> s_tables w = T.tables all (entries s) bases ->
+      (forall obj, In obj objects -> resources s w (L.guest_instance obj) (L.owner obj)
+        (L.global_types obj) (L.memory_types obj)) ->
+      globals s = GlobalValues.words w ->
+      Forall2 LinkedStores.memory_agrees (map StateAccess.image (memories s)) (GlobalValues.buffers w) ->
+      M.ready all s w p.
 
-Lemma step_globals plan quota all f prev s :
-  plain all -> C.confined plan quota all s ->
-  globals (after (step_once all f prev s)) = globals s.
+Lemma closures all s : library all -> T.valid all (entries s) -> compiled all s.
 Proof.
-  intros free safe.
-  destruct (nth_error all (fst (address f))) as [m|] eqn:here;
-    [|unfold step_once; now rewrite here].
-  pose proof (C.authorize _ _ _ f prev _ safe m here) as effect.
-  destruct (code m) as [bodies|data|] eqn:impl.
-  - destruct effect as [[_ outside] _].
-    destruct (free m (nth_error_In _ _ here) ltac:(unfold MixedExecution.handles; now rewrite impl))
-      as [none _].
-    rewrite none in outside.
-    enough (forall j, nth_error (globals (after (step_once all f prev s))) j =
-      nth_error (globals s) j) as same.
-    { clear -same. revert same. generalize (globals (after (step_once all f prev s))),(globals s).
-      induction l as [|x xs ih]; intros [|y ys] same; try reflexivity;
-        pose proof (same 0) as hit; try discriminate.
-      injection hit as ->. f_equal. apply ih. intros j. exact (same (S j)). }
-    intros j. apply outside. intros tag mut bad. inversion bad.
-  - destruct effect as (_ & _ & ->). unfold C.read_result.
-    destruct (nth_error data (C.argument f)),prev; reflexivity.
-  - destruct effect as (cap & buf & _ & _ & ->). unfold C.write_result.
-    destruct (Nat.ltb _ _); [destruct (Nat.ltb _ _),prev|]; reflexivity.
+  intros [n build] valid.
+  destruct (build n) as (fs & p & objects & size & complete & (bases & len & flat) & known & objs).
+  exists fs,p,objects,bases. do 5 (split; [assumption|]).
+  intros w stored table_data data words images. split.
+  - assert (Forall (L.connected s w p) objects) as attached.
+    { apply Forall_forall. intros obj member. split; [exact (data obj member)|].
+      destruct (proj1 (Forall_forall _ _) objs obj member) as (here & _ & slot & _).
+      exact (T.lookup_table _ _ _ _ valid flat complete _ _ _ _ here eq_refl table_data slot). }
+    pose proof (known [] s w [] p ltac:(now rewrite app_nil_r) (eq_trans (f_equal (@length _) stored) size)
+      (fun _ _ _ hit => hit) attached) as done.
+    now rewrite app_nil_r in done.
+  - exists bases,(T.histories all (entries s)). split; [exact words|]. split; [exact images|].
+    unfold GlobalValues.tables. rewrite table_data. exact (T.paired_tables _ _ _ _ valid flat complete).
 Qed.
 
-Lemma prefix_globals plan quota all f prev s n g stack t :
-  plain all -> C.confined plan quota all s ->
-  prefix all f prev s n g stack t -> globals t = globals s.
+Lemma assemble all s :
+  loaded all s -> exists w p, covers all p /\ M.ready all s w p /\ D.paired_store all s w.
 Proof.
-  intros free safe path. induction path as [|f prev s g stack t n last saved final move path ih];
-    [reflexivity|].
-  pose proof (step_globals _ _ _ f prev _ free safe) as same. rewrite move in same.
-  rewrite (ih (MixedExecution.advance _ _ _ _ _ _ _ _ _ safe move)). exact same.
+  intros (lib & tables_ok & _ & data & view).
+  destruct (closures all s lib tables_ok) as
+    (fs & p & objects & bases & complete & objs & _ & _ & _ & build).
+  set (w := Build_store_record fs (T.tables all (entries s) bases) (s_mems data) (s_globals data)).
+  assert (D.paired_store all s w) as paired by exact (D.Build_paired_store _ _ w
+    (D.words _ _ _ view) (D.buffers _ _ _ view) (D.maxima _ _ _ view) (D.bindings _ _ _ view)).
+  exists w,p. split; [assumption|]. split; [|exact paired].
+  apply build; [reflexivity|reflexivity| |exact (D.words _ _ _ view)|exact (D.buffers _ _ _ view)].
+  intros obj member.
+  destruct (proj1 (Forall_forall _ _) objs obj member) as (here & _ & _ & shape).
+  exact (D.links _ _ _ _ _ _ _ paired here shape).
 Qed.
 
+(* Only the CLI's word bound is needed. A bad address, wrong arity or
+   oversized i32 argument fails without changing the state. *)
 Lemma returned plan quota all s addr args budget out left :
-  loaded all s -> C.confined plan quota all s ->
+  loaded all s -> C.confined plan quota all s -> Requests.words64 args ->
   run all addr args s budget = (out,left) -> loaded all (StoreEffects.final_store out).
 Proof.
-  intros [lib [tables_ok data]] safe ran. split; [assumption|].
+  intros loaded_before safe words ran.
   pose proof (run_safety all addr args s budget (C.images _ _ _ _ safe) (C.capacity _ _ _ _ safe)) as ok.
   rewrite ran in ok. destruct ok as [[kept _] status]. cbn [fst] in kept.
-  split; [now rewrite (StoreEffects.tables_fixed _ _ kept)|].
-  intros free. destruct (data free) as [empty words]. split.
-  - pose proof (StoreEffects.ceilings _ _ kept) as ceil. rewrite empty in ceil.
-    now destruct (memories (StoreEffects.final_store out)).
-  - enough (globals (StoreEffects.final_store out) = globals s) as -> by assumption.
-    destruct status as [[= -> _]|(m & id & ps & rs & n & _ & _ & _ & _ &
-      k & g & saved & t & path & _ & end_state)]; [reflexivity|].
-    rewrite <- (prefix_globals _ _ _ _ _ _ _ _ _ _ free safe path).
-    destruct end_state as [[_ [= -> _]]|(_ & done & _)]; [reflexivity|].
-    pose proof (step_globals _ _ _ g saved _ free (proj1 (C.prefix _ _ _ _ _ _ _ _ _ _ safe path)))
-      as same. rewrite done in same. exact same.
+  destruct status as [[= -> _]|(m & id & ps & rs & n & here & decl & _ & accepted & _)];
+    [exact loaded_before|].
+  destruct (assemble _ _ loaded_before) as (w & p & complete & [linked view] & data).
+  destruct loaded_before as (lib & tables_ok & typed_all & _).
+  destruct (proj1 (Forall_forall _ _) typed_all m (nth_error_In _ _ here) _ _ _ decl)
+    as [[params results] same].
+  injection same as -> ->.
+  destruct (Requests.arguments _ _ words accepted) as (vs & <- & <-).
+  destruct (complete addr (Tf (map typeof vs) results)) as [a entry];
+    [unfold signature; now rewrite here,decl|].
+  destruct (M.execution all s w p plan quota (Build_frame [] (Build_instance [] [] [] [] []))
+    results m addr a vs budget linked safe view here entry) as [u seen].
+  rewrite ran in seen.
+  destruct (M.final_view _ _ _ _ _ _ _ _ _ _ _ _ _ seen) as [layout paired].
+  split; [assumption|]. split; [now rewrite (StoreEffects.tables_fixed _ _ kept)|].
+  split; [assumption|]. exists u. exact (D.retained _ _ _ _ _ data kept layout paired).
 Qed.
-
-Lemma previous all m : plain (all ++ [m]) -> plain all.
-Proof. intros free obj valid. apply free. now apply in_or_app; left. Qed.
 
 Lemma allocated all s d next t :
   loaded all s -> BindingSafety.approved (LinkedStores.source d) (LinkedStores.sections d) ->
   R.install all s d = Some (next,t) -> loaded next t.
 Proof.
-  intros [lib [tables_ok data]] valid. unfold R.install.
+  intros loaded_before valid. unfold R.install.
   destruct (R.imports all s d) as [b|] eqn:bound; [|discriminate].
   destruct (I.budget _ _) as [pages|]; [|discriminate].
   destruct (I.initialize _ _ _ _ _) as [[out u]|] eqn:init; [|discriminate].
   intros [= <- <-].
-  destruct (allocate _ _ _ _ _ _ lib tables_ok valid bound init) as [code table_ready].
-  split; [assumption|]. split; [exact table_ready|].
-  intros free. destruct (data (previous _ _ free)) as [empty words].
-  set (m := guest (LinkedStores.name d) (LinkedStores.source d) (LinkedStores.sections d) out).
-  destruct (free m ltac:(apply in_or_app; now right; left) eq_refl) as [no_globals no_mem].
-  change (global_refs out = []) in no_globals. change (memory out = None) in no_mem.
-  destruct (BindingSafety.initialized _ _ _ _ _ _ _ init) as [size mem].
-  rewrite no_globals in size. cbn [length] in size.
-  assert (ModuleContext.variables (LinkedStores.source d) = []) as vars by
-    (apply length_zero_iff_nil; lia).
-  destruct (mem no_mem) as [unused absent].
-  unfold I.initialize in init. rewrite vars,unused in init.
-  cbn [ImportResolution.ResourceAddresses.globals] in init.
-  destruct (I.entries _ _ _ _ _ _); [|discriminate].
-  unfold ModuleValidation.mems in absent.
-  destruct (ModuleContext.memory (LinkedStores.source d)) as [[| | |]|]; try discriminate;
-    destruct (ModuleValidation.data (LinkedStores.sections d)); try discriminate;
-    injection init as _ <-; unfold lengths; cbn [memories globals]; now rewrite app_nil_r.
+  destruct (allocate _ _ _ _ _ _ loaded_before valid bound init) as
+    (lib & tables_ok & typed_all & w & view).
+  split; [assumption|]. split; [exact tables_ok|]. split; [assumption|]. exists w.
+  destruct view. now constructor.
 Qed.
 
 Definition state (st : S.session) := loaded (fst (fst st)) (snd (fst st)).
@@ -372,7 +374,7 @@ Proof.
       destruct (ModuleValidation.startup _) as [i|]; try discriminate;
       try solve [intros [= <-]; exact ready].
     all: destruct (run _ _ _ _ _) as [out left] eqn:ran;
-      pose proof (returned _ _ _ _ _ _ _ _ _ ready confined ran) as after;
+      pose proof (returned _ _ _ _ _ _ _ _ _ ready confined (Forall_nil _) ran) as after;
       destruct out as [[u value]|[[] u]]; try discriminate; intros [= <-]; exact after.
 Qed.
 
@@ -409,93 +411,87 @@ Proof.
       * unfold S.input_provider,cond,ltb in added. destruct (Nat.ltb _ _) eqn:fits; [discriminate|].
         injection added as <- <- <-. split; [apply (host _ _ (Some data) (proj1 lib)); reflexivity|].
         split; [apply T.extend; [exact (proj1 (proj2 lib))|exact I]|].
-        intros free. destruct (proj2 (proj2 lib) (previous _ _ free)) as [empty words].
-        split; [assumption|]. cbn [globals]. apply Forall_app. split; [assumption|].
-        constructor; [|constructor]. apply Nat.ltb_ge in fits.
-        exact (Nat.le_lt_trans _ _ _ fits MixedExecution.buffer_limit).
+        destruct lib as (_ & _ & types & w & data_before).
+        split.
+        -- apply Forall_app. split; [assumption|]. constructor; [|constructor].
+           intros [|[|j]] id sig hit; try discriminate. injection hit as _ <-.
+           exists (HostExecution.signature (Some data)). reflexivity.
+        -- apply Nat.ltb_ge in fits. exact (D.input _ _ _ key data data_before fits).
       * unfold S.output_provider in added. destruct (output s); [discriminate|].
         injection added as <- <- <-. split; [apply (host _ _ None (proj1 lib)); reflexivity|].
         split; [apply T.extend; [exact (proj1 (proj2 lib))|exact I]|].
-        intros free. exact (proj2 (proj2 lib) (previous _ _ free)).
+        destruct lib as (_ & _ & types & w & data_before).
+        split.
+        -- apply Forall_app. split; [assumption|]. constructor; [|constructor].
+           intros [|[|j]] id sig hit; try discriminate. injection hit as _ <-.
+           exists (HostExecution.signature None). reflexivity.
+        -- exists w. exact (D.output_added _ _ _ key cap data_before).
+Qed.
+
+(* The general capability invariant also permits internal calls with
+   arbitrary natural numbers. The executable passes 64-bit words. *)
+Inductive reachable (plan : C.sources) quota limit : S.session -> Prop :=
+| prefix_loaded prior rest next :
+    plan = prior ++ rest ->
+    S.load_providers ([],I.empty quota,(limit,0)) prior = S.Loaded next ->
+    reachable plan quota limit next
+| before_start all s budget d next t :
+    reachable plan quota limit (all,s,budget) ->
+    BindingSafety.approved (LinkedStores.source d) (LinkedStores.sections d) ->
+    R.install all s d = Some (next,t) ->
+    reachable plan quota limit (next,t,budget)
+| after_start all s budget key input mode next :
+    reachable plan quota limit (all,s,budget) ->
+    C.admissible input ->
+    S.instantiate all s budget key input mode = S.Loaded next ->
+    reachable plan quota limit next
+| after_call all s budget addr args out remaining :
+    reachable plan quota limit (all,s,budget) ->
+    Requests.words64 args ->
+    run all addr args s budget = (out,remaining) ->
+    reachable plan quota limit (all,StoreEffects.final_store out,remaining).
+
+Lemma stage plan quota limit st :
+  reachable plan quota limit st -> C.stage plan quota limit st.
+Proof.
+  intros path. induction path.
+  - eapply C.linked; eassumption.
+  - eapply C.allocated; eassumption.
+  - eapply C.started; eassumption.
+  - eapply C.returned; eassumption.
 Qed.
 
 Theorem stages plan quota limit st :
-  Forall C.suitable plan -> C.stage plan quota limit st -> state st.
+  Forall C.suitable plan -> reachable plan quota limit st -> state st.
 Proof.
   intros good path. induction path.
   - assert (Forall C.suitable prior) as valid by (rewrite H,Forall_app in good; tauto).
     refine (providers plan quota limit prior valid [] [] (I.empty quota) (limit,0) _
       (ex_intro _ rest H) eq_refl (conj (C.initial _ _) (C.fresh_fuel _)) _ H0).
-    split; [apply initial|]. split; [apply T.empty|intros _; now split; constructor].
+    split; [apply initial|]. split; [apply T.empty|]. split; [constructor|].
+    exists (Build_store_record [] [] [] []).
+    constructor; [reflexivity|constructor|constructor|intros m bad; contradiction].
   - exact (allocated _ _ d _ _ IHpath H H0).
-  - exact (started _ _ _ _ _ _ _ _ _ _ (C.stages _ _ _ _ good path) IHpath H H0).
-  - exact (returned _ _ _ _ _ _ _ _ _ IHpath (proj1 (C.stages _ _ _ _ good path)) H).
-Qed.
-
-(* Choose the actual final offset. No assumption about dispatch,
-   signatures, or the existence of closures is left to the caller. *)
-Definition compiled all s :=
-  exists fs p objects bases, covers all p /\ Forall (simple all) objects /\
-    T.valid all (entries s) /\ length bases = length all /\ T.projects bases p /\
-    forall w, s_funcs w = fs -> s_tables w = T.tables all (entries s) bases ->
-      (forall obj, In obj objects -> resources s w (L.guest_instance obj) (L.owner obj)
-        (L.global_types obj) (L.memory_types obj)) ->
-      globals s = GlobalValues.words w ->
-      Forall2 LinkedStores.memory_agrees (map StateAccess.image (memories s)) (GlobalValues.buffers w) ->
-      M.ready all s w p.
-
-Lemma closures all s : library all -> T.valid all (entries s) -> compiled all s.
-Proof.
-  intros [n build] valid.
-  destruct (build n) as (fs & p & objects & size & complete & (bases & len & flat) & known & objs).
-  exists fs,p,objects,bases. do 5 (split; [assumption|]).
-  intros w stored table_data data words images. split.
-  - assert (Forall (L.connected s w p) objects) as attached.
-    { apply Forall_forall. intros obj member. split; [exact (data obj member)|].
-      destruct (proj1 (Forall_forall _ _) objs obj member) as (here & _ & slot & _).
-      exact (T.lookup_table _ _ _ _ valid flat complete _ _ _ _ here eq_refl table_data slot). }
-    pose proof (known [] s w [] p ltac:(now rewrite app_nil_r) (eq_trans (f_equal (@length _) stored) size)
-      (fun _ _ _ hit => hit) attached) as done.
-    now rewrite app_nil_r in done.
-  - exists bases,(T.histories all (entries s)). split; [exact words|]. split; [exact images|].
-    unfold GlobalValues.tables. rewrite table_data. exact (T.paired_tables _ _ _ _ valid flat complete).
-Qed.
-
-Lemma length_globals xs :
-  Forall (fun n => n < 2 ^ 32) xs ->
-  exists gs : list datatypes.global, xs = map (fun g => GlobalValues.word (g_val g)) gs.
-Proof.
-  intros bounds. induction bounds as [|x xs small _ [gs words]]; [now exists []|].
-  destruct (MixedExecution.i32 _ small) as [i <-].
-  exists (Build_global MUT_immut (VAL_int32 i) :: gs). now rewrite words.
+  - exact (started _ _ _ _ _ _ _ _ _ _ (C.stages _ _ _ _ good (stage _ _ _ _ path)) IHpath H H0).
+  - exact (returned _ _ _ _ _ _ _ _ _ IHpath
+      (proj1 (C.stages _ _ _ _ good (stage _ _ _ _ path))) H H0).
 Qed.
 
 Definition linked plan pages limit :=
-  forall all s budget, C.stage plan pages limit (all,s,budget) ->
-    compiled all s /\ (plain all -> exists w p, covers all p /\ M.ready all s w p).
+  forall all s budget, reachable plan pages limit (all,s,budget) ->
+    compiled all s /\ exists w p, covers all p /\ M.ready all s w p /\ D.paired_store all s w.
 
 Theorem staged plan pages limit : Forall C.suitable plan -> linked plan pages limit.
 Proof.
   intros good all s budget path.
-  destruct (stages _ _ _ _ good path) as [lib [tables_ok data]].
-  cbn [fst snd] in lib,tables_ok,data.
-  pose proof (closures all s lib tables_ok) as built. split; [assumption|].
-  intros free. destruct (data free) as [empty words].
-  destruct (length_globals _ words) as [gs values].
-  destruct built as (fs & p & objects & bases & complete & objs & _ & _ & _ & assemble).
-  exists (Build_store_record fs (T.tables all (entries s) bases) [] gs),p. split; [assumption|].
-  apply assemble; [reflexivity|reflexivity| |exact values|now rewrite empty; constructor].
-  intros obj member.
-  destruct (proj1 (Forall_forall _ _) objs obj member) as (here & guest & _ & unbound_obj).
-  destruct (unbound_obj (free _ here guest)) as [vars mems]. rewrite vars,mems.
-  split; [intros [|j] g bad; discriminate|contradiction].
+  pose proof (stages _ _ _ _ good path) as ready.
+  split; [apply closures; [apply ready|apply ready]|now apply assemble].
 Qed.
 
-(* Run any typed entry of an installed mixed program whose guest modules
-   have no memory or global bindings. This includes indirect host calls,
-   recursive calls and calls into earlier guest providers. *)
+(* Run any typed entry. The guest closures, shared data and host
+   addresses are derived from the loader and prior calls. *)
 Theorem calls plan pages limit all s budget :
-  Forall C.suitable plan -> C.stage plan pages limit (all,s,budget) -> plain all ->
+  Forall C.suitable plan -> reachable plan pages limit (all,s,budget) ->
   exists w p, forall root results addr args,
     signature all addr = Some (tags (Tf (map typeof args) results)) ->
     let reply := run all addr (map GlobalValues.word args) s budget in
@@ -504,11 +500,11 @@ Theorem calls plan pages limit all s budget :
       M.observed all s w p root results m addr a args budget reply u /\
       M.ready all (StoreEffects.final_store (fst reply)) u p.
 Proof.
-  intros good path free.
-  destruct (proj2 (staged _ _ _ good _ _ _ path) free) as (w & p & complete & ready).
+  intros good path.
+  destruct (proj2 (staged _ _ _ good _ _ _ path)) as (w & p & complete & ready & _).
   exists w,p. intros root results addr args typed reply.
   destruct (complete _ _ typed) as [a entry].
-  destruct (M.staged _ _ _ good _ _ _ path _ _ ready root results addr a args entry)
+  destruct (M.staged _ _ _ good _ _ _ (stage _ _ _ _ path) _ _ ready root results addr a args entry)
     as (m & u & here & observed & retained & _).
   exists m,a,u. exact (conj here (conj entry (conj observed retained))).
 Qed.
