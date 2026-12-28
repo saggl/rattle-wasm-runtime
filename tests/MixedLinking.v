@@ -636,13 +636,14 @@ Theorem calls plan pages limit all s budget :
     exists m a u, nth_error all (fst addr) = Some m /\
       p addr a (Tf (map typeof args) results) /\
       M.observed all s w p plan root results m addr a args budget reply u /\
-      M.ready all (StoreEffects.final_store (fst reply)) u p.
+      M.ready all (StoreEffects.final_store (fst reply)) u p /\
+      M.unmetered all s w p plan pages root results addr a args.
 Proof.
   intros good path.
   destruct (proj2 (staged _ _ _ good _ _ _ path)) as (w & p & complete & ready & _).
   exists w,p. intros root results addr args typed reply.
   destruct (complete _ _ typed) as [a entry].
   destruct (M.staged _ _ _ good _ _ _ (stage _ _ _ _ path) _ _ ready root results addr a args entry)
-    as (m & u & here & observed & retained & _).
-  exists m,a,u. exact (conj here (conj entry (conj observed retained))).
+    as (m & u & here & observed & retained & _ & stream).
+  exists m,a,u. exact (conj here (conj entry (conj observed (conj retained stream)))).
 Qed.

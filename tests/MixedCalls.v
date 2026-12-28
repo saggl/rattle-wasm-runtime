@@ -3,7 +3,7 @@ From Coq Require Import List Arith Lia Relations.Relation_Operators.
 From Wasm Require Import datatypes operations opsem typing interpreter_func.
 From Proof Require Import IndexDecoding FunctionBridge BodyStream ControlExecution
   HostExecution MeteredCalls EntryExecution StructuredExecution CallExecution.
-From Proof Require CombinedStore MixedExecution HostHistory Reference StateAccess StateExecution
+From Proof Require MachineTrace CombinedStore MixedExecution HostHistory Reference StateAccess StateExecution
   StoreEffects MemoryExecution FunctionExecution CallDispatch CapabilitySafety IntegerSteps LinkedPrograms.
 Import ListNotations interpreter_func.EmptyHost.
 Module B := CombinedStore.
@@ -365,30 +365,68 @@ Proof.
   induction 1; [apply rt_refl|eapply rt_trans; eassumption].
 Qed.
 
+(* Common terminal observations, independent of the fuel allowance. *)
+Definition terminal (stack : list activation) t cfg u out :=
+  (out = Err (Exhausted,t) /\
+    (length stack = 1023 \/ exists cap data, output t = Some (cap,data) /\ length data = cap)) \/
+  (exists result state, out = FrameExecution.returned state result /\
+    StateAccess.agrees state u /\
+    (match result with Some vs => map typeof vs = outputs | None => True end) /\
+    path (at_channel (output t) cfg)
+      (at_channel (output state) (tt,u,root,FunctionExecution.result_code result))).
+
+(* The same live frames can be related without choosing a budget.
+   Retain the intermediate stores, including the final one, in the
+   order required by Machine.Derives. *)
+Definition aligned f prev t cfg u :=
+  protected all s t /\ C.confined plan quota all t /\ length prev <= 1023 /\
+  layout u = layout w /\ StateAccess.agrees t u /\ live u f prev cfg.
+
+Definition edge f prev t cfg g stack state next :=
+  M.step plan all f prev t (More g stack state) /\
+  path (at_channel (output t) cfg) (at_channel (output state) next).
+
+Definition stopped f prev t cfg u out :=
+  M.step plan all f prev t (Done out) /\ terminal prev t cfg u out.
+
+Lemma progress f prev t cfg u :
+  linked -> aligned f prev t cfg u ->
+  match step_once all f prev t with
+  | Done out => stopped f prev t cfg u out
+  | More g stack state => exists next v, edge f prev t cfg g stack state next /\
+      aligned g stack state next v
+  end.
+Proof.
+  intros ready (safe & good & depth & stable & view & active).
+  pose proof (M.next_step _ _ _ f prev t good) as move.
+  destruct (step t u stable view _ _ _ ready safe good depth active)
+    as [g stack state v next advance same fixed reduced running|
+        result state finish paired reduced typed|cut resource].
+  - rewrite advance in move |- *.
+    pose proof (step_safe all f prev t) as ok. rewrite advance in ok.
+    exists next,v. split; [now split|]. split; [exact (proj2 ok s safe)|].
+    split; [exact (M.advance _ _ _ _ _ _ _ _ _ good advance)|].
+    exact (conj (proj2 (proj1 ok) depth) (conj fixed (conj same running))).
+  - rewrite finish in move |- *. split; [assumption|].
+    right. exists result,state. auto.
+  - rewrite cut in move |- *. split; [assumption|]. now left.
+Qed.
+
 Lemma prefix_path n f prev t g stack final :
-  linked -> prefix all f prev t n g stack final -> length prev <= 1023 ->
-  forall u before, protected all s t -> C.confined plan quota all t ->
-    layout u = layout w -> StateAccess.agrees t u -> live u f prev before ->
-  exists last after,
-    protected all s final /\ C.confined plan quota all final /\
-    layout last = layout w /\ StateAccess.agrees final last /\ live last g stack after /\
-    charged f prev t before n g stack final after.
+  linked -> prefix all f prev t n g stack final ->
+  forall u before, aligned f prev t before u ->
+  exists last after, aligned g stack final after last /\ charged f prev t before n g stack final after.
 Proof.
   intros ready run. induction run as
     [f prev state|f prev state g callers t n last stack final move run ih];
-    intros bound u before safe good fixed same active.
-  - exists u,before. do 5 (split; [assumption|]). constructor.
-  - destruct (step _ _ fixed same _ _ _ ready safe good bound active) as
-      [other stack' next final' after actual agrees stable reduced live'|result state' stop _ _ _|stop _];
-      try congruence.
-    rewrite actual in move. injection move as -> -> ->.
-    pose proof (step_safe all f prev state) as ok. rewrite actual in ok.
-    destruct (ih (proj2 (proj1 ok) bound) final' after (proj2 ok s safe)
-      (M.advance _ _ _ _ _ _ _ _ _ good actual) stable agrees live')
-      as (u' & cfg & sound & permission & layout' & view & active' & more).
-    exists u',cfg. do 5 (split; [assumption|]).
-    pose proof (M.next_step _ _ _ f prev state good) as move. rewrite actual in move.
-    eapply charge; [exact fixed|exact same|exact active|exact move|exact reduced|exact more].
+    intros u before here.
+  - exists u,before. split; [assumption|constructor].
+  - pose proof (progress _ _ _ _ _ ready here) as one. rewrite move in one.
+    destruct one as (after & v & [transition reduced] & there).
+    destruct (ih v after there) as (z & cfg & finish & more).
+    exists z,cfg. split; [assumption|].
+    destruct here as (_ & _ & _ & fixed & same & active).
+    eapply charge; [exact fixed|exact same|exact active|exact transition|exact reduced|exact more].
 Qed.
 
 (* For any finite allowance, compare the actual invocation in a store
@@ -404,13 +442,7 @@ Definition observed m addr a args budget reply u :=
     ((k = n /\ reply = (Err (Exhausted,t),billed (fst budget) (snd budget) n)) \/
      (k < n /\ snd reply = billed (fst budget) (snd budget) (S k) /\
       M.step plan all g stack t (Done (fst reply)) /\
-      ((fst reply = Err (Exhausted,t) /\
-         (length stack = 1023 \/ exists cap data, output t = Some (cap,data) /\ length data = cap)) \/
-       (exists result state, fst reply = FrameExecution.returned state result /\
-         StateAccess.agrees state u /\
-         (match result with Some vs => map typeof vs = outputs | None => True end) /\
-         path (at_channel (output t) cfg)
-           (at_channel (output state) (tt,u,root,FunctionExecution.result_code result)))))).
+      terminal stack t cfg u (fst reply))).
 
 Lemma linked_entry m addr a args budget :
   linked -> nth_error all (fst addr) = Some m -> p addr a (Tf (map typeof args) outputs) ->
@@ -458,36 +490,40 @@ Proof.
     rewrite <- billed_steps. now destruct reply.
 Qed.
 
+Lemma begin_call addr a args :
+  linked -> C.confined plan quota all s -> StateAccess.agrees s w ->
+  p addr a (Tf (map typeof args) outputs) ->
+  exists cfg, aligned (start addr (map word args) (result_tags outputs)) [] s cfg w /\
+    path (at_channel (output s) (invoke w root a args)) (at_channel (output s) cfg).
+Proof.
+  intros ready safe same provided.
+  destruct (enter_target (output s) w root _ _ _ _ ready eq_refl provided)
+    as (target & id & cfg & here & decl & entered & reduction).
+  exists cfg. split; [|exact reduction]. split.
+  - split; [|auto]. apply StoreEffects.initial; [exact (C.images _ _ _ _ safe)|exact (C.capacity _ _ _ _ safe)].
+  - split; [assumption|]. split; [apply Nat.le_0_l|]. split; [reflexivity|]. split; [assumption|].
+    exists root,outputs,cfg,(fun x => x). split; [constructor|now split].
+Qed.
+
 Theorem execution m addr a args budget :
   linked -> C.confined plan quota all s -> StateAccess.agrees s w ->
   nth_error all (fst addr) = Some m -> p addr a (Tf (map typeof args) outputs) ->
   exists u, observed m addr a args budget (run all addr (map word args) s budget) u.
 Proof.
   intros ready safe same loaded provided.
-  destruct (enter_target (output s) w root _ _ _ _ ready eq_refl provided)
-    as (target & id & cfg & here & decl & entered & reduction).
-  rewrite loaded in here. injection here as <-.
+  destruct (begin_call _ _ _ ready safe same provided)
+    as (cfg & begun & reduction).
   rewrite (linked_entry m addr a args budget ready loaded provided).
   unfold observed. set (n := allowance m addr budget).
   set (f := start addr (map word args) (result_tags outputs)).
-  assert (live w f [] cfg) as begun.
-  { exists root,outputs,cfg,(fun x => x). split; [constructor|now split]. }
-  assert (protected all s s) as good.
-  { split; [|auto]. apply StoreEffects.initial; [exact (C.images _ _ _ _ safe)|exact (C.capacity _ _ _ _ safe)]. }
   destruct (charge_entry all m addr (map word args) (result_tags outputs) s budget)
     as (k & g & stack & t & run & bound & ended).
-  destruct (prefix_path _ _ _ _ _ _ _ ready run (Nat.le_0_l _) w cfg good safe eq_refl same begun)
-    as (u & last & sound & permit & fixed & view & active & steps).
+  destruct (prefix_path _ _ _ _ _ _ _ ready run w cfg begun) as (u & last & here & steps).
+  pose proof (progress _ _ _ _ _ ready here) as one.
+  destruct here as (_ & _ & _ & fixed & view & active).
   exists u,k,g,stack,t,last,cfg. do 5 (split; [assumption|]).
   destruct ended as [cut|(short & done & bill)]; [now left|right].
-  do 2 (split; [assumption|]). split.
-  { rewrite <- done. now apply (M.next_step _ _ quota). }
-  destruct (step _ _ fixed view _ _ _ ready sound permit bound active)
-    as [next prev state final after more _ _ _ _|result state stop paired reduced typed|stop exhausted].
-  - congruence.
-  - right. exists result,state. injection (eq_trans (eq_sym done) stop) as eq.
-    split; [exact eq|]. exact (conj paired (conj typed reduced)).
-  - left. injection (eq_trans (eq_sym done) stop) as eq. split; [exact eq|exact exhausted].
+  do 2 (split; [assumption|]). now rewrite done in one.
 Qed.
 
 (* Erase the charges and compose the entry, live frames and terminal
@@ -518,6 +554,128 @@ Proof.
   intros (k & g & stack & t & cfg & first & _ & fixed & view & _ & _ & done).
   split; [assumption|]. destruct done as [(_ & ->)|(_ & _ & _ & [(-> & _)|(result & state & -> & paired & _)])];
     try exact view. now destruct result.
+Qed.
+
+Inductive finite : activation -> list activation -> store -> config -> store_record ->
+    outcome -> list store -> Prop :=
+| ended f prev t cfg u out :
+    aligned f prev t cfg u -> stopped f prev t cfg u out ->
+    finite f prev t cfg u out [StoreEffects.final_store out]
+| followed f prev t cfg u g stack state next v out states :
+    aligned f prev t cfg u -> edge f prev t cfg g stack state next ->
+    finite g stack state next v out states ->
+    finite f prev t cfg u out (state :: states).
+
+Theorem finite_exact f prev t cfg u out states :
+  linked -> aligned f prev t cfg u ->
+  (finite f prev t cfg u out states <-> MachineTrace.Derives all f prev t out states).
+Proof.
+  intros ready initial. split.
+  - clear initial. intros run. induction run as
+      [f prev t cfg u out [_ [good _]] [move _]|
+       f prev t cfg u g stack state next v out states here [move _] rest ih].
+    + cbn [MachineTrace.Derives]. rewrite (M.replay_step _ _ _ _ _ _ _ good move). auto.
+    + destruct here as [_ [good _]]. cbn [MachineTrace.Derives].
+      rewrite (M.replay_step _ _ _ _ _ _ _ good move). split; [reflexivity|].
+      exact ih.
+  - revert f prev t cfg u initial. induction states as [|state states ih];
+      intros f prev t cfg u here run; [contradiction|].
+    pose proof (progress _ _ _ _ _ ready here) as one.
+    cbn [MachineTrace.Derives] in run.
+    destruct (step_once all f prev t) as [g stack after|done].
+    + destruct run as [-> tail]. destruct one as (next & v & move & there).
+      eapply followed; [exact here|exact move|exact (ih _ _ _ _ _ there tail)].
+    + destruct run as [-> [-> ->]]. now apply ended.
+Qed.
+
+(* One coherent stream of guest or host steps. Each edge carries a
+   reduction path, which may be reflexive for administrative work. *)
+CoInductive infinite : activation -> list activation -> store -> config -> store_record -> Prop :=
+| continues f prev t cfg u g stack state next v :
+    aligned f prev t cfg u -> edge f prev t cfg g stack state next ->
+    infinite g stack state next v -> infinite f prev t cfg u.
+
+Theorem infinite_exact f prev t cfg u :
+  linked -> aligned f prev t cfg u ->
+  (infinite f prev t cfg u <-> ~ exists out states, MachineTrace.Derives all f prev t out states).
+Proof.
+  intros ready initial. split.
+  - clear initial. intros stream (out & states & run).
+    revert f prev t cfg u stream run. induction states as [|state states ih];
+      intros f prev t cfg u stream run; [contradiction|].
+    destruct stream as [f prev t cfg u g stack after next v [_ [safe _]] [move _] rest].
+    cbn [MachineTrace.Derives] in run. rewrite (M.replay_step _ _ _ _ _ _ _ safe move) in run.
+    exact (ih _ _ _ _ _ rest (proj2 run)).
+  - revert f prev t cfg u initial. cofix again. intros f prev t cfg u here never.
+    pose proof (progress _ _ _ _ _ ready here) as one.
+    destruct (step_once all f prev t) as [g stack state|done] eqn:move.
+    + destruct one as (next & v & step & there).
+      eapply continues; [exact here|exact step|].
+      apply (again _ _ _ _ _ there). intros (out & states & run).
+      apply never. exists out,(state :: states). cbn [MachineTrace.Derives]. now rewrite move.
+    + exfalso. apply never. exists done,[StoreEffects.final_store done].
+      cbn [MachineTrace.Derives]. rewrite move. auto.
+Qed.
+
+(* Cutting the stream at any n gives the actual live state and its
+   corresponding WasmCert configuration, with every prior charge. *)
+Theorem cut_stream n f prev t cfg u :
+  infinite f prev t cfg u ->
+  exists g stack state next v,
+    charged f prev t cfg n g stack state next /\ aligned g stack state next v /\
+    MachineTrace.Prefix all f prev t n state /\
+    evaluate n all f prev t = (Err (Exhausted,state),0).
+Proof.
+  revert f prev t cfg u. induction n as [|n ih]; intros f prev t cfg u stream.
+  - exists f,prev,t,cfg,u. split; [constructor|]. split; [now inversion stream|now split].
+  - destruct stream as [f prev t cfg u g stack after next v
+      (_ & safe & _ & fixed & view & active) [step reduced] rest].
+    destruct (ih _ _ _ _ _ rest) as
+      (last & saved & state & final & z & charges & live' & prefix' & cut).
+    exists last,saved,state,final,z. split.
+    + eapply charge; eassumption.
+    + split; [assumption|]. cbn [MachineTrace.Prefix evaluate].
+      rewrite (M.replay_step _ _ _ _ _ _ _ safe step). now split.
+Qed.
+
+(* Observation of Exhausted alone cannot characterize an infinite run.
+   A terminal resource failure leaves one unused step when retried
+   with a budget one larger than the length of the finite trace. *)
+Theorem all_cuts f prev t cfg u :
+  linked -> aligned f prev t cfg u ->
+  (infinite f prev t cfg u <->
+   forall n, exists state, evaluate n all f prev t = (Err (Exhausted,state),0)).
+Proof.
+  intros ready here. split.
+  - intros stream n. destruct (cut_stream n _ _ _ _ _ stream)
+      as (g & stack & state & next & v & _ & _ & _ & cut). now exists state.
+  - intros cuts. apply (proj2 (infinite_exact _ _ _ _ _ ready here)).
+    intros (out & states & run).
+    destruct (cuts (length states + 1)) as [state cut].
+    assert (evaluate (length states + 1) all f prev t = (out,1)) as done.
+    { apply MachineTrace.exact. left. now exists states. }
+    congruence.
+Qed.
+
+Definition unmetered addr a args :=
+  let f := start addr (map word args) (result_tags outputs) in
+  exists cfg, path (at_channel (output s) (invoke w root a args)) (at_channel (output s) cfg) /\
+    aligned f [] s cfg w /\
+    (forall out states,
+      finite f [] s cfg w out states <-> MachineTrace.Derives all f [] s out states) /\
+    (infinite f [] s cfg w <-> ~ exists out states, MachineTrace.Derives all f [] s out states) /\
+    (infinite f [] s cfg w <->
+      forall n, exists state, evaluate n all f [] s = (Err (Exhausted,state),0)).
+
+Theorem without_fuel addr a args :
+  linked -> C.confined plan quota all s -> StateAccess.agrees s w ->
+  p addr a (Tf (map typeof args) outputs) -> unmetered addr a args.
+Proof.
+  intros ready safe paired provided.
+  destruct (begin_call _ _ _ ready safe paired provided) as (cfg & here & enter).
+  exists cfg. split; [assumption|]. split; [assumption|]. split.
+  - intros out states. now apply finite_exact.
+  - split; [now apply infinite_exact|now apply all_cuts].
 Qed.
 End Program.
 
@@ -556,7 +714,8 @@ Definition simulated plan pages limit :=
     let final := StoreEffects.final_store (fst reply) in
     exists m u, nth_error all (fst addr) = Some m /\
       observed all s w p plan root results m addr a args budget reply u /\
-      ready all final u p /\ C.stage plan pages limit (all,final,snd reply).
+      ready all final u p /\ C.stage plan pages limit (all,final,snd reply) /\
+      unmetered all s w p plan pages root results addr a args.
 
 Theorem staged plan pages limit :
   Forall C.suitable plan -> simulated plan pages limit.
@@ -572,6 +731,7 @@ Proof.
   - split; [|exact view]. eapply retained; [exact linked_ok| |exact fixed].
     exact (proj1 (proj1 (run_safety all addr (map word args) s budget
       (C.images _ _ _ _ safe) (C.capacity _ _ _ _ safe)))).
-  - eapply C.returned with (out:=fst reply) (addr:=addr) (args:=map word args);
+  - split; [|now apply without_fuel].
+    eapply C.returned with (out:=fst reply) (addr:=addr) (args:=map word args);
       [exact stage|now unfold reply; destruct (run _ _ _ _ _)].
 Qed.

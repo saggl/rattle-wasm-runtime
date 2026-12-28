@@ -76,7 +76,9 @@ installation and after calls with the public 64-bit argument format.
 [Coq replays](tests/MixedBatch.v) each startup and passes the
 resulting store from one request to the next, including indirect calls
 to byte capabilities. For every matching starting store, the metered
-replay rules admit exactly the runtime model's report.
+replay rules admit exactly the runtime model's report. For each typed
+entry, [Coq](tests/MixedCalls.v) also relates finite and infinite runs
+to the mixed execution rules without choosing a fuel budget.
 
 The [reference rules](tests/Reference.v) use WasmCert reductions and
 explicit rules for 36 numeric instructions and five signed loads.
@@ -2314,6 +2316,21 @@ joins the entry, live steps and final transition into one path.
 `MixedCalls.replay` recovers the invocation result and its exact
 fuel charge from this evidence. A fuel cut leaves the next operation
 unexecuted. A terminal step consumes one more unit of fuel.
+
+For the same typed entry, `MixedCalls.without_fuel` starts from one
+configuration for all budgets. `finite_exact` proves that terminating
+mixed traces and the translated `Machine.Derives` relation agree on
+the outcome and every intermediate store. `infinite_exact` constructs
+an infinite sequence of paired steps exactly when no such finite trace
+exists. `cut_stream` gives the live stack, store and matching configuration
+after any finite number of steps. A call-depth or output limit ends a
+finite trace. With one extra unit of fuel it leaves that unit unused.
+An infinite execution consumes every finite allowance.
+
+Each paired step requires a guest or authorized host transition and a
+matching WasmCert path. The path may take zero reductions for bookkeeping.
+The converse applies to these paired steps. It remains open whether every
+independently chosen WasmCert execution has such a pairing.
 
 [MixedLinking.staged](tests/MixedLinking.v) constructs the closures and
 resolves function imports at every stage, including before startup.
