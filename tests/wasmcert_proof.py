@@ -841,6 +841,114 @@ def fill(name, rules, definitions, clauses):
     return proof
 
 
+def core_constructor(name, rule):
+    """Translate a Core index mnemonic to its WasmCert constructor, independently of its opcode."""
+    name = name.replace(r"\K{", "").replace("}", "").replace("\\", "").lower()
+    tag, op = name.split(".")
+    if rule in ("load", "loadn", "store", "storen"):
+        kind, width, sign = re.fullmatch(r"(load|store)(8|16|32)?(?:_([su]))?", op).groups()
+        packed = "None"
+        if width:
+            t = f"Tp_i{width}"
+            packed = f"(Some ({t}, SX_{sign.upper()}))" if sign else f"(Some {t})"
+        return f"BI_{kind} T_{tag} {packed}"
+    stem, _, suffix = op.partition("_")
+    if rule == "cvtop":
+        source, _, sign = suffix.partition("_")
+        if stem == "wrap":
+            sign = "u"  # WasmCert represents i32.wrap_i64 as unsigned conversion.
+        kind = "reinterpret" if stem == "reinterpret" else "convert"
+        signed = f"(Some SX_{sign.upper()})" if sign else "None"
+        return f"BI_cvtop T_{tag} CVO_{kind} T_{source} {signed}"
+    if rule == "testop":
+        return f"BI_testop T_{tag} TO_{op}"
+    family = {"unop": "UO", "binop": "BO", "relop": "RO"}[rule]
+    if stem in ("fmin", "fmax"):
+        stem = stem[1:]
+    operator = f"{family}{tag[0].upper()}_{stem}"
+    if suffix:
+        operator = f"({operator} SX_{suffix.upper()})"
+    return f"BI_{rule} T_{tag} ({rule.capitalize()}_{tag[0]} {operator})"
+
+
+def core_signature(effect):
+    tags = {r"\I32": 127, r"\I64": 126, r"\F32": 125, r"\F64": 124}
+    src, dest = re.fullmatch(r"\[(.*)\] \\to \[(.*)\]", effect).groups()
+    inputs = [tags[t] for t in src.split("~")] if src else []
+    # The index lists operands bottom first. AnTT pops the top first.
+    top, second = reversed([64] * (2 - len(inputs)) + inputs)
+    return top, second, tags[dest] if dest else 64
+
+
+def instruction_index(grammar, index):
+    # Core §5.4 gives two productions for if. Else and end delimit
+    # instruction sequences and have their own rows in the index.
+    productions = re.findall(r"^     \\hex\{([0-9A-F]{2})\}([^&]+)&\\Rightarrow& ([^~\s]+)", grammar, re.M)
+    names = {}
+    for code, body, name in productions:
+        op = int(code, 16)
+        if op in names and (name != names[op] or name != r"\IF" or r"\hex{05}" not in body):
+            raise ValueError(f"Unexpected duplicate production for {op:#x}")
+        if name in (r"\IF", r"\BLOCK", r"\LOOP") and not body.rstrip().endswith(r"\hex{0B}"):
+            raise ValueError(f"Unexpected delimiter for {name}")
+        names[op] = name
+    if len(productions) != 171 or len(names) != 170 or 5 in names or 11 in names:
+        raise ValueError("Unexpected Core 1.0 instruction grammar")
+    names.update({5: r"\ELSE", 11: r"\END"})
+    memory, numeric, effects = [], [], []
+    rows = [line for line in index.splitlines() if r"\hex{" in line]
+    if len(rows) != 192:
+        raise ValueError("Expected index rows for bytes 00 through BF")
+    for op, row in enumerate(rows):
+        fields = re.findall(r":math:`([^`]+)`", row)
+        code = rf"\hex{{{op:02X}}}"
+        if row.startswith("(reserved)") and fields == [code] and op not in names:
+            continue
+        if len(fields) < 2 or fields[1] != code or fields[0].split("~")[0] != names.get(op):
+            raise ValueError(f"Core index disagrees with binary grammar at {op:#x}")
+        if op < 0x28:
+            continue
+        effects.append(core_signature(fields[2]))
+        if op <= 0x3E or op >= 0x45:
+            rule, = re.findall(r"<valid-([^>]+)>", row)
+            ctor = core_constructor(names[op], rule)
+            (memory if op <= 0x3E else numeric).append(ctor)
+    expected = [effect for _, effect in proof_table("memory_rows")]
+    expected += [(64, 64, 127), (127, 64, 127)] + signatures()
+    for op, (effect, row) in enumerate(zip(effects, expected, strict=True), 0x28):
+        if effect != row:
+            raise ValueError(f"Stack effect for {op:#x} differs from Core: {row} vs {effect}")
+    return sorted(names), memory, numeric
+
+
+def core_instructions():
+    rev, digest = Path(__file__).with_name("core-version").read_text().split()
+    with source("WebAssembly/spec", rev, digest) as archive:
+        root = f"spec-{rev}/document/core"
+        grammar = archive.extractfile(f"{root}/binary/instructions.rst").read().decode()
+        index = archive.extractfile(f"{root}/appendix/index-instructions.rst").read().decode()
+    ops, memory, numeric = instruction_index(grammar, index)
+    return Path(__file__).with_name("CoreInstructions.v").read_text() + f"""
+Example indexed_memory : memory_ops = [{"; ".join(memory)}].
+Proof. reflexivity. Qed.
+
+Example indexed_numeric : numeric_ops = [{"; ".join(numeric)}].
+Proof. reflexivity. Qed.
+
+Definition indexed_opcodes := [{"; ".join(map(str, ops))}].
+Local Transparent Nat.pow Nat.div Nat.modulo.
+
+Theorem indexed_immediates op :
+  op < 256 ->
+  (In op indexed_opcodes <-> exists bs limit n, immediate op bs limit = Some n).
+Proof.
+  refine (index_exact indexed_opcodes _ _ op).
+  - reflexivity.
+  - intros. reflexivity.
+Qed.
+"""
+
+
 def stack_proof():
     # Coq checks the explicit rows by conversion without parsing pretty-printed terms.
     numeric = "; ".join(map(str, signatures()))
@@ -1161,7 +1269,7 @@ def prove(work):
         "LinkedPlacement": Path(__file__).with_name("LinkedPlacement.v").read_text(),
         "LinkedStartup": linked_startup(),
         "LinkedRequests": linked_requests(),
-        "CoreInstructions": Path(__file__).with_name("CoreInstructions.v").read_text(),
+        "CoreInstructions": core_instructions(),
         "CoreFunctions": Path(__file__).with_name("CoreFunctions.v").read_text(),
         "CoreInitializers": Path(__file__).with_name("CoreInitializers.v").read_text(),
         "CoreSections": Path(__file__).with_name("CoreSections.v").read_text(),
@@ -1202,6 +1310,7 @@ def prove(work):
     audit.check_returncode()
     check_context(audit.stdout)
     audit_commands(work, paths)
+    print("Checked the 172 assigned bytes, 84 reserved bytes and numeric and memory opcodes against Core 1.0")
     print("Checked 159 non-control and 11 control instruction typing rules and whole-function typing")
     print("Checked AnTT module framing, imports, tables, memories, globals and function validation")
     print("Checked exports, start, element and data sections against WasmCert module validation")

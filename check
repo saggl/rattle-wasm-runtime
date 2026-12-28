@@ -29,7 +29,7 @@ fetch() {
 }
 
 rattle=3237c1496bb7566637d2bacf51c67d8c984d4e56
-spec=977f97014c962f7bd1291fcc6d28b41a924882bf
+read -r spec spec_sha256 < tests/core-version
 archive=rattle-${rattle:0:9}.tar.zst
 if [[ -f $build/$archive ]]; then
     # Keep working offline with the original rattleup release.
@@ -55,7 +55,7 @@ tar -xzf "$build/$tools" -C "$work" --no-same-owner --no-same-permissions \
 # One archive pins the entire Core 1.0 suite. Expose only the WAST fixtures.
 suite=spec-$spec.tar.gz
 fetch "$suite" "https://codeload.github.com/WebAssembly/spec/tar.gz/$spec" \
-    492f9a90dda9536d687746185f329c96a35226e5386ff82b331098d9070179a2
+    "$spec_sha256"
 mkdir "$work/fixtures"
 tar -xzf "$build/$suite" -C "$work/fixtures" --no-same-owner --no-same-permissions \
     --strip-components=3 --wildcards "spec-$spec/test/core/*.wast"

@@ -1779,6 +1779,17 @@ of the comparison. The runtime validates the flat tokens directly.
   immediate fields, nested arms and delimiters. A local index is just an
   unsigned integer in the grammar. Typing proves that the decoder's early
   index check cannot reject a valid instruction, even inside a nested arm.
+  The [comparison script](tests/wasmcert_proof.py) reads the
+  [binary grammar](https://github.com/WebAssembly/spec/blob/977f97014c962f7bd1291fcc6d28b41a924882bf/document/core/binary/instructions.rst)
+  and [instruction index](https://github.com/WebAssembly/spec/blob/977f97014c962f7bd1291fcc6d28b41a924882bf/document/core/appendix/index-instructions.rst)
+  from the [same revision](tests/core-version) as the official tests.
+  Coq checks that exactly 172 byte values, including `else` and `end`,
+  allow an immediate in some context. The other 84 always fail.
+  It also checks the constructors for all 123 numeric operators and
+  23 loads and stores against the translated mnemonics. The script
+  compares the stack effects for bytes 0x28 through 0xBF. These checks
+  cover opcode assignments and types. The meaning of each operation
+  and the translation of the specification still need review.
 * [CoreFunctions](tests/CoreFunctions.v) connects signatures, declarations
   and sized bodies. It expands runs of locals and checks the combined
   count against the 32-bit limit.

@@ -337,3 +337,31 @@ Proof.
 Qed.
 
 Print Assumptions expression_exact.
+
+(* Test membership with the empty block type or a zero immediate.
+   The negative direction quantifies over every possible suffix and
+   local bound, including those for which the probe alone would miss. *)
+Definition sample op := if opens op then [64] else repeat 0 8.
+Definition recognized op :=
+  match immediate op (sample op) 1 with Some _ => true | None => false end.
+
+Lemma index_exact ops :
+  filter recognized (seq 0 256) = ops ->
+  (forall bs limit,
+    let absent := filter (fun op => negb (recognized op)) (seq 0 256) in
+    map (fun op => immediate op bs limit) absent = repeat None (length absent)) ->
+  forall op, op < 256 ->
+    (In op ops <-> exists bs limit n, immediate op bs limit = Some n).
+Proof.
+  intros <- rejected op bound. rewrite filter_In.
+  assert (byte : In op (seq 0 256)) by (apply in_seq; lia).
+  split.
+  - intros [_ present]. unfold recognized in present.
+    destruct (immediate op (sample op) 1) as [n|] eqn:ok; [now exists (sample op),1,n|discriminate].
+  - intros (bs & limit & n & ok). split; [assumption|].
+    destruct (recognized op) eqn:hit; [reflexivity|].
+    pose proof (in_map (fun op => immediate op bs limit) _ op
+      (proj2 (filter_In (fun op => negb (recognized op)) op (seq 0 256))
+        (conj byte (proj2 (Bool.negb_true_iff _) hit)))) as bad.
+    cbv beta in bad. rewrite ok, rejected in bad. apply repeat_spec in bad. discriminate.
+Qed.
