@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Check Lean's arithmetic, execution and command theorems against the current AnTT equations."""
+import argparse
 import os
 from pathlib import Path
 import re
@@ -430,7 +431,32 @@ def check_assumptions(theorems, report):
             raise ValueError(f"Unexpected Lean assumptions for {theorem}: {extra}")
 
 
+def check_claims(lean, env):
+    """Check the reviewed types, then require Lean to reject each altered type."""
+    path = root / "lean/Claims.lean"
+    subprocess.run([*lean, path], env=env, check=True)
+    source = path.read_text()
+    for before, after in [
+        ("(_params :", "(_same : ts.length = xs.length) (_params :"),
+        ("r.1 + 8 ≤", "r.1 + 7 ≤"),
+        ("24 * rows.length", "16 * rows.length"),
+        ("Fits 64 xs", "Fits 32 xs"),
+        ("command r = v ↔", "command r = v →"),
+        ("limit + 3712", "limit + 3713"),
+    ]:
+        if source.count(before) != 1:
+            raise ValueError(f"Stale claim mutation: {before}")
+        changed = subprocess.run([*lean, "--stdin"], env=env, input=source.replace(before, after),
+                                 text=True, capture_output=True)
+        if changed.returncode != 1 or "error: type mismatch" not in changed.stdout:
+            raise ValueError(f"Expected type mismatch for {after}: {changed.stdout} {changed.stderr}")
+        print(f"Rejected claim change: {before} -> {after}")
+
+
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--replay", type=Path, help="pinned lean4export executable")
+    args = parser.parse_args()
     check("Integer.lean", definitions(), "specs/Integer.antt")
     check("Load.lean", load_definitions(), "specs/Linear.antt")
     check("Write.lean", store_definitions(), "specs/Linear.antt and specs/Lib.antt")
@@ -517,6 +543,10 @@ def main():
         print(audit.stdout, end="")
         audit.check_returncode()
         check_assumptions(theorems, audit.stdout)
+        check_claims(lean, env)
+        if args.replay:
+            from replay import replay
+            replay(args.replay.resolve(), env, list(modules), theorems)
 
 
 if __name__ == "__main__":

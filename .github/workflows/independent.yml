@@ -1,0 +1,61 @@
+name: Independent Lean checks
+on: workflow_dispatch
+permissions:
+  contents: read
+
+jobs:
+  processor:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: anthropics/crypto-notes
+          ref: a9d52cd52f439085d5bcb306a8c318cd258878e9
+          path: notes
+          sparse-checkout: notes/000015-processor-model/lean/Isa
+          persist-credentials: false
+      - name: Compare instruction lengths and mnemonics with note 000015
+        run: |
+          archive=lean-4.34.1-linux.tar.zst
+          curl -fsSL --retry 3 "https://github.com/leanprover/lean4/releases/download/v4.34.1/$archive" -o "$archive"
+          echo "47bf4bbd78f70c2e9670598ab7124d92b6efb7330ff33e5fbb4030f6fd72e4e4  $archive" | sha256sum --check
+          tar --zstd -xf "$archive"
+          export PATH="$PWD/lean-4.34.1-linux/bin:$PATH"
+          sed -n '/^def code : List Nat :=/,/\]/p' lean/Arguments.lean | sed 's/def code/def arguments/' > inputs
+          sed -n '/^def code : List Nat :=/,/\]/p' lean/Relocate.lean | sed 's/def code/def relocation/' >> inputs
+          sed '/^-- INPUTS$/r inputs' tests/Processor.lean > "$RUNNER_TEMP/Processor.lean"
+          cd notes/notes/000015-processor-model/lean
+          lake build +Isa.X86.Decode:olean
+          lake env lean --run "$RUNNER_TEMP/Processor.lean"
+
+  replay:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: leanprover/lean4export
+          ref: 20c4a64aa1b76f7c79a6db15d089084359f8c3dc
+          path: exporter
+          persist-credentials: false
+      - name: Export with the project toolchain and replay with con-leche and nanoda
+        run: |
+          archive=lean-4.35.0-linux.tar.zst
+          curl -fsSL --retry 3 "https://github.com/leanprover/lean4/releases/download/v4.35.0/$archive" -o "$archive"
+          echo "7289597a44543246c9227b8cae501767e095ce17f6d448b95fc4a8dc97268f6d  $archive" | sha256sum --check
+          tar --zstd -xf "$archive" lean-4.35.0-linux/bin/{con-leche,nanoda_bin}
+          version=$(sed 's/^leanprover\/lean4:v//' lean/lean-toolchain)
+          archive="lean-$version-linux.tar.zst"
+          curl -fsSL --retry 3 "https://github.com/leanprover/lean4/releases/download/v$version/$archive" -o "$archive"
+          echo "af71a2569a9f68337de2434829b3008cd8e32c436e9cb6bd8c84a2c2ba3585c9  $archive" | sha256sum --check
+          tar --zstd -xf "$archive"
+          export PATH="$PWD/lean-$version-linux/bin:$PWD/lean-4.35.0-linux/bin:$PATH"
+          (cd exporter && lake build lean4export)
+          python3 -B tests/lean_proof.py --replay exporter/.lake/build/bin/lean4export
