@@ -31,7 +31,7 @@ THEOREMS = ["argumentsDecoded", "relocationDecoded", "ProcessorRun.run_loaded", 
             "ProcessorSlots.entry_stack", "ProcessorSlots.growth_stack",
             "ProcessorSlots.growth_count", "ProcessorSlots.returned_inputs",
             "ProcessorSlots.returned_growth", "ProcessorSlots.resumes_saved",
-            "ProcessorResize.rejects"]
+            "ProcessorResize.rejects", "ProcessorResizeEnter.enters"]
 BYTE_THEOREMS = [f"ProcessorByte.{name}" for name in ("decoded", "rejects", "cmp_effect", "test_effect")]
 MOVUPS_THEOREMS = [f"ProcessorMovups.{name}" for name in
                    ("decoded", "rejects", "load_effect", "store_effect", "register_effect")]
@@ -134,7 +134,8 @@ def resize_sources():
     return {
         "ProcessorResizeMachine": source.replace("-- INPUTS",
             f"def bs : List Byte := [{', '.join(map(str, data))}].map (BitVec.ofNat 8)"),
-        "ProcessorResize": (ROOT / "tests/ProcessorResize.lean").read_text(),
+        **{name: (ROOT / f"tests/{name}.lean").read_text()
+           for name in ("ProcessorResize", "ProcessorResizeEnterMachine", "ProcessorResizeEnter")},
     }
 
 
@@ -273,7 +274,7 @@ def main():
             for module, source in {**unary_sources(), **division_sources(), **comparison_sources()}.items():
                 (work / f"{module}.lean").write_text(source)
         (work / "ProcessorSuite.lean").write_text(
-            "import ProcessorArguments\nimport ProcessorRelocate\nimport ProcessorResolution\nimport ProcessorGlobal\nimport ProcessorCall\nimport ProcessorSlots\nimport ProcessorResize\nimport ProcessorCoverage\n" +
+            "import ProcessorArguments\nimport ProcessorRelocate\nimport ProcessorResolution\nimport ProcessorGlobal\nimport ProcessorCall\nimport ProcessorSlots\nimport ProcessorResize\nimport ProcessorResizeEnter\nimport ProcessorCoverage\n" +
             "".join(f"import {module}\n" for module, _ in additions))
         for module, source in argument_sources().items():
             (work / f"{module}.lean").write_text(source)
@@ -305,6 +306,8 @@ def main():
                                                    "ProcessorSlots.returned_growth", "ProcessorSlots.resumes_saved"]),
                                ("ProcessorResizeMachine", []),
                                ("ProcessorResize", ["ProcessorResize.rejects"]),
+                               ("ProcessorResizeEnterMachine", []),
+                               ("ProcessorResizeEnter", ["ProcessorResizeEnter.enters"]),
                                ("ProcessorCoverage", coverage_claims),
                                *additions,
                                ("ProcessorSuite", [])]:
@@ -901,6 +904,29 @@ def check_slots_enter_claims(lean, env):
 
 
 def check_resize_claims(lean, env):
+    check_statement(lean, env, "ProcessorResizeEnterClaims", [
+        ('(_empty :', '(_fixedStack : s.reg 4 = 0) (_empty :'),
+        ('(_empty : s.reg 2 = 0)', '(_empty : True)'),
+        ('(_size : s.reg 8 = 8)', '(_size : s.reg 8 = 16)'),
+        ('0 < (s.reg 1).toNat', '0 ≤ (s.reg 1).toNat'),
+        ('(s.reg 1).toNat < 2^60', '(s.reg 1).toNat ≤ 2^60'),
+        ('(s.reg 1).toNat < 2^60', '(s.reg 1).toNat < 2^61'),
+        ('(_loaded : ∀ k b, bs[k]? = some b → s.mem (base + BitVec.ofNat 64 k) = b)', '(_loaded : True)'),
+        ('s.rip = base)', 's.rip = base+1)'),
+        ('(out.reg 6).toNat = (s.reg 1).toNat*8', '(out.reg 6).toNat = (s.reg 1).toNat*4'),
+        ('out.reg 2 = s.reg 9', 'out.reg 2 = s.reg 8'),
+        ('out.reg 7 = base-50992', 'out.reg 7 = base-50984'),
+        ('out.rip = base-3872', 'out.rip = base-3864'),
+        ('out.reg 4 = s.reg 4 ∧', 'out.reg 4 = s.reg 4+8 ∧'),
+        ('out.mem = s.mem', 'True'),
+        ('[0,1,2,6,7,10,16,17,18,19]', '[0,1,2,4,6,7,10,16,17,18,19]'),
+        ('[0,1,2,6,7,10,16,17,18,19]', '[0,1,2,6,7,10,14,16,17,18,19]'),
+        ('Observer.standard', '[]'),
+        ('e.size = 0', 'e.size ≤ 8'),
+        ('base.toNat + 172 ≤', 'base.toNat + 171 ≤'),
+        ('(e.rip-base).toNat < 172', '(e.rip-base).toNat < 171'),
+        ('(e.rip-base).toNat < 172', 'True'),
+    ])
     check_statement(lean, env, "ProcessorResizeCoverageClaims", [
         ('(172,48,.complete)', '(171,48,.complete)'),
         ('(172,48,.complete)', '(172,47,.complete)'),

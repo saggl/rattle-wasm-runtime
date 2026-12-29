@@ -119,7 +119,7 @@ def main():
     for name in ("Compose", "SailX86"):
         config.append(f'\n[[lean_lib]]\nname = "{name}"\nglobs = ["{name}.+"]')
     runtime = {}
-    runtime_modules = ["SailUnary", "SailDivision32", "SailDivision64", "SailComparison", "SailRelocate", "SailArguments", "SailResolution", "SailGlobal", "SailCall", "SailSlots", "SailResize"] if args.extension else []
+    runtime_modules = ["SailUnary", "SailDivision32", "SailDivision64", "SailComparison", "SailRelocate", "SailArguments", "SailResolution", "SailGlobal", "SailCall", "SailSlots", "SailResize", "SailResizeEnter"] if args.extension else []
     if args.extension:
         runtime = {**unary_sources(), **division_sources(), **comparison_sources(), **relocation_sources(), **argument_sources(), **lookup_sources(), **call_sources(), **slots_sources(), **resize_sources(),
                    **{name: Path(__file__).with_name(f"{name}.lean").read_text()
@@ -730,6 +730,61 @@ def main():
             ('k < 172+14', 'k < 172'),
             ('T.can (·.x)', 'T.can (·.r)'),
             ('(fun e => e.size = 0 ∨', '(fun e => True ∨'),
+            ('SailX86.Rel T out τ ∧', 'True ∧'),
+        ], cwd=work)
+        check_statement(["lake", "env", "lean", "-DwarningAsError=true"], env, "SailResizeEnterClaims", [
+            ('(_empty :', '(_fixedStack : s.reg 4 = 0) (_empty :'),
+            ('(_empty : s.reg 2 = 0)', '(_empty : True)'),
+            ('(_size : s.reg 8 = 8)', '(_size : s.reg 8 = 16)'),
+            ('0 < (s.reg 1).toNat', '0 ≤ (s.reg 1).toNat'),
+            ('(s.reg 1).toNat < 2^60', '(s.reg 1).toNat ≤ 2^60'),
+            ('(s.reg 1).toNat < 2^60', '(s.reg 1).toNat < 2^61'),
+            ('(_loaded : ∀ k b, bs[k]? = some b → s.mem (base + BitVec.ofNat 64 k) = b)', '(_loaded : True)'),
+            ('s.rip = base)', 's.rip = base+1)'),
+            ('(out.reg 6).toNat = (s.reg 1).toNat*8', '(out.reg 6).toNat = (s.reg 1).toNat*4'),
+            ('out.reg 2 = s.reg 9', 'out.reg 2 = s.reg 8'),
+            ('out.reg 7 = base-50992', 'out.reg 7 = base-50984'),
+            ('out.rip = base-3872', 'out.rip = base-3864'),
+            ('out.reg 4 = s.reg 4 ∧', 'out.reg 4 = s.reg 4+8 ∧'),
+            ('out.mem = s.mem', 'True'),
+            ('[0,1,2,6,7,10,16,17,18,19]', '[0,1,2,4,6,7,10,16,17,18,19]'),
+            ('[0,1,2,6,7,10,16,17,18,19]', '[0,1,2,6,7,10,14,16,17,18,19]'),
+            ('Observer.standard', '[]'),
+            ('e.size = 0', 'e.size ≤ 8'),
+            ('base.toNat + 172 ≤', 'base.toNat + 171 ≤'),
+            ('(_relation : SailX86.Rel T s σ)', '(_relation : True)'),
+            ('k < 172+14', 'k < 172'),
+            ('T.can (·.x)', 'T.can (·.r)'),
+            ('(a-base).toNat < 172', '(a-base).toNat < 171'),
+            ('SailX86.Has σ s.mem a)', 'True)'),
+            ('SailX86.Rel T out τ ∧', 'True ∧'),
+        ], cwd=work)
+        check_statement(["lake", "env", "lean", "-DwarningAsError=true"], env, "SailResizeEnterHostedClaims", [
+            ('(_empty :', '(_fixedStack : s.reg 4 = 0) (_empty :'),
+            ('(_empty : s.reg 2 = 0)', '(_empty : True)'),
+            ('(_size : s.reg 8 = 8)', '(_size : s.reg 8 = 16)'),
+            ('0 < (s.reg 1).toNat', '0 ≤ (s.reg 1).toNat'),
+            ('(s.reg 1).toNat < 2^60', '(s.reg 1).toNat ≤ 2^60'),
+            ('(s.reg 1).toNat < 2^60', '(s.reg 1).toNat < 2^61'),
+            ('(_loaded : ∀ k b, bs[k]? = some b → s.mem (base + BitVec.ofNat 64 k) = b)', '(_loaded : True)'),
+            ('s.rip = base)', 's.rip = base+1)'),
+            ('(out.reg 6).toNat = (s.reg 1).toNat*8', '(out.reg 6).toNat = (s.reg 1).toNat*4'),
+            ('out.reg 2 = s.reg 9', 'out.reg 2 = s.reg 8'),
+            ('out.reg 7 = base-50992', 'out.reg 7 = base-50984'),
+            ('out.rip = base-3872', 'out.rip = base-3864'),
+            ('out.reg 4 = s.reg 4 ∧', 'out.reg 4 = s.reg 4+8 ∧'),
+            ('out.mem = s.mem', 'True'),
+            ('[0,1,2,6,7,10,16,17,18,19]', '[0,1,2,4,6,7,10,16,17,18,19]'),
+            ('[0,1,2,6,7,10,16,17,18,19]', '[0,1,2,6,7,10,14,16,17,18,19]'),
+            ('Observer.standard', '[]'),
+            ('e.size = 0', 'e.size ≤ 8'),
+            ('base.toNat + 172 + 14', 'base.toNat + 172'),
+            ('≤ 2^21)', '≤ 2^22)'),
+            ('[Loc.cf,Loc.zf,Loc.sf,Loc.of]', '[Loc.cf,Loc.zf,Loc.sf]'),
+            ('< 2^16)', '< 2^17)'),
+            ('SailX86.Rel T s σ ∧', 'True ∧'),
+            ('k < 172+14', 'k < 172'),
+            ('T.can (·.x)', 'T.can (·.r)'),
             ('SailX86.Rel T out τ ∧', 'True ∧'),
         ], cwd=work)
     if args.exporter:

@@ -1365,7 +1365,7 @@ text formatting are outside the proofs.
 The [native tests](tests/decoder.py) locate 62 symbols with GNU
 `readelf`. They compare 25,579 bytes with Lean across 36 complete
 symbol bodies and the relocation loop in `_start`. The build checks
-57 relative target offsets. The proofs below
+58 relative target offsets. The proofs below
 specify which paths and behaviors the byte checks cover. Run
 [the build](#build-and-test) and the [Lean checks](#lean-4-checks)
 on the same revision to reproduce both checks.
@@ -1965,6 +1965,11 @@ workflow runs two additional checks inspired by
   outside the signed size limit. These paths preserve memory and return
   without calling the heap. Their Sail correspondence retains the system
   premises; successful allocation and reallocation remain open.
+  [ProcessorResizeEnter](tests/ProcessorResizeEnter.lean) follows a valid,
+  nonempty request for eight-byte elements on an empty vector to the real
+  heap entry, with exact size and alignment arguments and unchanged memory
+  and RSP. Its Sail transfer needs no stack bound. Heap execution, allocation
+  success and ownership remain open.
   With the reviewed processor extension, [ProcessorUnary](tests/ProcessorUnary.lean)
   proves the complete 278-byte integer-unary routine against AnTT
   `unary_integer`. It covers every opcode byte and 64-bit input value,
@@ -1998,7 +2003,7 @@ workflow runs two additional checks inspired by
   in one list still unsupported. Its supported prefixes contain 5,368
   instructions with defined semantics. Con-leche replays both suites. The extension includes Sail
   instruction correspondence. The native Mac checks also replay all 23 reported
-  Sail claims plus thirty runtime execution and witness claims and their 33,383 declarations
+  Sail claims plus thirty-two runtime execution and witness claims and their 33,450 declarations
   with con-leche, including the complete general simulation proof. Establishing
   Sail's setup premises for the actual process remains open. Decoder coverage does not
   prove execution of those routines.

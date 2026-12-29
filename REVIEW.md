@@ -266,6 +266,17 @@ covering the rejection condition, result and system premises. The successful
 allocation paths and `resize_or_abort` remain outside these proofs; this does
 not discharge the saved-state obligations above.
 
+The [heap-entry statement](tests/ProcessorResizeEnterClaims.lean) takes an
+empty buffer, eight-byte elements and `0 < count < 2^60` through both size
+checks to the actual heap entry. Review the external labels for the LEA
+at byte 111 and jump at byte 124, and the ELF target comparison. RSI must
+contain the natural product, RDX the original alignment, and RSP and memory
+must be preserved. The trace has no data access; a stack-bound premise
+would unnecessarily restrict this theorem. Twenty-one processor and
+fifty-one [Sail](tests/SailResizeEnterClaims.lean)/[witness](tests/SailResizeEnterHostedClaims.lean)
+mutations protect the exact boundary. No heap instruction is executed and
+no allocation postcondition is assumed or discharged.
+
 [ProcessorUnary.result](tests/ProcessorUnary.lean) proves the complete
 278-byte, 87-instruction unary routine with the reviewed processor extension.
 In [the machine proof](tests/ProcessorUnaryMachine.lean), `linked` connects
@@ -375,7 +386,7 @@ fuel failure in the original arithmetic certificate. Its exponent premise
 and arbitrary mantissa must remain unchanged. Six
 [SailFloatClaims](tests/SailFloatClaims.lean) mutations protect the statement.
 The Sail runner exports all 23 names in its checked statement/axiom record
-and the thirty runtime execution and witness claims. Con-leche accepts their 33,383
+and the thirty-two runtime execution and witness claims. Con-leche accepts their 33,450
 declarations in verified mode, including `simulates`, `walks`, state witnesses
 and call-contract corollaries. The feature vocabulary now also includes LZCNT;
 review its meaning and the extended enabled/disabled witnesses. The new TZCNT
