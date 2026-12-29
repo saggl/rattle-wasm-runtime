@@ -94,6 +94,20 @@ def leb128_sources():
     return sources
 
 
+def immediate_sources():
+    """Use the ELF-matched interpreter immediate-argument block."""
+    sources = {module: (ROOT / f"tests/{module}.lean").read_text()
+               for module in ("ProcessorImmediateMachine", "ProcessorImmediateBlocks",
+                              "ProcessorImmediateState", "ProcessorImmediateResume", "ProcessorImmediate")}
+    source = sources["ProcessorImmediateMachine"]
+    if source.count("-- INPUTS\n") != 1:
+        raise ValueError("Missing or duplicate immediate-argument proof marker")
+    data = lean_bytes((ROOT / "lean/InstructionCode.lean").read_text(), "immediateCode")
+    sources["ProcessorImmediateMachine"] = source.replace("-- INPUTS",
+        f"def bs : List Byte := [{', '.join(map(str, data))}].map (BitVec.ofNat 8)")
+    return sources
+
+
 def argument_sources():
     """Share the current AnTT argument equations with the processor and Sail proofs."""
     source = (ROOT / "tests/ProcessorArguments.lean").read_text()
@@ -375,7 +389,10 @@ def main():
                      ("ProcessorCloneCapacity", ["ProcessorCloneCapacity.result"]),
                      ("ProcessorCloneAllocate", ["ProcessorCloneAllocate.reserve", "ProcessorCloneAllocate.saved_words",
                                                 "ProcessorCloneAllocate.capacity_size", "ProcessorCloneAllocate.footprint",
-                                                "ProcessorCloneAllocate.result"])] if extended else []
+                                                "ProcessorCloneAllocate.result"]),
+                     ("ProcessorImmediateMachine", []), ("ProcessorImmediateBlocks", []),
+                     ("ProcessorImmediateState", []), ("ProcessorImmediateResume", []),
+                     ("ProcessorImmediate", ["ProcessorImmediate.result", "ProcessorImmediate.input_preserved"])] if extended else []
         theorems = [*THEOREMS, *coverage_claims, *[name for _, names in additions for name in names]]
         (work / "ProcessorCoverage.lean").write_text(inventory)
         for module, source in relocation_sources().items():
@@ -383,7 +400,7 @@ def main():
         for module, _ in additions:
             (work / f"{module}.lean").write_text((ROOT / f"tests/{module}.lean").read_text())
         if extended:
-            for module, source in {**unary_sources(), **division_sources(), **comparison_sources(), **vector_copy_sources(), **large_copy_sources()}.items():
+            for module, source in {**unary_sources(), **division_sources(), **comparison_sources(), **vector_copy_sources(), **large_copy_sources(), **immediate_sources()}.items():
                 (work / f"{module}.lean").write_text(source)
         (work / "ProcessorSuite.lean").write_text(
             "import ProcessorArguments\nimport ProcessorRelocate\nimport ProcessorResolution\nimport ProcessorGlobal\nimport ProcessorCall\nimport ProcessorSlots\nimport ProcessorResize\nimport ProcessorResizeEnter\nimport ProcessorHeap\nimport ProcessorResizeHeap\nimport ProcessorResizeOrAbortAllocate\nimport ProcessorSlotsAllocate\nimport ProcessorCopy\nimport ProcessorCopySelect\nimport ProcessorCloneEnter\nimport ProcessorCloneImages\nimport ProcessorCloneMetadata\nimport ProcessorCloneReserve\nimport ProcessorCloneResume\nimport ProcessorCloneZero\nimport ProcessorCopyReturn\nimport ProcessorCopyFinish\nimport ProcessorCoverage\nimport ProcessorConstant\nimport ProcessorLeb128\n" +
@@ -480,6 +497,7 @@ def check_claims(lean, env, extended):
     check_copy_return_claims(lean, env)
     check_copy_finish_claims(lean, env)
     if extended:
+        check_immediate_claims(lean, env)
         check_vector_copy_claims(lean, env)
         check_large_copy_claims(lean, env)
         check_copy_loop_claims(lean, env)
@@ -2885,6 +2903,51 @@ def check_leb128_claims(lean, env):
         ('e.addr.toNat+8 ≤', 'e.addr.toNat+7 ≤'),
         ('if e.isStore then 0 else 8', 'if e.isStore then 8 else 8'),
         ('(ProcessorRun.image bs).Runs base e', '(ProcessorRun.image bs).Runs (base+1) e'),
+    ])
+
+
+def check_immediate_claims(lean, env):
+    check_statement(lean, env, "ProcessorImmediateClaims", [
+        ('(u : Nat → Loc → W),', '(u : Nat → Loc → W), base = 0 →'),
+        ('(ProcessorRun.image bs).In base s.mem →', 'True →'),
+        ('(ProcessorRun.image ProcessorLeb128.bs).In (base-49980) s.mem →', 'True →'),
+        ('s.rip = base →', 's.rip = base+1 →'),
+        ('(s.mem.word (s.reg 4+80) 8 0).toNat = xs.length', '(s.mem.word (s.reg 4+72) 8 0).toNat = xs.length'),
+        ('(s.reg 4).toNat < 2^63', '(s.reg 4).toNat < 2^64'),
+        ('(s.reg 15).toNat+160 ≤', '(s.reg 15).toNat+128 ≤'),
+        ('∀ a ∈ pointers (s.mem.word (s.reg 4+72) 8 0) xs,', '∀ a ∈ pointers (s.mem.word (s.reg 4+80) 8 0) xs,'),
+        ('Bytes s.mem (s.mem.word (s.reg 4+72) 8 0) xs →', 'Bytes s.mem (s.mem.word (s.reg 4+80) 8 0) xs →'),
+        ('∀ i < 59,', '∀ i < 58,'),
+        ('∀ i < 161,', '∀ i < 160,'),
+        ('runM X86.fetch Observer.standard', 'runM X86.fetch []'),
+        ('RuntimeLeb128.u32_prefix (xs.map BitVec.toNat)', 'RuntimeLeb128.unsigned (2^31) (xs.map BitVec.toNat)'),
+        ('out.rip = base+2287', 'out.rip = base+2286'),
+        ('out.reg 0 = 0 ∧', 'out.reg 0 = 2 ∧'),
+        ('out.reg 10 = 0', 'out.reg 10 = 2'),
+        ('s.mem (s.reg 4+168) = 17', 'out.mem (s.reg 4+168) = 17'),
+        ('then base+59 else base+218', 'then base+218 else base+59'),
+        ('out.reg 0 = 1 ∧', 'out.reg 0 = 2 ∧'),
+        ('out.reg 10 = 1 ∧', 'out.reg 10 = 2 ∧'),
+        ('(out.reg 2).toNat = v', '(out.reg 0).toNat = v'),
+        ('(out.reg 9).toNat = v', '(out.reg 8).toNat = v'),
+        ('(out.reg 5).toNat = v', '(out.reg 6).toNat = v'),
+        ('(out.reg 1).toNat = k', '(out.reg 2).toNat = k'),
+        ('out.reg 3 = s.reg 3', 'out.reg 3 = s.reg 5'),
+        ('out.reg 4 = s.reg 4', 'out.reg 4 = s.reg 4+8'),
+        ('[0,1,2,4,5,6,7,9,10,16,17,18,19]', '[0,1,2,4,5,6,7,9,10,11,16,17,18,19]'),
+        ('∀ a : W, a.toNat < (s.reg 4).toNat-160', '∀ a : W, a.toNat < (s.reg 4).toNat-128'),
+        ('out.mem a = s.mem a', 'out.mem a = s.mem (a+1)'),
+        ('(e.isStore = false ∧ e.size = 0)', '(e.isStore = true ∧ e.size = 0)'),
+        ('e.addr ∈ pointers (s.mem.word (s.reg 4+72) 8 0) xs', 'e.addr ∈ pointers (s.mem.word (s.reg 4+80) 8 0) xs'),
+        ('(e.size = 8 ∧ (s.reg 4).toNat-160', '(e.size = 4 ∧ (s.reg 4).toNat-160'),
+        ('(s.reg 4).toNat-160 ≤ e.addr.toNat', '(s.reg 4).toNat-128 ≤ e.addr.toNat'),
+        ('e.addr.toNat+8 ≤ (s.reg 4).toNat', 'e.addr.toNat+8 ≤ (s.reg 4).toNat+8'),
+        ('[s.reg 4+72,s.reg 4+80]', '[s.reg 4+80,s.reg 4+88]'),
+        ('e.addr = s.reg 4+168', 'e.addr = s.reg 4+169'),
+        ('(ProcessorRun.image bs).Runs base e', '(ProcessorRun.image bs).Runs (base+1) e'),
+        ('(ProcessorRun.image ProcessorLeb128.bs).Runs (base-49980) e', '(ProcessorRun.image ProcessorLeb128.bs).Runs (base-49979) e'),
+        ('Separate s xs → Bytes s.mem', 'True → Bytes s.mem'),
+        ('Bytes out.mem (pointer s) xs', 'Bytes out.mem (pointer s+1) xs'),
     ])
 
 

@@ -364,12 +364,12 @@ PATH="$LEAN434/bin:$PATH" python3.14 -B tests/sail_proof.py \
   --exporter "$cache/sources/exporter-4.34/.lake/build/bin/lean4export"
 ```
 
-The extended processor suite checks 259 claims, rejects 2,219 statement
-mutations, and replays 13,204 declarations with con-leche in verified mode.
+The extended processor suite checks 261 claims, rejects 2,259 statement
+mutations, and replays 13,320 declarations with con-leche in verified mode.
 The extended Sail build matches its separate 23-theorem statement/axiom
-record and additionally checks seventy-four runtime execution and witness claims.
-It rejects 3,132 statement mutations and replays all 138 Compose/SailX86 modules
-and 104 runtime proof modules with Lean's checker. Its generated-file hashes are identical
+record and additionally checks seventy-six runtime execution and witness claims.
+It rejects 3,166 statement mutations and replays all 138 Compose/SailX86 modules
+and 110 runtime proof modules with Lean's checker. Its generated-file hashes are identical
 to the baseline. This establishes correspondence for the eleven added
 instruction forms under the stated Sail premises, including the added LZCNT
 feature requirement. The routine/loop, internal-block, reservation, resize and
@@ -379,8 +379,8 @@ construct satisfying Sail setups within stated address limits. It does not estab
 Linux process setup or supply native x86 hardware tests.
 
 `--exporter` exports all 23 reported Sail claims, including `simulates`,
-`walks`, the state witnesses and call-contract corollaries, plus the seventy-four
-runtime execution and witness claims. Con-leche accepts all 35,703 declarations in verified mode.
+`walks`, the state witnesses and call-contract corollaries, plus the seventy-six
+runtime execution and witness claims. Con-leche accepts all 35,839 declarations in verified mode.
 During development, byte-identical statement fixtures and mutation lists retain
 their previous mutation results. Every fixture is checked against the current
 imports; changed and added proof modules are rebuilt, and every theorem in the

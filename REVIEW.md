@@ -694,6 +694,24 @@ new processor mutations protect the general and u32-specific contracts;
 31 Sail mutations protect their conditional execution and hosted bounds.
 These results do not execute the caller wrappers or establish Linux setup.
 
+Review [ProcessorImmediate](tests/ProcessorImmediate.lean) against
+`InstructionCode.immediateCode`. Check the pointer and length loads at
+RSP + 72/+80, the callee at block base minus 49,980, and the return address
+at block base plus 25. The proof must derive the callee's five-frame stack
+bound, input representation and loaded image from the original caller
+state. Follow the actual decoder result through the return, preserving
+the original opcode at RSP + 168. Rejection goes to offset 2,287; opcode
+17 selects offset 59 on success, and other opcodes select offset 218.
+Check RBP's zero extension against the decoder's proved u32 value bound.
+
+The [expanded contract](tests/ProcessorImmediateClaims.lean) has forty
+mutations. Inspect the 160-byte writable frame and the instruction-event
+membership in both images. [SailImmediate](tests/SailImmediate.lean) uses
+a 50,039-byte image spanning the two lists; it proves only the actual
+trace within that span. Thirty-four further mutations protect its state,
+page, feature, permission and bounded-witness premises. No continuation
+call or Linux setup is established by these theorems.
+
 Before extending these proofs to another routine, consult the
 [independent coverage audit](PROCESSOR.md). It checks all 100 code lists
 used by the ELF tests. The pinned baseline records gaps in 39 lists; the
@@ -715,7 +733,7 @@ fuel failure in the original arithmetic certificate. Its exponent premise
 and arbitrary mantissa must remain unchanged. Six
 [SailFloatClaims](tests/SailFloatClaims.lean) mutations protect the statement.
 The Sail runner exports all 23 names in its checked statement/axiom record
-and the seventy-four runtime execution and witness claims. Con-leche accepts their 35,703
+and the seventy-six runtime execution and witness claims. Con-leche accepts their 35,839
 declarations in verified mode, including `simulates`, `walks`, state witnesses
 and call-contract corollaries. The feature vocabulary now also includes LZCNT;
 review its meaning and the extended enabled/disabled witnesses. The new TZCNT
