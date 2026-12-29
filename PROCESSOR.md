@@ -41,8 +41,8 @@ Four additional statement mutations distinguish a complete body from an
 unsupported suffix and protect the prefix length and instruction count.
 Together with the argument, relocation, function-address and global-read claims,
 the baseline processor runner rejects 222 altered statements. The original 143
-runtime theorems remain a separate check, with eleven protected statement types
-and 43 mutations, including the [memory contracts](lean/MemoryClaims.lean).
+runtime theorems remain a separate check, with fourteen protected statement types
+and 94 mutations, including the [memory contracts](lean/MemoryClaims.lean).
 
 ## Relocation trace and Sail execution
 

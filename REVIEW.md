@@ -312,6 +312,18 @@ and check `Need.holds`, `needs`, `boot` and `bare` together. Three coverage
 mutations protect the complete `Unary.code` list.
 Compare both coverage records: a newly complete list has a decoding proof, not a new whole-routine execution proof.
 
+The [execution statement checks](lean/ExecutionClaims.lean) expand the helper
+premise of `Evaluate.result` and the allocation, live-buffer preservation and
+step-contract premises of `Execution.result`. They also protect
+`Run.checkedEntry`, including rejection and the code-size bound. Thirty-eight
+mutations cover these three statements. Thirteen additional command mutations
+protect the mode byte, provider stride, installation premise, stack offsets,
+return address, input bytes, request list, page budget and both directions of
+reply recovery. The runtime suite now rejects 94 mutations across fourteen
+statement types. A timeout or elaboration failure is not accepted as a
+mutation rejection: the runner requires a type mismatch. The contracts and
+their remaining assumptions are unchanged.
+
 ## Trace a claim
 
 The runtime [memory statement checks](lean/MemoryClaims.lean) protect

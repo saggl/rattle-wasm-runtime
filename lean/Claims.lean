@@ -50,6 +50,11 @@ open Invocation
 open Entry (Program)
 open Cycle (Resources)
 
+attribute [local irreducible] Execution.helpers Invocation.arrive Wrapper.run
+  Wrapper.readReply Invoke.invoke RequestLoop.helpers Nat.sub
+
+set_option maxRecDepth 8192
+
 example : ∀ (rules : Tick.Rules) (h : Step.Helpers)
     (j : Input) (c : RequestLoop.Calls Program Resources) (rep : RequestLoop.Rep Program Resources)
     (a : Invocation.Helpers)

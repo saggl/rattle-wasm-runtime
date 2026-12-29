@@ -1866,9 +1866,14 @@ conclusion in each expected type and requires Lean to reject the change.
 [MemoryClaims.lean](lean/MemoryClaims.lean) protects five more existing
 block-model contracts: signed constants, loads, write effects, copying and
 allocation. Its 37 mutations cover input representations, address and stack
-bounds, fuel, preserved data and the allocator premise. The runtime suite now
-protects eleven theorem types with 43 mutations. These checks do not replace
-independent processor execution proofs for those memory routines.
+bounds, fuel, preserved data and the allocator premise.
+[ExecutionClaims.lean](lean/ExecutionClaims.lean) adds entry selection, the
+evaluation loop and single-call execution. It expands the cycle-helper and
+allocation/preservation premises instead of hiding them behind a shared
+predicate. Additional command mutations protect input, resource, stack,
+return and result boundaries. The runtime suite protects fourteen theorem
+types with 94 mutations. These checks do not discharge the helper assumptions
+or replace independent processor execution proofs.
 Definitions shared with the proof still need separate review.
 [ProcessorClaims.lean](tests/ProcessorClaims.lean) additionally protects
 the independent argument-execution theorem, spelling out its return

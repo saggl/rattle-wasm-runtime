@@ -77,8 +77,9 @@ ELF tests, checks the Lean version and theorem assumptions, verifies that
 every requested theorem was exported, and invokes con-leche in verified
 mode. It does not execute x86 instructions on the Mac.
 
-The runtime Lean suite now protects eleven theorem statement types with 43
-mutations, including five [memory contracts](lean/MemoryClaims.lean). All 143
+The runtime Lean suite now protects fourteen theorem statement types with 94
+mutations, including five [memory contracts](lean/MemoryClaims.lean) and
+three [execution contracts](lean/ExecutionClaims.lean). All 143
 runtime theorems and their 6,439 declarations still replay with the pinned
 Lean 4.15 exporter and nanoda. No proof statement or toolchain pin changes
 are needed for the additional statement checks.
