@@ -394,6 +394,23 @@ The bounded Sail witness retains the stack separation premise. The proof
 starts at the scalar block, so it leaves caller layout, allocation and path
 selection open.
 
+[ProcessorCopySelect](tests/ProcessorCopySelect.lean) supplies the size-selection
+trace from byte 131, including the comparisons that exclude the sub-word arms.
+Check lengths 8, 16/17, 32/33 and 64/65 against the selected targets and the
+final comparison flags. Its 25 mutations protect the selector independently
+of subsequent instructions that overwrite those flags.
+
+[ProcessorCopyBody](tests/ProcessorCopyBody.lean) connects selection, copying
+and return for 8–128 bytes. In `outside`, check modular distances and the
+entire store span, then follow each decoded block's access list into
+`CopyAccess`. Its bound includes the access size; an in-range start address
+alone is insufficient. `copied_memory` relates every selected block to the
+original source, which supplies code preservation and all saved stack words.
+`runM_append` carries the actual states and shifted unknown-value streams
+through both joins. Forty processor and 97 Sail mutations protect these
+properties and the explicit setup conditions. The preceding allocation and
+frame construction, zero-length exit and loop for larger copies remain open.
+
 [ProcessorUnary.result](tests/ProcessorUnary.lean) proves the complete
 278-byte, 87-instruction unary routine with the reviewed processor extension.
 In [the machine proof](tests/ProcessorUnaryMachine.lean), `linked` connects
@@ -503,7 +520,7 @@ fuel failure in the original arithmetic certificate. Its exponent premise
 and arbitrary mantissa must remain unchanged. Six
 [SailFloatClaims](tests/SailFloatClaims.lean) mutations protect the statement.
 The Sail runner exports all 23 names in its checked statement/axiom record
-and the fifty runtime execution and witness claims. Con-leche accepts their 34,088
+and the fifty-two runtime execution and witness claims. Con-leche accepts their 34,235
 declarations in verified mode, including `simulates`, `walks`, state witnesses
 and call-contract corollaries. The feature vocabulary now also includes LZCNT;
 review its meaning and the extended enabled/disabled witnesses. The new TZCNT
