@@ -1935,6 +1935,13 @@ workflow runs two additional checks inspired by
   every stack access. [SailCall](tests/SailCall.lean) transfers both segments
   with explicit page permissions and bounded model witnesses. Proving the
   intervening callee and composing its return remain open.
+  [ProcessorSlots](tests/ProcessorSlots.lean) proves the existing-capacity path
+  of slot reservation: eight instructions update the count without wrap and
+  return with exact register and memory effects. Its trace stays within the
+  first 24 bytes of the full 177-byte image, avoiding resizing and overflow.
+  [SailSlots](tests/SailSlots.lean) transfers this partial path with explicit
+  setup premises and a bounded model witness. The resize/overflow paths and
+  backing-allocation ownership remain open.
   With the reviewed processor extension, [ProcessorUnary](tests/ProcessorUnary.lean)
   proves the complete 278-byte integer-unary routine against AnTT
   `unary_integer`. It covers every opcode byte and 64-bit input value,
@@ -1968,7 +1975,7 @@ workflow runs two additional checks inspired by
   in one list still unsupported. Its supported prefixes contain 5,320
   instructions with defined semantics. Con-leche replays both suites. The extension includes Sail
   instruction correspondence. The native Mac checks also replay all 23 reported
-  Sail claims plus twenty runtime execution and witness claims and their 33,062 declarations
+  Sail claims plus twenty-two runtime execution and witness claims and their 33,114 declarations
   with con-leche, including the complete general simulation proof. Establishing
   Sail's setup premises for the actual process remains open. Decoder coverage does not
   prove execution of those routines.

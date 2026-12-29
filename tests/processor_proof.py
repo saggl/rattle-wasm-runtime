@@ -23,7 +23,8 @@ THEOREMS = ["argumentsDecoded", "relocationDecoded", "ProcessorRun.run_loaded", 
             "ProcessorGlobal.result", "ProcessorGlobal.reads",
             "ProcessorGlobal.traced", "ProcessorGlobal.traced_reads",
             "ProcessorCall.enters", "ProcessorCall.resumes",
-            "ProcessorCall.entry_stack", "ProcessorCall.resume_stack"]
+            "ProcessorCall.entry_stack", "ProcessorCall.resume_stack",
+            "ProcessorSlots.result", "ProcessorSlots.growth"]
 BYTE_THEOREMS = [f"ProcessorByte.{name}" for name in ("decoded", "rejects", "cmp_effect", "test_effect")]
 MOVUPS_THEOREMS = [f"ProcessorMovups.{name}" for name in
                    ("decoded", "rejects", "load_effect", "store_effect", "register_effect")]
@@ -104,6 +105,16 @@ def call_sources():
         raise ValueError("Missing or duplicate call-boundary proof marker")
     data = lean_bytes((ROOT / "lean/Resolution.lean").read_text(), "callCode")
     return {"ProcessorCall": source.replace("-- INPUTS",
+        f"def bs : List Byte := [{', '.join(map(str, data))}].map (BitVec.ofNat 8)")}
+
+
+def slots_sources():
+    """Keep the complete add_slots bytes, including the unexecuted trap suffix."""
+    source = (ROOT / "tests/ProcessorSlots.lean").read_text()
+    if source.count("-- INPUTS\n") != 1:
+        raise ValueError("Missing or duplicate slot-reservation proof marker")
+    data = lean_bytes((ROOT / "lean/Clone.lean").read_text(), "slotsCode")
+    return {"ProcessorSlots": source.replace("-- INPUTS",
         f"def bs : List Byte := [{', '.join(map(str, data))}].map (BitVec.ofNat 8)")}
 
 
@@ -244,11 +255,11 @@ def main():
             for module, source in {**unary_sources(), **division_sources(), **comparison_sources()}.items():
                 (work / f"{module}.lean").write_text(source)
         (work / "ProcessorSuite.lean").write_text(
-            "import ProcessorArguments\nimport ProcessorRelocate\nimport ProcessorResolution\nimport ProcessorGlobal\nimport ProcessorCall\nimport ProcessorCoverage\n" +
+            "import ProcessorArguments\nimport ProcessorRelocate\nimport ProcessorResolution\nimport ProcessorGlobal\nimport ProcessorCall\nimport ProcessorSlots\nimport ProcessorCoverage\n" +
             "".join(f"import {module}\n" for module, _ in additions))
         for module, source in argument_sources().items():
             (work / f"{module}.lean").write_text(source)
-        for module, source in {**lookup_sources(), **call_sources()}.items():
+        for module, source in {**lookup_sources(), **call_sources(), **slots_sources()}.items():
             (work / f"{module}.lean").write_text(source)
         env = {**os.environ, "LEAN_PATH": os.pathsep.join([tmp, str(model / ".lake/build/lib/lean")])}
         lean = ["lean", "-DwarningAsError=true", f"--root={work}"]
@@ -267,6 +278,7 @@ def main():
                                                     "ProcessorGlobal.traced_reads", "ProcessorGlobal.reads"]),
                                ("ProcessorCall", ["ProcessorCall.enters", "ProcessorCall.resumes",
                                                   "ProcessorCall.entry_stack", "ProcessorCall.resume_stack"]),
+                               ("ProcessorSlots", ["ProcessorSlots.result", "ProcessorSlots.growth"]),
                                ("ProcessorCoverage", coverage_claims),
                                *additions,
                                ("ProcessorSuite", [])]:
@@ -285,6 +297,7 @@ def main():
 
 
 def check_claims(lean, env, extended):
+    check_slots_claims(lean, env)
     check_call_claims(lean, env)
     check_statement(lean, env, "ProcessorRunClaims", [
         ("(e.rip-base).toNat", "(e.addr-base).toNat"),
@@ -739,6 +752,49 @@ def check_claims(lean, env, extended):
             ("undef := [.sf, .of] } : Micro) :=\n  @memory_effect",
              "undef := [] } : Micro) :=\n  @memory_effect"),
         ])
+
+
+def check_slots_claims(lean, env):
+    check_statement(lean, env, 'ProcessorSlotsClaims', [
+        ('(_pc :', '(_fixed : base = 0) (_pc :'),
+        ('(_loaded : (ProcessorRun.image bs).In base s.mem)', '(_loaded : True)'),
+        ('s.rip = base)', 's.rip = base+1)'),
+        ('(_room : (s.mem.word (s.reg 7+16) 8 0).toNat ≤ (s.mem.word (s.reg 7+8) 8 0).toNat ∧',
+         '(_room : True ∧'),
+        ('      (s.reg 6).toNat ≤', '      (s.reg 6).toNat <'),
+        ('(_return : ∀ j < 8,', '(_return : ∀ j < 7,'),
+        ('(_code : ∀ k < 177,', '(_code : ∀ k < 176,'),
+        ('base+BitVec.ofNat 64 k-(s.reg 7+16)', 'base+BitVec.ofNat 64 k+(s.reg 7+16)'),
+        ('(0,cap-old)', '(0,cap+old)'),
+        ('(1,old)', '(1,cap)'),
+        ('(2,cap)', '(2,old)'),
+        ('(4,s.reg 4+8)', '(4,s.reg 4+16)'),
+        ('(.carry 64)', '(.carry 32)'),
+        ('(.ovfAdd 64)', '(.ovfSub 64)'),
+        ('(17,W.ofBool (old+s.reg 6 = 0))', '(17,0)'),
+        ('63 1)', '31 1)'),
+        ('mem := s.mem.write (s.reg 7+16) 8', 'mem := s.mem.write (s.reg 7+8) 8'),
+        ('8 [old+s.reg 6]', '4 [old+s.reg 6]'),
+        ('[old+s.reg 6]', '[old-s.reg 6]'),
+        ('rip := s.mem.word (s.reg 4) 8 0', 'rip := s.mem.word (s.reg 4) 4 0'),
+        ('Observer.standard', '[]'),
+        ('∀ e ∈ es,', '∀ e ∈ ([] : List Event),'),
+        ('e.size = 0 ∧ e.isStore = false', 'e.size = 0 ∧ True'),
+        ('e.size = 8 ∧', 'e.size = 4 ∧'),
+        ('then e.addr = s.reg 7+16', 'then e.addr = s.reg 7+8'),
+        ('[s.reg 7+16,s.reg 7+8,s.reg 4]', '[s.reg 7+16,s.reg 7+8]'),
+        ('(e.rip-base).toNat < 24', '(e.rip-base).toNat < 177'),
+    ])
+    check_statement(lean, env, 'ProcessorSlotsGrowthClaims', [
+        ('(_room :', '(_extra : s.reg 6 = 0) (_room :'),
+        ('      (s.reg 6).toNat ≤', '      (s.reg 6).toNat <'),
+        ('((output s).mem.word', '(s.mem.word'),
+        ('((output s).mem.word (s.reg 7+16) 8 0)', '((output s).mem.word (s.reg 7+16) 4 0)'),
+        ('((output s).mem.word (s.reg 7+16)', '((output s).mem.word (s.reg 7+8)'),
+        ('8 0).toNat+(s.reg 6).toNat ∧', '8 0).toNat+(s.reg 2).toNat ∧'),
+        ('8 0).toNat+(s.reg 6).toNat ≤', '8 0).toNat+(s.reg 6).toNat <'),
+        ('≤ (s.mem.word (s.reg 7+8) 8 0).toNat :=', '≤ (s.mem.word (s.reg 7+16) 8 0).toNat :='),
+    ])
 
 
 def check_call_claims(lean, env):

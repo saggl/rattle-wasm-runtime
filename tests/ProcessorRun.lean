@@ -158,6 +158,19 @@ theorem ReadOnlyRun.trans {env : Env} {s mid out : State}
     (a : ReadOnlyRun env s mid) (b : ReadOnlyRun env mid out) : ReadOnlyRun env s out :=
   RunWith.trans a b
 
+-- Reading back a full word observes the value written, including across address wrap.
+theorem word_write (m : Mem) (p v : W) :
+    (m.write p 8 [v]).word p 8 0 = v := by
+  apply Isa.Abi.eq_of_bytes
+  intro j hj
+  have h := Isa.Abi.word_byte (m.write p 8 [v]) p 8 0 j hj (by simpa using hj)
+  rw [← h]
+  simp only [Mem.write,Nat.mul_zero,Nat.zero_add]
+  have sub : p+BitVec.ofNat 64 j-p = BitVec.ofNat 64 j := by bv_omega
+  rw [sub]
+  simp only [BitVec.toNat_ofNat,Nat.mod_eq_of_lt (by omega : j < 2^64),ite_eq_left hj]
+
+
 def move (s : State) (nx : W) (dst : Loc) (value : W) : State :=
   { s with
     reg := fun l => if l = dst then value else s.reg l

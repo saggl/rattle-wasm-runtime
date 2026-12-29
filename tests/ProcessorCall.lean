@@ -412,20 +412,9 @@ theorem resumes (base : W) (s : State) (u : Nat → Loc → W)
 
 -- Read back the words required by the callee and the resumed caller.
 -- The disjoint stack offsets remain distinct even under modular addressing.
-private theorem word_write_same (m : Mem) (p v : W) :
-    (m.write p 8 [v]).word p 8 0 = v := by
-  apply Isa.Abi.eq_of_bytes
-  intro j hj
-  have h := Isa.Abi.word_byte (m.write p 8 [v]) p 8 0 j hj (by simpa using hj)
-  rw [← h]
-  simp only [Mem.write,Nat.mul_zero,Nat.zero_add]
-  have sub : p+BitVec.ofNat 64 j-p = BitVec.ofNat 64 j := by bv_omega
-  rw [sub]
-  simp only [BitVec.toNat_ofNat,Nat.mod_eq_of_lt (by omega : j < 2^64),ite_eq_left hj]
-
 private theorem load_store_same (m : Mem) (sp v : W) (off : Nat) :
     loadWord (storeWord m sp off v) sp off = v :=
-  word_write_same _ _ _
+  ProcessorRun.word_write _ _ _
 
 private theorem read_return_write (m : Mem) (sp ret : W) (off : Nat) (room : off+16 ≤ 2^64) :
     loadWord (m.write (sp-8) 8 [ret]) sp off = loadWord m sp off := by
@@ -455,7 +444,7 @@ theorem entry_stack (base : W) (s : State) :
   rw [BitVec.sub_add_cancel,show s.reg 4-8+16 = s.reg 4+8 by bv_omega]
   constructor
   · unfold entryMemory
-    exact word_write_same _ _ _
+    exact ProcessorRun.word_write _ _ _
   · suffices h : loadWord (entryMemory base s) (s.reg 4) 0 = s.reg 3 ∧
       loadWord (entryMemory base s) (s.reg 4) 8 = s.reg 4+296 ∧
       loadWord (entryMemory base s) (s.reg 4) 296 = loadWord s.mem (s.reg 4) 56 ∧

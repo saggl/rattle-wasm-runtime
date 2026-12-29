@@ -12,7 +12,7 @@ import subprocess
 
 from lean_proof import check_assumptions
 from processor_model import baseline, extension
-from processor_proof import argument_sources, call_sources, check_statement, comparison_sources, division_sources, lookup_sources, relocation_sources, unary_sources
+from processor_proof import argument_sources, call_sources, check_statement, comparison_sources, division_sources, lookup_sources, relocation_sources, slots_sources, unary_sources
 from replay import check_exported
 
 
@@ -119,9 +119,9 @@ def main():
     for name in ("Compose", "SailX86"):
         config.append(f'\n[[lean_lib]]\nname = "{name}"\nglobs = ["{name}.+"]')
     runtime = {}
-    runtime_modules = ["SailUnary", "SailDivision32", "SailDivision64", "SailComparison", "SailRelocate", "SailArguments", "SailResolution", "SailGlobal", "SailCall"] if args.extension else []
+    runtime_modules = ["SailUnary", "SailDivision32", "SailDivision64", "SailComparison", "SailRelocate", "SailArguments", "SailResolution", "SailGlobal", "SailCall", "SailSlots"] if args.extension else []
     if args.extension:
-        runtime = {**unary_sources(), **division_sources(), **comparison_sources(), **relocation_sources(), **argument_sources(), **lookup_sources(), **call_sources(),
+        runtime = {**unary_sources(), **division_sources(), **comparison_sources(), **relocation_sources(), **argument_sources(), **lookup_sources(), **call_sources(), **slots_sources(),
                    **{name: Path(__file__).with_name(f"{name}.lean").read_text()
                       for name in ["SailReturn", *runtime_modules]}}
         for name, source in runtime.items():
@@ -146,6 +146,7 @@ def main():
         check_assumptions(runtime_claims, assumptions)
         print(assumptions, end="", flush=True)
         claims += runtime_claims
+        check_slots_statements(env, work)
         check_call_statements(env, work)
         check_statement(["lake", "env", "lean", "-DwarningAsError=true"], env, "SailUnaryClaims", [
             ("bs[k]?", "bs[k+1]?"),
@@ -689,6 +690,45 @@ def main():
             list(pool.map(replay, modules))
         kinds = "Compose, SailX86 and runtime" if runtime else "Compose and SailX86"
         print(f"Replayed all {len(modules)} {kinds} modules", flush=True)
+
+
+def check_slots_statements(env, work):
+    common = [
+        ('(_pc :', '(_fixed : base = 0) (_pc :'),
+        ('(_loaded : (ProcessorRun.image bs).In base s.mem)', '(_loaded : True)'),
+        ('s.rip = base)', 's.rip = base+1)'),
+        ('(_room : Room s)', '(_room : True)'),
+        ('(_return : ReturnSeparate s)', '(_return : True)'),
+        ('k < 177+14', 'k < 177'),
+        ('T.can (·.x)', 'T.can (·.r)'),
+        ('Observer.standard', '[]'),
+        ('(ProcessorRun.image bs) base s.mem', '(ProcessorRun.image bs) (base+1) s.mem'),
+        ('e.size = 0 ∧ e.isStore = false', 'e.size = 0 ∧ True'),
+        ('e.size = 8 ∧', 'e.size = 4 ∧'),
+        ('then e.addr = s.reg 7+16', 'then e.addr = s.reg 7+8'),
+        ('(e.rip-base).toNat < 24', '(e.rip-base).toNat < 177'),
+        ('s σ es (output s) τ', 's σ es s τ'),
+        ('SailX86.Rel T (output s) τ', 'True'),
+    ]
+    check_statement(['lake', 'env', 'lean', '-DwarningAsError=true'], env, 'SailSlotsClaims', common + [
+        ('(_code : ∀ k < 177,', '(_code : ∀ k < 176,'),
+        ('(_relation : SailX86.Rel T s σ)', '(_relation : True)'),
+        ('(a-base).toNat < 24', '(a-base).toNat < 23'),
+        ('SailX86.Has σ s.mem a)', 'True)'),
+        ('∀ j < 8, T.can (·.r)', '∀ j < 7, T.can (·.r)'),
+        ('(_writes : ∀ j < 8,', '(_writes : ∀ j < 7,'),
+        ('T.can (·.w)', 'T.can (·.r)'),
+    ], cwd=work)
+    check_statement(['lake', 'env', 'lean', '-DwarningAsError=true'], env, 'SailSlotsHostedClaims', common + [
+        ('base.toNat + 177 + 14', 'base.toNat + 177'),
+        ('≤ 2^21)', '≤ 2^22)'),
+        ('a.toNat+8 ≤ 2^22', 'a.toNat+7 ≤ 2^22'),
+        ('2^21 ≤ (s.reg 7+16).toNat', '0 ≤ (s.reg 7+16).toNat'),
+        ('(s.reg 7+16).toNat+8', '(s.reg 7+16).toNat+7'),
+        ('[Loc.cf,Loc.zf,Loc.sf,Loc.of]', '[Loc.cf,Loc.zf,Loc.sf]'),
+        ('< 2^16)', '< 2^17)'),
+        ('SailX86.Rel T s σ ∧', 'True ∧'),
+    ], cwd=work)
 
 
 def check_call_statements(env, work):

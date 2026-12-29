@@ -164,6 +164,23 @@ the processor statement checks expand the shared exact-state definitions.
 Neither the target's next instruction nor the selected continuation is executed
 by these proofs.
 
+[ProcessorSlots](tests/ProcessorSlots.lean) covers reservation when the current
+capacity suffices. Trace the capacity/count loads, unsigned subtraction and
+comparison to the count update and return. `Room` requires an ordered count
+and capacity and a request within the remaining capacity. `growth` connects
+the written word to a natural-number sum with no wrap. The shared
+`ProcessorRun.word_write` readback lemma also serves the call-stack proofs.
+
+The input image retains all 177 original bytes. Check that the event bound is
+24 bytes, so this path cannot reach resizing, overflow or the unsupported
+`UD2`. Code separation covers the whole image, and return separation covers
+every byte of the original stack word. Thirty-five processor mutations protect
+these conditions and the expanded exact state. [SailSlots](tests/SailSlots.lean)
+adds conditional execution and a bounded model witness with forty-five further
+mutations. Its feature premise follows the executed prefix, while page
+permissions cover the full image plus padding. This partial path proves no
+backing-allocation ownership or behavior of the resize/overflow branches.
+
 [ProcessorUnary.result](tests/ProcessorUnary.lean) proves the complete
 278-byte, 87-instruction unary routine with the reviewed processor extension.
 In [the machine proof](tests/ProcessorUnaryMachine.lean), `linked` connects
@@ -273,7 +290,7 @@ fuel failure in the original arithmetic certificate. Its exponent premise
 and arbitrary mantissa must remain unchanged. Six
 [SailFloatClaims](tests/SailFloatClaims.lean) mutations protect the statement.
 The Sail runner exports all 23 names in its checked statement/axiom record
-and the twenty runtime execution and witness claims. Con-leche accepts their 33,062
+and the twenty-two runtime execution and witness claims. Con-leche accepts their 33,114
 declarations in verified mode, including `simulates`, `walks`, state witnesses
 and call-contract corollaries. The feature vocabulary now also includes LZCNT;
 review its meaning and the extended enabled/disabled witnesses. The new TZCNT

@@ -240,22 +240,22 @@ PATH="$LEAN434/bin:$PATH" python3.14 -B tests/sail_proof.py \
   --exporter "$cache/sources/exporter-4.34/.lake/build/bin/lean4export"
 ```
 
-The extended processor suite checks 154 claims, rejects 472 statement
-mutations, and replays 10,772 declarations with con-leche in verified mode.
+The extended processor suite checks 156 claims, rejects 507 statement
+mutations, and replays 10,817 declarations with con-leche in verified mode.
 The extended Sail build matches its separate 23-theorem statement/axiom
-record and additionally checks twenty runtime execution and witness claims.
-It rejects 556 statement mutations and replays all 138 Compose/SailX86 modules
-and thirty-two runtime proof modules with Lean's checker. Its generated-file hashes are identical
+record and additionally checks twenty-two runtime execution and witness claims.
+It rejects 601 statement mutations and replays all 138 Compose/SailX86 modules
+and thirty-four runtime proof modules with Lean's checker. Its generated-file hashes are identical
 to the baseline. This establishes correspondence for the eleven added
 instruction forms under the stated Sail premises, including the added LZCNT
-feature requirement. The six routine/loop and four internal-block execution
-theorems retain explicit system, page, feature and initial-state premises. Their separate witnesses
+feature requirement. The six routine/loop, four internal-block and partial reservation
+execution theorems retain explicit system, page, feature and initial-state premises. Their separate witnesses
 construct satisfying Sail setups within stated address limits. It does not establish
 Linux process setup or supply native x86 hardware tests.
 
 `--exporter` exports all 23 reported Sail claims, including `simulates`,
-`walks`, the state witnesses and call-contract corollaries, plus the twenty
-runtime execution and witness claims. Con-leche accepts all 33,062 declarations in verified mode.
+`walks`, the state witnesses and call-contract corollaries, plus the twenty-two
+runtime execution and witness claims. Con-leche accepts all 33,114 declarations in verified mode.
 Measured cached-build runs include mutation checks, export, con-leche and
 Lean-checker replay, with two workers:
 
@@ -289,6 +289,9 @@ The call-boundary run replayed 170 modules in 1,043 seconds at 19.2 GiB peak
 RSS, including 556 mutations and the full con-leche replay. Its mutation
 checks used two workers, so its timing is not directly comparable with the
 earlier sequential runs.
+The existing-capacity reservation run replayed 172 modules in 1,128 seconds
+at 19.2 GiB peak RSS, including 601 mutations and the full con-leche replay.
+The processor suites and continuation proof development also ran on the host.
 Use a fresh Sail `--work` directory if the reviewed patch changes.
 
 Keep these obligations separate:
