@@ -78,4 +78,81 @@ theorem hosted (base : W) (s : State)
 
 #print axioms result
 #print axioms hosted
+def ResumeFootprint (base : W) (s : State) (e : Event) : Prop :=
+  ResumeAccess s e ∧ ResumePC base e
+
+theorem resumes (base : W) (s : State) (T : SailX86.Setup) (σ : SailX86.St)
+    (loaded : img.In base s.mem) (pc : s.rip = base+126)
+    (separate : ResumeSeparate s) (code : ResumeCodeSeparate base s)
+    (relation : SailX86.Rel T s σ) (pages : SailX86.Pages T img base)
+    (features : ∀ a, (a-base).toNat ∈ [126,131,136,139,144,148,153,156,19,23] → SailX86.Has σ s.mem a)
+    (reads : ∀ a ∈ [s.reg 4+32,s.reg 4+16,s.reg 4+24,descriptor s+16,s.reg 4+40],
+      ∀ j < 8, T.can (·.r) (a+BitVec.ofNat 64 j))
+    (writes : ∀ a ∈ [descriptor s,descriptor s+8,descriptor s+16],
+      ∀ j < 8, T.can (·.w) (a+BitVec.ofNat 64 j)) :
+    ∃ τ es, SailX86.Goes T Observer.standard img base s.mem (ResumeFootprint base s)
+      s σ es (resumeOutput s) τ ∧ SailX86.Rel T (resumeOutput s) τ := by
+  have allowed e (h : ResumeFootprint base s e) : SailX86.Allowed T e := by
+    intro j hj
+    rcases h.1 with ⟨zero,_⟩ | ⟨size,addr⟩
+    · omega
+    · cases st : e.isStore
+      · rw [st] at addr
+        exact reads e.addr addr j (by omega)
+      · rw [st] at addr
+        exact writes e.addr addr j (by omega)
+  have steps u : ∃ n out es, runM X86.fetch Observer.standard n u s = some (out,es) ∧
+      (out = resumeOutput s ∧ ∀ e ∈ es, ResumePC base e) ∧
+      ∀ e ∈ es, ResumeFootprint base s e ∧ img.Runs base e := by
+    obtain ⟨n,es,ran,safe⟩ := ProcessorSlots.resumes base s u loaded pc separate code
+    refine ⟨n,resumeOutput s,es,ran,⟨rfl,fun e he => (safe e he).2⟩,?_⟩
+    intro e he
+    refine ⟨safe e he,?_⟩
+    have h := (safe e he).2
+    simp only [ResumePC,List.mem_cons,List.mem_nil_iff,or_false] at h
+    change (e.rip-base).toNat < 177
+    omega
+  obtain ⟨τ,out,es,goes,⟨rfl,_⟩,_⟩ :=
+    SailX86.carry SailX86.walks (by decide : .accessMask ∈ Observer.standard)
+      relation pages allowed steps (fun _ _ q e he _ => features e.rip (q.2 e he))
+  exact ⟨τ,es,goes,SailReturn.related goes⟩
+
+theorem resumes_hosted (base : W) (s : State)
+    (loaded : img.In base s.mem) (pc : s.rip = base+126) (separate : ResumeSeparate s)
+    (codeRoom : base.toNat + bs.length + 14 ≤ 2^21)
+    (readRoom : ∀ a ∈ [s.reg 4+32,s.reg 4+16,s.reg 4+24,descriptor s+16,s.reg 4+40], a.toNat+8 ≤ 2^22)
+    (writeRoom : ∀ a ∈ [descriptor s,descriptor s+8,descriptor s+16], 2^21 ≤ a.toNat ∧ a.toNat+8 ≤ 2^22)
+    (flags : ∀ l ∈ [Loc.cf,Loc.zf,Loc.sf,Loc.of], (s.reg l).toNat < 2)
+    (mxcsr : (s.reg Loc.mxcsr).toNat < 2^16) :
+    ∃ T σ τ es, SailX86.Rel T s σ ∧ SailX86.Pages T img base ∧
+      SailX86.Goes T Observer.standard img base s.mem (ResumeFootprint base s) s σ es (resumeOutput s) τ ∧
+      SailX86.Rel T (resumeOutput s) τ := by
+  obtain ⟨T,σ,relation,pages,features,allowed⟩ := SailX86.hosted (I := img) (base := base) codeRoom s flags mxcsr
+  have reads a (ha : a ∈ [s.reg 4+32,s.reg 4+16,s.reg 4+24,descriptor s+16,s.reg 4+40]) j (hj : j < 8) :
+      T.can (·.r) (a+BitVec.ofNat 64 j) := by
+    have bound : (a+BitVec.ofNat 64 j).toNat+1 ≤ 2^22 := by
+      have := readRoom a ha
+      rw [BitVec.toNat_add,BitVec.toNat_ofNat]
+      omega
+    have h := allowed ⟨0,a+BitVec.ofNat 64 j,1,false,[]⟩ (Or.inr ⟨bound,by simp⟩) 0 (by simp)
+    simpa using h
+  have writes a (ha : a ∈ [descriptor s,descriptor s+8,descriptor s+16]) j (hj : j < 8) :
+      T.can (·.w) (a+BitVec.ofNat 64 j) := by
+    have bound : (a+BitVec.ofNat 64 j).toNat+1 ≤ 2^22 ∧ 2^21 ≤ (a+BitVec.ofNat 64 j).toNat := by
+      have := writeRoom a ha
+      rw [BitVec.toNat_add,BitVec.toNat_ofNat]
+      omega
+    have h := allowed ⟨0,a+BitVec.ofNat 64 j,1,true,[]⟩ (Or.inr ⟨bound.1,by simpa using bound.2⟩) 0 (by simp)
+    simpa using h
+  have code : ResumeCodeSeparate base s := by
+    intro a ha k hk
+    have := writeRoom a ha
+    rw [BitVec.toNat_sub,BitVec.toNat_add base (BitVec.ofNat 64 k),BitVec.toNat_ofNat]
+    omega
+  obtain ⟨τ,es,goes,related⟩ := resumes base s T σ loaded pc separate code relation pages
+    (fun a _ => features a) reads writes
+  exact ⟨T,σ,τ,es,relation,pages,goes,related⟩
+
+#print axioms resumes
+#print axioms resumes_hosted
 end SailSlots

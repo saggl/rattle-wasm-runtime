@@ -138,7 +138,9 @@ def main():
     if args.extension:
         runtime_claims = [f"{m}.{n}" for m in runtime_modules
                           for n in (("enters", "resumes", "enters_hosted", "resumes_hosted")
-                                    if m == "SailCall" else ("result", "hosted"))]
+                                    if m == "SailCall" else
+                                    ("result", "hosted", "resumes", "resumes_hosted")
+                                    if m == "SailSlots" else ("result", "hosted"))]
         assumptions = subprocess.check_output(
             ["lake", "env", "lean", "--stdin"], cwd=work, env=env, text=True,
             input="".join(f"import {m}\n" for m in runtime_modules) +
@@ -692,7 +694,52 @@ def main():
         print(f"Replayed all {len(modules)} {kinds} modules", flush=True)
 
 
+def check_slots_resume_statements(env, work):
+    common = [
+        ('(_pc :', '(_fixed : base = 0) (_pc :'),
+        ('(_loaded : (ProcessorRun.image bs).In base s.mem)', '(_loaded : True)'),
+        ('s.rip = base+126)', 's.rip = base+125)'),
+        ('(_stack : ResumeSeparate s)', '(_stack : True)'),
+        ('k < 177+14', 'k < 177'),
+        ('T.can (·.x)', 'T.can (·.r)'),
+        ('Observer.standard', '[]'),
+        ('(ProcessorRun.image bs) base s.mem', '(ProcessorRun.image bs) (base+1) s.mem'),
+        ('e.size = 0 ∧ e.isStore = false', 'e.size = 0 ∧ True'),
+        ('e.size = 8 ∧', 'e.size = 4 ∧'),
+        ('then [descriptor s,descriptor s+8,descriptor s+16]', 'then [descriptor s,descriptor s+8]'),
+        ('else [s.reg 4+32,s.reg 4+16,s.reg 4+24,descriptor s+16,s.reg 4+40]',
+         'else [s.reg 4+32,s.reg 4+16,s.reg 4+24,descriptor s+16]'),
+        ('(e.rip-base).toNat ∈ [126,131,136,139,144,148,153,156,19,23]',
+         '(e.rip-base).toNat ∈ [126,131,136,139,144,148,153,156,19,175]'),
+        ('s σ es (resumeOutput s) τ', 's σ es s τ'),
+        ('SailX86.Rel T (resumeOutput s) τ', 'True'),
+    ]
+    check_statement(['lake', 'env', 'lean', '-DwarningAsError=true'], env, 'SailSlotsResumeClaims', common + [
+        ('∀ k < 177,', '∀ k < 176,'),
+        ('(_relation : SailX86.Rel T s σ)', '(_relation : True)'),
+        ('(a-base).toNat ∈ [126,131,136,139,144,148,153,156,19,23]',
+         '(a-base).toNat ∈ [126,131,136,139,144,148,153,156,19]'),
+        ('SailX86.Has σ s.mem a)', 'True)'),
+        ('∀ j < 8, T.can (·.r)', '∀ j < 7, T.can (·.r)'),
+        ('∀ j < 8, T.can (·.w)', '∀ j < 7, T.can (·.w)'),
+        ('T.can (·.w)', 'T.can (·.r)'),
+        ('8 ≤ (base+BitVec.ofNat 64 k-a)', '8 ≤ (base+BitVec.ofNat 64 k+a)'),
+    ], cwd=work)
+    check_statement(['lake', 'env', 'lean', '-DwarningAsError=true'], env, 'SailSlotsResumeHostedClaims', common + [
+        ('base.toNat + 177 + 14', 'base.toNat + 177'),
+        ('≤ 2^21)', '≤ 2^22)'),
+        ('(_readRoom : ∀ a ∈ [s.reg 4+32,s.reg 4+16,s.reg 4+24,descriptor s+16,s.reg 4+40]',
+         '(_readRoom : ∀ a ∈ [s.reg 4+32,s.reg 4+16,s.reg 4+24,descriptor s+16]'),
+        ('2^21 ≤ a.toNat', '0 ≤ a.toNat'),
+        ('∧ a.toNat+8 ≤ 2^22)', '∧ a.toNat+7 ≤ 2^22)'),
+        ('[Loc.cf,Loc.zf,Loc.sf,Loc.of]', '[Loc.cf,Loc.zf,Loc.sf]'),
+        ('< 2^16)', '< 2^17)'),
+        ('SailX86.Rel T s σ ∧', 'True ∧'),
+    ], cwd=work)
+
+
 def check_slots_statements(env, work):
+    check_slots_resume_statements(env, work)
     common = [
         ('(_pc :', '(_fixed : base = 0) (_pc :'),
         ('(_loaded : (ProcessorRun.image bs).In base s.mem)', '(_loaded : True)'),

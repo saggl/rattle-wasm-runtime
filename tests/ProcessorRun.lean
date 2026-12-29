@@ -170,6 +170,14 @@ theorem word_write (m : Mem) (p v : W) :
   rw [sub]
   simp only [BitVec.toNat_ofNat,Nat.mod_eq_of_lt (by omega : j < 2^64),ite_eq_left hj]
 
+-- A word read is preserved when none of its bytes are written.
+theorem word_outside (m : Mem) (p q v : W)
+    (sep : ∀ j < 8, 8 ≤ (p+BitVec.ofNat 64 j-q).toNat) :
+    (m.write q 8 [v]).word p 8 0 = m.word p 8 0 := by
+  apply Isa.Abi.word_congr
+  intro j hj _
+  simp only [Mem.write,Nat.mul_zero,Nat.zero_add]
+  exact ite_eq_right (Nat.not_lt.mpr (sep j hj))
 
 def move (s : State) (nx : W) (dst : Loc) (value : W) : State :=
   { s with

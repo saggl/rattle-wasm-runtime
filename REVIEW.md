@@ -181,6 +181,23 @@ mutations. Its feature premise follows the executed prefix, while page
 permissions cover the full image plus padding. This partial path proves no
 backing-allocation ownership or behavior of the resize/overflow branches.
 
+The [resize continuation](tests/ProcessorSlotsResumeClaims.lean) starts at
+offset 126 in an arbitrary returned state. Check the descriptor pointer at
+RSP+32, saved request at RSP+24, saved capacity at RSP+16 and return word at
+RSP+40. The final state advances RSP by 48 and retains the pointer, capacity
+and count writes in order. `ResumeSeparate` protects only reads occurring
+after a descriptor write; `ResumeCodeSeparate` covers all three stores and
+the full image. The exact instruction-address set excludes every call and
+the trap suffix. The growth corollary adds the capacity premise explicitly.
+Forty-one new processor mutations protect these statements.
+
+The two Sail continuation statements add forty-six mutations. Their model
+witness retains stack separation, places code below 2 MiB and writable
+descriptor words in 2–4 MiB, and derives code separation from those bounds.
+Neither the processor nor Sail statement establishes that an allocator call
+returns, preserves the saved words, or produces the pointer in RAX. These
+remain obligations for composing the two native paths with the actual callee.
+
 [ProcessorUnary.result](tests/ProcessorUnary.lean) proves the complete
 278-byte, 87-instruction unary routine with the reviewed processor extension.
 In [the machine proof](tests/ProcessorUnaryMachine.lean), `linked` connects
@@ -290,7 +307,7 @@ fuel failure in the original arithmetic certificate. Its exponent premise
 and arbitrary mantissa must remain unchanged. Six
 [SailFloatClaims](tests/SailFloatClaims.lean) mutations protect the statement.
 The Sail runner exports all 23 names in its checked statement/axiom record
-and the twenty-two runtime execution and witness claims. Con-leche accepts their 33,114
+and the twenty-four runtime execution and witness claims. Con-leche accepts their 33,172
 declarations in verified mode, including `simulates`, `walks`, state witnesses
 and call-contract corollaries. The feature vocabulary now also includes LZCNT;
 review its meaning and the extended enabled/disabled witnesses. The new TZCNT

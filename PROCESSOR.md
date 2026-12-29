@@ -27,7 +27,7 @@ the same checks with native ARM64 proof checkers.
 | [Coverage claims](tests/ProcessorCoverage.lean) | The exact supported prefix of every one of the 97 literal code lists used by the ELF checks: 2,690 instructions and 12,584 bytes. |
 | Complete lists | 60 lists, totaling 7,506 bytes, decode completely and each decoded instruction has defined semantics. These include whole routines and individual blocks. |
 | Incomplete lists | 37 lists stop at a decoder gap. Their remaining suffixes are unexamined by this audit. |
-| Independent replay | All 119 processor claims and their dependencies: 5,989 declarations accepted by con-leche in verified mode. |
+| Independent replay | All 121 processor claims and their dependencies: 6,039 declarations accepted by con-leche in verified mode. |
 
 The [coverage record](tests/processor_coverage.tsv) gives each list's total
 size, supported prefix length, instruction count and stopping reason.
@@ -40,7 +40,7 @@ of every byte before reporting `complete`.
 Four additional statement mutations distinguish a complete body from an
 unsupported suffix and protect the prefix length and instruction count.
 Together with the argument, relocation, function-address and global-read claims,
-the baseline processor runner rejects 275 altered statements. The original 143
+the baseline processor runner rejects 316 altered statements. The original 143
 runtime theorems remain a separate check, with fourteen protected statement types
 and 94 mutations, including the [memory contracts](lean/MemoryClaims.lean).
 
@@ -275,6 +275,34 @@ these statements. This is a partial allocator path, leaving the six complete
 routine/loop proofs unchanged. Backing-allocation ownership, resizing, overflow
 and actual process initialization remain open.
 
+## Slot reservation after the resize call
+
+`ProcessorSlots.resumes` starts at offset 126, the resize call's return PC,
+in an arbitrary state. Ten instructions restore the stack pointer, load the
+saved descriptor, write the returned RAX pointer and saved capacity, reload the
+requested count, and jump back to the count update and return. The theorem
+retains all three ordered descriptor writes. It gives the exact register
+file, including arithmetic flags, and returns through the continuation input's
+word at RSP+40 with final RSP advanced by 48. The descriptor, request and
+capacity come from that input's stack offsets 32, 24 and 16 respectively;
+the initial count comes from its descriptor word at offset 16.
+
+The separation premises protect each saved word read after a descriptor
+write, and every store is disjoint from the complete 177-byte code image.
+The trace restricts data accesses to those words and instruction addresses to
+the ten executed offsets, excluding the allocator, overflow handler and `UD2`.
+`resumed_growth` separately proves nonwrapping count growth when the saved
+capacity covers the count and request. Forty-one processor mutations protect
+these statements. The shared `ProcessorRun.word_outside` lemma preserves word
+reads across disjoint writes, including modular addresses.
+
+`SailSlots.resumes` and `resumes_hosted` carry the exact continuation through
+Sail with per-byte read/write permissions and a bounded model witness. Their
+forty-six mutations protect the setup, footprint and final-state relation.
+These are partial-path results. They assume no allocator behavior or return;
+proving the preceding call setup, allocator implementation and relationship
+between the pre-call and returned states remains open.
+
 ## Byte CMP and TEST extension
 
 The patch adds two register forms: byte immediate `CMP` (`80 /7`) and
@@ -396,7 +424,7 @@ bits zero. It has no vector, flag or memory writes. Eleven
 [Sail mutations](tests/SailMovmskpdClaims.lean) protect the encoding, operands,
 widths, reserved fields, bit positions and complete effect. Three coverage
 mutations protect the now-complete `Compare.code` list. The cumulative
-processor suite now rejects 507 statement mutations, including the trace, LZCNT, unary, division and comparison checks.
+processor suite now rejects 548 statement mutations, including the trace, LZCNT, unary, division and comparison checks.
 
 ## LZCNT extension
 
@@ -598,10 +626,10 @@ bytes; 96 lists totaling 25,230 bytes decode completely. All 22 lists
 previously blocked by MOVUPS are complete. VMOVUPS also completes `Clone.code`,
 VANDPS completes `IndirectCode.runsCode`, 32-bit DIV completes `Division.code32`,
 TZCNT plus VMOVMSKPD complete `Compare.code`, and LZCNT completes `Unary.code`.
-All 156 exported processor claims and their 10,817 declarations pass con-leche
+All 158 exported processor claims and their 10,867 declarations pass con-leche
 in verified mode. These counts establish decoder coverage and preserve the
 six routine/loop execution proofs and the function-address, global-read, call-boundary
-and existing-capacity reservation path proofs; they do not prove execution correctness of the other lists.
+and both reservation path proofs; they do not prove execution correctness of the other lists.
 
 The patch proves `SailX86.cmpImmByte`, `testRegByte`, `movupsLoad`,
 `movupsStore`, `vexUpsLoad`, `vexUpsStore`, `vAndps`, `div32`, `tzcnt64`,
@@ -616,14 +644,14 @@ rows, and the extended sample-encoding hash. Fifty-seven Sail statement
 mutations protect the added families and the packing theorem. Sail's system, state-relation,
 access and feature premises still apply.
 
-Con-leche independently accepts all 23 reported claims, the twenty-two runtime execution and witness claims
-and their 33,114 declarations in verified mode. These include the general `simulates` and
+Con-leche independently accepts all 23 reported claims, the twenty-four runtime execution and witness claims
+and their 33,172 declarations in verified mode. These include the general `simulates` and
 `walks` theorems, decoder refinement, enabled/disabled state witnesses,
 encoding checks, and call-contract corollaries. The runner exports the names
 from the checked statement/axiom record and the runtime modules, including
 every dependency. All 138 extended Compose/SailX86 modules and thirty-four runtime
 proof modules also pass Lean-checker replay, which uses Lean's own kernel.
-The combined Sail suite rejects 601 statement mutations. Each runtime witness
+The combined Sail suite rejects 647 statement mutations. Each runtime witness
 discharges its premises for a constructed model setup; establishing the
 correspondence for the actual Linux process remains open.
 

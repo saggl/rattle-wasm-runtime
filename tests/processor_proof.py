@@ -24,7 +24,8 @@ THEOREMS = ["argumentsDecoded", "relocationDecoded", "ProcessorRun.run_loaded", 
             "ProcessorGlobal.traced", "ProcessorGlobal.traced_reads",
             "ProcessorCall.enters", "ProcessorCall.resumes",
             "ProcessorCall.entry_stack", "ProcessorCall.resume_stack",
-            "ProcessorSlots.result", "ProcessorSlots.growth"]
+            "ProcessorSlots.result", "ProcessorSlots.growth",
+            "ProcessorSlots.resumes", "ProcessorSlots.resumed_growth"]
 BYTE_THEOREMS = [f"ProcessorByte.{name}" for name in ("decoded", "rejects", "cmp_effect", "test_effect")]
 MOVUPS_THEOREMS = [f"ProcessorMovups.{name}" for name in
                    ("decoded", "rejects", "load_effect", "store_effect", "register_effect")]
@@ -278,7 +279,8 @@ def main():
                                                     "ProcessorGlobal.traced_reads", "ProcessorGlobal.reads"]),
                                ("ProcessorCall", ["ProcessorCall.enters", "ProcessorCall.resumes",
                                                   "ProcessorCall.entry_stack", "ProcessorCall.resume_stack"]),
-                               ("ProcessorSlots", ["ProcessorSlots.result", "ProcessorSlots.growth"]),
+                               ("ProcessorSlots", ["ProcessorSlots.result", "ProcessorSlots.growth",
+                                                   "ProcessorSlots.resumes", "ProcessorSlots.resumed_growth"]),
                                ("ProcessorCoverage", coverage_claims),
                                *additions,
                                ("ProcessorSuite", [])]:
@@ -754,7 +756,56 @@ def check_claims(lean, env, extended):
         ])
 
 
+def check_slots_resume_claims(lean, env):
+    check_statement(lean, env, 'ProcessorSlotsResumeClaims', [
+        ('(_pc :', '(_fixed : base = 0) (_pc :'),
+        ('(_loaded : (ProcessorRun.image bs).In base s.mem)', '(_loaded : True)'),
+        ('s.rip = base+126)', 's.rip = base+125)'),
+        ('(∀ j < 8, 8 ≤ (s.reg 4+16', '(∀ j < 7, 8 ≤ (s.reg 4+16'),
+        ('[descriptor s,descriptor s+8], ∀ j < 8,', '[descriptor s], ∀ j < 8,'),
+        ('[descriptor s,descriptor s+8,descriptor s+16], ∀ j < 8,', '[descriptor s,descriptor s+8], ∀ j < 8,'),
+        ('s.reg 4+40+BitVec.ofNat 64 j-a', 's.reg 4+40+BitVec.ofNat 64 j+a'),
+        ('∀ k < 177,', '∀ k < 176,'),
+        ('let d := s.mem.word (s.reg 4+32) 8 0', 'let d := s.mem.word (s.reg 4+32) 4 0'),
+        ('let n := s.mem.word (s.reg 4+24)', 'let n := s.mem.word (s.reg 4+16)'),
+        ('let cap := s.mem.word (s.reg 4+16)', 'let cap := s.mem.word (s.reg 4+24)'),
+        ('let old := s.mem.word (d+16)', 'let old := s.mem.word (d+8)'),
+        ('s.mem.write d 8 [s.reg 0]', 's.mem.write d 8 [s.reg 1]'),
+        ('.write (d+8) 8 [cap]', '.write (d+8) 4 [cap]'),
+        ('(0,cap)', '(0,n)'),
+        ('(2,d)', '(2,cap)'),
+        ('(4,s.reg 4+48)', '(4,s.reg 4+40)'),
+        ('(6,n)', '(6,cap)'),
+        ('(7,d)', '(7,n)'),
+        ('(.carry 64)', '(.carry 32)'),
+        ('(.ovfAdd 64)', '(.ovfSub 64)'),
+        ('(17,W.ofBool (old+n = 0))', '(17,0)'),
+        ('63 1)', '31 1)'),
+        ('mem := m.write (d+16) 8 [old+n]', 'mem := m.write (d+16) 8 [old-n]'),
+        ('rip := s.mem.word (s.reg 4+40) 8 0', 'rip := s.mem.word (s.reg 4+40) 4 0'),
+        ('Observer.standard', '[]'),
+        ('∀ e ∈ es,', '∀ e ∈ ([] : List Event),'),
+        ('e.size = 0 ∧ e.isStore = false', 'e.size = 0 ∧ True'),
+        ('e.size = 8 ∧', 'e.size = 4 ∧'),
+        ('then [d,d+8,d+16]', 'then [d,d+8]'),
+        ('s.reg 4+24,d+16,s.reg 4+40]', 's.reg 4+24,d+16]'),
+        ('[126,131,136,139,144,148,153,156,19,23]', '[126,131,136,139,144,148,153,156,19,175]'),
+    ])
+    check_statement(lean, env, 'ProcessorSlotsResumeGrowthClaims', [
+        ('(_room :', '(_extra : requested s = 0) (_room :'),
+        ('8 0).toNat ≤ (s.mem.word (s.reg 4+16)', '8 0).toNat < (s.mem.word (s.reg 4+16)'),
+        ('      (s.mem.word (s.reg 4+24) 8 0).toNat ≤\n        (s.mem.word', '      (s.mem.word (s.reg 4+24) 8 0).toNat <\n        (s.mem.word'),
+        ('((resumeOutput s).mem.word', '(s.mem.word'),
+        ('((resumeOutput s).mem.word (descriptor s+16)', '((resumeOutput s).mem.word (descriptor s+8)'),
+        ('((resumeOutput s).mem.word (descriptor s+16) 8 0)', '((resumeOutput s).mem.word (descriptor s+16) 4 0)'),
+        ('8 0).toNat =\n      (s.mem.word', '8 0).toNat =\n      1+(s.mem.word'),
+        ('(s.mem.word (s.reg 4+24) 8 0).toNat ∧', '(s.mem.word (s.reg 4+16) 8 0).toNat ∧'),
+        ('(s.mem.word (s.reg 4+16) 8 0).toNat :=', '(s.mem.word (s.reg 4+24) 8 0).toNat :='),
+    ])
+
+
 def check_slots_claims(lean, env):
+    check_slots_resume_claims(lean, env)
     check_statement(lean, env, 'ProcessorSlotsClaims', [
         ('(_pc :', '(_fixed : base = 0) (_pc :'),
         ('(_loaded : (ProcessorRun.image bs).In base s.mem)', '(_loaded : True)'),
