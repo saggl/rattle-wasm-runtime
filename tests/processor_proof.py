@@ -31,28 +31,51 @@ TZCNT_THEOREMS = [f"ProcessorTzcnt.{name}" for name in ("decoded", "rejects", "r
 MOVMSKPD_THEOREMS = [f"ProcessorMovmskpd.{name}" for name in ("decoded", "rejects", "effect")]
 LZCNT_THEOREMS = [f"ProcessorLzcnt.{name}" for name in ("decoded", "rejects", "register_effect", "memory_effect")]
 UNARY_THEOREMS = ["ProcessorUnary.result"]
+DIVISION32_THEOREMS = ["ProcessorDivision32.result"]
+
+
+def integer_specification(namespace):
+    """Share the runtime's arithmetic helpers and current AnTT equations."""
+    source = (ROOT / "lean/Integer.lean").read_text()
+    if source.count("-- Begin AnTT equations\n") != 1:
+        raise ValueError("Missing or duplicate integer specification marker")
+    prelude = source.split("-- Begin AnTT equations\n")[0]
+    prelude = prelude.replace("namespace Integer", f"namespace {namespace}").replace("private def", "def")
+    return prelude + definitions() + f"\nend {namespace}\n"
 
 
 def unary_sources():
     """Use the bytes checked against the ELF and the current AnTT equations."""
     machine = (ROOT / "tests/ProcessorUnaryMachine.lean").read_text()
     specification = (ROOT / "tests/ProcessorUnarySpec.lean").read_text()
-    integer = (ROOT / "lean/Integer.lean").read_text()
     if (machine.count("-- INPUTS\n") != 1 or
-            specification.count("-- INTEGER SPECIFICATION\n") != 1 or
-            integer.count("-- Begin AnTT equations\n") != 1):
+            specification.count("-- INTEGER SPECIFICATION\n") != 1):
         raise ValueError("Missing or duplicate unary proof marker")
     data = lean_bytes((ROOT / "lean/Unary.lean").read_text(), "code")
     # Share the arithmetic helpers with the original runtime specification.
     # The dedicated namespace exposes them to the independent correspondence.
-    prelude = integer.split("-- Begin AnTT equations\n")[0]
-    prelude = prelude.replace("namespace Integer", "namespace RuntimeUnary").replace("private def", "def")
-    equations = prelude + definitions() + "\nend RuntimeUnary\n"
+    equations = integer_specification("RuntimeUnary")
     return {
         "ProcessorUnaryMachine": machine.replace("-- INPUTS",
             f"def bs : List Byte := [{', '.join(map(str, data))}].map (BitVec.ofNat 8)"),
         "ProcessorUnarySpec": specification.replace("-- INTEGER SPECIFICATION", equations),
         "ProcessorUnary": (ROOT / "tests/ProcessorUnary.lean").read_text(),
+    }
+
+
+def division32_sources():
+    machine = (ROOT / "tests/ProcessorDivision32Machine.lean").read_text()
+    specification = (ROOT / "tests/ProcessorDivision32Spec.lean").read_text()
+    if (machine.count("-- INPUTS\n") != 1 or
+            specification.count("-- INTEGER SPECIFICATION\n") != 1):
+        raise ValueError("Missing or duplicate division proof marker")
+    data = lean_bytes((ROOT / "lean/Division.lean").read_text(), "code32")
+    return {
+        "ProcessorDivision32Machine": machine.replace("-- INPUTS",
+            f"def bs : List Byte := [{', '.join(map(str, data))}].map (BitVec.ofNat 8)"),
+        "ProcessorDivision32Spec": specification.replace("-- INTEGER SPECIFICATION",
+            integer_specification("RuntimeDivision")),
+        "ProcessorDivision32": (ROOT / "tests/ProcessorDivision32.lean").read_text(),
     }
 
 
@@ -128,7 +151,9 @@ def main():
                      ("ProcessorMovmskpd", MOVMSKPD_THEOREMS),
                      ("ProcessorLzcnt", LZCNT_THEOREMS),
                      ("ProcessorUnaryMachine", []), ("ProcessorUnarySpec", []),
-                     ("ProcessorUnary", UNARY_THEOREMS)] if extended else []
+                     ("ProcessorUnary", UNARY_THEOREMS),
+                     ("ProcessorDivision32Machine", []), ("ProcessorDivision32Spec", []),
+                     ("ProcessorDivision32", DIVISION32_THEOREMS)] if extended else []
         theorems = [*THEOREMS, *coverage_claims, *[name for _, names in additions for name in names]]
         (work / "ProcessorCoverage.lean").write_text(inventory)
         (work / "Processor.lean").write_text(source.replace("-- INPUTS\n", "\n".join(literals) + "\n"))
@@ -138,7 +163,7 @@ def main():
         for module, _ in additions:
             (work / f"{module}.lean").write_text((ROOT / f"tests/{module}.lean").read_text())
         if extended:
-            for module, source in unary_sources().items():
+            for module, source in {**unary_sources(), **division32_sources()}.items():
                 (work / f"{module}.lean").write_text(source)
         (work / "ProcessorSuite.lean").write_text(
             "import ProcessorArguments\nimport ProcessorRelocate\nimport ProcessorResolution\nimport ProcessorGlobal\nimport ProcessorCoverage\n" +
@@ -287,6 +312,34 @@ def check_claims(lean, env, extended):
            ("(278, 87, .complete)", "(278, 87, .decode)")] if extended else []),
     ])
     if extended:
+        check_statement(lean, env, "ProcessorDivision32Claims", [
+            ("bs[k]?", "bs[k+1]?"),
+            ("(_pc :", "(_fixed : base = 0) (_pc :"),
+            ("(_pc :", "(_nonzero : (s.reg 2).toNat % 2^32 ≠ 0) (_pc :"),
+            ("(_pc :", "(_small : (s.reg 6).toNat < 2^32) (_pc :"),
+            ("base.toNat + 232", "base.toNat + 231"),
+            ("(_stackRoom : (s.reg 4).toNat + 8", "(_stackRoom : (s.reg 4).toNat + 7"),
+            ("RuntimeDivision.divide 32", "RuntimeDivision.divide 64"),
+            ("(2^31)", "(2^30)"),
+            ("((s.reg 7).toNat % 256)", "((s.reg 7).toNat % 128)"),
+            ("((s.reg 6).toNat % 2^32)", "((s.reg 7).toNat % 2^32)"),
+            ("((s.reg 2).toNat % 2^32)", "((s.reg 1).toNat % 2^32)"),
+            ("((s.reg 6).toNat % 2^32)", "((s.reg 6).toNat % 2^31)"),
+            ("((s.reg 2).toNat % 2^32)", "((s.reg 2).toNat % 2^31)"),
+            ("| none => out.reg 0 = 0", "| none => True"),
+            ("| some v => out.reg 0 = 1", "| some v => out.reg 0 = 0"),
+            ("(out.reg 2).toNat = v", "(out.reg 1).toNat = v"),
+            ("s.mem.word (s.reg 4) 8 0", "s.mem.word (s.reg 4) 4 0"),
+            ("out.reg 4 = s.reg 4+8", "out.reg 4 = s.reg 4+16"),
+            ("out.mem = s.mem", "True"),
+            ("[0,1,2,4,6,7,8,9,11,16,17,18,19]", "[0,1,2,3,4,6,7,8,9,11,16,17,18,19]"),
+            ("Observer.standard", "[]"),
+            ("e.isStore = false", "True"),
+            ("(s.reg 4).toNat ≤ e.addr.toNat", "True"),
+            ("e.addr.toNat+e.size ≤", "e.addr.toNat ≤"),
+            ("(e.rip-base).toNat < 232", "(e.rip-base).toNat < 231"),
+            ("(e.rip-base).toNat < 232", "True"),
+        ])
         check_statement(lean, env, "ProcessorUnaryClaims", [
             ("bs[k]?", "bs[k+1]?"),
             ("(_pc :", "(_fixed : base = 0) (_pc :"),

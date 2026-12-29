@@ -1909,10 +1909,16 @@ workflow runs two additional checks inspired by
   including rejection, and proves return, stack, memory and register-frame
   conditions. The model's proved symbolic executor checks all fifteen paths
   against the fetched bytes; no handwritten block semantics replace them.
-  [SailUnary](tests/SailUnary.lean) carries this result to Sail execution
-  under explicit system, page, feature and state-relation premises. A
-  separate theorem constructs a satisfying Sail setup within stated
-  address limits; Linux loading remains outside the proof.
+  [ProcessorDivision32](tests/ProcessorDivision32.lean) proves the complete
+  232-byte division helper against AnTT `divide`, with both inputs truncated
+  to 32 bits. Ten kernel-checked certificates cover zero divisors, signed
+  overflow, quotients, remainders and the helper's signed-remainder fallback
+  for other opcode bytes. It proves return, stack, memory, register-frame and
+  access conditions with no assumed callees or nonzero-divisor premise.
+  [SailUnary](tests/SailUnary.lean) and [SailDivision32](tests/SailDivision32.lean)
+  carry these results to Sail execution under explicit system, page, feature
+  and state-relation premises. Separate theorems construct satisfying Sail
+  setups within stated address limits; Linux loading remains outside the proof.
   Con-leche replays these claims in verified mode. The normal build
   matches the byte lists against the ELF. Independent execution proofs
   for the other native routines remain open.
@@ -1922,8 +1928,9 @@ workflow runs two additional checks inspired by
   in one list still unsupported. Its supported prefixes contain 5,320
   instructions with defined semantics. Con-leche replays both suites. The extension includes Sail
   instruction correspondence. The native Mac checks also replay all 23 reported
-  Sail claims and 28,452 declarations with con-leche, including the complete
-  general simulation proof; runtime-specific Sail premises remain open. Decoder coverage does not
+  Sail claims plus four unary/division claims and their 32,057 declarations
+  with con-leche, including the complete general simulation proof. Establishing
+  Sail's setup premises for the actual process remains open. Decoder coverage does not
   prove execution of those routines.
 * [Kernel replay](tests/replay.py) uses the project Lean version to export
   the named theorems and their dependencies. It checks the list of

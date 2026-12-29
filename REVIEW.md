@@ -121,7 +121,8 @@ of the entry conditions remain separate obligations.
 
 [SailUnary.result](tests/SailUnary.lean) applies the Sail correspondence to
 this routine. Review the retained `Image.Runs` facts in `result_in_image`,
-the readable-return-slot argument and the application of `SailX86.carry`.
+the readable-return-slot argument and the application of `SailX86.carry`
+in the shared [SailReturn](tests/SailReturn.lean) bridge.
 `Goes` records the related steps and absence of faults; the final `Rel`
 connects the abstract register and memory result to Sail. The hypotheses
 still require the initial relation, readable/executable image plus fourteen
@@ -129,6 +130,31 @@ bytes, instruction features and readable return slot. `SailUnary.hosted`
 constructs a satisfying model setup under explicit 2 MiB/4 MiB address,
 flag and MXCSR limits. It does not construct an operating-system process.
 Thirty-eight additional statement mutations protect these two boundaries.
+
+[ProcessorDivision32.result](tests/ProcessorDivision32.lean) proves the complete
+232-byte, 80-instruction division helper. Trace its ten kernel-checked
+certificates through `checked_paths`, `valid_path`, `pre_chosen` and
+`values_chosen`. Both RSI and RDX are truncated to 32 bits, while RDI's low
+byte selects the operation. Zero divisors and signed overflow return a
+failure tag; opcode bytes other than 109, 110 and 112 follow the AnTT
+helper's signed-remainder fallback. Do not describe those bytes as rejected.
+The [arithmetic proof](tests/ProcessorDivision32Spec.lean) connects unsigned
+hardware division and sign corrections to the generated AnTT equations.
+No callee contract, nonzero-divisor premise or upper-bit restriction is
+assumed. Twenty-six [statement mutations](tests/ProcessorDivision32Claims.lean)
+protect these inputs, specification parameters, failure and success outputs,
+return, stack, memory, register frame and event bounds. Every instruction
+event lies in the loaded image; nonempty data events read only the original
+return slot. Caller setup and process-level assumptions remain separate.
+
+[SailDivision32](tests/SailDivision32.lean) carries the same result to Sail
+through that bridge. Its conditional theorem retains the initial relation,
+code-page permissions including fourteen trailing bytes, instruction features
+and readable return slot. The hosted theorem constructs a model under the
+same 2 MiB/4 MiB, flag and MXCSR limits as unary. Forty-five additional
+statement mutations protect both theorem boundaries, including the absence
+of a nonzero-divisor premise. The bridge refactor preserves both expanded
+unary statements and their existing mutation checks.
 
 Before extending these proofs to another routine, consult the
 [independent coverage audit](PROCESSOR.md). It checks all 97 code lists
@@ -151,7 +177,7 @@ fuel failure in the original arithmetic certificate. Its exponent premise
 and arbitrary mantissa must remain unchanged. Six
 [SailFloatClaims](tests/SailFloatClaims.lean) mutations protect the statement.
 The Sail runner exports all 23 names in its checked statement/axiom record
-and the two runtime-specific unary claims. Con-leche accepts their 31,834
+and the four runtime-specific unary/division claims. Con-leche accepts their 32,057
 declarations in verified mode, including `simulates`, `walks`, state witnesses
 and call-contract corollaries. The feature vocabulary now also includes LZCNT;
 review its meaning and the extended enabled/disabled witnesses. The new TZCNT
