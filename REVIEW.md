@@ -676,6 +676,24 @@ not establish that a real Linux caller supplies the input layout, stack
 space or processor setup, and they do not make this value helper an encoding
 validator.
 
+Review [ProcessorLeb128](tests/ProcessorLeb128.lean) against the 161 bytes
+in [Leb128.code](lean/Leb128.lean) and the regenerated AnTT `unsigned`
+equations. Follow empty input, terminal success and rejection, an exhausted
+bound, recursive rejection and recursive success. The result tag must be
+exactly zero or one; on success check both RDX's value and RCX's width.
+The recursive CALL must use the proved child execution without a callee
+hypothesis. Check the `bound / 128` step, the five-frame u32 corollary,
+32-bit group combination and preservation of the parent's saved words.
+
+Trace the arbitrary SHR overflow value across CALL into the callee's stack
+subtraction, and the arbitrary SHL overflow value into ADD on return. Neither
+value may be fixed by an assumption. Inspect the shared
+[decoder stack lemmas](tests/ProcessorDecoder.lean), then compare the signed
+and unsigned loaded-byte results with their protected statements. The 67
+new processor mutations protect the general and u32-specific contracts;
+31 Sail mutations protect their conditional execution and hosted bounds.
+These results do not execute the caller wrappers or establish Linux setup.
+
 Before extending these proofs to another routine, consult the
 [independent coverage audit](PROCESSOR.md). It checks all 100 code lists
 used by the ELF tests. The pinned baseline records gaps in 39 lists; the
@@ -697,7 +715,7 @@ fuel failure in the original arithmetic certificate. Its exponent premise
 and arbitrary mantissa must remain unchanged. Six
 [SailFloatClaims](tests/SailFloatClaims.lean) mutations protect the statement.
 The Sail runner exports all 23 names in its checked statement/axiom record
-and the seventy-two runtime execution and witness claims. Con-leche accepts their 35,334
+and the seventy-four runtime execution and witness claims. Con-leche accepts their 35,703
 declarations in verified mode, including `simulates`, `walks`, state witnesses
 and call-contract corollaries. The feature vocabulary now also includes LZCNT;
 review its meaning and the extended enabled/disabled witnesses. The new TZCNT

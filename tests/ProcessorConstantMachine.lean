@@ -2,6 +2,7 @@
 import ProcessorConstantSpec
 open Isa Isa.Core Isa.X86
 open ProcessorRun (move compareState)
+open ProcessorDecoder
 namespace ProcessorConstant
 set_option maxRecDepth 8192
 set_option maxHeartbeats 1000000
@@ -17,22 +18,6 @@ private theorem decoded_at (base : W) (offset len : Nat) (i : Instr)
       some (i.seenBy Observer.standard, base + BitVec.ofNat 64 (offset+len)) :=
   ProcessorRun.code_at bs base Observer.standard offset len i small dec
 
-def pushState (s : State) (nx v : W) : State :=
-  {reg := setAll s.reg [(4,s.reg 4-8)], mem := s.mem.write (s.reg 4-8) 8 [v], rip := nx}
-def popState (s : State) (nx : W) : State :=
-  {s with reg := setAll s.reg [(4,s.reg 4+8),(3,s.mem.word (s.reg 4) 8 0)], rip := nx}
-def arithmetic (s : State) (nx : W) (dst : Loc) (a b : W) (subtract : Bool) : State :=
-  let value := if subtract then a-b else a+b
-  {s with
-    reg := setAll s.reg [(dst,value),
-      (16,Op.eval (if subtract then .borrow 64 else .carry 64) a b 0),
-      (19,Op.eval (if subtract then .ovfSub 64 else .ovfAdd 64) a b 0),
-      (17,W.ofBool (value = 0)),(18,W.ext value 63 1)]
-    rip := nx}
-def testState (s : State) (nx : W) : State :=
-  {s with
-    reg := setAll s.reg [(16,0),(19,0),(17,W.ofBool (s.reg 6 = 0)),(18,W.ext (s.reg 6) 63 1)]
-    rip := nx}
 def shiftState (s : State) (nx overflow : W) : State :=
   {s with
     reg := setAll s.reg [(10,s.reg 10 <<< 7),(16,W.ext (s.reg 10) 57 1),

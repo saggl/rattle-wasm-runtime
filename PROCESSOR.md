@@ -24,11 +24,12 @@ the same checks with native ARM64 proof checkers.
 | `ProcessorResolution.resolves` | Fetched-byte execution of the 65-byte function-address block, against the AnTT `func_addr` equations, with explicit table layout, next-PC and frame conditions. |
 | `ProcessorGlobal.reads` | Fetched-byte execution of the 71-byte global-read block, against the AnTT `read_global` equations, with both bounds checks, explicit layouts, success/failure exits and frame conditions. |
 | `ProcessorConstant.result` | Complete fetched-byte execution of the 108-byte signed-constant decoder, including recursive calls, the AnTT result, caller restoration, input preservation and bounded stack effects. |
+| `ProcessorLeb128.result` / `u32_result` | Complete fetched-byte execution of the 161-byte unsigned LEB128 decoder, including recursive calls, exact rejection or value/width results, caller restoration and bounded stack effects. |
 | Original decoder claims | All 44 instructions in those two routines match the reviewed operations, operands and instruction lengths. |
 | [Coverage claims](tests/ProcessorCoverage.lean) | The exact supported prefix of every one of the 100 literal code lists used by the ELF checks: 2,837 instructions and 13,141 bytes. |
 | Complete lists | 61 lists, totaling 7,678 bytes, decode completely and each decoded instruction has defined semantics. These include whole routines and individual blocks. |
 | Incomplete lists | 39 lists stop at a decoder gap. Their remaining suffixes are unexamined by this audit. |
-| Independent replay | All 180 processor claims and their dependencies: 11,178 declarations accepted by con-leche in verified mode. |
+| Independent replay | All 184 processor claims and their dependencies: 11,549 declarations accepted by con-leche in verified mode. |
 
 The [coverage record](tests/processor_coverage.tsv) gives each list's total
 size, supported prefix length, instruction count and stopping reason.
@@ -41,7 +42,7 @@ of every byte before reporting `complete`.
 Four additional statement mutations distinguish a complete body from an
 unsupported suffix and protect the prefix length and instruction count.
 Together with the execution, call-boundary and reservation claims,
-the baseline processor runner rejects 1,324 altered statements. The original 143
+the baseline processor runner rejects 1,391 altered statements. The original 143
 runtime theorems remain a separate check, with fourteen protected statement types
 and 94 mutations, including the [memory contracts](lean/MemoryClaims.lean).
 
@@ -329,7 +330,7 @@ constructs its bounded model witness. Fifty-two mutations protect their page,
 feature, access and state-relation premises and conclusions. These proofs
 execute no instruction at the allocator target and establish no return or
 allocation outcome. The actual allocator, caller initialization and composition
-with the continuation remain open. The complete routine/loop count remains seven.
+with the continuation remain open. The complete routine/loop count remains eight.
 
 ## Resize-call setup for general growth
 
@@ -417,7 +418,7 @@ fifty-five Sail mutations protect these statements.
 These are complete rejection paths, not a complete resize proof. Successful
 allocation, reallocation, the aborting wrapper and the heap implementation
 remain open. No allocator contract is discharged by this result, and the
-complete routine/loop count remains seven.
+complete routine/loop count remains eight.
 
 ## Empty-vector resize reaches the heap
 
@@ -497,7 +498,7 @@ instructions and does not traverse the unsupported suffix.
 Heap initialization, ownership, block size and alignment, large requests,
 empty-bin fallback, reallocation and caller composition remain open. No
 callee result or operating-system allocation is assumed by this path proof.
-It is not a complete allocator proof; the complete routine/loop count remains seven.
+It is not a complete allocator proof; the complete routine/loop count remains eight.
 
 ## Empty-vector allocation through resize
 
@@ -533,7 +534,7 @@ establish the actual Linux TLS mapping or initial heap state.
 This closes the native callee assumption for this resize success path only.
 Heap ownership, returned-block size/alignment, the aborting wrapper, larger
 requests, fallback paths and reallocation remain open. The complete routine
-count remains seven.
+count remains eight.
 
 ## Resize wrapper through allocation and return
 
@@ -609,7 +610,7 @@ This closes the assumed allocator return and saved-state preservation for
 this bounded empty-vector success path. It does not establish ownership or
 size/alignment of the selected block, behavior for nonempty vectors, larger
 requests, fallback allocation, aborts or stack-overflow handling. The complete
-routine/loop count remains seven.
+routine/loop count remains eight.
 
 ## Scalar and vector copy blocks
 
@@ -646,7 +647,7 @@ retain the flag/MXCSR requirements and do not establish Linux mappings.
 
 These are internal-block proofs. They do not execute the preceding allocation
 and length-selection code, the shared return, the larger copy paths or their
-loop. The complete routine/loop count remains seven.
+loop. The complete routine/loop count remains eight.
 
 [ProcessorCopyLarge.result](tests/ProcessorCopyLarge.lean) extends the internal
 copy coverage to lengths 64–128. It executes twelve instructions from byte
@@ -674,7 +675,7 @@ works with the pinned baseline, and 25 mutations protect its exact statement.
 explicit code, feature and stack-read permissions. The bounded witness puts
 code below 2 MiB and the six stack reads below 4 MiB, retaining the flag and
 MXCSR constraints. Its 66 mutations protect those premises and the result.
-The complete routine/loop count remains seven.
+The complete routine/loop count remains eight.
 
 [ProcessorCopyFinish.result](tests/ProcessorCopyFinish.lean) composes the
 8–16-byte scalar copy with that return: fourteen instructions from byte 157
@@ -943,7 +944,7 @@ image and separation premises. Another 180 mutations protect both Sail statement
 This proves a bounded empty-vector success path. It does not prove heap ownership,
 the selected block's size/alignment, nonempty resizing, larger allocations,
 heap expansion, aborts, stack-overflow handling or Linux initialization. The
-complete routine/loop count remains seven.
+complete routine/loop count remains eight.
 
 ## Byte CMP and TEST extension
 
@@ -1066,7 +1067,7 @@ bits zero. It has no vector, flag or memory writes. Eleven
 [Sail mutations](tests/SailMovmskpdClaims.lean) protect the encoding, operands,
 widths, reserved fields, bit positions and complete effect. Three coverage
 mutations protect the now-complete `Compare.code` list. The cumulative
-processor suite now rejects 2,152 statement mutations, including the trace, LZCNT, unary, division, comparison, saved-state and resize checks.
+processor suite now rejects 2,219 statement mutations, including the trace, LZCNT, unary, division, comparison, saved-state and resize checks.
 
 ## LZCNT extension
 
@@ -1299,6 +1300,51 @@ within 2–4 MiB and readable input addresses below 4 MiB. Sixteen
 This is the seventh complete routine/loop proof. The actual caller, stack
 allocation, Linux loading and process setup remain open.
 
+## Complete unsigned LEB128 decoder execution
+
+[ProcessorLeb128.result](tests/ProcessorLeb128.lean) proves the complete
+161-byte, 56-instruction `wasm::leb128::decode` routine against the current
+AnTT `unsigned` equations. The bound in RDX is at most 2³². Empty input,
+out-of-bound terminal bytes, exhausted bounds and recursive rejection all
+return EAX = 0. Successful decoding returns EAX = 1, the exact value in
+RDX and the consumed width in RCX. It preserves RBX, every other register
+outside the explicit clobber list, the original return word, input bytes
+and memory outside the writable stack interval.
+
+Every recursive call executes the same independently decoded image.
+The proof follows the bound's division by 128 and proves that combining
+seven-bit groups does not wrap the 32-bit result. The width is positive
+and no larger than the input length. SHR leaves its overflow flag
+unspecified before CALL; the callee's stack subtraction overwrites it.
+The return-side SHL similarly leaves overflow unspecified until ADD.
+Both execution proofs quantify over every permitted unspecified value.
+
+The general theorem uses a proof depth with
+`bound ≤ 128^(depth+1)` and reserves `32*(depth+1)` bytes including the
+original return word. [ProcessorLeb128.u32_result](tests/ProcessorLeb128.lean)
+specializes the entry bound to 2³² and the depth to four, yielding the
+AnTT `u32_prefix` result with five stack frames. With entry RSP = `sp`,
+stores stay in `[sp + 8 - 160, sp)` and stack reads may extend through
+`sp + 8`. The theorem requires sufficient space above R15, a nonnegative
+signed stack pointer, readable input and separation of the writable frame
+from input and code. It does not execute the surrounding `decode_u32` or
+`read_u32` caller wrappers or prove their entry conditions.
+
+The two decoders share [byte, stack and prologue lemmas](tests/ProcessorDecoder.lean).
+Their instruction-step proofs still decode their own ELF-matched byte lists.
+The signed-constant theorem statements retain their previous guarantees.
+Sixty-seven [general](tests/ProcessorLeb128Claims.lean) and
+[u32-specific](tests/ProcessorLeb128U32Claims.lean) statement mutations protect
+the unsigned result, bounds, frame, register restoration and event footprint.
+
+[SailLeb128](tests/SailLeb128.lean) supplies conditional Sail execution and
+a bounded model witness with the same result. Thirty-one mutations protect
+its state relation, instruction features, pages, access permissions and
+address bounds. The witness puts code and its fourteen-byte padding below
+2 MiB, the writable frame within 2–4 MiB and readable input below 4 MiB.
+Actual caller setup, Linux loading, stack-overflow handling and the full
+executable remain open. This is the eighth complete routine/loop proof.
+
 ## Extended coverage and correspondence
 
 The [extended coverage record](tests/processor_extended_coverage.tsv) proves
@@ -1307,9 +1353,9 @@ bytes; 98 lists totaling 25,794 bytes decode completely. All 22 lists
 previously blocked by MOVUPS are complete. VMOVUPS also completes `Clone.code`,
 VANDPS completes `IndirectCode.runsCode`, 32-bit DIV completes `Division.code32`,
 TZCNT plus VMOVMSKPD complete `Compare.code`, and LZCNT completes `Unary.code`.
-All 255 exported processor claims and their 12,834 declarations pass con-leche
+All 259 exported processor claims and their 13,204 declarations pass con-leche
 in verified mode. These counts establish decoder coverage and preserve the
-seven routine/loop execution proofs and the function-address, global-read, call-boundary
+eight routine/loop execution proofs and the function-address, global-read, call-boundary
 and reservation, resize and small-bin heap paths; they do not prove execution
 correctness of the other lists.
 
@@ -1326,14 +1372,14 @@ rows, and the extended sample-encoding hash. Fifty-seven Sail statement
 mutations protect the added families and the packing theorem. Sail's system, state-relation,
 access and feature premises still apply.
 
-Con-leche independently accepts all 23 reported claims, the seventy-two runtime execution and witness claims
-and their 35,334 declarations in verified mode. These include the general `simulates` and
+Con-leche independently accepts all 23 reported claims, the seventy-four runtime execution and witness claims
+and their 35,703 declarations in verified mode. These include the general `simulates` and
 `walks` theorems, decoder refinement, enabled/disabled state witnesses,
 encoding checks, and call-contract corollaries. The runner exports the names
 from the checked statement/axiom record and the runtime modules, including
-every dependency. All 138 extended Compose/SailX86 modules and ninety-four runtime
+every dependency. All 138 extended Compose/SailX86 modules and 104 runtime
 proof modules also pass Lean-checker replay, which uses Lean's own kernel.
-The combined Sail suite rejects 3,101 statement mutations. Each runtime witness
+The combined Sail suite rejects 3,132 statement mutations. Each runtime witness
 discharges its premises for a constructed model setup; establishing the
 correspondence for the actual Linux process remains open.
 

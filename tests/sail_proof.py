@@ -13,7 +13,7 @@ import subprocess
 from lean_proof import check_assumptions
 from processor_model import baseline, extension
 from processor_proof import (
-    argument_sources, call_sources, check_statement, constant_sources, comparison_sources, copy_sources,
+    argument_sources, call_sources, check_statement, constant_sources, leb128_sources, comparison_sources, copy_sources,
     copy_statement_mutations, copy_code_mutations, division_sources,
     heap_sources, heap_statement_mutations, lookup_sources, relocation_sources, resize_sources,
     resize_heap_statement_mutations, resize_wrapper_sources, resize_wrapper_statement_mutations,
@@ -123,6 +123,45 @@ def check_constant_statements(env, work):
     ], work)
 
 
+
+def check_leb128_statements(env, work):
+    check_statement(["lake", "env", "lean", "-DwarningAsError=true"], env, "SailLeb128Claims", [
+        ('(T : SailX86.Setup) (σ : SailX86.St)', '(T : SailX86.Setup) (σ : SailX86.St) (_fixed : base = 0)'),
+        ('(_bound : (s.reg 2).toNat ≤ 2^32)', '(_bound : (s.reg 2).toNat ≤ 2^33)'),
+        ('(_bits : (s.reg 2).toNat ≤ 128^(depth+1))', '(_bits : (s.reg 2).toNat ≤ 128^depth)'),
+        ('(_room : Room s depth)', '(_room : True)'),
+        ('(_sep : Separate s xs depth)', '(_sep : True)'),
+        ('(_code : CodeSeparate base s depth)', '(_code : True)'),
+        ('(_relation : SailX86.Rel T s σ)', '(_relation : True)'),
+        ('(_pages : SailX86.Pages T (ProcessorRun.image bs) base)', '(_pages : True)'),
+        ('(a-base).toNat < bs.length', '(a-base).toNat < bs.length-1'),
+        ('→ SailX86.Has σ s.mem a', '→ True'),
+        ('(_access : ∀ e, Allowed s xs depth e → SailX86.Allowed T e)', '(_access : True)'),
+        ('Result s out xs depth', 'Result s out xs (depth+1)'),
+        ('SailX86.Rel T out τ', 'SailX86.Rel T s τ'),
+    ], work)
+    check_statement(["lake", "env", "lean", "-DwarningAsError=true"], env, "SailLeb128HostedClaims", [
+        ('(xs : List Byte) (depth : Nat)', '(xs : List Byte) (depth : Nat) (_fixed : base = 0)'),
+        ('(_bound : (s.reg 2).toNat ≤ 2^32)', '(_bound : (s.reg 2).toNat ≤ 2^33)'),
+        ('(_bits : (s.reg 2).toNat ≤ 128^(depth+1))', '(_bits : (s.reg 2).toNat ≤ 128^depth)'),
+        ('(_loaded : (ProcessorRun.image bs).In base s.mem)', '(_loaded : True)'),
+        ('(_pc : s.rip = base)', '(_pc : s.rip = base+1)'),
+        ('(_length : (s.reg 6).toNat = xs.length)', '(_length : (s.reg 7).toNat = xs.length)'),
+        ('(_sep : Separate s xs depth)', '(_sep : True)'),
+        ('(_bytes : Bytes s.mem (s.reg 7) xs)', '(_bytes : Bytes s.mem (s.reg 6) xs)'),
+        ('base.toNat+bs.length+14', 'base.toNat+bs.length'),
+        ('2^21 ≤ low s depth', '2^21 ≤ low s depth+8'),
+        ('(s.reg 4).toNat+8 ≤ 2^22', '(s.reg 4).toNat ≤ 2^22'),
+        ('(s.reg 15).toNat+32*(depth+1)', '(s.reg 15).toNat+16*(depth+1)'),
+        ('a.toNat < 2^22', 'a.toNat ≤ 2^22'),
+        ('[Loc.cf,Loc.zf,Loc.sf,Loc.of]', '[Loc.cf,Loc.zf,Loc.sf]'),
+        ('(s.reg l).toNat < 2)', '(s.reg l).toNat < 3)'),
+        ('(s.reg Loc.mxcsr).toNat < 2^16', '(s.reg Loc.mxcsr).toNat < 2^17'),
+        ('Result s out xs depth', 'Result s out xs (depth+1)'),
+        ('SailX86.Rel T out τ', 'SailX86.Rel T s τ'),
+    ], work)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", type=Path, required=True, help="pinned processor note's lean directory")
@@ -156,9 +195,9 @@ def main():
     for name in ("Compose", "SailX86"):
         config.append(f'\n[[lean_lib]]\nname = "{name}"\nglobs = ["{name}.+"]')
     runtime = {}
-    runtime_modules = ["SailUnary", "SailDivision32", "SailDivision64", "SailComparison", "SailRelocate", "SailArguments", "SailResolution", "SailGlobal", "SailCall", "SailSlots", "SailResize", "SailResizeEnter", "SailHeap", "SailResizeHeap", "SailResizeOrAbortAllocate", "SailSlotsAllocate", "SailCopy", "SailCopyVector", "SailCopyLarge", "SailCopyLoop", "SailCopyWide", "SailCopyWideBody", "SailCopyReturn", "SailCopyFinish", "SailCopyBody", "SailCloneEnter", "SailCloneWithin", "SailCloneWide", "SailCloneCapacity", "SailCloneAllocate", "SailCloneZero", "SailConstant"] if args.extension else []
+    runtime_modules = ["SailUnary", "SailDivision32", "SailDivision64", "SailComparison", "SailRelocate", "SailArguments", "SailResolution", "SailGlobal", "SailCall", "SailSlots", "SailResize", "SailResizeEnter", "SailHeap", "SailResizeHeap", "SailResizeOrAbortAllocate", "SailSlotsAllocate", "SailCopy", "SailCopyVector", "SailCopyLarge", "SailCopyLoop", "SailCopyWide", "SailCopyWideBody", "SailCopyReturn", "SailCopyFinish", "SailCopyBody", "SailCloneEnter", "SailCloneWithin", "SailCloneWide", "SailCloneCapacity", "SailCloneAllocate", "SailCloneZero", "SailConstant", "SailLeb128"] if args.extension else []
     if args.extension:
-        runtime = {**constant_sources(), **unary_sources(), **division_sources(), **comparison_sources(), **relocation_sources(), **argument_sources(), **lookup_sources(), **call_sources(), **slots_sources(), **resize_sources(), **heap_sources(), **resize_wrapper_sources(), **copy_sources(), **vector_copy_sources(), **large_copy_sources(), **copy_return_sources(),
+        runtime = {**constant_sources(), **leb128_sources(), **unary_sources(), **division_sources(), **comparison_sources(), **relocation_sources(), **argument_sources(), **lookup_sources(), **call_sources(), **slots_sources(), **resize_sources(), **heap_sources(), **resize_wrapper_sources(), **copy_sources(), **vector_copy_sources(), **large_copy_sources(), **copy_return_sources(),
                    **{name: Path(__file__).with_name(f"{name}.lean").read_text()
                       for name in ["ProcessorCopyBody", "ProcessorCloneWithin", "ProcessorCloneWide", "ProcessorCloneCapacity", "ProcessorCloneAllocate", "SailReturn", *runtime_modules]}}
         for name, source in runtime.items():
@@ -202,6 +241,7 @@ def main():
         check_clone_allocate_statements(env, work)
         check_clone_zero_statements(env, work)
         check_constant_statements(env, work)
+        check_leb128_statements(env, work)
         check_slots_allocate_statements(env, work)
         check_resize_wrapper_statements(env, work)
         check_heap_statements(env, work)

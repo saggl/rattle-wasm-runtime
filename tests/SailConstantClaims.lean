@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
 import SailConstant
-open Isa Isa.Core ProcessorConstant
+open Isa Isa.Core ProcessorConstant ProcessorDecoder
 set_option maxRecDepth 8192
 set_option maxHeartbeats 1000000
 attribute [local irreducible] Mem.word Mem.write BitVec.add BitVec.sub BitVec.mul

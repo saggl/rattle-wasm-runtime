@@ -10,7 +10,7 @@ import subprocess
 import tempfile
 
 from lean_bytes import lean_bytes
-from lean_proof import argument_cases, batch, check_assumptions, definitions
+from lean_proof import argument_cases, batch, check_assumptions, definitions, leb_rules
 from replay import check_exported
 from processor_model import baseline, extension
 
@@ -34,7 +34,7 @@ THEOREMS = ["argumentsDecoded", "relocationDecoded", "ProcessorRun.run_loaded", 
             "ProcessorResize.rejects", "ProcessorResizeEnter.enters",
             "ProcessorHeap.result", "ProcessorHeap.bin_spec", "ProcessorHeap.metadata", "ProcessorHeap.metadata_congr", "ProcessorResizeHeap.result",
             "ProcessorResizeOrAbort.enters", "ProcessorResizeOrAbort.resumes", "ProcessorResizeOrAbort.entry_register", "ProcessorResizeOrAbort.entry_sp", "ProcessorResizeOrAbort.entry_memory", "ProcessorResizeOrAbort.entry_return", "ProcessorResizeOrAbort.entry_outer_return", "ProcessorResizeOrAbort.entry_loaded",
-            "ProcessorResizeOrAbortAllocate.result", "ProcessorSlotsAllocate.allocated", "ProcessorSlotsAllocate.result", "ProcessorSlotsAllocate.final_words", "ProcessorCopy.result", "ProcessorCopy.memory_spec", "ProcessorCopyReturn.result", "ProcessorCopyFinish.result", "ProcessorCopySelect.result", "ProcessorCloneEnter.enters", "ProcessorCloneEnter.stack", "ProcessorCloneEnter.loaded_image", "ProcessorCloneEnter.image_preserved", "ProcessorCloneImages.allocation_images", "ProcessorCloneImages.wrapper_image", "ProcessorCloneImages.inner_image", "ProcessorCloneMetadata.word_preserved", "ProcessorCloneMetadata.metadata", "ProcessorCloneReserve.result", "ProcessorCloneResume.result", "ProcessorCloneReserve.stack", "ProcessorCloneReserve.loaded_image", "ProcessorCloneResume.zero", "ProcessorCloneZero.exact_state", "ProcessorCloneZero.restores", "ProcessorCloneZero.result", "ProcessorConstant.exists_run", "ProcessorConstant.result", "ProcessorConstant.input_preserved"]
+            "ProcessorResizeOrAbortAllocate.result", "ProcessorSlotsAllocate.allocated", "ProcessorSlotsAllocate.result", "ProcessorSlotsAllocate.final_words", "ProcessorCopy.result", "ProcessorCopy.memory_spec", "ProcessorCopyReturn.result", "ProcessorCopyFinish.result", "ProcessorCopySelect.result", "ProcessorCloneEnter.enters", "ProcessorCloneEnter.stack", "ProcessorCloneEnter.loaded_image", "ProcessorCloneEnter.image_preserved", "ProcessorCloneImages.allocation_images", "ProcessorCloneImages.wrapper_image", "ProcessorCloneImages.inner_image", "ProcessorCloneMetadata.word_preserved", "ProcessorCloneMetadata.metadata", "ProcessorCloneReserve.result", "ProcessorCloneResume.result", "ProcessorCloneReserve.stack", "ProcessorCloneReserve.loaded_image", "ProcessorCloneResume.zero", "ProcessorCloneZero.exact_state", "ProcessorCloneZero.restores", "ProcessorCloneZero.result", "ProcessorConstant.exists_run", "ProcessorConstant.result", "ProcessorConstant.input_preserved", "ProcessorLeb128.exists_run", "ProcessorLeb128.result", "ProcessorLeb128.u32_result", "ProcessorLeb128.input_preserved"]
 BYTE_THEOREMS = [f"ProcessorByte.{name}" for name in ("decoded", "rejects", "cmp_effect", "test_effect")]
 MOVUPS_THEOREMS = [f"ProcessorMovups.{name}" for name in
                    ("decoded", "rejects", "load_effect", "store_effect", "register_effect")]
@@ -65,7 +65,7 @@ def integer_specification(namespace):
 def constant_sources():
     """Use the ELF-matched signed-constant bytes and current AnTT equations."""
     sources = {"RuntimeConstant": integer_specification("RuntimeConstant")}
-    for module in ("ProcessorConstantSpec", "ProcessorConstantMachine", "ProcessorConstantBlocks",
+    for module in ("ProcessorDecoder", "ProcessorConstantSpec", "ProcessorConstantMachine", "ProcessorConstantBlocks",
                    "ProcessorConstantState", "ProcessorConstant"):
         sources[module] = (ROOT / f"tests/{module}.lean").read_text()
     source = sources["ProcessorConstantMachine"]
@@ -73,6 +73,23 @@ def constant_sources():
         raise ValueError("Missing or duplicate signed-constant proof marker")
     data = lean_bytes((ROOT / "lean/Constant.lean").read_text(), "code")
     sources["ProcessorConstantMachine"] = source.replace("-- INPUTS",
+        f"def bs : List Byte := [{', '.join(map(str, data))}].map (BitVec.ofNat 8)")
+    return sources
+
+
+def leb128_sources():
+    """Use the ELF-matched unsigned decoder bytes and current AnTT equations."""
+    specification = ("-- SPDX-License-Identifier: Apache-2.0\nnamespace RuntimeLeb128\n"
+                     "def ltb (a b : Nat) : Bool := decide (a < b)\nopen List (drop)\n")
+    sources = {"RuntimeLeb128": specification + leb_rules() + "\nend RuntimeLeb128\n"}
+    for module in ("ProcessorLeb128Machine", "ProcessorLeb128Blocks", "ProcessorLeb128Spec",
+                   "ProcessorLeb128State", "ProcessorLeb128Memory", "ProcessorLeb128Flow", "ProcessorLeb128"):
+        sources[module] = (ROOT / f"tests/{module}.lean").read_text()
+    source = sources["ProcessorLeb128Machine"]
+    if source.count("-- INPUTS\n") != 1:
+        raise ValueError("Missing or duplicate unsigned-decoder proof marker")
+    data = lean_bytes((ROOT / "lean/Leb128.lean").read_text(), "code")
+    sources["ProcessorLeb128Machine"] = source.replace("-- INPUTS",
         f"def bs : List Byte := [{', '.join(map(str, data))}].map (BitVec.ofNat 8)")
     return sources
 
@@ -369,11 +386,11 @@ def main():
             for module, source in {**unary_sources(), **division_sources(), **comparison_sources(), **vector_copy_sources(), **large_copy_sources()}.items():
                 (work / f"{module}.lean").write_text(source)
         (work / "ProcessorSuite.lean").write_text(
-            "import ProcessorArguments\nimport ProcessorRelocate\nimport ProcessorResolution\nimport ProcessorGlobal\nimport ProcessorCall\nimport ProcessorSlots\nimport ProcessorResize\nimport ProcessorResizeEnter\nimport ProcessorHeap\nimport ProcessorResizeHeap\nimport ProcessorResizeOrAbortAllocate\nimport ProcessorSlotsAllocate\nimport ProcessorCopy\nimport ProcessorCopySelect\nimport ProcessorCloneEnter\nimport ProcessorCloneImages\nimport ProcessorCloneMetadata\nimport ProcessorCloneReserve\nimport ProcessorCloneResume\nimport ProcessorCloneZero\nimport ProcessorCopyReturn\nimport ProcessorCopyFinish\nimport ProcessorCoverage\nimport ProcessorConstant\n" +
+            "import ProcessorArguments\nimport ProcessorRelocate\nimport ProcessorResolution\nimport ProcessorGlobal\nimport ProcessorCall\nimport ProcessorSlots\nimport ProcessorResize\nimport ProcessorResizeEnter\nimport ProcessorHeap\nimport ProcessorResizeHeap\nimport ProcessorResizeOrAbortAllocate\nimport ProcessorSlotsAllocate\nimport ProcessorCopy\nimport ProcessorCopySelect\nimport ProcessorCloneEnter\nimport ProcessorCloneImages\nimport ProcessorCloneMetadata\nimport ProcessorCloneReserve\nimport ProcessorCloneResume\nimport ProcessorCloneZero\nimport ProcessorCopyReturn\nimport ProcessorCopyFinish\nimport ProcessorCoverage\nimport ProcessorConstant\nimport ProcessorLeb128\n" +
             "".join(f"import {module}\n" for module, _ in additions))
         for module, source in argument_sources().items():
             (work / f"{module}.lean").write_text(source)
-        for module, source in {**lookup_sources(), **call_sources(), **slots_sources(), **resize_sources(), **heap_sources(), **resize_wrapper_sources(), **copy_sources(), **copy_return_sources(), **constant_sources()}.items():
+        for module, source in {**lookup_sources(), **call_sources(), **slots_sources(), **resize_sources(), **heap_sources(), **resize_wrapper_sources(), **copy_sources(), **copy_return_sources(), **constant_sources(), **leb128_sources()}.items():
             (work / f"{module}.lean").write_text(source)
         env = {**os.environ, "LEAN_PATH": os.pathsep.join([tmp, str(model / ".lake/build/lib/lean")])}
         lean = ["lean", "-DwarningAsError=true", f"--root={work}"]
@@ -418,12 +435,21 @@ def main():
                                ("ProcessorCopyReturn", ["ProcessorCopyReturn.result"]),
                                ("ProcessorCopyFinish", ["ProcessorCopyFinish.result"]),
                                ("ProcessorCloneZero", ["ProcessorCloneZero.exact_state", "ProcessorCloneZero.restores", "ProcessorCloneZero.result"]),
+                               ("ProcessorDecoder", []),
                                ("RuntimeConstant", []),
                                ("ProcessorConstantSpec", []),
                                ("ProcessorConstantMachine", []),
                                ("ProcessorConstantBlocks", []),
                                ("ProcessorConstantState", []),
                                ("ProcessorConstant", ["ProcessorConstant.exists_run", "ProcessorConstant.result", "ProcessorConstant.input_preserved"]),
+                               ("RuntimeLeb128", []),
+                               ("ProcessorLeb128Machine", []),
+                               ("ProcessorLeb128Blocks", []),
+                               ("ProcessorLeb128Spec", []),
+                               ("ProcessorLeb128State", []),
+                               ("ProcessorLeb128Memory", []),
+                               ("ProcessorLeb128Flow", []),
+                               ("ProcessorLeb128", ["ProcessorLeb128.exists_run", "ProcessorLeb128.result", "ProcessorLeb128.u32_result", "ProcessorLeb128.input_preserved"]),
                                ("ProcessorCoverage", coverage_claims),
                                *additions,
                                ("ProcessorSuite", [])]:
@@ -444,6 +470,7 @@ def main():
 
 def check_claims(lean, env, extended):
     check_constant_claims(lean, env)
+    check_leb128_claims(lean, env)
     check_copy_claims(lean, env)
     check_copy_select_claims(lean, env)
     check_clone_enter_claims(lean, env)
@@ -2784,6 +2811,81 @@ def constant_statement_mutations():
 
 def check_constant_claims(lean, env):
     check_statement(lean, env, "ProcessorConstantClaims", constant_statement_mutations())
+
+
+
+def check_leb128_claims(lean, env):
+    check_statement(lean, env, "ProcessorLeb128Claims", [
+        ('(u : Nat → Loc → W),', '(u : Nat → Loc → W), base = 0 →'),
+        ('(ProcessorRun.image bs).In base s.mem →', 'True →'),
+        ('s.rip = base →', 's.rip = base+1 →'),
+        ('(s.reg 6).toNat = xs.length →', '(s.reg 7).toNat = xs.length →'),
+        ('(s.reg 2).toNat ≤ 2^32 →', '(s.reg 2).toNat ≤ 2^33 →'),
+        ('(s.reg 2).toNat ≤ 128^(depth+1) →', '(s.reg 2).toNat ≤ 128^depth →'),
+        ('(s.reg 4).toNat < 2^63 ∧', '(s.reg 4).toNat < 2^64 ∧'),
+        ('(s.reg 15).toNat+32*(depth+1)', '(s.reg 15).toNat+16*(depth+1)'),
+        ('32*(depth+1) ≤ (s.reg 4).toNat+8)', '32*(depth+1) ≤ (s.reg 4).toNat+16)'),
+        ('∀ a ∈ pointers (s.reg 7) xs,', '∀ a ∈ pointers (s.reg 7+1) xs,'),
+        ('Bytes s.mem (s.reg 7) xs →\n    (∀ i', 'Bytes s.mem (s.reg 6) xs →\n    (∀ i'),
+        ('∀ i < 161,', '∀ i < 160,'),
+        ('(s.reg 4).toNat ≤ (base+BitVec.ofNat 64 i).toNat)', '(s.reg 4).toNat-8 ≤ (base+BitVec.ofNat 64 i).toNat)'),
+        ('runM X86.fetch Observer.standard', 'runM X86.fetch []'),
+        ('RuntimeLeb128.unsigned (s.reg 2).toNat', 'RuntimeLeb128.unsigned (s.reg 1).toNat'),
+        ('none => out.reg 0 = 0', 'none => out.reg 0 = 2'),
+        ('some (v,k) => out.reg 0 = 1', 'some (v,k) => out.reg 0 = 2'),
+        ('(out.reg 2).toNat = v', '(out.reg 0).toNat = v'),
+        ('(out.reg 1).toNat = k', '(out.reg 2).toNat = k'),
+        ('out.reg 3 = s.reg 3', 'out.reg 3 = s.reg 5'),
+        ('out.reg 4 = s.reg 4+8', 'out.reg 4 = s.reg 4+16'),
+        ('out.rip = s.mem.word (s.reg 4) 8 0', 'out.rip = s.mem.word (s.reg 4+8) 8 0'),
+        ('[0,1,2,4,6,7,16,17,18,19]', '[0,1,2,4,6,7,10,16,17,18,19]'),
+        ('∀ a : W, a.toNat < (s.reg 4).toNat+8-32*(depth+1)', '∀ a : W, a.toNat < (s.reg 4).toNat+8-16*(depth+1)'),
+        ('out.mem a = s.mem a', 'out.mem a = s.mem (a+1)'),
+        ('e.isStore = false ∧ e.size = 0', 'e.isStore = true ∧ e.size = 0'),
+        ('e.isStore = false ∧ e.size = 1', 'e.isStore = true ∧ e.size = 1'),
+        ('e.addr ∈ pointers (s.reg 7) xs', 'e.addr ∈ pointers (s.reg 6) xs'),
+        ('e.size = 8 ∧', 'e.size = 4 ∧'),
+        ('32*(depth+1) ≤ e.addr.toNat', '32*depth ≤ e.addr.toNat'),
+        ('e.addr.toNat+8 ≤', 'e.addr.toNat+7 ≤'),
+        ('if e.isStore then 0 else 8', 'if e.isStore then 8 else 8'),
+        ('(ProcessorRun.image bs).Runs base e', '(ProcessorRun.image bs).Runs (base+1) e'),
+        ('Separate s xs depth → Bytes', 'True → Bytes'),
+        ('Bytes out.mem (s.reg 7) xs', 'Bytes out.mem (s.reg 7+1) xs'),
+    ])
+    check_statement(lean, env, "ProcessorLeb128U32Claims", [
+        ('s.reg 2 = 2^32 →', 's.reg 2 = 2^31 →'),
+        ('RuntimeLeb128.u32_prefix (xs.map BitVec.toNat)', 'RuntimeLeb128.unsigned (2^31) (xs.map BitVec.toNat)'),
+        ('(u : Nat → Loc → W),', '(u : Nat → Loc → W), base = 0 →'),
+        ('(ProcessorRun.image bs).In base s.mem →', 'True →'),
+        ('s.rip = base →', 's.rip = base+1 →'),
+        ('(s.reg 6).toNat = xs.length →', '(s.reg 7).toNat = xs.length →'),
+        ('(s.reg 4).toNat < 2^63 ∧', '(s.reg 4).toNat < 2^64 ∧'),
+        ('(s.reg 15).toNat+160', '(s.reg 15).toNat+80'),
+        ('160 ≤ (s.reg 4).toNat+8)', '160 ≤ (s.reg 4).toNat+16)'),
+        ('∀ a ∈ pointers (s.reg 7) xs,', '∀ a ∈ pointers (s.reg 7+1) xs,'),
+        ('Bytes s.mem (s.reg 7) xs →\n    (∀ i', 'Bytes s.mem (s.reg 6) xs →\n    (∀ i'),
+        ('∀ i < 161,', '∀ i < 160,'),
+        ('(s.reg 4).toNat ≤ (base+BitVec.ofNat 64 i).toNat)', '(s.reg 4).toNat-8 ≤ (base+BitVec.ofNat 64 i).toNat)'),
+        ('runM X86.fetch Observer.standard', 'runM X86.fetch []'),
+        ('none => out.reg 0 = 0', 'none => out.reg 0 = 2'),
+        ('some (v,k) => out.reg 0 = 1', 'some (v,k) => out.reg 0 = 2'),
+        ('(out.reg 2).toNat = v', '(out.reg 0).toNat = v'),
+        ('(out.reg 1).toNat = k', '(out.reg 2).toNat = k'),
+        ('out.reg 3 = s.reg 3', 'out.reg 3 = s.reg 5'),
+        ('out.reg 4 = s.reg 4+8', 'out.reg 4 = s.reg 4+16'),
+        ('out.rip = s.mem.word (s.reg 4) 8 0', 'out.rip = s.mem.word (s.reg 4+8) 8 0'),
+        ('[0,1,2,4,6,7,16,17,18,19]', '[0,1,2,4,6,7,10,16,17,18,19]'),
+        ('∀ a : W, a.toNat < (s.reg 4).toNat+8-160', '∀ a : W, a.toNat < (s.reg 4).toNat+8-80'),
+        ('out.mem a = s.mem a', 'out.mem a = s.mem (a+1)'),
+        ('e.isStore = false ∧ e.size = 0', 'e.isStore = true ∧ e.size = 0'),
+        ('e.isStore = false ∧ e.size = 1', 'e.isStore = true ∧ e.size = 1'),
+        ('e.addr ∈ pointers (s.reg 7) xs', 'e.addr ∈ pointers (s.reg 6) xs'),
+        ('e.size = 8 ∧', 'e.size = 4 ∧'),
+        ('160 ≤ e.addr.toNat', '128 ≤ e.addr.toNat'),
+        ('e.addr.toNat+8 ≤', 'e.addr.toNat+7 ≤'),
+        ('if e.isStore then 0 else 8', 'if e.isStore then 8 else 8'),
+        ('(ProcessorRun.image bs).Runs base e', '(ProcessorRun.image bs).Runs (base+1) e'),
+    ])
 
 
 def check_statement(lean, env, module, mutations, cwd=None):

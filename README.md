@@ -2074,13 +2074,19 @@ workflow runs two additional checks inspired by
   [SailConstant](tests/SailConstant.lean) supplies the corresponding Sail execution
   and a bounded model witness. Establishing these conditions for actual callers
   and Linux process setup remains open.
+  [ProcessorLeb128](tests/ProcessorLeb128.lean) proves the complete unsigned
+  LEB128 helper, including recursive rejection and exact successful values and
+  consumed widths. Its u32 corollary needs five stack frames and retains the
+  explicit input/code separation and caller-state premises.
+  [SailLeb128](tests/SailLeb128.lean) transfers that execution to Sail and
+  constructs a bounded witness. The surrounding caller wrappers remain open.
   The [coverage audit](PROCESSOR.md) additionally checks all 100 native
   code lists: the pinned baseline fully decodes 61 lists. A separately built
   reviewed processor extension fully decodes 98, with the final `UD2` trap
   in two lists still unsupported. Its supported prefixes contain 5,477
   instructions with defined semantics. Con-leche replays both suites. The extension includes Sail
   instruction correspondence. The native Mac checks also replay all 23 reported
-  Sail claims plus seventy-two runtime execution and witness claims and their 35,334 declarations
+  Sail claims plus seventy-four runtime execution and witness claims and their 35,703 declarations
   with con-leche, including the complete general simulation proof. Establishing
   Sail's setup premises for the actual process remains open. Decoder coverage does not
   prove execution of those routines.

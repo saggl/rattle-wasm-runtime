@@ -2,6 +2,7 @@
 import ProcessorConstantState
 open Isa Isa.Core
 open ProcessorRun (RunWith)
+open ProcessorDecoder
 namespace ProcessorConstant
 set_option maxHeartbeats 2000000
 
@@ -104,6 +105,7 @@ end ProcessorConstant
 
 open Isa Isa.Core
 open ProcessorRun (RunWith)
+open ProcessorDecoder
 namespace ProcessorConstant
 set_option maxHeartbeats 1000000
 set_option Elab.async false
@@ -117,7 +119,6 @@ theorem result_keeps (s out : State) (xs : List Byte) (h : Result s out xs) : Ke
   apply h.2.2.2.2.1
   simp only [List.mem_cons,List.not_mem_nil,or_false,not_or] at hl ⊢
   exact ⟨hl.1,hl.2.1,hl.2.2.1,hl.2.2.2.2⟩
-
 
 theorem finish_result (s t out : State) (xs : List Byte) (exit : Exit t out)
     (sp : t.reg 4 = s.reg 4-24)
@@ -140,7 +141,6 @@ theorem finish_result (s t out : State) (xs : List Byte) (exit : Exit t out)
   · change StackMemory.Frame (low s xs) (s.reg 4).toNat s.mem out.mem
     rw [exit.1]
     exact frame
-
 
 private theorem exit_slots (p : W) : [p-24+16,p-24+24] = [p-8,p] := by
   have a : p-24+16 = p-8 := by bv_omega
@@ -322,6 +322,7 @@ theorem exists_run (base : W) (s : State) (xs : List Byte) (pc : s.rip = base)
 end ProcessorConstant
 
 open Isa Isa.Core
+open ProcessorDecoder
 namespace ProcessorConstant
 set_option maxHeartbeats 2000000
 

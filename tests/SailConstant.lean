@@ -3,7 +3,7 @@ import SailReturn
 import ProcessorConstant
 noncomputable section
 namespace SailConstant
-open Isa Isa.Core ProcessorConstant
+open Isa Isa.Core ProcessorConstant ProcessorDecoder
 set_option maxHeartbeats 2000000
 set_option maxRecDepth 8192
 attribute [local irreducible] Mem.word Mem.write
