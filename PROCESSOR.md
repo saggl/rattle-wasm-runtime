@@ -27,7 +27,7 @@ the same checks with native ARM64 proof checkers.
 | [Coverage claims](tests/ProcessorCoverage.lean) | The exact supported prefix of every one of the 97 literal code lists used by the ELF checks: 2,690 instructions and 12,584 bytes. |
 | Complete lists | 60 lists, totaling 7,506 bytes, decode completely and each decoded instruction has defined semantics. These include whole routines and individual blocks. |
 | Incomplete lists | 37 lists stop at a decoder gap. Their remaining suffixes are unexamined by this audit. |
-| Independent replay | All 121 processor claims and their dependencies: 6,039 declarations accepted by con-leche in verified mode. |
+| Independent replay | All 131 processor claims and their dependencies: 6,221 declarations accepted by con-leche in verified mode. |
 
 The [coverage record](tests/processor_coverage.tsv) gives each list's total
 size, supported prefix length, instruction count and stopping reason.
@@ -39,8 +39,8 @@ of every byte before reporting `complete`.
 
 Four additional statement mutations distinguish a complete body from an
 unsupported suffix and protect the prefix length and instruction count.
-Together with the argument, relocation, function-address and global-read claims,
-the baseline processor runner rejects 316 altered statements. The original 143
+Together with the execution, call-boundary and reservation claims,
+the baseline processor runner rejects 478 altered statements. The original 143
 runtime theorems remain a separate check, with fourteen protected statement types
 and 94 mutations, including the [memory contracts](lean/MemoryClaims.lean).
 
@@ -353,6 +353,33 @@ Sail boundary. Count-addition overflow and invalid descriptors are excluded by
 explicit premises; allocator execution, allocation success and return remain
 open. This extends a partial path and adds no complete routine proof.
 
+## Saved state across the allocator boundary
+
+`entry_stack` and `growth_stack` read back the setup's return address, selected
+capacity, request and descriptor, and prove that the original caller's return
+word survives the four writes. These identities hold under modular addressing
+without an extra stack-bound premise. `growth_count` preserves the descriptor's
+count when all eight bytes of that word miss the four stack writes.
+
+`Saved` states the remaining callee obligations needed for input recovery:
+restore RSP by eight from the call-entry state and preserve the selected
+capacity, request, descriptor, original return word and descriptor count.
+`returned_inputs` recovers the continuation's inputs from these conditions.
+`returned_growth` derives its capacity condition from the original count
+addition and the proved growth formula.
+
+`resumes_saved` then executes the continuation from a supplied returned state
+at `base+126`. It retains the loaded-code and read/write-separation premises
+of `resumes`. The final count is the original count plus the request, fits
+the selected capacity, and returns to the original caller's return word with
+RSP advanced by eight. Its exact state and access footprint remain those of
+the earlier continuation theorem. Seventy-one additional statement mutations
+protect these six claims.
+
+The allocator must still establish this returned state, its code image and
+the required memory conditions. These proofs establish no allocation outcome
+or preservation of other caller data. The complete routine count is unchanged.
+
 ## Byte CMP and TEST extension
 
 The patch adds two register forms: byte immediate `CMP` (`80 /7`) and
@@ -474,7 +501,7 @@ bits zero. It has no vector, flag or memory writes. Eleven
 [Sail mutations](tests/SailMovmskpdClaims.lean) protect the encoding, operands,
 widths, reserved fields, bit positions and complete effect. Three coverage
 mutations protect the now-complete `Compare.code` list. The cumulative
-processor suite now rejects 639 statement mutations, including the trace, LZCNT, unary, division and comparison checks.
+processor suite now rejects 710 statement mutations, including the trace, LZCNT, unary, division, comparison and saved-state checks.
 
 ## LZCNT extension
 
@@ -676,7 +703,7 @@ bytes; 96 lists totaling 25,230 bytes decode completely. All 22 lists
 previously blocked by MOVUPS are complete. VMOVUPS also completes `Clone.code`,
 VANDPS completes `IndirectCode.runsCode`, 32-bit DIV completes `Division.code32`,
 TZCNT plus VMOVMSKPD complete `Compare.code`, and LZCNT completes `Unary.code`.
-All 162 exported processor claims and their 11,003 declarations pass con-leche
+All 168 exported processor claims and their 11,044 declarations pass con-leche
 in verified mode. These counts establish decoder coverage and preserve the
 six routine/loop execution proofs and the function-address, global-read, call-boundary
 and all three reservation path proofs; they do not prove execution correctness of the other lists.

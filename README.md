@@ -1955,6 +1955,11 @@ workflow runs two additional checks inspired by
   saturating capacity-growth formula and corresponding Sail theorems. Both
   stop before the allocator executes; allocation and complete call composition
   remain open.
+  The saved-stack lemmas recover the continuation's inputs when a supplied
+  returned state restores RSP and preserves five specified words.
+  `resumes_saved` then proves the count update, capacity bound and original
+  caller's return address. The allocator's satisfaction of those preservation
+  conditions remains an explicit obligation.
   With the reviewed processor extension, [ProcessorUnary](tests/ProcessorUnary.lean)
   proves the complete 278-byte integer-unary routine against AnTT
   `unary_integer`. It covers every opcode byte and 64-bit input value,

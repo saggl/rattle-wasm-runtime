@@ -228,6 +228,27 @@ Sail statements retain the original page, feature and access requirements.
 These are call-setup results; they do not discharge the allocator's contract
 or its possible failure paths.
 
+The [stack readback claims](tests/ProcessorSlotsStackClaims.lean) check both
+setup states, including the pushed return address and original caller's return
+word. Their shared proof uses disjoint offsets modulo 2⁶⁴; it adds no stack
+bound. The [count claim](tests/ProcessorSlotsCountClaims.lean) separately needs
+all eight bytes of the descriptor count to miss all four stack writes.
+
+[Returned input recovery](tests/ProcessorSlotsReturnedInputsClaims.lean)
+expands `Saved`: the supplied state restores RSP by eight and retains the five
+words needed by the continuation. Check every slot offset and which memory
+snapshot it preserves. The [growth claim](tests/ProcessorSlotsReturnedGrowthClaims.lean)
+derives `ResumeRoom` from these words and the caller's nonoverflowing count
+addition. It supplies no allocator execution or successful allocation.
+
+[resumes_saved](tests/ProcessorSlotsResumeSavedClaims.lean) applies the actual
+fetched-byte continuation proof after those postconditions hold. It still
+requires the return PC, loaded image and separation of descriptor writes from
+code and subsequent stack reads. Check its original count, capacity bound,
+caller return word and final RSP against the initial caller state. Seventy-one
+mutations protect these six statements. They do not establish that the allocator
+returns or that other caller memory survives it.
+
 [ProcessorUnary.result](tests/ProcessorUnary.lean) proves the complete
 278-byte, 87-instruction unary routine with the reviewed processor extension.
 In [the machine proof](tests/ProcessorUnaryMachine.lean), `linked` connects

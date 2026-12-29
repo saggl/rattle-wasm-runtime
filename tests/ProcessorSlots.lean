@@ -1266,6 +1266,175 @@ theorem enters_growth (base : W) (s : State) (u : Nat → Loc → W)
   exact ProcessorRun.run_loaded bs base Observer.standard n u s _ es loaded ran
     (fun e he => entryMisses base s code e (safe e he).1)
 
+
+private theorem stack_word_other (m : Mem) (sp v : W) (a b : Nat)
+    (ha : a+8 ≤ 2^64) (hb : b+8 ≤ 2^64) (apart : a+8 ≤ b ∨ b+8 ≤ a) :
+    (m.write (sp-BitVec.ofNat 64 b) 8 [v]).word (sp-BitVec.ofNat 64 a) 8 0 =
+      m.word (sp-BitVec.ofNat 64 a) 8 0 := by
+  apply ProcessorRun.word_outside
+  intro j hj
+  have diff : sp-BitVec.ofNat 64 a+BitVec.ofNat 64 j-(sp-BitVec.ofNat 64 b) =
+      BitVec.ofNat 64 (b+j)-BitVec.ofNat 64 a := by
+    rw [BitVec.ofNat_add]
+    bv_omega
+  rw [diff,BitVec.toNat_sub,BitVec.toNat_ofNat,BitVec.toNat_ofNat]
+  omega
+
+section
+attribute [local irreducible] Mem.word Mem.write
+
+private theorem saved_stack (base : W) (s : State) (cap : W) :
+    let out : State := {s with
+      reg := setAll s.reg [(4,s.reg 4-48)],
+      mem := ((entrySaved s).write (s.reg 4-24) 8 [cap]).write (s.reg 4-48) 8 [base+126]}
+    out.mem.word (out.reg 4) 8 0 = base+126 ∧
+    out.mem.word (out.reg 4+24) 8 0 = cap ∧
+    out.mem.word (out.reg 4+32) 8 0 = s.reg 6 ∧
+    out.mem.word (out.reg 4+40) 8 0 = s.reg 7 ∧
+    out.mem.word (out.reg 4+48) 8 0 = s.mem.word (s.reg 4) 8 0 := by
+  change (((entrySaved s).write (s.reg 4-24) 8 [cap]).write (s.reg 4-48) 8 [base+126]).word (s.reg 4-48) 8 0 = base+126 ∧
+    (((entrySaved s).write (s.reg 4-24) 8 [cap]).write (s.reg 4-48) 8 [base+126]).word (s.reg 4-48+24) 8 0 = cap ∧
+    (((entrySaved s).write (s.reg 4-24) 8 [cap]).write (s.reg 4-48) 8 [base+126]).word (s.reg 4-48+32) 8 0 = s.reg 6 ∧
+    (((entrySaved s).write (s.reg 4-24) 8 [cap]).write (s.reg 4-48) 8 [base+126]).word (s.reg 4-48+40) 8 0 = s.reg 7 ∧
+    (((entrySaved s).write (s.reg 4-24) 8 [cap]).write (s.reg 4-48) 8 [base+126]).word (s.reg 4-48+48) 8 0 = s.mem.word (s.reg 4) 8 0
+  rw [show s.reg 4-48+24 = s.reg 4-24 by bv_omega,
+    show s.reg 4-48+32 = s.reg 4-16 by bv_omega,
+    show s.reg 4-48+40 = s.reg 4-8 by bv_omega,
+    BitVec.sub_add_cancel]
+  have keep (m : Mem) (b : Nat) (v : W) (hb : b+8 ≤ 2^64) (pos : 8 ≤ b) :
+      (m.write (s.reg 4-BitVec.ofNat 64 b) 8 [v]).word (s.reg 4) 8 0 = m.word (s.reg 4) 8 0 := by
+    simpa using stack_word_other m (s.reg 4) v 0 b (by decide) hb (Or.inl pos)
+  unfold entrySaved
+  simp only [BitVec.ofNat_eq_ofNat]
+  refine ⟨ProcessorRun.word_write _ _ _,?_,?_,?_,?_⟩
+  · rw [stack_word_other _ (s.reg 4) _ 24 48 (by decide) (by decide) (by decide),ProcessorRun.word_write]
+  · rw [stack_word_other _ (s.reg 4) _ 16 48 (by decide) (by decide) (by decide),
+      stack_word_other _ (s.reg 4) _ 16 24 (by decide) (by decide) (by decide),
+      stack_word_other _ (s.reg 4) _ 16 8 (by decide) (by decide) (by decide),ProcessorRun.word_write]
+  · rw [stack_word_other _ (s.reg 4) _ 8 48 (by decide) (by decide) (by decide),
+      stack_word_other _ (s.reg 4) _ 8 24 (by decide) (by decide) (by decide),ProcessorRun.word_write]
+  · rw [keep _ 48 _ (by decide) (by decide),keep _ 24 _ (by decide) (by decide),
+      keep _ 8 _ (by decide) (by decide),keep _ 16 _ (by decide) (by decide)]
+
+theorem entry_stack (base : W) (s : State) :
+    let out := entryOutput base s
+    out.mem.word (out.reg 4) 8 0 = base+126 ∧
+    out.mem.word (out.reg 4+24) 8 0 = wanted s ∧
+    out.mem.word (out.reg 4+32) 8 0 = s.reg 6 ∧
+    out.mem.word (out.reg 4+40) 8 0 = s.reg 7 ∧
+    out.mem.word (out.reg 4+48) 8 0 = s.mem.word (s.reg 4) 8 0 :=
+  saved_stack base s (wanted s)
+
+theorem growth_stack (base : W) (s : State) :
+    let out := growthOutput base s
+    out.mem.word (out.reg 4) 8 0 = base+126 ∧
+    out.mem.word (out.reg 4+24) 8 0 = growthWanted s ∧
+    out.mem.word (out.reg 4+32) 8 0 = s.reg 6 ∧
+    out.mem.word (out.reg 4+40) 8 0 = s.reg 7 ∧
+    out.mem.word (out.reg 4+48) 8 0 = s.mem.word (s.reg 4) 8 0 :=
+  saved_stack base s (growthWanted s)
+
+-- The descriptor count must survive the four writes before entering the allocator.
+def CountSeparate (s : State) : Prop :=
+  ∀ a ∈ [s.reg 4-16,s.reg 4-8,s.reg 4-24,s.reg 4-48], ∀ j < 8,
+    8 ≤ (s.reg 7+16+BitVec.ofNat 64 j-a).toNat
+
+theorem growth_count (base : W) (s : State) (sep : CountSeparate s) :
+    (growthOutput base s).mem.word (s.reg 7+16) 8 0 = count s := by
+  change (growthMemory base s).word (s.reg 7+16) 8 0 = count s
+  unfold growthMemory growthWords entrySaved count
+  rw [ProcessorRun.word_outside _ _ _ _ (sep _ (by simp)),
+    ProcessorRun.word_outside _ _ _ _ (sep _ (by simp)),
+    ProcessorRun.word_outside _ _ _ _ (sep _ (by simp)),
+    ProcessorRun.word_outside _ _ _ _ (sep _ (by simp))]
+
+-- A prospective callee contract: no assertion that the allocator satisfies it.
+def Saved (base : W) (s returned : State) : Prop :=
+  returned.reg 4 = (growthOutput base s).reg 4+8 ∧
+  ∀ a ∈ [s.reg 4-24,s.reg 4-16,s.reg 4-8,s.reg 4,s.reg 7+16],
+    returned.mem.word a 8 0 = (growthOutput base s).mem.word a 8 0
+
+theorem returned_inputs (base : W) (s returned : State)
+    (sep : CountSeparate s) (saved : Saved base s returned) :
+    descriptor returned = s.reg 7 ∧ requested returned = s.reg 6 ∧
+    resizedCapacity returned = growthWanted s ∧ originalCount returned = count s ∧
+    returned.mem.word (returned.reg 4+40) 8 0 = s.mem.word (s.reg 4) 8 0 := by
+  have stack : returned.reg 4 = s.reg 4-40 := by
+    have h := saved.1
+    change returned.reg 4 = s.reg 4-48+8 at h
+    have norm : s.reg 4-48+8 = s.reg 4-40 := by bv_omega
+    exact h.trans norm
+  have words := growth_stack base s
+  change (growthMemory base s).word (s.reg 4-48) 8 0 = base+126 ∧
+    (growthMemory base s).word (s.reg 4-48+24) 8 0 = growthWanted s ∧
+    (growthMemory base s).word (s.reg 4-48+32) 8 0 = s.reg 6 ∧
+    (growthMemory base s).word (s.reg 4-48+40) 8 0 = s.reg 7 ∧
+    (growthMemory base s).word (s.reg 4-48+48) 8 0 = s.mem.word (s.reg 4) 8 0 at words
+  rw [show s.reg 4-48+24 = s.reg 4-24 by bv_omega,
+    show s.reg 4-48+32 = s.reg 4-16 by bv_omega,
+    show s.reg 4-48+40 = s.reg 4-8 by bv_omega,
+    BitVec.sub_add_cancel] at words
+  have desc : descriptor returned = s.reg 7 := by
+    unfold descriptor
+    rw [stack,show s.reg 4-40+32 = s.reg 4-8 by bv_omega,saved.2 _ (by simp)]
+    exact words.2.2.2.1
+  refine ⟨desc,?_,?_,?_,?_⟩
+  · unfold requested
+    rw [stack,show s.reg 4-40+24 = s.reg 4-16 by bv_omega,saved.2 _ (by simp)]
+    exact words.2.2.1
+  · unfold resizedCapacity
+    rw [stack,show s.reg 4-40+16 = s.reg 4-24 by bv_omega,saved.2 _ (by simp)]
+    exact words.2.1
+  · unfold originalCount
+    rw [desc,saved.2 _ (by simp)]
+    exact growth_count base s sep
+  · rw [stack,BitVec.sub_add_cancel,saved.2 _ (by simp)]
+    exact words.2.2.2.2
+
+theorem returned_growth (base : W) (s returned : State)
+    (sumFits : (count s).toNat+(s.reg 6).toNat < 2^64)
+    (sep : CountSeparate s) (saved : Saved base s returned) :
+    ResumeRoom returned ∧
+    ((resumeOutput returned).mem.word (s.reg 7+16) 8 0).toNat =
+      (count s).toNat+(s.reg 6).toNat ∧
+    (count s).toNat+(s.reg 6).toNat ≤ (resizedCapacity returned).toNat := by
+  obtain ⟨desc,req,cap,cnt,_⟩ := returned_inputs base s returned sep saved
+  have bound : (count s).toNat+(s.reg 6).toNat ≤ (growthWanted s).toNat := by
+    rw [growth_wanted_size s sumFits]
+    exact Nat.le_trans (Nat.le_max_left _ _) (Nat.le_max_right _ _)
+  have room : ResumeRoom returned := by
+    unfold ResumeRoom
+    rw [cnt,req,cap]
+    omega
+  refine ⟨room,?_,?_⟩
+  · simpa only [desc,cnt,req] using (resumed_growth returned room).1
+  · rw [cap]
+    exact bound
+
+-- Resume only after the actual callee has established these explicit postconditions.
+theorem resumes_saved (base : W) (s returned : State) (u : Nat → Loc → W)
+    (sumFits : (count s).toNat+(s.reg 6).toNat < 2^64)
+    (sep : CountSeparate s) (saved : Saved base s returned)
+    (loaded : (ProcessorRun.image bs).In base returned.mem) (pc : returned.rip = base+126)
+    (reads : ResumeSeparate returned) (code : ResumeCodeSeparate base returned) :
+    ∃ n es, runM X86.fetch Observer.standard n u returned = some (resumeOutput returned,es) ∧
+      (∀ e ∈ es, ResumeAccess returned e ∧ ResumePC base e) ∧
+      ((resumeOutput returned).mem.word (s.reg 7+16) 8 0).toNat =
+        (count s).toNat+(s.reg 6).toNat ∧
+      (count s).toNat+(s.reg 6).toNat ≤ (resizedCapacity returned).toNat ∧
+      (resumeOutput returned).reg 4 = s.reg 4+8 ∧
+      (resumeOutput returned).rip = s.mem.word (s.reg 4) 8 0 := by
+  obtain ⟨n,es,ran,access⟩ := resumes base returned u loaded pc reads code
+  obtain ⟨_,size,bound⟩ := returned_growth base s returned sumFits sep saved
+  refine ⟨n,es,ran,access,size,bound,?_,?_⟩
+  · have stack := saved.1
+    change returned.reg 4 = s.reg 4-48+8 at stack
+    change returned.reg 4+48 = s.reg 4+8
+    rw [stack]
+    bv_omega
+  · exact (returned_inputs base s returned sep saved).2.2.2.2
+
+end
 #print axioms result
 #print axioms growth
 #print axioms resumes
@@ -1274,4 +1443,10 @@ theorem enters_growth (base : W) (s : State) (u : Nat → Loc → W)
 #print axioms wanted_size
 #print axioms enters_growth
 #print axioms growth_wanted_size
+#print axioms entry_stack
+#print axioms growth_stack
+#print axioms growth_count
+#print axioms returned_inputs
+#print axioms returned_growth
+#print axioms resumes_saved
 end ProcessorSlots
