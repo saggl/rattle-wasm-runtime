@@ -150,6 +150,12 @@ The two contracts reject 62 mutations. They make no callee assumption and
 assert no relationship between the setup's final state and the continuation's
 initial state. That relationship still needs a proof of the intervening call.
 
+The [stack readback statements](tests/ProcessorCallStackClaims.lean) expose
+the saved return address, stack arguments, copied budget and continuation
+result words. Their eighteen mutations check offsets, widths and whether a
+value comes from the original or final memory. The readback lemmas add no
+entry assumptions and preserve modular-address generality.
+
 [SailCall](tests/SailCall.lean) transfers these exact outcomes with per-byte
 read and write permissions. Its bounded model witnesses derive image
 separation from code below 2 MiB and writable words in 2–4 MiB. The Sail

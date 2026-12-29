@@ -22,7 +22,8 @@ THEOREMS = ["argumentsDecoded", "relocationDecoded", "ProcessorRun.run_loaded", 
             "ProcessorResolution.traced", "ProcessorResolution.traced_resolves",
             "ProcessorGlobal.result", "ProcessorGlobal.reads",
             "ProcessorGlobal.traced", "ProcessorGlobal.traced_reads",
-            "ProcessorCall.enters", "ProcessorCall.resumes"]
+            "ProcessorCall.enters", "ProcessorCall.resumes",
+            "ProcessorCall.entry_stack", "ProcessorCall.resume_stack"]
 BYTE_THEOREMS = [f"ProcessorByte.{name}" for name in ("decoded", "rejects", "cmp_effect", "test_effect")]
 MOVUPS_THEOREMS = [f"ProcessorMovups.{name}" for name in
                    ("decoded", "rejects", "load_effect", "store_effect", "register_effect")]
@@ -264,7 +265,8 @@ def main():
                                                         "ProcessorResolution.result", "ProcessorResolution.resolves"]),
                                ("ProcessorGlobal", ["ProcessorGlobal.result", "ProcessorGlobal.traced",
                                                     "ProcessorGlobal.traced_reads", "ProcessorGlobal.reads"]),
-                               ("ProcessorCall", ["ProcessorCall.enters", "ProcessorCall.resumes"]),
+                               ("ProcessorCall", ["ProcessorCall.enters", "ProcessorCall.resumes",
+                                                  "ProcessorCall.entry_stack", "ProcessorCall.resume_stack"]),
                                ("ProcessorCoverage", coverage_claims),
                                *additions,
                                ("ProcessorSuite", [])]:
@@ -740,6 +742,26 @@ def check_claims(lean, env, extended):
 
 
 def check_call_claims(lean, env):
+    check_statement(lean, env, 'ProcessorCallStackClaims', [
+        ('let out := entryState base s', 'let out := entryState (base+1) s'),
+        ('let out := resumeState base s', 'let out := s'),
+        ('(out.reg 4) 8 0', '(out.reg 4) 4 0'),
+        ('= base+74 ∧', '= base+73 ∧'),
+        ('(out.reg 4+8) 8 0 = s.reg 3', '(out.reg 4+8) 8 0 = s.reg 5'),
+        ('(out.reg 4+16) 8 0', '(out.reg 4+24) 8 0'),
+        ('8 0 = s.reg 4+296', '8 0 = s.reg 4+304'),
+        ('(s.reg 4+296) 8 0 = s.mem.word', '(s.reg 4+288) 8 0 = s.mem.word'),
+        ('(s.reg 4+304) 8 0 = s.mem.word', '(s.reg 4+300) 8 0 = s.mem.word'),
+        ('(s.reg 4+312) 8 0 = s.mem.word', '(s.reg 4+316) 8 0 = s.mem.word'),
+        ('s.mem.word (s.reg 4+56) 8 0', 's.mem.word (s.reg 4+48) 8 0'),
+        ('s.mem.word (s.reg 4+64) 8 0', 'out.mem.word (s.reg 4+64) 8 0'),
+        ('s.mem.word (s.reg 4+72) 8 0', 's.mem.word (s.reg 4+80) 8 0'),
+        ('(s.reg 4+120) 8 0', '(s.reg 4+112) 8 0'),
+        ('(s.reg 4+128) 8 0', '(s.reg 4+136) 8 0'),
+        ('(s.reg 4+56) 8 0 = s.reg 7', '(s.reg 4+56) 8 0 = s.reg 6'),
+        ('(s.reg 4+64) 8 0 = s.reg 8', '(s.reg 4+64) 4 0 = s.reg 8'),
+        ('(s.reg 4+72) 8 0 = s.reg 9', '(s.reg 4+72) 8 1 = s.reg 9'),
+    ])
     common = [
         ('(_pc :', '(_fixed : base = 0) (_pc :'),
         ('(_loaded : (ProcessorRun.image bs).In base s.mem)', '(_loaded : True)'),

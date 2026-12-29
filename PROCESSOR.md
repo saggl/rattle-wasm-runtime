@@ -27,7 +27,7 @@ the same checks with native ARM64 proof checkers.
 | [Coverage claims](tests/ProcessorCoverage.lean) | The exact supported prefix of every one of the 97 literal code lists used by the ELF checks: 2,690 instructions and 12,584 bytes. |
 | Complete lists | 60 lists, totaling 7,506 bytes, decode completely and each decoded instruction has defined semantics. These include whole routines and individual blocks. |
 | Incomplete lists | 37 lists stop at a decoder gap. Their remaining suffixes are unexamined by this audit. |
-| Independent replay | All 115 processor claims and their dependencies: 5,905 declarations accepted by con-leche in verified mode. |
+| Independent replay | All 117 processor claims and their dependencies: 5,944 declarations accepted by con-leche in verified mode. |
 
 The [coverage record](tests/processor_coverage.tsv) gives each list's total
 size, supported prefix length, instruction count and stopping reason.
@@ -40,7 +40,7 @@ of every byte before reporting `complete`.
 Four additional statement mutations distinguish a complete body from an
 unsupported suffix and protect the prefix length and instruction count.
 Together with the argument, relocation, function-address and global-read claims,
-the baseline processor runner rejects 222 altered statements. The original 143
+the baseline processor runner rejects 240 altered statements. The original 143
 runtime theorems remain a separate check, with fourteen protected statement types
 and 94 mutations, including the [memory contracts](lean/MemoryClaims.lean).
 
@@ -233,6 +233,15 @@ the permissions, state relations, outcomes and witness bounds. The callee target
 segment;
 executing its first instruction requires additional loading and page premises.
 
+`ProcessorCall.entry_stack` reads back the return address, both stack
+arguments and the three copied budget words from the proved entry state.
+`resume_stack` reads back the two saved result words and updated budget triple
+from the continuation state. Their memory proofs handle modular addresses
+and require no additional layout or nonwrapping assumptions. Eighteen
+[statement mutations](tests/ProcessorCallStackClaims.lean) protect the read
+widths, offsets, source states and values. These are consequences of the
+exact-state execution proofs, not additional executions or callee proofs.
+
 These are two more internal-block proofs, not a complete caller/callee proof
 or two additional complete routines. Establishing the caller's input layout,
 proving `wasm::execute::run`, and composing its return with the continuation
@@ -359,7 +368,7 @@ bits zero. It has no vector, flag or memory writes. Eleven
 [Sail mutations](tests/SailMovmskpdClaims.lean) protect the encoding, operands,
 widths, reserved fields, bit positions and complete effect. Three coverage
 mutations protect the now-complete `Compare.code` list. The cumulative
-processor suite now rejects 454 statement mutations, including the trace, LZCNT, unary, division and comparison checks.
+processor suite now rejects 472 statement mutations, including the trace, LZCNT, unary, division and comparison checks.
 
 ## LZCNT extension
 
@@ -561,7 +570,7 @@ bytes; 96 lists totaling 25,230 bytes decode completely. All 22 lists
 previously blocked by MOVUPS are complete. VMOVUPS also completes `Clone.code`,
 VANDPS completes `IndirectCode.runsCode`, 32-bit DIV completes `Division.code32`,
 TZCNT plus VMOVMSKPD complete `Compare.code`, and LZCNT completes `Unary.code`.
-All 152 exported processor claims and their 10,752 declarations pass con-leche
+All 154 exported processor claims and their 10,772 declarations pass con-leche
 in verified mode. These counts establish decoder coverage and preserve the
 six routine/loop execution proofs and the function-address, global-read and call-boundary
 block proofs; they

@@ -410,6 +410,77 @@ theorem resumes (base : W) (s : State) (u : Nat → Loc → W)
   exact ProcessorRun.run_loaded bs base Observer.standard n u s _ es loaded ran
     (fun e he => misses base _ _ sep e (safe e he))
 
+-- Read back the words required by the callee and the resumed caller.
+-- The disjoint stack offsets remain distinct even under modular addressing.
+private theorem word_write_same (m : Mem) (p v : W) :
+    (m.write p 8 [v]).word p 8 0 = v := by
+  apply Isa.Abi.eq_of_bytes
+  intro j hj
+  have h := Isa.Abi.word_byte (m.write p 8 [v]) p 8 0 j hj (by simpa using hj)
+  rw [← h]
+  simp only [Mem.write,Nat.mul_zero,Nat.zero_add]
+  have sub : p+BitVec.ofNat 64 j-p = BitVec.ofNat 64 j := by bv_omega
+  rw [sub]
+  simp only [BitVec.toNat_ofNat,Nat.mod_eq_of_lt (by omega : j < 2^64),ite_eq_left hj]
+
+private theorem load_store_same (m : Mem) (sp v : W) (off : Nat) :
+    loadWord (storeWord m sp off v) sp off = v :=
+  word_write_same _ _ _
+
+private theorem read_return_write (m : Mem) (sp ret : W) (off : Nat) (room : off+16 ≤ 2^64) :
+    loadWord (m.write (sp-8) 8 [ret]) sp off = loadWord m sp off := by
+  have address : sp-8+BitVec.ofNat 64 (off+8) = sp+BitVec.ofNat 64 off := by
+    rw [BitVec.ofNat_add]
+    bv_omega
+  have h := load_store m (sp-8) ret (off+8) 0 (by omega) (by decide) (by omega)
+  simpa only [loadWord,storeWord,BitVec.add_zero,address] using h
+
+section
+attribute [local irreducible] Mem.word Mem.write
+
+theorem entry_stack (base : W) (s : State) :
+    let out := entryState base s
+    out.mem.word (out.reg 4) 8 0 = base+74 ∧
+    out.mem.word (out.reg 4+8) 8 0 = s.reg 3 ∧
+    out.mem.word (out.reg 4+16) 8 0 = s.reg 4+296 ∧
+    out.mem.word (s.reg 4+296) 8 0 = s.mem.word (s.reg 4+56) 8 0 ∧
+    out.mem.word (s.reg 4+304) 8 0 = s.mem.word (s.reg 4+64) 8 0 ∧
+    out.mem.word (s.reg 4+312) 8 0 = s.mem.word (s.reg 4+72) 8 0 := by
+  change (entryMemory base s).word (s.reg 4-8) 8 0 = base+74 ∧
+    (entryMemory base s).word (s.reg 4-8+8) 8 0 = s.reg 3 ∧
+    (entryMemory base s).word (s.reg 4-8+16) 8 0 = s.reg 4+296 ∧
+    (entryMemory base s).word (s.reg 4+296) 8 0 = loadWord s.mem (s.reg 4) 56 ∧
+    (entryMemory base s).word (s.reg 4+304) 8 0 = loadWord s.mem (s.reg 4) 64 ∧
+    (entryMemory base s).word (s.reg 4+312) 8 0 = loadWord s.mem (s.reg 4) 72
+  rw [BitVec.sub_add_cancel,show s.reg 4-8+16 = s.reg 4+8 by bv_omega]
+  constructor
+  · unfold entryMemory
+    exact word_write_same _ _ _
+  · suffices h : loadWord (entryMemory base s) (s.reg 4) 0 = s.reg 3 ∧
+      loadWord (entryMemory base s) (s.reg 4) 8 = s.reg 4+296 ∧
+      loadWord (entryMemory base s) (s.reg 4) 296 = loadWord s.mem (s.reg 4) 56 ∧
+      loadWord (entryMemory base s) (s.reg 4) 304 = loadWord s.mem (s.reg 4) 64 ∧
+      loadWord (entryMemory base s) (s.reg 4) 312 = loadWord s.mem (s.reg 4) 72 by
+      simpa [loadWord] using h
+    simp (disch := decide) only [entryMemory,read_return_write,load_store,load_store_same, and_self]
+theorem resume_stack (base : W) (s : State) :
+    let out := resumeState base s
+    out.mem.word (s.reg 4+120) 8 0 = s.reg 2 ∧
+    out.mem.word (s.reg 4+128) 8 0 = s.reg 6 ∧
+    out.mem.word (s.reg 4+56) 8 0 = s.reg 7 ∧
+    out.mem.word (s.reg 4+64) 8 0 = s.reg 8 ∧
+    out.mem.word (s.reg 4+72) 8 0 = s.reg 9 := by
+  change loadWord (resumeMemory s) (s.reg 4) 120 = s.reg 2 ∧
+    loadWord (resumeMemory s) (s.reg 4) 128 = s.reg 6 ∧
+    loadWord (resumeMemory s) (s.reg 4) 56 = s.reg 7 ∧
+    loadWord (resumeMemory s) (s.reg 4) 64 = s.reg 8 ∧
+    loadWord (resumeMemory s) (s.reg 4) 72 = s.reg 9
+  simp (disch := decide) only [resumeMemory,load_store,load_store_same,and_self]
+
+end
+
 #print axioms enters
 #print axioms resumes
+#print axioms entry_stack
+#print axioms resume_stack
 end ProcessorCall
