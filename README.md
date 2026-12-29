@@ -2067,13 +2067,20 @@ workflow runs two additional checks inspired by
   derives the allocator's intermediate loaded images from the original memory
   and separation from the preceding stack stores. Nonempty resizing, larger allocations,
   fallback paths and heap ownership remain open.
+  [ProcessorConstant](tests/ProcessorConstant.lean) proves the complete decoder
+  for signed constants, including recursive calls, against the current AnTT value
+  equations. Its loaded-byte result restores the caller, preserves input bytes
+  and bounds all stack effects under explicit space and separation conditions.
+  [SailConstant](tests/SailConstant.lean) supplies the corresponding Sail execution
+  and a bounded model witness. Establishing these conditions for actual callers
+  and Linux process setup remains open.
   The [coverage audit](PROCESSOR.md) additionally checks all 100 native
   code lists: the pinned baseline fully decodes 61 lists. A separately built
   reviewed processor extension fully decodes 98, with the final `UD2` trap
   in two lists still unsupported. Its supported prefixes contain 5,477
   instructions with defined semantics. Con-leche replays both suites. The extension includes Sail
   instruction correspondence. The native Mac checks also replay all 23 reported
-  Sail claims plus seventy runtime execution and witness claims and their 35,005 declarations
+  Sail claims plus seventy-two runtime execution and witness claims and their 35,334 declarations
   with con-leche, including the complete general simulation proof. Establishing
   Sail's setup premises for the actual process remains open. Decoder coverage does not
   prove execution of those routines.

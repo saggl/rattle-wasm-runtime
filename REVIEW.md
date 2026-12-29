@@ -650,6 +650,32 @@ fifty Sail statement mutations protect these guarantees and the
 conditional/hosted Sail boundaries. Caller normalization and process setup
 remain separate obligations.
 
+Review [ProcessorConstant](tests/ProcessorConstant.lean) against the 108 bytes
+in [Constant.code](lean/Constant.lean), rather than the older handwritten
+block model. The runner regenerates its bytes and AnTT equations from the
+same sources used by the existing ELF and runtime checks. Follow the empty,
+positive, negative and recursive paths. The recursive case must use the
+proved execution of the same image, including CALL's return-address store
+and the final POP/RET, without a callee hypothesis.
+
+Check that `frames [] = 1`, including the empty call after an all-continuation
+input. The writable interval is `[sp + 8 - 32*frames xs, sp)`, while reads
+may extend through the caller's return word. Trace preservation of the saved
+RBX and return address across the child's frame, the original input bytes,
+and all memory outside the parent frame. The signed stack comparison must
+follow from the natural stack bounds. The shift's unspecified overflow value
+must disappear when ADD overwrites flags; it is not assumed to be zero.
+Thirty-five [processor mutations](tests/ProcessorConstantClaims.lean) protect
+these statements and the byte/frame recursion equations.
+
+[SailConstant](tests/SailConstant.lean) adds conditional execution and a
+bounded model witness, retaining the native result and frame. Sixteen
+[mutations](tests/SailConstantClaims.lean) protect state relation, instruction
+features, pages, access permissions and the hosted bounds. These results do
+not establish that a real Linux caller supplies the input layout, stack
+space or processor setup, and they do not make this value helper an encoding
+validator.
+
 Before extending these proofs to another routine, consult the
 [independent coverage audit](PROCESSOR.md). It checks all 100 code lists
 used by the ELF tests. The pinned baseline records gaps in 39 lists; the
@@ -671,7 +697,7 @@ fuel failure in the original arithmetic certificate. Its exponent premise
 and arbitrary mantissa must remain unchanged. Six
 [SailFloatClaims](tests/SailFloatClaims.lean) mutations protect the statement.
 The Sail runner exports all 23 names in its checked statement/axiom record
-and the seventy runtime execution and witness claims. Con-leche accepts their 35,005
+and the seventy-two runtime execution and witness claims. Con-leche accepts their 35,334
 declarations in verified mode, including `simulates`, `walks`, state witnesses
 and call-contract corollaries. The feature vocabulary now also includes LZCNT;
 review its meaning and the extended enabled/disabled witnesses. The new TZCNT

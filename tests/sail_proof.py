@@ -13,7 +13,7 @@ import subprocess
 from lean_proof import check_assumptions
 from processor_model import baseline, extension
 from processor_proof import (
-    argument_sources, call_sources, check_statement, comparison_sources, copy_sources,
+    argument_sources, call_sources, check_statement, constant_sources, comparison_sources, copy_sources,
     copy_statement_mutations, copy_code_mutations, division_sources,
     heap_sources, heap_statement_mutations, lookup_sources, relocation_sources, resize_sources,
     resize_heap_statement_mutations, resize_wrapper_sources, resize_wrapper_statement_mutations,
@@ -102,6 +102,27 @@ def report(model, models, work, env, expected_path, extended):
     return names
 
 
+def check_constant_statements(env, work):
+    check_statement(["lake", "env", "lean", "-DwarningAsError=true"], env, "SailConstantClaims", [
+        ("(T : SailX86.Setup) (σ : SailX86.St)", "(T : SailX86.Setup) (σ : SailX86.St) (_fixed : base = 0)"),
+        ("(_room : Room s xs)", "(_room : True)"),
+        ("(_code : CodeSeparate base s xs)", "(_code : True)"),
+        ("(_relation : SailX86.Rel T s σ)", "(_relation : True)"),
+        ("(_pages : SailX86.Pages T (ProcessorRun.image bs) base)", "(_pages : True)"),
+        ("(a-base).toNat < bs.length", "(a-base).toNat < bs.length-1"),
+        ("→ SailX86.Has σ s.mem a", "→ True"),
+        ("(_access : ∀ e, Allowed s xs e → SailX86.Allowed T e)", "(_access : True)"),
+        ("base.toNat+bs.length+14", "base.toNat+bs.length"),
+        ("2^21 ≤ low s xs", "2^21 ≤ low s xs+8"),
+        ("(s.reg 4).toNat+8 ≤ 2^22", "(s.reg 4).toNat ≤ 2^22"),
+        ("(s.reg 15).toNat+32*frames xs", "(s.reg 15).toNat+16*frames xs"),
+        ("a.toNat < 2^22", "a.toNat ≤ 2^22"),
+        ("[Loc.cf,Loc.zf,Loc.sf,Loc.of]", "[Loc.cf,Loc.zf,Loc.sf]"),
+        ("(s.reg l).toNat < 2)", "(s.reg l).toNat < 3)"),
+        ("(s.reg Loc.mxcsr).toNat < 2^16", "(s.reg Loc.mxcsr).toNat < 2^17"),
+    ], work)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", type=Path, required=True, help="pinned processor note's lean directory")
@@ -135,9 +156,9 @@ def main():
     for name in ("Compose", "SailX86"):
         config.append(f'\n[[lean_lib]]\nname = "{name}"\nglobs = ["{name}.+"]')
     runtime = {}
-    runtime_modules = ["SailUnary", "SailDivision32", "SailDivision64", "SailComparison", "SailRelocate", "SailArguments", "SailResolution", "SailGlobal", "SailCall", "SailSlots", "SailResize", "SailResizeEnter", "SailHeap", "SailResizeHeap", "SailResizeOrAbortAllocate", "SailSlotsAllocate", "SailCopy", "SailCopyVector", "SailCopyLarge", "SailCopyLoop", "SailCopyWide", "SailCopyWideBody", "SailCopyReturn", "SailCopyFinish", "SailCopyBody", "SailCloneEnter", "SailCloneWithin", "SailCloneWide", "SailCloneCapacity", "SailCloneAllocate", "SailCloneZero"] if args.extension else []
+    runtime_modules = ["SailUnary", "SailDivision32", "SailDivision64", "SailComparison", "SailRelocate", "SailArguments", "SailResolution", "SailGlobal", "SailCall", "SailSlots", "SailResize", "SailResizeEnter", "SailHeap", "SailResizeHeap", "SailResizeOrAbortAllocate", "SailSlotsAllocate", "SailCopy", "SailCopyVector", "SailCopyLarge", "SailCopyLoop", "SailCopyWide", "SailCopyWideBody", "SailCopyReturn", "SailCopyFinish", "SailCopyBody", "SailCloneEnter", "SailCloneWithin", "SailCloneWide", "SailCloneCapacity", "SailCloneAllocate", "SailCloneZero", "SailConstant"] if args.extension else []
     if args.extension:
-        runtime = {**unary_sources(), **division_sources(), **comparison_sources(), **relocation_sources(), **argument_sources(), **lookup_sources(), **call_sources(), **slots_sources(), **resize_sources(), **heap_sources(), **resize_wrapper_sources(), **copy_sources(), **vector_copy_sources(), **large_copy_sources(), **copy_return_sources(),
+        runtime = {**constant_sources(), **unary_sources(), **division_sources(), **comparison_sources(), **relocation_sources(), **argument_sources(), **lookup_sources(), **call_sources(), **slots_sources(), **resize_sources(), **heap_sources(), **resize_wrapper_sources(), **copy_sources(), **vector_copy_sources(), **large_copy_sources(), **copy_return_sources(),
                    **{name: Path(__file__).with_name(f"{name}.lean").read_text()
                       for name in ["ProcessorCopyBody", "ProcessorCloneWithin", "ProcessorCloneWide", "ProcessorCloneCapacity", "ProcessorCloneAllocate", "SailReturn", *runtime_modules]}}
         for name, source in runtime.items():
@@ -180,6 +201,7 @@ def main():
         check_clone_capacity_statements(env, work)
         check_clone_allocate_statements(env, work)
         check_clone_zero_statements(env, work)
+        check_constant_statements(env, work)
         check_slots_allocate_statements(env, work)
         check_resize_wrapper_statements(env, work)
         check_heap_statements(env, work)
