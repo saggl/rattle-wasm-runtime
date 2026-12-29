@@ -138,7 +138,8 @@ def vector_copy_sources():
 
 
 def large_copy_sources():
-    return {"ProcessorCopyLarge": (ROOT / "tests/ProcessorCopyLarge.lean").read_text()}
+    return {name: (ROOT / f"tests/{name}.lean").read_text()
+            for name in ("ProcessorCopyLarge", "ProcessorCopyLoopMachine", "ProcessorCopyLoop")}
 
 
 def copy_return_sources():
@@ -320,6 +321,11 @@ def main():
                      ("ProcessorComparison", COMPARISON_THEOREMS),
                      ("ProcessorCopyVector", ["ProcessorCopyVector.result", "ProcessorCopyVector.memory_spec"]),
                      ("ProcessorCopyLarge", ["ProcessorCopyLarge.result", "ProcessorCopyLarge.memory_spec"]),
+                     ("ProcessorCopyLoopMachine", ["ProcessorCopyLoopMachine.pair_registers", "ProcessorCopyLoopMachine.pair_memory",
+                                                   "ProcessorCopyLoopMachine.pair_next", "ProcessorCopyLoopMachine.iterate_zero",
+                                                   "ProcessorCopyLoopMachine.iterate_succ", "ProcessorCopyLoopMachine.iterate_run",
+                                                   "ProcessorCopyLoopMachine.iterate_next"]),
+                     ("ProcessorCopyLoop", ["ProcessorCopyLoop.iterate_memory", "ProcessorCopyLoop.result"]),
                      ("ProcessorCopyBody", ["ProcessorCopyBody.result"]),
                      ("ProcessorCloneWithin", ["ProcessorCloneWithin.result", "ProcessorCloneWithin.footprint"])] if extended else []
         theorems = [*THEOREMS, *coverage_claims, *[name for _, names in additions for name in names]]
@@ -409,6 +415,7 @@ def check_claims(lean, env, extended):
     if extended:
         check_vector_copy_claims(lean, env)
         check_large_copy_claims(lean, env)
+        check_copy_loop_claims(lean, env)
         check_copy_body_claims(lean, env)
         check_clone_within_claims(lean, env)
     check_slots_allocate_claims(lean, env)
@@ -2242,6 +2249,89 @@ def check_call_claims(lean, env):
         ('% 2^32 = 1', '= 1'),
         ('then base+117 else base+279', 'then base+279 else base+117'),
         ('else ([] : List W)', 'else [s.reg 4]'),
+    ])
+
+
+def copy_loop_statement_mutations():
+    return [
+        ('(_pc : s.rip = base+408)', '(_pc : s.rip = base+409)'),
+        ('(_positive : 0 < n)', '(_positive : 1 < n)'),
+        ('(_bound : (s.reg 0).toNat+64*n < 2^64)', '(_bound : (s.reg 0).toNat+64*n ≤ 2^64)'),
+        ('64*(n-1) < (s.reg 2).toNat', '64*n < (s.reg 2).toNat'),
+        ('(_stop : (s.reg 2).toNat ≤', '(_stop : (s.reg 2).toNat <'),
+        ('(_apart : ∀ j < 64*n,', '(_apart : ∀ j < 64*n-1,'),
+        ('64*n ≤ (s.reg 0+s.reg 3+BitVec.ofNat 64 j-', '32*n ≤ (s.reg 0+s.reg 3+BitVec.ofNat 64 j-'),
+        ('(_image :', '(_fixed : base = 0) (_image :'),
+        ('bs[i]?', 'bs[i+1]?'),
+        ('e.size = 0 ∧ e.isStore = false', 'e.size = 0'),
+        ('e.size = 32 ∧', 'e.size = 16 ∧'),
+        ('if e.isStore then s.reg 1 else s.reg 3', 'if e.isStore then s.reg 3 else s.reg 1'),
+        (').toNat+32 ≤ 64*n)', ').toNat ≤ 64*n)'),
+        ('Observer.standard', '[]'),
+        ('out = iterate base n s', 'out = iterate base (n+1) s'),
+        ('out.rip = base+439', 'out.rip = base+408'),
+        ('out.reg 0 = s.reg 0+BitVec.ofNat 64 (64*n)', 'out.reg 0 = s.reg 0+BitVec.ofNat 64 (32*n)'),
+        ('l ∉ [0,16,17,18,19]', 'l ∉ [0,16,17,19]'),
+        ('(List.range 8).map (Loc.v 0)', '(List.range 4).map (Loc.v 0)'),
+        ('(List.range 8).map (Loc.v 1)', '(List.range 4).map (Loc.v 1)'),
+        ('out.reg l = s.reg l', 'out.reg l = 0'),
+        ('< 64*n then', '≤ 64*n then'),
+        ('s.mem (s.reg 0+s.reg 3+(a-(s.reg 0+s.reg 1)))', 'out.mem (s.reg 0+s.reg 3+(a-(s.reg 0+s.reg 1)))'),
+        ('else s.mem a', 'else 0'),
+    ]
+
+
+def copy_loop_code_mutations():
+    return [
+        ('(_code : ∀ i < 518,', '(_code : ∀ i < 517,'),
+        ('64*n ≤ (base+BitVec.ofNat 64 i-', '32*n ≤ (base+BitVec.ofNat 64 i-'),
+    ]
+
+
+def check_copy_loop_claims(lean, env):
+    check_statement(lean, env, 'ProcessorCopyLoopClaims',
+                    copy_loop_statement_mutations() + copy_loop_code_mutations() + [
+        ('some (out,es)', 'some (s,es)'),
+        ('(e.rip-base).toNat < 518', '(e.rip-base).toNat < 517'),
+        ('footprint e ∧', 'True ∧'),
+    ])
+    check_statement(lean, env, 'ProcessorCopyLoopMemoryClaims', [
+        ('(_small : 64*n < 2^64)', '(_small : 64*n ≤ 2^64)'),
+        ('(_apart : ∀ j < 64*n,', '(_apart : ∀ j < 64*n-1,'),
+        ('64*n ≤ (s.reg 0+s.reg 3+BitVec.ofNat 64 j-', '32*n ≤ (s.reg 0+s.reg 3+BitVec.ofNat 64 j-'),
+        ('iterate base n s', 'iterate base (n+1) s'),
+        ('< 64*n then', '≤ 64*n then'),
+        ('s.mem (s.reg 0+s.reg 3+', 's.mem (s.reg 0+s.reg 1+'),
+        ('else s.mem a', 'else 0'),
+        ('(_small :', '(_positive : 0 < n) (_small :'),
+    ])
+    lanes = []
+    for r in (0, 1):
+        for k in range(8):
+            value = (f's.mem.word (s.reg 0+s.reg 3{ "+32" if r == 0 else ""}) 32 {k}'
+                     if k < 4 else '0')
+            lanes.append((f'(Loc.v {r} {k},{value})', f'(Loc.v {r} {k},1)'))
+    check_statement(lean, env, 'ProcessorCopyLoopRegistersClaims', lanes + [
+        ('let x := s.reg 0+64', 'let x := s.reg 0+32'),
+        ('(0,x)', '(1,x)'),
+        ('(16,Op.eval', '(15,Op.eval'),
+        ('(.borrow 64)', '(.borrow 32)'),
+        ('(19,Op.eval', '(20,Op.eval'),
+        ('(.ovfSub 64)', '(.ovfSub 32)'),
+        ('(17,W.ofBool (x-s.reg 2=0))', '(17,W.ofBool (x-s.reg 2=1))'),
+        ('(18,W.ext (x-s.reg 2) 63 1)', '(18,W.ext (x-s.reg 2) 31 1)'),
+    ])
+    check_statement(lean, env, 'ProcessorCopyLoopIterationClaims', [
+        ('iterate base 0 s = s', 'iterate base 1 s = s'),
+        ('iterate base (n+1) s', 'iterate base (n+2) s'),
+        ('iterate base n (pair base s)', 'iterate base n s'),
+        ('(s.reg 0+64).toNat <', '(s.reg 0+32).toNat <'),
+        ('< (s.reg 2).toNat', '≤ (s.reg 2).toNat'),
+        ('then base+408 else base+439', 'then base+439 else base+408'),
+        ('s.mem.write (s.reg 0+s.reg 1) 32', 's.mem.write (s.reg 0+s.reg 1) 16'),
+        (').write (s.reg 0+s.reg 1+32) 32', ').write (s.reg 0+s.reg 1+16) 32'),
+        ('s.mem.word (s.reg 0+s.reg 3) 32 0', 's.mem.word (s.reg 0+s.reg 3) 32 1'),
+        ('s.mem.word (s.reg 0+s.reg 3+32) 32 3', 's.mem.word (s.reg 0+s.reg 3+32) 32 2'),
     ])
 
 

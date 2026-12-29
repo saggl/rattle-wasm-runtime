@@ -456,6 +456,25 @@ state, absence of source-bound restrictions, footprint and setup premises.
 Check that the hosted stack range includes the caller's full return word and
 that the output memory retains the prologue writes even for an empty request.
 
+[ProcessorCopyLoop](tests/ProcessorCopyLoop.lean) proves the internal loop
+at bytes 408–438. Trace both vector loads before both stores in
+`ProcessorCopyLoopMachine.pair`, then the counter increment and unsigned
+branch. The normalized `pair_registers` statement records both vectors,
+upper-lane clearing and all comparison flags. The recursion statements and
+`iterate_run` connect those actual instructions across every iteration.
+The last-entry and final-counter inequalities select the terminating
+iteration; the final counter must fit in 64 bits.
+
+In `iterate_memory`, check how disjoint modular intervals preserve original
+source bytes across earlier stores. Unlike the preloaded short-copy blocks,
+this statement does require source/destination separation. The arithmetic
+identities only reorganize modular addresses; they add no alignment premise.
+The register frame preserves the endpoint vectors needed by the surrounding
+path. Seventy-one processor and 73 Sail mutations protect these statements,
+including recursion, code separation, full access spans, state relations and
+bounded setup witnesses. The loop ends at byte 439; its caller's alignment
+setup, endpoint stores and complete clone composition are still separate work.
+
 [ProcessorUnary.result](tests/ProcessorUnary.lean) proves the complete
 278-byte, 87-instruction unary routine with the reviewed processor extension.
 In [the machine proof](tests/ProcessorUnaryMachine.lean), `linked` connects
@@ -565,7 +584,7 @@ fuel failure in the original arithmetic certificate. Its exponent premise
 and arbitrary mantissa must remain unchanged. Six
 [SailFloatClaims](tests/SailFloatClaims.lean) mutations protect the statement.
 The Sail runner exports all 23 names in its checked statement/axiom record
-and the fifty-eight runtime execution and witness claims. Con-leche accepts their 34,235
+and the sixty runtime execution and witness claims. Con-leche accepts their 34,676
 declarations in verified mode, including `simulates`, `walks`, state witnesses
 and call-contract corollaries. The feature vocabulary now also includes LZCNT;
 review its meaning and the extended enabled/disabled witnesses. The new TZCNT

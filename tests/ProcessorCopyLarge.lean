@@ -227,10 +227,10 @@ private theorem write32 (m original : Mem) (dst src a : W) :
     simpa only [BitVec.ofNat_toNat,BitVec.setWidth_eq] using word_bytes original src (a-dst).toNat h
   · rfl
 
-private def write64 (m original : Mem) (dst src : W) : Mem :=
+def write64 (m original : Mem) (dst src : W) : Mem :=
   (m.write dst 32 (words true original src)).write (dst+32) 32 (words true original (src+32))
 
-private theorem write64_spec (m original : Mem) (dst src a : W) :
+theorem write64_spec (m original : Mem) (dst src a : W) :
     write64 m original dst src a =
       if (a-dst).toNat < 64 then original (src+(a-dst)) else m a := by
   unfold write64

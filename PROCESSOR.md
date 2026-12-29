@@ -798,6 +798,35 @@ of the caller return word within the readable address range; it retains valid
 descriptor, separation and stack-limit premises. This closes the zero-request
 case under those premises. General allocation and larger copies remain open.
 
+[ProcessorCopyLoop.result](tests/ProcessorCopyLoop.lean) executes the seven
+instructions at bytes 408–438 for an arbitrary positive number of iterations,
+ending at byte 439. Each iteration loads two 32-byte vectors before storing
+them, advances RAX by 64 and compares it with RDX. The counter premises place
+RDX after the last loop-entry counter and at or before the final counter, and
+exclude counter overflow. They determine the iteration count; no loop-execution
+contract is assumed.
+
+The result specifies the exact recursively constructed state, the final RAX
+and instruction address, and every unchanged register. In particular, it
+preserves the vectors holding the first and last 64 source bytes for the
+surrounding path. `iterate_memory` proves that every destination byte comes
+from the original source and that memory outside the copied interval is
+unchanged. This loop requires disjoint source and destination intervals;
+addresses may still wrap in the processor's total-memory model. Code separation
+protects the loaded 518-byte image. All data events are 32-byte accesses wholly
+inside the corresponding source or destination interval.
+
+Seventy-one processor statement mutations protect the normalized vector and
+flag effects, recursion, loop bounds, original-source byte equation, register
+frame, code preservation and footprint. [SailCopyLoop](tests/SailCopyLoop.lean)
+transfers the execution under explicit state, page, feature and access premises.
+Its bounded witness retains the counter and separation premises and places
+code below 2 MiB, source reads below 4 MiB and destination writes in 2–4 MiB.
+Seventy-three Sail mutations protect both statements. This is an internal-loop
+proof: connecting the alignment setup, preloaded endpoint vectors and final
+stores to the complete larger-copy path remains open. It does not complete
+the clone routine or establish Linux process mappings.
+
 ## Byte CMP and TEST extension
 
 The patch adds two register forms: byte immediate `CMP` (`80 /7`) and
@@ -919,7 +948,7 @@ bits zero. It has no vector, flag or memory writes. Eleven
 [Sail mutations](tests/SailMovmskpdClaims.lean) protect the encoding, operands,
 widths, reserved fields, bit positions and complete effect. Three coverage
 mutations protect the now-complete `Compare.code` list. The cumulative
-processor suite now rejects 1,662 statement mutations, including the trace, LZCNT, unary, division, comparison, saved-state and resize checks.
+processor suite now rejects 1,733 statement mutations, including the trace, LZCNT, unary, division, comparison, saved-state and resize checks.
 
 ## LZCNT extension
 
@@ -1121,7 +1150,7 @@ bytes; 98 lists totaling 25,794 bytes decode completely. All 22 lists
 previously blocked by MOVUPS are complete. VMOVUPS also completes `Clone.code`,
 VANDPS completes `IndirectCode.runsCode`, 32-bit DIV completes `Division.code32`,
 TZCNT plus VMOVMSKPD complete `Compare.code`, and LZCNT completes `Unary.code`.
-All 211 exported processor claims and their 12,081 declarations pass con-leche
+All 220 exported processor claims and their 12,193 declarations pass con-leche
 in verified mode. These counts establish decoder coverage and preserve the
 six routine/loop execution proofs and the function-address, global-read, call-boundary
 and reservation, resize and small-bin heap paths; they do not prove execution
@@ -1140,14 +1169,14 @@ rows, and the extended sample-encoding hash. Fifty-seven Sail statement
 mutations protect the added families and the packing theorem. Sail's system, state-relation,
 access and feature premises still apply.
 
-Con-leche independently accepts all 23 reported claims, the fifty-eight runtime execution and witness claims
-and their 34,579 declarations in verified mode. These include the general `simulates` and
+Con-leche independently accepts all 23 reported claims, the sixty runtime execution and witness claims
+and their 34,676 declarations in verified mode. These include the general `simulates` and
 `walks` theorems, decoder refinement, enabled/disabled state witnesses,
 encoding checks, and call-contract corollaries. The runner exports the names
 from the checked statement/axiom record and the runtime modules, including
-every dependency. All 138 extended Compose/SailX86 modules and seventy runtime
+every dependency. All 138 extended Compose/SailX86 modules and seventy-three runtime
 proof modules also pass Lean-checker replay, which uses Lean's own kernel.
-The combined Sail suite rejects 2,381 statement mutations. Each runtime witness
+The combined Sail suite rejects 2,454 statement mutations. Each runtime witness
 discharges its premises for a constructed model setup; establishing the
 correspondence for the actual Linux process remains open.
 
