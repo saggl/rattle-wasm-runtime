@@ -884,3 +884,36 @@
      RIP s.rip)
      CF ((s.reg Loc.cf).setWidth 1))
      ZF ((s.reg Loc.zf).setWidth 1))
+--- a/sail/SailX86/Float.lean
++++ b/sail/SailX86/Float.lean
+@@ -41,13 +41,24 @@
+ theorem quotient (h : 0 < n) (k : Nat) (l : n.log2 ≤ 52 + k) : n / 2 ^ k < 2 ^ 53 ∧ (n.log2 = 52 + k → 2 ^ 52 ≤ n / 2 ^ k) := by
+   rw [Nat.div_lt_iff_lt_mul (Nat.two_pow_pos k), Nat.le_div_iff_mul_le (Nat.two_pow_pos k), ← Nat.pow_add, ← Nat.pow_add]
+   exact ⟨Nat.lt_of_lt_of_le Nat.lt_log2_self (Nat.pow_le_pow_right (by decide) (by omega)), fun e => e ▸ Nat.log2_self_le (Nat.ne_of_gt h)⟩
++private theorem components_append_nat (x : BitVec v) (y : BitVec w) :
++    (x ++ y).toNat = x.toNat * 2^w + y.toNat := by
++  rw [BitVec.toNat_append, ← Nat.shiftLeft_add_eq_or_of_lt y.isLt, Nat.shiftLeft_eq]
++
+ theorem components (s : Sign) (e m : Nat) (he : e < 2048) : packComponents binary64 s (.ofNat _ e) (.ofNat _ m) = F64.signed (minus s) (e * 2 ^ 52 + m % 2 ^ 52) := by
+-  have := Nat.mod_lt m (Nat.two_pow_pos 52)
+-  refine BitVec.eq_of_toNat_eq (n := 64) (Eq.symm ?_)
+-  show (F64.signed ..).toNat = (packComponents binary64 s (.ofNat _ e) (.ofNat _ m)).toNat
+-  have v (x) : (BitVec.ofNat 64 x).toNat = x % 2 ^ 64 := rfl
+-  cases s <;> simp only [F64.signed, v] <;> simp only [packComponents, minus, Sign.toBitVec, BitVec.toNat_append, BitVec.toNat_ofNat, Nat.mod_eq_of_lt he] <;>
+-    rw [← Nat.shiftLeft_add_eq_or_of_lt (i := 11) he, ← Nat.shiftLeft_add_eq_or_of_lt this] <;> simp only [Nat.shiftLeft_eq, if_true, Bool.false_eq_true, if_false] <;> omega
++  have en : (BitVec.ofNat 11 e).toNat = e := Nat.mod_eq_of_lt he
++  have h : (packComponents binary64 s (.ofNat _ e) (.ofNat _ m)).toNat =
++      if minus s then 2^63 + (e*2^52 + m%2^52) else e*2^52 + m%2^52 := by
++    change ((s.toBitVec ++ BitVec.ofNat 11 e) ++ BitVec.ofNat 52 m).toNat = _
++    rw [components_append_nat, components_append_nat, en]
++    cases s <;> simp only [Sign.toBitVec, minus, Bool.false_eq_true, ite_false, ite_true]
++    · change (1 * 2^11 + e) * 2^52 + m%2^52 = _
++      rw [Nat.add_mul, Nat.add_assoc]
++    · change (0 * 2^11 + e) * 2^52 + m%2^52 = _
++      simp only [Nat.zero_mul, Nat.zero_add]
++  rw [F64.signed, ← h, BitVec.ofNat_toNat]
++  rfl
++
+ theorem pack_finite {m : Nat} {e : Int} (s : Sign) (h : 0 < m) (a : m < 2 ^ 53) (b : -1074 ≤ e) (c : 2 ^ 52 ≤ m ∨ e = -1074) :
+     pack binary64 (.finite s m e h) = F64.signed (minus s) (min ((e + 1074).toNat * 2 ^ 52 + m) (2047 * 2 ^ 52)) := by
+   have l : m.log2 + 1 = 53 ↔ 2 ^ 52 ≤ m := by

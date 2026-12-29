@@ -136,6 +136,11 @@ SailX86.vMovmskpd (bs : Isa.X86.Dec.Bytes) (h : Isa.X86.Dec.VH) (H : Isa.X86.Dec
   SailX86.Executes bs []
     (Isa.X86.Dec.vI Isa.X86.VMn.vmovmskpd
       [Isa.Core.Operand.r (Isa.X86.Dec.reg4 h.r (Isa.X86.Dec.regF bs h.k)) 32, (h.rm bs).vop h.vl])
+SailX86.Fp.components (s : Float.Model.UnpackedFloat.Sign) (e m : Nat) (he : e < 2048) :
+  Float.Model.UnpackedFloat.packComponents Float.Model.Format.binary64 s
+      (BitVec.ofNat Float.Model.Format.binary64.exponentBits e)
+      (BitVec.ofNat Float.Model.Format.binary64.mantissaBitsWithoutImplicit m) =
+    Isa.F64.signed (SailX86.Fp.minus s) (e * 2 ^ 52 + m % 2 ^ 52)
 'SailX86.simulates' depends on axioms: [propext, Classical.choice, Quot.sound]
 'SailX86.walks' depends on axioms: [propext, Classical.choice, Quot.sound]
 'SailX86.decode_refines' depends on axioms: [propext, Classical.choice, Quot.sound]
@@ -158,3 +163,4 @@ SailX86.vMovmskpd (bs : Isa.X86.Dec.Bytes) (h : Isa.X86.Dec.VH) (H : Isa.X86.Dec
 'SailX86.tzcnt64' depends on axioms: [propext, Classical.choice, Quot.sound]
 'SailX86.lzcntF' depends on axioms: [propext, Classical.choice, Quot.sound]
 'SailX86.vMovmskpd' depends on axioms: [propext, Classical.choice, Quot.sound]
+'SailX86.Fp.components' depends on axioms: [propext, Quot.sound]

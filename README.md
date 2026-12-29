@@ -1911,8 +1911,9 @@ workflow runs two additional checks inspired by
   reviewed processor extension fully decodes 96, with the final `UD2` trap
   in one list still unsupported. Its supported prefixes contain 5,320
   instructions with defined semantics. Con-leche replays both suites. The extension includes Sail
-  instruction correspondence and rebuilds its general simulation proof;
-  runtime-specific Sail premises remain open. Decoder coverage does not
+  instruction correspondence. The native Mac checks also replay all 23 reported
+  Sail claims and 28,452 declarations with con-leche, including the complete
+  general simulation proof; runtime-specific Sail premises remain open. Decoder coverage does not
   prove execution of those routines.
 * [Kernel replay](tests/replay.py) uses the project Lean version to export
   the named theorems and their dependencies. It checks the list of

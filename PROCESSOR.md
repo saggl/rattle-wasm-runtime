@@ -256,20 +256,29 @@ proofs, and rebuilds the general `decode_refines`, `simulates` and `walks`
 chain. The generated Sail models
 remain unchanged. The separate
 [statement/axiom record](tests/sail-extended-report.txt) preserves the eleven
-upstream statements and records the eleven additions, 87 legacy and 192 VEX
-decoder rows, and the extended sample-encoding hash. Fifty-one Sail statement
-mutations protect the added family statements. Sail's system, state-relation,
+upstream statements and records the eleven instruction-family additions plus
+the unchanged floating-point packing statement, 87 legacy and 192 VEX decoder
+rows, and the extended sample-encoding hash. Fifty-seven Sail statement
+mutations protect the added families and the packing theorem. Sail's system, state-relation,
 access and feature premises still apply.
 
-Con-leche independently accepts the eleven added Sail family proofs and all
-10,951 exported declarations in verified mode. All 138 extended Compose/SailX86
-modules also pass Lean-checker replay, which uses Lean's own kernel.
+Con-leche independently accepts all 23 reported claims and their 28,452
+declarations in verified mode. These include the general `simulates` and
+`walks` theorems, decoder refinement, enabled/disabled state witnesses,
+encoding checks, and call-contract corollaries. The runner exports the names
+from the checked statement/axiom record, including every dependency. All 138
+extended Compose/SailX86 modules also pass Lean-checker replay, which uses
+Lean's own kernel. Neither replay discharges the runtime-specific premises.
 
-Full independent replay remains open. The earlier export including
-`simulates` and `walks` hit the pinned con-leche checker's fixed reduction-fuel
-limit at the existing `SailX86.Fp.components` theorem. Nanoda also overflowed
-its stack on that export, including in single-thread mode with the maximum
-macOS process stack. Neither attempt is a successful proof replay.
+The full export originally exhausted con-leche's fixed reduction fuel at
+`SailX86.Fp.components`. The patch now changes only that theorem's proof:
+a direct concatenation identity replaces the final arithmetic certificate.
+Its sign, exponent bound, arbitrary mantissa, result and axiom report are
+unchanged. Six [statement mutations](tests/SailFloatClaims.lean) protect that
+boundary. The checker, its fuel and all floating-point definitions remain
+unchanged. Nanoda still overflows its stack on the revised full export with one thread
+and the maximum macOS process stack. Con-leche supplies the successful
+independent replay.
 
 ## Remaining decoder gaps with the extension
 

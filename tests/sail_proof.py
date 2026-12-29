@@ -68,6 +68,7 @@ def report(model, models, work, env, expected_path, extended):
         groups.append(["SailX86.CompiledMul", "SailX86", "div32"])
         groups.append(["SailX86.RarePop", "SailX86", "tzcnt64", "lzcntF"])
         groups.append(["SailX86.MasksMsk", "SailX86", "vMovmskpd"])
+        groups.append(["SailX86.Float", "SailX86.Fp", "components"])
     names = [f"{space}.{name}" for _, space, *ns in groups for name in ns]
     parts.append(lean("import SailX86.Closing\nimport SailX86.Encodings\n"
                       "#print SailX86.twoBlocks\n" + "".join(f"#check {n}\n" for n in names)))
@@ -82,6 +83,7 @@ def report(model, models, work, env, expected_path, extended):
     if actual != expected:
         raise ValueError(f"Sail statement/axiom report differs; inspect {work / 'sail-report-x86.txt'}")
     print(f"Matched {'extended' if extended else 'upstream'} statement and axiom report for {len(names)} theorems", flush=True)
+    return names
 
 
 def main():
@@ -92,7 +94,7 @@ def main():
     parser.add_argument("--replay", action="store_true", help="also replay all Compose and SailX86 modules with leanchecker")
     parser.add_argument("--extension", "--byte-extension", dest="extension", type=Path, help="cache for the pinned model plus reviewed processor patch")
     parser.add_argument("--exporter", type=Path,
-                        help="replay the added Sail family proofs with lean4export and con-leche (requires --extension)")
+                        help="replay all reported Sail claims with lean4export and con-leche (requires --extension)")
     args = parser.parse_args()
     if args.exporter and not args.extension:
         parser.error("--exporter requires --extension")
@@ -120,7 +122,7 @@ def main():
     env = {**os.environ, "LEAN_NUM_THREADS": "2", "LEAN_STACK_SIZE_KB": "65520",
            "LAKE_ARTIFACT_CACHE": "false"}
     subprocess.run(["lake", "--no-cache", "build", "Compose", "SailX86"], cwd=work, env=env, check=True)
-    report(model, models, work, env, expected, bool(args.extension))
+    claims = report(model, models, work, env, expected, bool(args.extension))
     if args.extension:
         check_statement(["lake", "env", "lean", "-DwarningAsError=true"], env, "SailByteClaims", [
             ("regF bs h.k == 7#3", "regF bs h.k == 6#3"),
@@ -189,12 +191,18 @@ def main():
             ("Register.has_lzcnt", "Register.has_bmi1"),
             ("= [.lzcnt] :=", "= [] :="),
         ], cwd=work)
+        check_statement(["lake", "env", "lean", "-DwarningAsError=true"], env, "SailFloatClaims", [
+            ("e < 2048 →", "e ≤ 2048 →"),
+            ("(s : Sign) (e m : Nat)", "(s : Sign) (e m : Nat) (_extra : m < 2 ^ 52)"),
+            ("F64.signed (minus s)", "F64.signed false"),
+            ("e * 2 ^ 52", "e * 2 ^ 51"),
+            ("m % 2 ^ 52", "m % 2 ^ 51"),
+            ("m % 2 ^ 52", "m"),
+        ], cwd=work)
     if args.exporter:
-        claims = ["SailX86.cmpImmByte", "SailX86.testRegByte", "SailX86.movupsLoad", "SailX86.movupsStore",
-                  "SailX86.vexUpsLoad", "SailX86.vexUpsStore", "SailX86.vAndps", "SailX86.div32", "SailX86.tzcnt64", "SailX86.vMovmskpd", "SailX86.lzcntF"]
-        export = work / "extension-claims.ndjson"
+        export = work / "sail-claims.ndjson"
         with export.open("wb") as stream:
-            subprocess.run(["lake", "env", args.exporter.resolve(), "SailX86.All", "--", *claims],
+            subprocess.run(["lake", "env", args.exporter.resolve(), "SailX86.Closing", "SailX86.Encodings", "--", *claims],
                            cwd=work, env=env, stdout=stream, check=True)
         check_exported(export, claims)
         subprocess.run(["con-leche", "--verified", "--jobs=2", export], check=True)

@@ -229,29 +229,34 @@ PATH="$LEAN434/bin:$PATH" python3.14 -B tests/processor_proof.py \
   --replay "$cache/sources/exporter-4.34/.lake/build/bin/lean4export"
 PATH="$LEAN434/bin:$PATH" python3.14 -B tests/sail_proof.py \
   --model "$model" --models "$cache/sail-work" \
-  --work "$cache/sail-lzcnt-verified" --extension "$cache/processor-extensions" --replay \
+  --work "$cache/sail-full-replay" --extension "$cache/processor-extensions" --replay \
   --exporter "$cache/sources/exporter-4.34/.lake/build/bin/lean4export"
 ```
 
 The extended processor suite checks 139 claims, rejects 197 statement
 mutations, and replays 5,911 declarations with con-leche in verified mode.
-The extended Sail build matches its separate 22-theorem statement/axiom
-record, rejects fifty-one statement mutations, and replays all 138 Compose and
+The extended Sail build matches its separate 23-theorem statement/axiom
+record, rejects fifty-seven statement mutations, and replays all 138 Compose and
 SailX86 modules with Lean's checker. Its generated-file hashes are identical
 to the baseline. This establishes correspondence for the eleven added
 instruction forms under the stated Sail premises, including the added LZCNT
 feature requirement. It does not establish
 those premises for a runtime invocation or supply native x86 hardware tests.
 
-`--exporter` additionally exports the eleven added Sail family proofs and checks
-them with con-leche in verified mode: 10,951 declarations accepted. An earlier
-848 MiB export also containing `simulates` and `walks` exhausted con-leche's
-fixed reduction fuel at `SailX86.Fp.components`, after 105 seconds and
-12.0 GiB peak resident memory. More RAM does not resolve that checker limit;
-the full simulation has Lean-kernel replay, not successful con-leche replay.
-Nanoda also overflows its stack on this full export, including with one
-thread and the maximum macOS process stack; that attempt reached 12.2 GiB
-resident memory before failing. Neither failure is a successful proof replay.
+`--exporter` exports all 23 reported Sail claims, including `simulates`,
+`walks`, the state witnesses and call-contract corollaries. Con-leche accepts
+all 28,452 declarations in verified mode. The full export is 888 MiB. The cached-build run, including statement and
+mutation checks, export, con-leche and 138 Lean-checker replays, took 581
+seconds and reported 17.8 GiB maximum resident memory.
+The earlier reduction-fuel failure at `SailX86.Fp.components` is resolved by
+a proof-only rewrite in the reviewed patch. Its exact statement, axioms and
+floating-point definitions are unchanged; six mutations protect that
+statement. The pinned checker and its reduction fuel are unchanged.
+
+Nanoda still overflows its stack on the revised full export with one thread
+and the maximum macOS process stack. The retry took 93 seconds and reported
+12.1 GiB maximum resident memory. That failure is not proof evidence;
+con-leche supplies the successful independent replay of the full simulation.
 Use a fresh Sail `--work` directory if the reviewed patch changes.
 
 Keep these obligations separate:
