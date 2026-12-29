@@ -366,6 +366,34 @@ both widths and every lane. The scalar and vector Sail transfers add 76 and
 witnesses. None of these proofs selects the block from the routine entry or
 executes the shared return and larger copy loop.
 
+[ProcessorCopyLarge](tests/ProcessorCopyLarge.lean) follows the twelve-instruction
+64–128-byte path from byte 361 through the comparison and four stores to byte
+300. Its four loads all precede those stores. Review `write64_spec` and
+`memory_spec` for the two adjacent 32-byte stores and the overlapping endpoint
+ranges. The byte equation still uses the original source. Its 62 processor
+and 142 Sail mutations protect the four vector registers, flags, exact
+memory result and the setup premises. This remains an internal path proof.
+
+[ProcessorCopyReturn](tests/ProcessorCopyReturn.lean) checks the shared return
+separately. Follow its six stack loads through the three result registers,
+RBP/RBX restoration and RET. `upper` clears exactly the six upper lanes of
+each of the first sixteen vector registers; it preserves all other locations.
+The final RSP is the entry RSP plus 160, and RIP is the original word at offset
+152. Twenty-five processor and 66 Sail statement mutations protect these
+properties. This block proof does not establish the preceding caller layout.
+
+[ProcessorCopyFinish](tests/ProcessorCopyFinish.lean) connects the scalar
+copy to that return. Inspect `loaded` for both stores preserving every code
+byte and `stack_word` for all bytes of the six saved stack words. Trace the
+unknown instruction values through `Isa.Link.runM_append`; the return starts
+with the copy's actual memory and the shifted value stream. `Outcome` relates
+the final result words and return address to the original memory while
+retaining the byte-copy equation. Its 41 processor and 99 Sail mutations
+protect the connection, including stack separation and both access footprints.
+The bounded Sail witness retains the stack separation premise. The proof
+starts at the scalar block, so it leaves caller layout, allocation and path
+selection open.
+
 [ProcessorUnary.result](tests/ProcessorUnary.lean) proves the complete
 278-byte, 87-instruction unary routine with the reviewed processor extension.
 In [the machine proof](tests/ProcessorUnaryMachine.lean), `linked` connects
@@ -450,7 +478,7 @@ returns the Boolean AnTT result. Codes outside 70–78 follow the unsigned
 greater-or-equal fallback, rather than a failure path. Check RDX and RDI
 preservation in `shapes` and `execute_path`. Twenty-eight
 [processor statement mutations](tests/ProcessorComparisonClaims.lean) and
-forty-eight Sail statement mutations protect these guarantees and the
+fifty Sail statement mutations protect these guarantees and the
 conditional/hosted Sail boundaries. Caller normalization and process setup
 remain separate obligations.
 
@@ -475,7 +503,7 @@ fuel failure in the original arithmetic certificate. Its exponent premise
 and arbitrary mantissa must remain unchanged. Six
 [SailFloatClaims](tests/SailFloatClaims.lean) mutations protect the statement.
 The Sail runner exports all 23 names in its checked statement/axiom record
-and the forty-four runtime execution and witness claims. Con-leche accepts their 33,964
+and the fifty runtime execution and witness claims. Con-leche accepts their 34,088
 declarations in verified mode, including `simulates`, `walks`, state witnesses
 and call-contract corollaries. The feature vocabulary now also includes LZCNT;
 review its meaning and the extended enabled/disabled witnesses. The new TZCNT

@@ -34,7 +34,7 @@ THEOREMS = ["argumentsDecoded", "relocationDecoded", "ProcessorRun.run_loaded", 
             "ProcessorResize.rejects", "ProcessorResizeEnter.enters",
             "ProcessorHeap.result", "ProcessorHeap.bin_spec", "ProcessorHeap.metadata", "ProcessorResizeHeap.result",
             "ProcessorResizeOrAbort.enters", "ProcessorResizeOrAbort.resumes", "ProcessorResizeOrAbort.entry_register", "ProcessorResizeOrAbort.entry_sp", "ProcessorResizeOrAbort.entry_memory", "ProcessorResizeOrAbort.entry_return", "ProcessorResizeOrAbort.entry_outer_return", "ProcessorResizeOrAbort.entry_loaded",
-            "ProcessorResizeOrAbortAllocate.result", "ProcessorSlotsAllocate.allocated", "ProcessorSlotsAllocate.result", "ProcessorCopy.result", "ProcessorCopy.memory_spec"]
+            "ProcessorResizeOrAbortAllocate.result", "ProcessorSlotsAllocate.allocated", "ProcessorSlotsAllocate.result", "ProcessorCopy.result", "ProcessorCopy.memory_spec", "ProcessorCopyReturn.result", "ProcessorCopyFinish.result"]
 BYTE_THEOREMS = [f"ProcessorByte.{name}" for name in ("decoded", "rejects", "cmp_effect", "test_effect")]
 MOVUPS_THEOREMS = [f"ProcessorMovups.{name}" for name in
                    ("decoded", "rejects", "load_effect", "store_effect", "register_effect")]
@@ -130,6 +130,15 @@ def copy_sources():
 
 def vector_copy_sources():
     return {"ProcessorCopyVector": (ROOT / "tests/ProcessorCopyVector.lean").read_text()}
+
+
+def large_copy_sources():
+    return {"ProcessorCopyLarge": (ROOT / "tests/ProcessorCopyLarge.lean").read_text()}
+
+
+def copy_return_sources():
+    return {name: (ROOT / f"tests/{name}.lean").read_text()
+            for name in ("ProcessorCopyReturn", "ProcessorCopyFinish")}
 
 
 def slots_sources():
@@ -304,7 +313,8 @@ def main():
                      ("ProcessorDivision64", DIVISION64_THEOREMS),
                      ("ProcessorComparisonMachine", []), ("ProcessorComparisonSpec", []),
                      ("ProcessorComparison", COMPARISON_THEOREMS),
-                     ("ProcessorCopyVector", ["ProcessorCopyVector.result", "ProcessorCopyVector.memory_spec"])] if extended else []
+                     ("ProcessorCopyVector", ["ProcessorCopyVector.result", "ProcessorCopyVector.memory_spec"]),
+                     ("ProcessorCopyLarge", ["ProcessorCopyLarge.result", "ProcessorCopyLarge.memory_spec"])] if extended else []
         theorems = [*THEOREMS, *coverage_claims, *[name for _, names in additions for name in names]]
         (work / "ProcessorCoverage.lean").write_text(inventory)
         for module, source in relocation_sources().items():
@@ -312,14 +322,14 @@ def main():
         for module, _ in additions:
             (work / f"{module}.lean").write_text((ROOT / f"tests/{module}.lean").read_text())
         if extended:
-            for module, source in {**unary_sources(), **division_sources(), **comparison_sources(), **vector_copy_sources()}.items():
+            for module, source in {**unary_sources(), **division_sources(), **comparison_sources(), **vector_copy_sources(), **large_copy_sources()}.items():
                 (work / f"{module}.lean").write_text(source)
         (work / "ProcessorSuite.lean").write_text(
-            "import ProcessorArguments\nimport ProcessorRelocate\nimport ProcessorResolution\nimport ProcessorGlobal\nimport ProcessorCall\nimport ProcessorSlots\nimport ProcessorResize\nimport ProcessorResizeEnter\nimport ProcessorHeap\nimport ProcessorResizeHeap\nimport ProcessorResizeOrAbortAllocate\nimport ProcessorSlotsAllocate\nimport ProcessorCopy\nimport ProcessorCoverage\n" +
+            "import ProcessorArguments\nimport ProcessorRelocate\nimport ProcessorResolution\nimport ProcessorGlobal\nimport ProcessorCall\nimport ProcessorSlots\nimport ProcessorResize\nimport ProcessorResizeEnter\nimport ProcessorHeap\nimport ProcessorResizeHeap\nimport ProcessorResizeOrAbortAllocate\nimport ProcessorSlotsAllocate\nimport ProcessorCopy\nimport ProcessorCopyReturn\nimport ProcessorCopyFinish\nimport ProcessorCoverage\n" +
             "".join(f"import {module}\n" for module, _ in additions))
         for module, source in argument_sources().items():
             (work / f"{module}.lean").write_text(source)
-        for module, source in {**lookup_sources(), **call_sources(), **slots_sources(), **resize_sources(), **heap_sources(), **resize_wrapper_sources(), **copy_sources()}.items():
+        for module, source in {**lookup_sources(), **call_sources(), **slots_sources(), **resize_sources(), **heap_sources(), **resize_wrapper_sources(), **copy_sources(), **copy_return_sources()}.items():
             (work / f"{module}.lean").write_text(source)
         env = {**os.environ, "LEAN_PATH": os.pathsep.join([tmp, str(model / ".lake/build/lib/lean")])}
         lean = ["lean", "-DwarningAsError=true", f"--root={work}"]
@@ -355,6 +365,8 @@ def main():
                                ("ProcessorResizeOrAbortAllocate", ["ProcessorResizeOrAbortAllocate.result"]),
                                ("ProcessorSlotsAllocate", ["ProcessorSlotsAllocate.allocated", "ProcessorSlotsAllocate.result"]),
                                ("ProcessorCopy", ["ProcessorCopy.result", "ProcessorCopy.memory_spec"]),
+                               ("ProcessorCopyReturn", ["ProcessorCopyReturn.result"]),
+                               ("ProcessorCopyFinish", ["ProcessorCopyFinish.result"]),
                                ("ProcessorCoverage", coverage_claims),
                                *additions,
                                ("ProcessorSuite", [])]:
@@ -374,8 +386,11 @@ def main():
 
 def check_claims(lean, env, extended):
     check_copy_claims(lean, env)
+    check_copy_return_claims(lean, env)
+    check_copy_finish_claims(lean, env)
     if extended:
         check_vector_copy_claims(lean, env)
+        check_large_copy_claims(lean, env)
     check_slots_allocate_claims(lean, env)
     check_resize_wrapper_claims(lean, env)
     check_heap_claims(lean, env, extended)
@@ -1072,6 +1087,139 @@ def check_vector_copy_claims(lean, env):
         ('∀ e ∈ es, footprint e', '∀ e ∈ es, True'),
         ('∧ (e.rip-base).toNat < 518', '∧ (e.rip-base).toNat < 517'),
     ])
+
+
+def large_copy_statement_mutations():
+    return [('∀ (_lo :', '∀ (_fixed : base = 0) (_lo :'),
+     ('let q := s.reg 0+(-64)', 'let q := s.reg 0+(-63)'),
+     ('(_lo : 64 ≤', '(_lo : 63 ≤'),
+     ('(_hi : (s.reg 0).toNat ≤ 128)', '(_hi : (s.reg 0).toNat ≤ 129)'),
+     ('(_image : ∀ i v, bs[i]? = some v → s.mem (base+BitVec.ofNat 64 i) = v)', '(_image : True)'),
+     ('(_pc : s.rip = base+361)', '(_pc : s.rip = base+360)'),
+     ('let initial := setAll s.reg [(2,q)]', 'let initial := setAll s.reg [(2,q+1)]'),
+     ('(.borrow 64)', '(.borrow 32)'),
+     ('(.ovfSub 64)', '(.ovfAdd 64)'),
+     ('(17,W.ofBool (s.reg 0-128=0))', '(17,W.ofBool (s.reg 0-127=0))'),
+     ('(18,W.ext (s.reg 0-128) 63 1)', '(18,W.ext (s.reg 0-128) 31 1)'),
+     ('(s.mem.write (s.reg 1) 32 words0)', '(s.mem.write (s.reg 1) 16 words0)'),
+     ('.write (s.reg 1+32) 32 words1', '.write (s.reg 1+31) 32 words1'),
+     ('(q+s.reg 1) 32 words2', '(q+s.reg 1) 32 words1'),
+     ('.write (q+(s.reg 1+32)) 32 words3', '.write (q+(s.reg 1+32)) 32 words0'),
+     ('rip := base+300', 'rip := base+299'),
+     ('e.size = 0 ∧ e.isStore = false', 'e.size = 0 ∧ True'),
+     ('(e.size = 32 ∧', '(e.size = 16 ∧'),
+     ('then [s.reg 1,s.reg 1+32,q+s.reg 1,q+(s.reg 1+32)]', 'then [s.reg 1,s.reg 1+32,q+s.reg 1]'),
+     ('else [s.reg 3,s.reg 3+32,q+s.reg 3,q+(s.reg 3+32)]', 'else [s.reg 3,s.reg 3+32,q+s.reg 3]'),
+     ('Observer.standard', '[]'),
+     ('if (a-s.reg 1).toNat < (s.reg 0).toNat then', 'if (a-s.reg 1).toNat ≤ (s.reg 0).toNat then'),
+     ('s.mem (s.reg 3+(a-s.reg 1)) else s.mem a', 's.mem (s.reg 3+(a-s.reg 1)) else 0'),
+     ('s.mem (s.reg 3+(a-s.reg 1)) else s.mem a', 's.mem (s.reg 3+(a-s.reg 1)+1) else s.mem a'),
+     ('(Loc.v 5 0,s.mem.word (s.reg 3) 32 0)', '(Loc.v 5 0,s.mem.word (s.reg 3) 32 1)'),
+     ('(Loc.v 5 1,s.mem.word (s.reg 3) 32 1)', '(Loc.v 5 1,s.mem.word (s.reg 3) 32 2)'),
+     ('(Loc.v 5 2,s.mem.word (s.reg 3) 32 2)', '(Loc.v 5 2,s.mem.word (s.reg 3) 32 3)'),
+     ('(Loc.v 5 3,s.mem.word (s.reg 3) 32 3)', '(Loc.v 5 3,s.mem.word (s.reg 3) 32 4)'),
+     ('(Loc.v 5 4,0)', '(Loc.v 5 4,1)'),
+     ('(Loc.v 5 5,0)', '(Loc.v 5 5,1)'),
+     ('(Loc.v 5 6,0)', '(Loc.v 5 6,1)'),
+     ('(Loc.v 5 7,0)', '(Loc.v 5 7,1)'),
+     ('(Loc.v 4 0,s.mem.word (s.reg 3+32) 32 0)', '(Loc.v 4 0,s.mem.word (s.reg 3+32) 32 1)'),
+     ('(Loc.v 4 1,s.mem.word (s.reg 3+32) 32 1)', '(Loc.v 4 1,s.mem.word (s.reg 3+32) 32 2)'),
+     ('(Loc.v 4 2,s.mem.word (s.reg 3+32) 32 2)', '(Loc.v 4 2,s.mem.word (s.reg 3+32) 32 3)'),
+     ('(Loc.v 4 3,s.mem.word (s.reg 3+32) 32 3)', '(Loc.v 4 3,s.mem.word (s.reg 3+32) 32 4)'),
+     ('(Loc.v 4 4,0)', '(Loc.v 4 4,1)'),
+     ('(Loc.v 4 5,0)', '(Loc.v 4 5,1)'),
+     ('(Loc.v 4 6,0)', '(Loc.v 4 6,1)'),
+     ('(Loc.v 4 7,0)', '(Loc.v 4 7,1)'),
+     ('(Loc.v 3 0,s.mem.word (q+s.reg 3) 32 0)', '(Loc.v 3 0,s.mem.word (q+s.reg 3) 32 1)'),
+     ('(Loc.v 3 1,s.mem.word (q+s.reg 3) 32 1)', '(Loc.v 3 1,s.mem.word (q+s.reg 3) 32 2)'),
+     ('(Loc.v 3 2,s.mem.word (q+s.reg 3) 32 2)', '(Loc.v 3 2,s.mem.word (q+s.reg 3) 32 3)'),
+     ('(Loc.v 3 3,s.mem.word (q+s.reg 3) 32 3)', '(Loc.v 3 3,s.mem.word (q+s.reg 3) 32 4)'),
+     ('(Loc.v 3 4,0)', '(Loc.v 3 4,1)'),
+     ('(Loc.v 3 5,0)', '(Loc.v 3 5,1)'),
+     ('(Loc.v 3 6,0)', '(Loc.v 3 6,1)'),
+     ('(Loc.v 3 7,0)', '(Loc.v 3 7,1)'),
+     ('(Loc.v 2 0,s.mem.word (q+(s.reg 3+32)) 32 0)', '(Loc.v 2 0,s.mem.word (q+(s.reg 3+32)) 32 1)'),
+     ('(Loc.v 2 1,s.mem.word (q+(s.reg 3+32)) 32 1)', '(Loc.v 2 1,s.mem.word (q+(s.reg 3+32)) 32 2)'),
+     ('(Loc.v 2 2,s.mem.word (q+(s.reg 3+32)) 32 2)', '(Loc.v 2 2,s.mem.word (q+(s.reg 3+32)) 32 3)'),
+     ('(Loc.v 2 3,s.mem.word (q+(s.reg 3+32)) 32 3)', '(Loc.v 2 3,s.mem.word (q+(s.reg 3+32)) 32 4)'),
+     ('(Loc.v 2 4,0)', '(Loc.v 2 4,1)'),
+     ('(Loc.v 2 5,0)', '(Loc.v 2 5,1)'),
+     ('(Loc.v 2 6,0)', '(Loc.v 2 6,1)'),
+     ('(Loc.v 2 7,0)', '(Loc.v 2 7,1)')]
+
+
+def large_copy_code_mutations():
+    return [('(_code : ∀ a ∈ [s.reg 1,s.reg 1+32,q+s.reg 1,q+(s.reg 1+32)],',
+      '(_code : ∀ a ∈ [s.reg 1,s.reg 1+32,q+s.reg 1],'),
+     ('∀ i < 518, 32 ≤', '∀ i < 517, 32 ≤'),
+     ('∀ i < 518, 32 ≤', '∀ i < 518, 31 ≤')]
+
+
+def check_large_copy_claims(lean, env):
+    check_statement(lean, env, "ProcessorCopyLargeClaims", large_copy_statement_mutations() + large_copy_code_mutations() + [('some (expected,es)', 'some (s,es)'),
+     ('∀ e ∈ es, footprint e', '∀ e ∈ es, True'),
+     ('∧ (e.rip-base).toNat < 518', '∧ (e.rip-base).toNat < 517')])
+
+
+def copy_finish_statement_mutations():
+    # The return replaces RDX and RIP; the block statements protect those
+    # intermediate effects, which are not observable in this final state.
+    overwritten = {"(2,s.mem.word (q+s.reg 3) 8 0)", "rip := base+300"}
+    common = [(a, b) for a, b in copy_statement_mutations() if a not in overwritten]
+    return common + [('(_stack : ∀ a ∈ [s.reg 4+32,s.reg 4+40,s.reg 4+48,s.reg 4+136,s.reg 4+144,s.reg 4+152],',
+      '(_stack : ∀ a ∈ [s.reg 4+32,s.reg 4+40,s.reg 4+48,s.reg 4+136,s.reg 4+144],'),
+     ('∀ j < 8, (s.reg 0).toNat ≤', '∀ j < 7, (s.reg 0).toNat ≤'),
+     ('(a+BitVec.ofNat 64 j-s.reg 1).toNat)', '(a+BitVec.ofNat 64 j-s.reg 3).toNat)'),
+     ('out = ProcessorCopyReturn.output copied ∧', 'out = ProcessorCopyReturn.output s ∧'),
+     ('out.reg 4 = s.reg 4+160', 'out.reg 4 = s.reg 4+152'),
+     ('out.rip = s.mem.word (s.reg 4+152) 8 0', 'out.rip = s.mem.word (s.reg 4+144) 8 0'),
+     ('out.reg 0 = s.mem.word (s.reg 4+32) 8 0', 'out.reg 0 = s.mem.word (s.reg 4+32) 4 0'),
+     ('out.reg 2 = s.mem.word (s.reg 4+40) 8 0', 'out.reg 2 = s.mem.word (s.reg 4+32) 8 0'),
+     ('out.reg 1 = s.mem.word (s.reg 4+48) 8 0', 'out.reg 1 = s.mem.word (s.reg 4+40) 8 0'),
+     ('out.reg 5 = s.mem.word (s.reg 4+136) 8 0', 'out.reg 5 = s.mem.word (s.reg 4+144) 8 0'),
+     ('out.reg 3 = s.mem.word (s.reg 4+144) 8 0', 'out.reg 3 = s.mem.word (s.reg 4+136) 8 0'),
+     ('e.isStore = false ∧ (e.size = 0', 'True ∧ (e.size = 0'),
+     ('e.size = 0 ∨ e.size = 8', 'e.size = 0 ∨ e.size = 4'),
+     ('e.addr ∈ [s.reg 4+32,s.reg 4+40,s.reg 4+48,s.reg 4+136,s.reg 4+144,s.reg 4+152]',
+      'e.addr ∈ [s.reg 4+32,s.reg 4+40,s.reg 4+48,s.reg 4+136,s.reg 4+144]')]
+
+
+def check_copy_finish_claims(lean, env):
+    check_statement(lean, env, "ProcessorCopyFinishClaims", copy_finish_statement_mutations() + copy_code_mutations() + [('some (out,es)', 'some (s,es)'),
+     ('∀ e ∈ es, footprint e', '∀ e ∈ es, True'),
+     ('∧ (e.rip-base).toNat < 518', '∧ (e.rip-base).toNat < 517')])
+
+
+def copy_return_statement_mutations():
+    return [('∀ (_image :', '∀ (_fixed : base = 0) (_image :'),
+     ('(_image : ∀ i v, bs[i]? = some v → s.mem (base+BitVec.ofNat 64 i) = v)', '(_image : True)'),
+     ('(_pc : s.rip = base+300)', '(_pc : s.rip = base+299)'),
+     ('let saved := setAll s.reg', 'let saved := setAll (fun _ => 0)'),
+     ('(0,s.mem.word (s.reg 4+32) 8 0)', '(0,s.mem.word (s.reg 4+32) 4 0)'),
+     ('(2,s.mem.word (s.reg 4+40) 8 0)', '(2,s.mem.word (s.reg 4+32) 8 0)'),
+     ('(1,s.mem.word (s.reg 4+48) 8 0)', '(1,s.mem.word (s.reg 4+40) 8 0)'),
+     ('(5,s.mem.word (s.reg 4+136) 8 0)', '(5,s.mem.word (s.reg 4+144) 8 0)'),
+     ('(3,s.mem.word (s.reg 4+144) 8 0)', '(3,s.mem.word (s.reg 4+136) 8 0)'),
+     ('List.range 16', 'List.range 15'),
+     ('List.range 6', 'List.range 5'),
+     ('32+8*r+(j+2)', '32+8*r+(j+1)'),
+     ('if l = 4 then s.reg 4+160', 'if l = 4 then s.reg 4+152'),
+     ('if l ∈ cleared then 0 else saved l', 'if l ∈ cleared then 1 else saved l'),
+     ('if l ∈ cleared then 0 else saved l', 'if l ∈ cleared then 0 else 0'),
+     ('mem := s.mem', 'mem := fun _ => 0'),
+     ('rip := s.mem.word (s.reg 4+152) 8 0', 'rip := s.mem.word (s.reg 4+144) 8 0'),
+     ('rip := s.mem.word (s.reg 4+152) 8 0', 'rip := s.mem.word (s.reg 4+152) 4 0'),
+     ('fun e => e.isStore = false ∧', 'fun e => True ∧'),
+     ('e.size = 0 ∨ e.size = 8', 'e.size = 0 ∨ e.size = 4'),
+     ('e.addr ∈ [s.reg 4+32,s.reg 4+40,s.reg 4+48,s.reg 4+136,s.reg 4+144,s.reg 4+152]',
+      'e.addr ∈ [s.reg 4+32,s.reg 4+40,s.reg 4+48,s.reg 4+136,s.reg 4+144]'),
+     ('Observer.standard', '[]')]
+
+
+def check_copy_return_claims(lean, env):
+    check_statement(lean, env, "ProcessorCopyReturnClaims", copy_return_statement_mutations() + [('some (expected,es)', 'some (s,es)'),
+     ('∀ e ∈ es, footprint e', '∀ e ∈ es, True'),
+     ('∧ (e.rip-base).toNat < 518', '∧ (e.rip-base).toNat < 517')])
 
 
 def slots_allocate_statement_mutations():
