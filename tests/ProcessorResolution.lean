@@ -226,42 +226,6 @@ private def prepared (base : W) (s : State) : State :=
   let f := move e (base+33) 2 (e.mem.word (e.reg 11*8+(e.reg 0+136)) 8 0)
   compareState f (base+36) 64 (f.reg 5) (f.reg 2)
 
-private theorem prefix_run (base : W) (s : State) (pc : s.rip = base) :
-    ProcessorRun.ReadOnlyRun (env base) s (prepared base s) := by
-  apply ProcessorRun.ReadOnlyRun.trans (ProcessorRun.ReadOnlyRun.one (fun u => load0 base s u (by simpa using pc)) rfl)
-  apply ProcessorRun.ReadOnlyRun.trans (ProcessorRun.ReadOnlyRun.one (fun u => load5 base _ u rfl) rfl)
-  apply ProcessorRun.ReadOnlyRun.trans (ProcessorRun.ReadOnlyRun.one (fun u => load10 base _ u rfl) rfl)
-  apply ProcessorRun.ReadOnlyRun.trans (ProcessorRun.ReadOnlyRun.one (fun u => load15 base _ u rfl) rfl)
-  apply ProcessorRun.ReadOnlyRun.trans (ProcessorRun.ReadOnlyRun.one (fun u => load20 base _ u rfl) rfl)
-  apply ProcessorRun.ReadOnlyRun.trans (ProcessorRun.ReadOnlyRun.one (fun u => load25 base _ u rfl) rfl)
-  exact ProcessorRun.ReadOnlyRun.one (fun u => cmp33 base _ u rfl) rfl
-
-private def imported (base : W) (s : State) : State :=
-  let a := move s (base+41) 6 (s.reg 5)
-  let b := shifted a (base+45)
-  let c := move b (base+49) 7 (b.mem.word (b.reg 6*8+(b.reg 1+0)) 8 0)
-  let d := move c (base+54) 1 (c.mem.word (c.reg 6*8+(c.reg 1+8)) 8 0)
-  { d with rip := base+65 }
-
-private theorem imported_run (base : W) (s : State) (pc : s.rip = base+38) :
-    ProcessorRun.ReadOnlyRun (env base) s (imported base s) := by
-  apply ProcessorRun.ReadOnlyRun.trans (ProcessorRun.ReadOnlyRun.one (fun u => mov38 base s u pc) rfl)
-  apply ProcessorRun.ReadOnlyRun.trans (ProcessorRun.ReadOnlyRun.one (fun u => shl41 base _ u rfl) rfl)
-  apply ProcessorRun.ReadOnlyRun.trans (ProcessorRun.ReadOnlyRun.one (fun u => load45 base _ u rfl) rfl)
-  apply ProcessorRun.ReadOnlyRun.trans (ProcessorRun.ReadOnlyRun.one (fun u => load49 base _ u rfl) rfl)
-  exact ProcessorRun.ReadOnlyRun.one (fun u => jmp54 base _ u rfl) rfl
-
-private def localAddress (base : W) (s : State) : State :=
-  let a := move s (base+59) 1 (s.reg 5)
-  let b := move (compareState a (base+62) 64 (a.reg 1) (a.reg 2)) (base+62) 1 (a.reg 1-a.reg 2)
-  move b (base+65) 7 (b.reg 13)
-
-private theorem local_run (base : W) (s : State) (pc : s.rip = base+56) :
-    ProcessorRun.ReadOnlyRun (env base) s (localAddress base s) := by
-  apply ProcessorRun.ReadOnlyRun.trans (ProcessorRun.ReadOnlyRun.one (fun u => mov56 base s u pc) rfl)
-  apply ProcessorRun.ReadOnlyRun.trans (ProcessorRun.ReadOnlyRun.one (fun u => sub59 base _ u rfl) rfl)
-  exact ProcessorRun.ReadOnlyRun.one (fun u => mov62 base _ u rfl) rfl
-
 -- The inputs are the live wrapper registers and its two stack slots. Arithmetic
 -- here is modular, matching the processor; a layout proof must rule out wrapping.
 def position (s : State) : W := s.mem.word (s.reg 4+112) 8 0 * 8 + s.mem.word (s.reg 4+16) 8 0
@@ -272,6 +236,65 @@ def answer (s : State) : W × W :=
     let slot := (s.reg 5 <<< 1)*8+table s
     (s.mem.word slot 8 0, s.mem.word (slot+8) 8 0)
   else (s.reg 13, s.reg 5-count s)
+
+def ReadEvent (r : W → Prop) (e : Event) : Prop :=
+  e.isStore = false ∧ (e.size = 0 ∨ e.size = 8 ∧ r e.addr)
+abbrev ReadRun (r : W → Prop) := ProcessorRun.RunWith (ReadEvent r)
+
+-- A conservative read set: the final two addresses are used only on the
+-- imported-function path. Word arithmetic matches the processor.
+def addresses (s : State) : List W :=
+  [s.reg 4+16, s.reg 4+112, position s+120, position s+136,
+    (s.reg 5 <<< 1)*8+table s, (s.reg 5 <<< 1)*8+table s+8]
+def Footprint (s : State) : Event → Prop := ReadEvent (· ∈ addresses s)
+
+private theorem prefix_run (r : W → Prop) (base : W) (s : State) (pc : s.rip = base)
+    (stack16 : r (s.reg 4+16)) (stack112 : r (s.reg 4+112))
+    (ptr : r (position s+120)) (len : r (position s+136)) :
+    ReadRun r (env base) s (prepared base s) := by
+  apply ProcessorRun.RunWith.trans (ProcessorRun.RunWith.one (fun u => load0 base s u (by simpa using pc))
+    ⟨rfl,Or.inr ⟨rfl,by simpa [position,move,shifted,setAll,BitVec.add_assoc] using stack16⟩⟩)
+  apply ProcessorRun.RunWith.trans (ProcessorRun.RunWith.one (fun u => load5 base _ u rfl)
+    ⟨rfl,Or.inr ⟨rfl,by simpa [position,move,shifted,setAll,BitVec.add_assoc] using stack112⟩⟩)
+  apply ProcessorRun.RunWith.trans (ProcessorRun.RunWith.one (fun u => load10 base _ u rfl)
+    ⟨rfl,Or.inr ⟨rfl,by simpa [position,move,shifted,setAll,BitVec.add_assoc] using ptr⟩⟩)
+  apply ProcessorRun.RunWith.trans (ProcessorRun.RunWith.one (fun u => load15 base _ u rfl)
+    ⟨rfl,Or.inr ⟨rfl,by simpa [position,move,shifted,setAll,BitVec.add_assoc] using stack16⟩⟩)
+  apply ProcessorRun.RunWith.trans (ProcessorRun.RunWith.one (fun u => load20 base _ u rfl)
+    ⟨rfl,Or.inr ⟨rfl,by simpa [position,move,shifted,setAll,BitVec.add_assoc] using stack112⟩⟩)
+  apply ProcessorRun.RunWith.trans (ProcessorRun.RunWith.one (fun u => load25 base _ u rfl)
+    ⟨rfl,Or.inr ⟨rfl,by simpa [position,move,shifted,setAll,BitVec.add_assoc] using len⟩⟩)
+  exact ProcessorRun.RunWith.one (fun u => cmp33 base _ u rfl) ⟨rfl,Or.inl rfl⟩
+
+private def imported (base : W) (s : State) : State :=
+  let a := move s (base+41) 6 (s.reg 5)
+  let b := shifted a (base+45)
+  let c := move b (base+49) 7 (b.mem.word (b.reg 6*8+(b.reg 1+0)) 8 0)
+  let d := move c (base+54) 1 (c.mem.word (c.reg 6*8+(c.reg 1+8)) 8 0)
+  { d with rip := base+65 }
+
+private theorem imported_run (r : W → Prop) (base : W) (s : State) (pc : s.rip = base+38)
+    (owner : r ((s.reg 5 <<< 1)*8+s.reg 1))
+    (localId : r ((s.reg 5 <<< 1)*8+s.reg 1+8)) :
+    ReadRun r (env base) s (imported base s) := by
+  apply ProcessorRun.RunWith.trans (ProcessorRun.RunWith.one (fun u => mov38 base s u pc) ⟨rfl,Or.inl rfl⟩)
+  apply ProcessorRun.RunWith.trans (ProcessorRun.RunWith.one (fun u => shl41 base _ u rfl) ⟨rfl,Or.inl rfl⟩)
+  apply ProcessorRun.RunWith.trans (ProcessorRun.RunWith.one (fun u => load45 base _ u rfl)
+    ⟨rfl,Or.inr ⟨rfl,by simpa [position,move,shifted,setAll,BitVec.add_assoc] using owner⟩⟩)
+  apply ProcessorRun.RunWith.trans (ProcessorRun.RunWith.one (fun u => load49 base _ u rfl)
+    ⟨rfl,Or.inr ⟨rfl,by simpa [position,move,shifted,setAll,BitVec.add_assoc] using localId⟩⟩)
+  exact ProcessorRun.RunWith.one (fun u => jmp54 base _ u rfl) ⟨rfl,Or.inl rfl⟩
+
+private def localAddress (base : W) (s : State) : State :=
+  let a := move s (base+59) 1 (s.reg 5)
+  let b := move (compareState a (base+62) 64 (a.reg 1) (a.reg 2)) (base+62) 1 (a.reg 1-a.reg 2)
+  move b (base+65) 7 (b.reg 13)
+
+private theorem local_run (r : W → Prop) (base : W) (s : State) (pc : s.rip = base+56) :
+    ReadRun r (env base) s (localAddress base s) := by
+  apply ProcessorRun.RunWith.trans (ProcessorRun.RunWith.one (fun u => mov56 base s u pc) ⟨rfl,Or.inl rfl⟩)
+  apply ProcessorRun.RunWith.trans (ProcessorRun.RunWith.one (fun u => sub59 base _ u rfl) ⟨rfl,Or.inl rfl⟩)
+  exact ProcessorRun.RunWith.one (fun u => mov62 base _ u rfl) ⟨rfl,Or.inl rfl⟩
 
 private theorem prefix_cf (base : W) (s : State) :
     (prepared base s).reg 16 = 0 ↔ ¬ (s.reg 5).toNat < (count s).toNat := by
@@ -285,13 +308,20 @@ private def output (base : W) (s : State) : State :=
   else imported base {t with rip := base+38}
 
 private theorem executed (base : W) (s : State) (pc : s.rip = base) :
-    ProcessorRun.ReadOnlyRun (env base) s (output base s) := by
-  apply (prefix_run base s pc).trans
-  apply ProcessorRun.ReadOnlyRun.trans (ProcessorRun.ReadOnlyRun.one (fun u => jae36 base _ u rfl) rfl)
+    ProcessorRun.RunWith (Footprint s) (env base) s (output base s) := by
+  apply (prefix_run (· ∈ addresses s) base s pc (by simp [addresses])
+    (by simp [addresses]) (by simp [addresses]) (by simp [addresses])).trans
+  apply ProcessorRun.RunWith.trans
+    (ProcessorRun.RunWith.one (fun u => jae36 base _ u rfl) ⟨rfl,Or.inl rfl⟩)
   dsimp only [output]
   split
-  next h => simpa only [h, ite_true] using local_run base {prepared base s with rip := base+56} rfl
-  next h => simpa only [h, ite_false] using imported_run base {prepared base s with rip := base+38} rfl
+  next h => simpa only [h, ite_true] using local_run (· ∈ addresses s) base {prepared base s with rip := base+56} rfl
+  next h =>
+    have owner : ((prepared base s).reg 5 <<< 1)*8+(prepared base s).reg 1 ∈ addresses s := by
+      simp [prepared,compareState,move,setAll,addresses,table,position,BitVec.add_assoc]
+    have localId : ((prepared base s).reg 5 <<< 1)*8+(prepared base s).reg 1+8 ∈ addresses s := by
+      simp [prepared,compareState,move,setAll,addresses,table,position,BitVec.add_assoc]
+    simpa only [h, ite_false] using imported_run (· ∈ addresses s) base {prepared base s with rip := base+38} rfl owner localId
 
 private theorem output_answer (base : W) (s : State) :
     ((output base s).reg 7, (output base s).reg 1) = answer s := by
@@ -319,6 +349,24 @@ private theorem output_frame (base : W) (s : State) (l : Loc)
   split <;> simp [localAddress, imported, prepared, compareState, move, shifted, setAll,
     h0,h1,h2,h6,h7,h11,h16,h17,h18,h19]
 
+theorem traced (base : W) (s : State) (u : Nat → Loc → W)
+    (loaded : (ProcessorRun.image bs).In base s.mem) (pc : s.rip = base) :
+    ∃ n out es, runM X86.fetch Observer.standard n u s = some (out, es) ∧
+      out.rip = base+65 ∧ out.mem = s.mem ∧
+      (out.reg 7, out.reg 1) = answer s ∧
+      (∀ l, l ∉ [0,1,2,6,7,11,16,17,18,19] → out.reg l = s.reg l) ∧
+      ∀ e ∈ es, Footprint s e ∧ (ProcessorRun.image bs).Runs base e := by
+  obtain ⟨n, es, ran, readonly⟩ := executed base s pc u
+  refine ⟨n, output base s, es, ProcessorRun.run_loaded bs base Observer.standard n u s _ es loaded ran ?_,
+    ?_, ?_, output_answer base s, output_frame base s, fun e he => ⟨readonly e he,ProcessorRun.run_inside bs base Observer.standard n u s _ es ran e he⟩⟩
+  · intro e he stored
+    have := (readonly e he).1
+    simp_all
+  · dsimp only [output]
+    split <;> rfl
+  · dsimp only [output]
+    split <;> rfl
+
 theorem result (base : W) (s : State) (u : Nat → Loc → W)
     (loaded : (ProcessorRun.image bs).In base s.mem) (pc : s.rip = base) :
     ∃ n out es, runM X86.fetch Observer.standard n u s = some (out, es) ∧
@@ -326,16 +374,8 @@ theorem result (base : W) (s : State) (u : Nat → Loc → W)
       (out.reg 7, out.reg 1) = answer s ∧
       (∀ l, l ∉ [0,1,2,6,7,11,16,17,18,19] → out.reg l = s.reg l) ∧
       ∀ e ∈ es, e.isStore = false := by
-  obtain ⟨n, es, ran, readonly⟩ := executed base s pc u
-  refine ⟨n, output base s, es, ProcessorRun.run_loaded bs base Observer.standard n u s _ es loaded ran ?_,
-    ?_, ?_, output_answer base s, output_frame base s, readonly⟩
-  · intro e he stored
-    have := readonly e he
-    simp_all
-  · dsimp only [output]
-    split <;> rfl
-  · dsimp only [output]
-    split <;> rfl
+  obtain ⟨n,out,es,ran,rip,mem,value,frame,safe⟩ := traced base s u loaded pc
+  exact ⟨n,out,es,ran,rip,mem,value,frame,fun e he => (safe e he).1.1⟩
 
 -- The imported function table consists of pairs of 64-bit owner/local indices.
 -- Layout states what the loaded bytes represent; it does not assert permissions.
@@ -376,6 +416,20 @@ private theorem specification (s : State) (xs : List (W × W)) (data : Layout s 
     simp only [RuntimeResolution.func_addr, RuntimeResolution.at_index, RuntimeResolution.ltb,
       List.length_map, inside, decide_true, Bool.cond_true, List.getElem?_map, found, Option.map_some]
 
+theorem traced_resolves (base : W) (s : State) (xs : List (W × W)) (u : Nat → Loc → W)
+    (loaded : (ProcessorRun.image bs).In base s.mem) (pc : s.rip = base) (data : Layout s xs) :
+    ∃ n out es, runM X86.fetch Observer.standard n u s = some (out, es) ∧
+      out.rip = base+65 ∧ out.mem = s.mem ∧
+      ((out.reg 7).toNat, (out.reg 1).toNat) =
+        RuntimeResolution.func_addr (s.reg 13).toNat
+          (xs.map fun p => (p.1.toNat,p.2.toNat)) (s.reg 5).toNat ∧
+      (∀ l, l ∉ [0,1,2,6,7,11,16,17,18,19] → out.reg l = s.reg l) ∧
+      ∀ e ∈ es, Footprint s e ∧ (ProcessorRun.image bs).Runs base e := by
+  obtain ⟨n,out,es,ran,rip,mem,value,frame,readonly⟩ := traced base s u loaded pc
+  refine ⟨n,out,es,ran,rip,mem,?_,frame,readonly⟩
+  have h := congrArg (fun p : W × W => (p.1.toNat,p.2.toNat)) value
+  exact h.trans (specification s xs data)
+
 theorem resolves (base : W) (s : State) (xs : List (W × W)) (u : Nat → Loc → W)
     (loaded : (ProcessorRun.image bs).In base s.mem) (pc : s.rip = base) (data : Layout s xs) :
     ∃ n out es, runM X86.fetch Observer.standard n u s = some (out, es) ∧
@@ -385,11 +439,11 @@ theorem resolves (base : W) (s : State) (xs : List (W × W)) (u : Nat → Loc �
           (xs.map fun p => (p.1.toNat,p.2.toNat)) (s.reg 5).toNat ∧
       (∀ l, l ∉ [0,1,2,6,7,11,16,17,18,19] → out.reg l = s.reg l) ∧
       ∀ e ∈ es, e.isStore = false := by
-  obtain ⟨n,out,es,ran,rip,mem,value,frame,readonly⟩ := result base s u loaded pc
-  refine ⟨n,out,es,ran,rip,mem,?_,frame,readonly⟩
-  have h := congrArg (fun p : W × W => (p.1.toNat,p.2.toNat)) value
-  exact h.trans (specification s xs data)
+  obtain ⟨n,out,es,ran,rip,mem,value,frame,safe⟩ := traced_resolves base s xs u loaded pc data
+  exact ⟨n,out,es,ran,rip,mem,value,frame,fun e he => (safe e he).1.1⟩
 
+#print axioms traced
+#print axioms traced_resolves
 #print axioms result
 #print axioms resolves
 end ProcessorResolution

@@ -1863,6 +1863,12 @@ Only the pinned executable is installed.
 reviewed statements for argument values and reads, relocation, prepared
 inputs, command results and native execution. CI changes one premise or
 conclusion in each expected type and requires Lean to reject the change.
+[MemoryClaims.lean](lean/MemoryClaims.lean) protects five more existing
+block-model contracts: signed constants, loads, write effects, copying and
+allocation. Its 37 mutations cover input representations, address and stack
+bounds, fuel, preserved data and the allocator premise. The runtime suite now
+protects eleven theorem types with 43 mutations. These checks do not replace
+independent processor execution proofs for those memory routines.
 Definitions shared with the proof still need separate review.
 [ProcessorClaims.lean](tests/ProcessorClaims.lean) additionally protects
 the independent argument-execution theorem, spelling out its return
@@ -1913,6 +1919,11 @@ workflow runs two additional checks inspired by
   [ProcessorGlobal](tests/ProcessorGlobal.lean) follows the 71-byte global-read
   block through both bounds checks, agreeing with AnTT `read_global` on the
   returned value or failure exit under explicit reference/value layouts.
+  Their trace theorems bound the read locations and instruction addresses.
+  [SailResolution](tests/SailResolution.lean) and [SailGlobal](tests/SailGlobal.lean)
+  transfer these block results to Sail with explicit read/page premises and
+  bounded model witnesses. They stop before executing the successor blocks;
+  the caller's layouts and actual process setup remain open.
   With the reviewed processor extension, [ProcessorUnary](tests/ProcessorUnary.lean)
   proves the complete 278-byte integer-unary routine against AnTT
   `unary_integer`. It covers every opcode byte and 64-bit input value,
@@ -1946,7 +1957,7 @@ workflow runs two additional checks inspired by
   in one list still unsupported. Its supported prefixes contain 5,320
   instructions with defined semantics. Con-leche replays both suites. The extension includes Sail
   instruction correspondence. The native Mac checks also replay all 23 reported
-  Sail claims plus twelve runtime execution and witness claims and their 32,785 declarations
+  Sail claims plus sixteen runtime execution and witness claims and their 32,969 declarations
   with con-leche, including the complete general simulation proof. Establishing
   Sail's setup premises for the actual process remains open. Decoder coverage does not
   prove execution of those routines.

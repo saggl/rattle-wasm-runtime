@@ -118,7 +118,24 @@ must load R13 and exit at `base + 233`. The layout preserves the reference
 metadata in the specification, although this block reads only its index.
 Twenty-seven [statement mutations](tests/ProcessorGlobalClaims.lean) protect
 these premises and conclusions. Memory is unchanged and no store events
-occur. Page permissions and the successor blocks remain unproved here.
+occur. The successor blocks remain unproved here.
+
+The stronger `traced_resolves` and `traced_reads` statements additionally bound
+all data reads and instruction addresses. Check each `addresses` list against
+the loads in `prefix_run`, the imported/indexed path, and the successful global
+read. Six word locations suffice for function addresses and eight for global
+reads. These are conservative sets: locations beyond a failed bounds check
+remain in the set. Forty-eight new processor mutations protect the trace
+boundaries without changing the existing result or layout statements.
+
+[SailResolution](tests/SailResolution.lean) and [SailGlobal](tests/SailGlobal.lean)
+require read permission for all eight bytes of each listed word. Their hosted
+witnesses place code and padding below 2 MiB and require each listed word below
+4 MiB. Check the original AnTT outcomes, both failure continuations of the
+global read, memory preservation and register frames in the expanded Sail
+claims. The four statements have 124 mutations. These witnesses establish a
+bounded model setup; they do not prove the actual caller's layouts or pages,
+or execution after the selected continuation.
 
 [ProcessorUnary.result](tests/ProcessorUnary.lean) proves the complete
 278-byte, 87-instruction unary routine with the reviewed processor extension.
@@ -229,7 +246,7 @@ fuel failure in the original arithmetic certificate. Its exponent premise
 and arbitrary mantissa must remain unchanged. Six
 [SailFloatClaims](tests/SailFloatClaims.lean) mutations protect the statement.
 The Sail runner exports all 23 names in its checked statement/axiom record
-and the twelve runtime execution and witness claims. Con-leche accepts their 32,785
+and the sixteen runtime execution and witness claims. Con-leche accepts their 32,969
 declarations in verified mode, including `simulates`, `walks`, state witnesses
 and call-contract corollaries. The feature vocabulary now also includes LZCNT;
 review its meaning and the extended enabled/disabled witnesses. The new TZCNT
@@ -275,6 +292,18 @@ mutations protect the complete `Unary.code` list.
 Compare both coverage records: a newly complete list has a decoding proof, not a new whole-routine execution proof.
 
 ## Trace a claim
+
+The runtime [memory statement checks](lean/MemoryClaims.lean) protect
+`Constant.result`, `Load.result`, `Write.effect`, `Clone.effect` and `Clone.result`.
+Their 37 mutations preserve both the useful guarantees and the explicit limits:
+signed constant values and stack frames, load width/fuel and read permissions,
+write fallback bytes and the 32-bit address boundary, disjoint copy ranges,
+and the allocator's preservation of the live predicate. The write theorem does
+not acquire an extra premise that the entire destination slice fits below
+2³². A timeout or recursion-limit error does not count as a rejected mutation;
+the runner requires a type mismatch. Definitions shared with these statements
+still need separate review, and their handwritten block semantics remain a
+trust boundary pending independent native execution proofs.
 
 | Question | Where to start | What to check |
 |---|---|---|

@@ -433,24 +433,67 @@ def check_assumptions(theorems, report):
 
 def check_claims(lean, env):
     """Check the reviewed types, then require Lean to reject each altered type."""
-    path = root / "lean/Claims.lean"
-    subprocess.run([*lean, path], env=env, check=True)
-    source = path.read_text()
-    for before, after in [
-        ("(_params :", "(_same : ts.length = xs.length) (_params :"),
-        ("r.1 + 8 ≤", "r.1 + 7 ≤"),
-        ("24 * rows.length", "16 * rows.length"),
-        ("Fits 64 xs", "Fits 32 xs"),
-        ("command r = v ↔", "command r = v →"),
-        ("limit + 3712", "limit + 3713"),
-    ]:
-        if source.count(before) != 1:
-            raise ValueError(f"Stale claim mutation: {before}")
-        changed = subprocess.run([*lean, "--stdin"], env=env, input=source.replace(before, after),
-                                 text=True, capture_output=True)
-        if changed.returncode != 1 or "error: type mismatch" not in changed.stdout:
-            raise ValueError(f"Expected type mismatch for {after}: {changed.stdout} {changed.stderr}")
-        print(f"Rejected claim change: {before} -> {after}")
+    mutations = {
+        "Claims": [
+            ('(_params :', '(_same : ts.length = xs.length) (_params :'),
+            ('r.1 + 8 ≤', 'r.1 + 7 ≤'),
+            ('24 * rows.length', '16 * rows.length'),
+            ('Fits 64 xs', 'Fits 32 xs'),
+            ('command r = v ↔', 'command r = v →'),
+            ('limit + 3712', 'limit + 3713'),
+        ],
+        "MemoryClaims": [
+            ('(_readable : slice mem ptr xs)', '(_readable : True)'),
+            ('(_bounds : ptr + xs.length < 2^64)', '(_bounds : ptr + xs.length ≤ 2^64)'),
+            ('limit + 32 * frames xs', 'limit + 31 * frames xs'),
+            ('Integer.constant_bits (xs.map BitVec.toNat)', 'Integer.constant_bits []'),
+            ('rbx, ret, s, accesses ptr xs', 'rbx, ret, s, []'),
+            ('rbx, ret, s, accesses', '0, ret, s, accesses'),
+            ('(_layout : Layout h base ps)', '(_layout : True)'),
+            ('(_size : n < 2^32)', '(_size : n ≤ 2^32)'),
+            ('(_budget : max 1 n ≤ fuel)', '(_budget : n ≤ fuel)'),
+            ('limit + 48 * max 1 n', 'limit + 40 * max 1 n'),
+            ('load_bytes n (contents ps) addr signed', 'load_bytes n (contents ps) addr false'),
+            ('saved, ret, s, reads', 'saved, ret+1, s, reads'),
+            ('∀ r ∈ reads, allowed base ps r', 'True'),
+            ('(_source : Constant.slice mem ptr xs)', '(_source : True)'),
+            ('(_valid : ptr + xs.length < 2^64)', '(_valid : ptr + xs.length ≤ 2^64)'),
+            ('(_wrote :', '(_end : addr + xs.length < 2^32) (_wrote :'),
+            ('some updated)', 'some ps)'),
+            ('addr ≤ j ∧ j < 2^32', 'addr < j ∧ j < 2^32'),
+            ('j < 2^32 then', 'j ≤ 2^32 then'),
+            ('xs[j-addr]?', 'xs[j-addr+1]?'),
+            ('.getD (Load.read_byte ps j)', '.getD 0'),
+            ('else Load.read_byte ps j', 'else 0'),
+            ('(_disjoint : apart src dst (8*count))', '(_disjoint : True)'),
+            ('(_fits : 8*count < 2^64)', '(_fits : 8*count ≤ 2^64)'),
+            ('i < count →', 'i ≤ count →'),
+            ('(dst+8*i)', '(dst+4*i)'),
+            ('(src+8*i)', '(src+4*i)'),
+            ('Relocate.unchanged after m dst 0 (8*count)', 'True'),
+            ('(_live : P m)', '(_live : True)'),
+            ('limit+208 ≤ sp', 'limit+207 ≤ sp'),
+            ('(_bound : src+8*xs.length < 2^64)', '(_bound : src+4*xs.length < 2^64)'),
+            ('(_words : Arguments.words (Request.heap m) src xs)', '(_words : True)'),
+            ('(_alloc : fresh resize sp m src xs.length P)', '(_alloc : True)'),
+            ('(sp+64) (16,0,0)', '(sp+56) (16,0,0)'),
+            ('b.ptr ≠ 0 ∧', 'True ∧'),
+            ('Results.stored after b (xs.map BitVec.toNat)', 'Results.stored after b []'),
+            ('∧ P after', '∧ True'),
+        ],
+    }
+    for name, changes in mutations.items():
+        path = root / f"lean/{name}.lean"
+        subprocess.run([*lean, path], env=env, check=True)
+        source = path.read_text()
+        for before, after in changes:
+            if source.count(before) != 1:
+                raise ValueError(f"Stale claim mutation: {before}")
+            changed = subprocess.run([*lean, "--stdin"], env=env, input=source.replace(before, after),
+                                     text=True, capture_output=True)
+            if changed.returncode != 1 or "error: type mismatch" not in changed.stdout:
+                raise ValueError(f"Expected type mismatch for {after}: {changed.stdout} {changed.stderr}")
+            print(f"Rejected claim change: {before} -> {after}")
 
 
 def main():

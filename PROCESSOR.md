@@ -27,7 +27,7 @@ the same checks with native ARM64 proof checkers.
 | [Coverage claims](tests/ProcessorCoverage.lean) | The exact supported prefix of every one of the 97 literal code lists used by the ELF checks: 2,690 instructions and 12,584 bytes. |
 | Complete lists | 60 lists, totaling 7,506 bytes, decode completely and each decoded instruction has defined semantics. These include whole routines and individual blocks. |
 | Incomplete lists | 37 lists stop at a decoder gap. Their remaining suffixes are unexamined by this audit. |
-| Independent replay | All 108 processor claims and their dependencies: 5,793 declarations accepted by con-leche in verified mode. |
+| Independent replay | All 113 processor claims and their dependencies: 5,822 declarations accepted by con-leche in verified mode. |
 
 The [coverage record](tests/processor_coverage.tsv) gives each list's total
 size, supported prefix length, instruction count and stopping reason.
@@ -40,8 +40,9 @@ of every byte before reporting `complete`.
 Four additional statement mutations distinguish a complete body from an
 unsupported suffix and protect the prefix length and instruction count.
 Together with the argument, relocation, function-address and global-read claims,
-the baseline processor runner rejects 88 altered statements. The original 143 runtime theorems and their
-six statement mutations remain a separate check.
+the baseline processor runner rejects 160 altered statements. The original 143
+runtime theorems remain a separate check, with eleven protected statement types
+and 43 mutations, including the [memory contracts](lean/MemoryClaims.lean).
 
 ## Relocation trace and Sail execution
 
@@ -103,9 +104,9 @@ Thirty-one [conditional](tests/SailArgumentsClaims.lean) and thirty-one
 [hosted](tests/SailArgumentsHostedClaims.lean) mutations protect the boundary.
 
 All six scoped routine/loop execution proofs now have Sail execution and model
-witness theorems. The function-address and global-read blocks still need Sail
-execution correspondence. Actual caller initialization, Linux loading and
-whole-executable composition remain open.
+witness theorems, as do the function-address and global-read blocks below.
+Actual caller initialization, Linux loading and whole-executable composition
+remain open.
 
 ## Function-address execution
 
@@ -152,6 +153,43 @@ Like the function-address proof, this starts from an already loaded code
 image and total byte memory. It does not establish page permissions,
 nonwrapping allocations, the caller's layout initialization or execution
 of either successor block. Those remain composition obligations.
+
+## Lookup-block traces and Sail execution
+
+`ProcessorResolution.traced_resolves` and `ProcessorGlobal.traced_reads`
+retain their original input premises and results while bounding every data
+read and keeping instruction events inside the respective 65-byte and 71-byte
+images. Both traces prohibit stores, including zero-size events. The original
+`result`, `resolves` and `reads` statements remain unchanged as corollaries.
+
+The function-address footprint contains six eight-byte locations: two caller
+stack slots, the import pointer and count, and the two words of the selected
+import entry. The global-read footprint contains eight: two stack slots,
+the reference pointer and count, the value pointer and count, the selected
+reference and its selected value. These sets use modular word addresses.
+They conservatively include locations beyond a failed bounds check; the proof
+bounds permitted reads without asserting that every listed location is read.
+Twenty-two [function-address](tests/ProcessorResolutionTraceClaims.lean) and
+twenty-six [global-read](tests/ProcessorGlobalTraceClaims.lean) mutations protect
+the new trace statements alongside their existing result and layout protection.
+
+[SailResolution](tests/SailResolution.lean) and [SailGlobal](tests/SailGlobal.lean)
+carry the AnTT results, successor addresses, unchanged memory and register
+frames through the independently checked Sail simulation. Each conditional
+theorem requires the initial state relation, instruction features, executable
+and readable code plus fourteen trailing bytes, and read permission for every
+byte of each listed word. Each hosted theorem constructs a satisfying Sail
+model when the code plus padding fits below 2 MiB, each listed word fits below
+4 MiB, flags are bit-valued and MXCSR fits in 16 bits. The conservative read
+premises apply even to listed words a particular path does not consume.
+Fifty-eight function-address and sixty-six global-read Sail mutations protect
+these statements. The source runner shares the byte extraction and AnTT
+translation with the processor suite.
+
+These are internal block proofs. They stop before either block's continuation
+and do not add to the count of six complete routine/loop proofs. The caller's
+layouts, allocation validity, actual page mappings and Linux process setup
+remain open obligations.
 
 ## Byte CMP and TEST extension
 
@@ -274,7 +312,7 @@ bits zero. It has no vector, flag or memory writes. Eleven
 [Sail mutations](tests/SailMovmskpdClaims.lean) protect the encoding, operands,
 widths, reserved fields, bit positions and complete effect. Three coverage
 mutations protect the now-complete `Compare.code` list. The cumulative
-processor suite now rejects 344 statement mutations, including the trace, LZCNT, unary, division and comparison checks.
+processor suite now rejects 392 statement mutations, including the trace, LZCNT, unary, division and comparison checks.
 
 ## LZCNT extension
 
@@ -476,7 +514,7 @@ bytes; 96 lists totaling 25,230 bytes decode completely. All 22 lists
 previously blocked by MOVUPS are complete. VMOVUPS also completes `Clone.code`,
 VANDPS completes `IndirectCode.runsCode`, 32-bit DIV completes `Division.code32`,
 TZCNT plus VMOVMSKPD complete `Compare.code`, and LZCNT completes `Unary.code`.
-All 146 exported processor claims and their 10,657 declarations pass con-leche
+All 150 exported processor claims and their 10,672 declarations pass con-leche
 in verified mode. These counts establish decoder coverage and preserve the
 six routine/loop execution proofs and the function-address and global-read block proofs; they
 do not prove execution correctness of the other lists.
@@ -494,14 +532,14 @@ rows, and the extended sample-encoding hash. Fifty-seven Sail statement
 mutations protect the added families and the packing theorem. Sail's system, state-relation,
 access and feature premises still apply.
 
-Con-leche independently accepts all 23 reported claims, the twelve runtime execution and witness claims
-and their 32,785 declarations in verified mode. These include the general `simulates` and
+Con-leche independently accepts all 23 reported claims, the sixteen runtime execution and witness claims
+and their 32,969 declarations in verified mode. These include the general `simulates` and
 `walks` theorems, decoder refinement, enabled/disabled state witnesses,
 encoding checks, and call-contract corollaries. The runner exports the names
 from the checked statement/axiom record and the runtime modules, including
-every dependency. All 138 extended Compose/SailX86 modules and twenty-six runtime
+every dependency. All 138 extended Compose/SailX86 modules and thirty runtime
 proof modules also pass Lean-checker replay, which uses Lean's own kernel.
-The combined Sail suite rejects 348 statement mutations. Each runtime witness
+The combined Sail suite rejects 472 statement mutations. Each runtime witness
 discharges its premises for a constructed model setup; establishing the
 correspondence for the actual Linux process remains open.
 

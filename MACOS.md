@@ -77,6 +77,12 @@ ELF tests, checks the Lean version and theorem assumptions, verifies that
 every requested theorem was exported, and invokes con-leche in verified
 mode. It does not execute x86 instructions on the Mac.
 
+The runtime Lean suite now protects eleven theorem statement types with 43
+mutations, including five [memory contracts](lean/MemoryClaims.lean). All 143
+runtime theorems and their 6,439 declarations still replay with the pinned
+Lean 4.15 exporter and nanoda. No proof statement or toolchain pin changes
+are needed for the additional statement checks.
+
 ## Coq
 
 Use a separate opam root and switch. The proof versions match Debian
@@ -233,22 +239,22 @@ PATH="$LEAN434/bin:$PATH" python3.14 -B tests/sail_proof.py \
   --exporter "$cache/sources/exporter-4.34/.lake/build/bin/lean4export"
 ```
 
-The extended processor suite checks 146 claims, rejects 344 statement
-mutations, and replays 10,657 declarations with con-leche in verified mode.
+The extended processor suite checks 150 claims, rejects 392 statement
+mutations, and replays 10,672 declarations with con-leche in verified mode.
 The extended Sail build matches its separate 23-theorem statement/axiom
-record and additionally checks twelve runtime execution and witness claims.
-It rejects 348 statement mutations and replays all 138 Compose/SailX86 modules
-and twenty-six runtime proof modules with Lean's checker. Its generated-file hashes are identical
+record and additionally checks sixteen runtime execution and witness claims.
+It rejects 472 statement mutations and replays all 138 Compose/SailX86 modules
+and thirty runtime proof modules with Lean's checker. Its generated-file hashes are identical
 to the baseline. This establishes correspondence for the eleven added
 instruction forms under the stated Sail premises, including the added LZCNT
-feature requirement. The unary, division, comparison, relocation and argument execution theorems retain explicit
-system, page, feature and initial-state premises. Their separate witnesses
+feature requirement. The six routine/loop and two internal-block execution
+theorems retain explicit system, page, feature and initial-state premises. Their separate witnesses
 construct satisfying Sail setups within stated address limits. It does not establish
 Linux process setup or supply native x86 hardware tests.
 
 `--exporter` exports all 23 reported Sail claims, including `simulates`,
-`walks`, the state witnesses and call-contract corollaries, plus the twelve
-runtime execution and witness claims. Con-leche accepts all 32,785 declarations in verified mode.
+`walks`, the state witnesses and call-contract corollaries, plus the sixteen
+runtime execution and witness claims. Con-leche accepts all 32,969 declarations in verified mode.
 Measured cached-build runs include mutation checks, export, con-leche and
 Lean-checker replay, with two workers:
 
@@ -272,6 +278,12 @@ Nanoda still overflows its stack on the revised full export with one thread
 and the maximum macOS process stack. The retry took 93 seconds and reported
 12.1 GiB maximum resident memory. That failure is not proof evidence;
 con-leche supplies the successful independent replay of the full simulation.
+The processor and Sail statement checks run at most two isolated Lean
+processes concurrently and report their results in mutation order. The timing
+records above used sequential mutations; build and replay concurrency is unchanged.
+The lookup-block run replayed 168 modules in 1,378 seconds at 19.2 GiB peak
+RSS while the processor suites also ran. This is a shared-load measurement,
+not a timing comparison with the earlier runs.
 Use a fresh Sail `--work` directory if the reviewed patch changes.
 
 Keep these obligations separate:

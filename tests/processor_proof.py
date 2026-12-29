@@ -2,6 +2,7 @@
 """Check native decoding and execution with the pinned processor model."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
 import re
@@ -18,7 +19,9 @@ ROOT = Path(__file__).resolve().parents[1]
 THEOREMS = ["argumentsDecoded", "relocationDecoded", "ProcessorRun.run_loaded", "ProcessorRun.run_inside",
             "ProcessorArguments.result", "ProcessorArguments.traced", "ProcessorRelocate.result", "ProcessorRelocate.traced",
             "ProcessorResolution.result", "ProcessorResolution.resolves",
-            "ProcessorGlobal.result", "ProcessorGlobal.reads"]
+            "ProcessorResolution.traced", "ProcessorResolution.traced_resolves",
+            "ProcessorGlobal.result", "ProcessorGlobal.reads",
+            "ProcessorGlobal.traced", "ProcessorGlobal.traced_reads"]
 BYTE_THEOREMS = [f"ProcessorByte.{name}" for name in ("decoded", "rejects", "cmp_effect", "test_effect")]
 MOVUPS_THEOREMS = [f"ProcessorMovups.{name}" for name in
                    ("decoded", "rejects", "load_effect", "store_effect", "register_effect")]
@@ -52,6 +55,27 @@ def argument_sources():
     if source.count("-- ARGUMENT SPECIFICATION\n") != 1:
         raise ValueError("Missing or duplicate argument specification marker")
     return {"ProcessorArguments": source.replace("-- ARGUMENT SPECIFICATION", argument_cases())}
+
+
+def lookup_sources():
+    """Share the native function-address/global-read bytes and AnTT equations."""
+    sources = {}
+    specification = batch()
+    for module, literal, name, marker, end in [
+        ("ProcessorResolution", "addressCode", "address", "FUNCTION ADDRESS", "\ndef read_global"),
+        ("ProcessorGlobal", "readCode", "globalRead", "GLOBAL READ", "\ndef requests"),
+    ]:
+        source = (ROOT / f"tests/{module}.lean").read_text()
+        marker = f"-- {marker} SPECIFICATION"
+        if source.count("-- INPUTS\n") != 1 or source.count(marker + "\n") != 1:
+            raise ValueError(f"Missing or duplicate {module} proof marker")
+        if specification.count(end) != 1:
+            raise ValueError(f"Missing or duplicate {module} specification boundary")
+        data = lean_bytes((ROOT / "lean/Resolution.lean").read_text(), literal)
+        sources[module] = (
+            source.replace("-- INPUTS", f"def {name} : List Nat := [{', '.join(map(str, data))}]")
+            .replace(marker, specification.split(end)[0].strip()))
+    return sources
 
 
 def relocation_sources():
@@ -212,22 +236,8 @@ def main():
             "".join(f"import {module}\n" for module, _ in additions))
         for module, source in argument_sources().items():
             (work / f"{module}.lean").write_text(source)
-        # Reuse the AnTT translator for function addresses and global reads.
-        specification = batch()
-        for module, literal, name, marker, end in [
-            ("ProcessorResolution", "addressCode", "address", "FUNCTION ADDRESS", "\ndef read_global"),
-            ("ProcessorGlobal", "readCode", "globalRead", "GLOBAL READ", "\ndef requests"),
-        ]:
-            source = (ROOT / f"tests/{module}.lean").read_text()
-            marker = f"-- {marker} SPECIFICATION"
-            if source.count("-- INPUTS\n") != 1 or source.count(marker + "\n") != 1:
-                raise ValueError(f"Missing or duplicate {module} proof marker")
-            if specification.count(end) != 1:
-                raise ValueError(f"Missing or duplicate {module} specification boundary")
-            data = lean_bytes((ROOT / "lean/Resolution.lean").read_text(), literal)
-            (work / f"{module}.lean").write_text(
-                source.replace("-- INPUTS", f"def {name} : List Nat := [{', '.join(map(str, data))}]")
-                .replace(marker, specification.split(end)[0].strip()))
+        for module, source in lookup_sources().items():
+            (work / f"{module}.lean").write_text(source)
         env = {**os.environ, "LEAN_PATH": os.pathsep.join([tmp, str(model / ".lake/build/lib/lean")])}
         lean = ["lean", "-DwarningAsError=true", f"--root={work}"]
         # Recheck the unchanged 4.15 specification with 4.34. Only deprecated
@@ -239,8 +249,10 @@ def main():
                                ("ProcessorArguments", ["ProcessorArguments.traced", "ProcessorArguments.result"]),
                                ("ProcessorMemory", []),
                                ("ProcessorRelocate", ["ProcessorRelocate.traced", "ProcessorRelocate.result"]),
-                               ("ProcessorResolution", ["ProcessorResolution.result", "ProcessorResolution.resolves"]),
-                               ("ProcessorGlobal", ["ProcessorGlobal.result", "ProcessorGlobal.reads"]),
+                               ("ProcessorResolution", ["ProcessorResolution.traced", "ProcessorResolution.traced_resolves",
+                                                        "ProcessorResolution.result", "ProcessorResolution.resolves"]),
+                               ("ProcessorGlobal", ["ProcessorGlobal.result", "ProcessorGlobal.traced",
+                                                    "ProcessorGlobal.traced_reads", "ProcessorGlobal.reads"]),
                                ("ProcessorCoverage", coverage_claims),
                                *additions,
                                ("ProcessorSuite", [])]:
@@ -334,6 +346,30 @@ def check_claims(lean, env, extended):
         (".toNat < 55", ".toNat < 54"),
     ])
 
+    check_statement(lean, env, 'ProcessorResolutionTraceClaims', [
+        ('(_pc :', '(_fixed : base = 0) (_pc :'),
+        ('(_data :', '(_importsOnly : (s.reg 5).toNat < xs.length) (_data :'),
+        ('out.rip = base+65', 'out.rip = base+64'),
+        ('out.mem = s.mem', 'True'),
+        ('((out.reg 7).toNat, (out.reg 1).toNat)', '((out.reg 1).toNat, (out.reg 7).toNat)'),
+        ('(s.reg 13).toNat', '(s.reg 12).toNat'),
+        ('(xs.map fun p => (p.1.toNat,p.2.toNat))', '(xs.map fun p => (p.2.toNat,p.1.toNat))'),
+        ('(s.reg 5).toNat', '(s.reg 6).toNat'),
+        ('[0,1,2,6,7,11,16,17,18,19]', '[0,1,2,4,6,7,11,16,17,18,19]'),
+        ('Observer.standard', '[]'),
+        ('e.isStore = false', 'True'),
+        ('e.size = 0 ∨', 'True ∨'),
+        ('e.size = 8 ∧', 'e.size = 4 ∧'),
+        ('e.addr ∈', 'e.rip ∈'),
+        ('s.reg 4+16,', 's.reg 4+24,'),
+        ('s.reg 4+112,', 's.reg 4+104,'),
+        ('position s+120', 'position s+128'),
+        ('position s+136', 'position s+144'),
+        ('(s.reg 5 <<< 1)*8+table s,', '(s.reg 5 <<< 1)*4+table s,'),
+        ('(s.reg 5 <<< 1)*8+table s+8', '(s.reg 5 <<< 1)*8+table s+4'),
+        ('(e.rip-base).toNat < 65', '(e.rip-base).toNat < 64'),
+        ('(e.rip-base).toNat', '(e.addr-base).toNat'),
+    ])
     check_statement(lean, env, "ProcessorResolutionClaims", [
         ("if (s.reg 5).toNat <", "if (s.reg 5).toNat ≤"),
         ("(s.reg 5 <<< 1)*8", "(s.reg 5 <<< 2)*8"),
@@ -352,6 +388,34 @@ def check_claims(lean, env, extended):
         ("∀ e ∈ es, e.isStore = false", "True"),
         ("xs[i]? = some p", "xs[i+1]? = some p"),
         ("(16*i)) 8 0 = p.1", "(8*i)) 8 0 = p.1"),
+    ])
+    check_statement(lean, env, 'ProcessorGlobalTraceClaims', [
+        ('(_pc :', '(_fixed : base = 0) (_pc :'),
+        ('(_data :', '(_validRef : (s.reg 5).toNat < rs.length) (_data :'),
+        ('base+71', 'base+70'),
+        ('base+233', 'base+232'),
+        ('out.mem = s.mem', 'True'),
+        ('(out.reg 13).toNat', '(out.reg 12).toNat'),
+        ('(s.reg 13).toNat', '(s.reg 12).toNat'),
+        ('(rs.map fun g => (g.1.toNat,g.2))', '(rs.map fun g => (0,g.2))'),
+        ('(vs.map BitVec.toNat)', '([] : List Nat)'),
+        ('(s.reg 5).toNat', '(s.reg 6).toNat'),
+        ('[0,1,2,5,6,7,11,13,16,17,18,19]', '[0,1,2,4,5,6,7,11,13,16,17,18,19]'),
+        ('Observer.standard', '[]'),
+        ('e.isStore = false', 'True'),
+        ('e.size = 0 ∨', 'True ∨'),
+        ('e.size = 8 ∧', 'e.size = 4 ∧'),
+        ('e.addr ∈', 'e.rip ∈'),
+        ('s.reg 4+16,', 's.reg 4+24,'),
+        ('s.reg 4+112,', 's.reg 4+104,'),
+        ('position s+144', 'position s+152'),
+        ('position s+160', 'position s+168'),
+        ('s.reg 3+32', 's.reg 3+24'),
+        ('s.reg 3+48', 's.reg 3+40'),
+        ('(s.reg 5 <<< 1)*8+refs s', '(s.reg 5 <<< 1)*4+refs s'),
+        ('selected s*8+values s', 'selected s*4+values s'),
+        ('(e.rip-base).toNat < 71', '(e.rip-base).toNat < 70'),
+        ('(e.rip-base).toNat', '(e.addr-base).toNat'),
     ])
     check_statement(lean, env, "ProcessorGlobalClaims", [
         ('if (s.reg 5).toNat <', 'if (s.reg 5).toNat ≤'),
@@ -668,11 +732,20 @@ def check_statement(lean, env, module, mutations, cwd=None):
     for before, after in mutations:
         if source.count(before) != 1:
             raise ValueError(f"Stale processor claim mutation: {before}")
+
+    def reject(pair):
+        before, after = pair
         changed = subprocess.run([*lean, "--stdin"], cwd=cwd, env=env, input=source.replace(before, after),
                                  text=True, capture_output=True)
         if changed.returncode != 1 or "error: Type mismatch" not in changed.stdout:
             raise ValueError(f"Expected type mismatch for {after}: {changed.stdout} {changed.stderr}")
-        print(f"Rejected processor claim change: {before} -> {after}", flush=True)
+        return before, after
+
+    # Each process reads the same compiled imports and checks its own stdin.
+    # Bound memory use and report results in the original mutation order.
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        for before, after in pool.map(reject, mutations):
+            print(f"Rejected processor claim change: {before} -> {after}", flush=True)
 
 
 if __name__ == "__main__":
