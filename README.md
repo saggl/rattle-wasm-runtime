@@ -1924,6 +1924,12 @@ workflow runs two additional checks inspired by
   transfer these block results to Sail with explicit read/page premises and
   bounded model witnesses. They stop before executing the successor blocks;
   the caller's layouts and actual process setup remain open.
+  [ProcessorCall](tests/ProcessorCall.lean) also proves the exact stack and
+  register effects of the call setup through `CALL` and of the separate
+  result continuation. It preserves the low-32-bit status test and bounds
+  every stack access. [SailCall](tests/SailCall.lean) transfers both segments
+  with explicit page permissions and bounded model witnesses. Proving the
+  intervening callee and composing its return remain open.
   With the reviewed processor extension, [ProcessorUnary](tests/ProcessorUnary.lean)
   proves the complete 278-byte integer-unary routine against AnTT
   `unary_integer`. It covers every opcode byte and 64-bit input value,
@@ -1957,7 +1963,7 @@ workflow runs two additional checks inspired by
   in one list still unsupported. Its supported prefixes contain 5,320
   instructions with defined semantics. Con-leche replays both suites. The extension includes Sail
   instruction correspondence. The native Mac checks also replay all 23 reported
-  Sail claims plus sixteen runtime execution and witness claims and their 32,969 declarations
+  Sail claims plus twenty runtime execution and witness claims and their 33,062 declarations
   with con-leche, including the complete general simulation proof. Establishing
   Sail's setup premises for the actual process remains open. Decoder coverage does not
   prove execution of those routines.

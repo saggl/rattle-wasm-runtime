@@ -12,7 +12,7 @@ import subprocess
 
 from lean_proof import check_assumptions
 from processor_model import baseline, extension
-from processor_proof import argument_sources, check_statement, comparison_sources, division_sources, lookup_sources, relocation_sources, unary_sources
+from processor_proof import argument_sources, call_sources, check_statement, comparison_sources, division_sources, lookup_sources, relocation_sources, unary_sources
 from replay import check_exported
 
 
@@ -119,9 +119,9 @@ def main():
     for name in ("Compose", "SailX86"):
         config.append(f'\n[[lean_lib]]\nname = "{name}"\nglobs = ["{name}.+"]')
     runtime = {}
-    runtime_modules = ["SailUnary", "SailDivision32", "SailDivision64", "SailComparison", "SailRelocate", "SailArguments", "SailResolution", "SailGlobal"] if args.extension else []
+    runtime_modules = ["SailUnary", "SailDivision32", "SailDivision64", "SailComparison", "SailRelocate", "SailArguments", "SailResolution", "SailGlobal", "SailCall"] if args.extension else []
     if args.extension:
-        runtime = {**unary_sources(), **division_sources(), **comparison_sources(), **relocation_sources(), **argument_sources(), **lookup_sources(),
+        runtime = {**unary_sources(), **division_sources(), **comparison_sources(), **relocation_sources(), **argument_sources(), **lookup_sources(), **call_sources(),
                    **{name: Path(__file__).with_name(f"{name}.lean").read_text()
                       for name in ["SailReturn", *runtime_modules]}}
         for name, source in runtime.items():
@@ -136,7 +136,9 @@ def main():
     subprocess.run(["lake", "--no-cache", "build", *targets], cwd=work, env=env, check=True)
     claims = report(model, models, work, env, expected, bool(args.extension))
     if args.extension:
-        runtime_claims = [f"{m}.{n}" for m in runtime_modules for n in ("result", "hosted")]
+        runtime_claims = [f"{m}.{n}" for m in runtime_modules
+                          for n in (("enters", "resumes", "enters_hosted", "resumes_hosted")
+                                    if m == "SailCall" else ("result", "hosted"))]
         assumptions = subprocess.check_output(
             ["lake", "env", "lean", "--stdin"], cwd=work, env=env, text=True,
             input="".join(f"import {m}\n" for m in runtime_modules) +
@@ -144,6 +146,7 @@ def main():
         check_assumptions(runtime_claims, assumptions)
         print(assumptions, end="", flush=True)
         claims += runtime_claims
+        check_call_statements(env, work)
         check_statement(["lake", "env", "lean", "-DwarningAsError=true"], env, "SailUnaryClaims", [
             ("bs[k]?", "bs[k+1]?"),
             ("(_pc :", "(_fixed : base = 0) (_pc :"),
@@ -686,6 +689,64 @@ def main():
             list(pool.map(replay, modules))
         kinds = "Compose, SailX86 and runtime" if runtime else "Compose and SailX86"
         print(f"Replayed all {len(modules)} {kinds} modules", flush=True)
+
+
+def check_call_statements(env, work):
+    common = [
+        ('(_pc :', '(_fixed : base = 0) (_pc :'),
+        ('(_loaded : (ProcessorRun.image bs).In base s.mem)', '(_loaded : True)'),
+        ('Observer.standard', '[]'),
+        ('(ProcessorRun.image bs) base s.mem', '(ProcessorRun.image bs) (base+1) s.mem'),
+        ('e.size = 0 ∧ e.isStore = false', 'e.size = 0 ∧ True'),
+        ('e.size = 8 ∧', 'e.size = 4 ∧'),
+        ('e.addr ∈ if e.isStore', 'e.addr ∈ if !e.isStore'),
+        ('k < 117+14', 'k < 117'),
+        ('T.can (·.x)', 'T.can (·.r)'),
+    ]
+    conditional = [
+        ('(_relation : SailX86.Rel T s σ)', '(_relation : True)'),
+        ('∀ k < 117, 8 ≤', '∀ k < 117, 7 ≤'),
+        ('∀ k < 117,', '∀ k < 116,'),
+        ('base+BitVec.ofNat 64 k-a', 'base+BitVec.ofNat 64 k+a'),
+        ('(a-base).toNat < 117', '(a-base).toNat < 116'),
+        ('SailX86.Has σ s.mem a)', 'True)'),
+        ('T.can (·.w)', 'T.can (·.r)'),
+    ]
+    hosted = [
+        ('base.toNat + 117 + 14', 'base.toNat + 117'),
+        ('≤ 2^21)', '≤ 2^22)'),
+        ('2^21 ≤ a.toNat', '0 ≤ a.toNat'),
+        ('a.toNat ∧ a.toNat+8', 'a.toNat ∧ a.toNat+7'),
+        ('[Loc.cf,Loc.zf,Loc.sf,Loc.of]', '[Loc.cf,Loc.zf,Loc.sf]'),
+        ('< 2^16)', '< 2^17)'),
+        ('SailX86.Rel T s σ ∧', 'True ∧'),
+    ]
+    for name, state, stores, pc in [('Enter', 'entryState', 'entryStores', 'base'),
+                                    ('Resume', 'resumeState', 'resumeStores', 'base+74')]:
+        outcome = [
+            (f's.rip = {pc})', f's.rip = {pc}+1)'),
+            (f'es ({state} base s) τ', f'es ({state} (base+1) s) τ'),
+            (f'SailX86.Rel T ({state} base s) τ', 'True'),
+        ]
+        for is_hosted in (False, True):
+            suffix = 'Hosted' if is_hosted else ''
+            changes = common + outcome + (hosted if is_hosted else conditional)
+            if is_hosted:
+                changes += [(f'(_writeRoom : ∀ a ∈ {stores} s',
+                             f'(_writeRoom : ∀ a ∈ ({stores} s).take 1')]
+                if name == 'Enter':
+                    changes += [('(_readRoom : ∀ a ∈ entryReads s, a.toNat+8',
+                                 '(_readRoom : ∀ a ∈ entryReads s, a.toNat+7')]
+            else:
+                changes += [(f'(_writable : ∀ a ∈ {stores} s, ∀ j < 8',
+                             f'(_writable : ∀ a ∈ {stores} s, ∀ j < 7'),
+                            (f'(_separate : ∀ a ∈ {stores} s',
+                             f'(_separate : ∀ a ∈ ({stores} s).take 1')]
+                if name == 'Enter':
+                    changes += [('(_readable : ∀ a ∈ entryReads s, ∀ j < 8',
+                                 '(_readable : ∀ a ∈ entryReads s, ∀ j < 7')]
+            check_statement(['lake', 'env', 'lean', '-DwarningAsError=true'], env,
+                            f'SailCall{name}{suffix}Claims', changes, cwd=work)
 
 
 if __name__ == "__main__":

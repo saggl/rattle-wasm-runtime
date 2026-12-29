@@ -137,6 +137,27 @@ claims. The four statements have 124 mutations. These witnesses establish a
 bounded model setup; they do not prove the actual caller's layouts or pages,
 or execution after the selected continuation.
 
+The [native call-boundary proofs](tests/ProcessorCall.lean) cover setup through
+`CALL` and the separate result continuation. Compare the expanded exact-state
+[entry](tests/ProcessorCallEnterClaims.lean) and
+[continuation](tests/ProcessorCallResumeClaims.lean) contracts with all 22
+instructions of `Resolution.callCode`. `load_store` establishes that the
+setup's earlier writes do not alter its later source words, including under
+modular addressing. Check the return word at RSP minus eight, the relative
+callee address, all stack field offsets and the low-32-bit status comparison.
+The image-separation premise must include every store, including `CALL`.
+The two contracts reject 62 mutations. They make no callee assumption and
+assert no relationship between the setup's final state and the continuation's
+initial state. That relationship still needs a proof of the intervening call.
+
+[SailCall](tests/SailCall.lean) transfers these exact outcomes with per-byte
+read and write permissions. Its bounded model witnesses derive image
+separation from code below 2 MiB and writable words in 2–4 MiB. The Sail
+statement checks protect these setup requirements and final-state relations;
+the processor statement checks expand the shared exact-state definitions.
+Neither the target's next instruction nor the selected continuation is executed
+by these proofs.
+
 [ProcessorUnary.result](tests/ProcessorUnary.lean) proves the complete
 278-byte, 87-instruction unary routine with the reviewed processor extension.
 In [the machine proof](tests/ProcessorUnaryMachine.lean), `linked` connects
@@ -246,7 +267,7 @@ fuel failure in the original arithmetic certificate. Its exponent premise
 and arbitrary mantissa must remain unchanged. Six
 [SailFloatClaims](tests/SailFloatClaims.lean) mutations protect the statement.
 The Sail runner exports all 23 names in its checked statement/axiom record
-and the sixteen runtime execution and witness claims. Con-leche accepts their 32,969
+and the twenty runtime execution and witness claims. Con-leche accepts their 33,062
 declarations in verified mode, including `simulates`, `walks`, state witnesses
 and call-contract corollaries. The feature vocabulary now also includes LZCNT;
 review its meaning and the extended enabled/disabled witnesses. The new TZCNT

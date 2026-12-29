@@ -21,7 +21,8 @@ THEOREMS = ["argumentsDecoded", "relocationDecoded", "ProcessorRun.run_loaded", 
             "ProcessorResolution.result", "ProcessorResolution.resolves",
             "ProcessorResolution.traced", "ProcessorResolution.traced_resolves",
             "ProcessorGlobal.result", "ProcessorGlobal.reads",
-            "ProcessorGlobal.traced", "ProcessorGlobal.traced_reads"]
+            "ProcessorGlobal.traced", "ProcessorGlobal.traced_reads",
+            "ProcessorCall.enters", "ProcessorCall.resumes"]
 BYTE_THEOREMS = [f"ProcessorByte.{name}" for name in ("decoded", "rejects", "cmp_effect", "test_effect")]
 MOVUPS_THEOREMS = [f"ProcessorMovups.{name}" for name in
                    ("decoded", "rejects", "load_effect", "store_effect", "register_effect")]
@@ -93,6 +94,16 @@ def relocation_sources():
     # The pinned 4.15 specification uses deprecated tactic aliases in 4.34.
     sources["Relocate"] = "set_option linter.deprecated false\n" + (ROOT / "lean/Relocate.lean").read_text()
     return sources
+
+
+def call_sources():
+    """Use the exact call-boundary bytes also checked against the ELF."""
+    source = (ROOT / "tests/ProcessorCall.lean").read_text()
+    if source.count("-- INPUTS\n") != 1:
+        raise ValueError("Missing or duplicate call-boundary proof marker")
+    data = lean_bytes((ROOT / "lean/Resolution.lean").read_text(), "callCode")
+    return {"ProcessorCall": source.replace("-- INPUTS",
+        f"def bs : List Byte := [{', '.join(map(str, data))}].map (BitVec.ofNat 8)")}
 
 
 def unary_sources():
@@ -232,11 +243,11 @@ def main():
             for module, source in {**unary_sources(), **division_sources(), **comparison_sources()}.items():
                 (work / f"{module}.lean").write_text(source)
         (work / "ProcessorSuite.lean").write_text(
-            "import ProcessorArguments\nimport ProcessorRelocate\nimport ProcessorResolution\nimport ProcessorGlobal\nimport ProcessorCoverage\n" +
+            "import ProcessorArguments\nimport ProcessorRelocate\nimport ProcessorResolution\nimport ProcessorGlobal\nimport ProcessorCall\nimport ProcessorCoverage\n" +
             "".join(f"import {module}\n" for module, _ in additions))
         for module, source in argument_sources().items():
             (work / f"{module}.lean").write_text(source)
-        for module, source in lookup_sources().items():
+        for module, source in {**lookup_sources(), **call_sources()}.items():
             (work / f"{module}.lean").write_text(source)
         env = {**os.environ, "LEAN_PATH": os.pathsep.join([tmp, str(model / ".lake/build/lib/lean")])}
         lean = ["lean", "-DwarningAsError=true", f"--root={work}"]
@@ -253,6 +264,7 @@ def main():
                                                         "ProcessorResolution.result", "ProcessorResolution.resolves"]),
                                ("ProcessorGlobal", ["ProcessorGlobal.result", "ProcessorGlobal.traced",
                                                     "ProcessorGlobal.traced_reads", "ProcessorGlobal.reads"]),
+                               ("ProcessorCall", ["ProcessorCall.enters", "ProcessorCall.resumes"]),
                                ("ProcessorCoverage", coverage_claims),
                                *additions,
                                ("ProcessorSuite", [])]:
@@ -271,6 +283,7 @@ def main():
 
 
 def check_claims(lean, env, extended):
+    check_call_claims(lean, env)
     check_statement(lean, env, "ProcessorRunClaims", [
         ("(e.rip-base).toNat", "(e.addr-base).toNat"),
         ("< bs.length", "≤ bs.length"),
@@ -724,6 +737,68 @@ def check_claims(lean, env, extended):
             ("undef := [.sf, .of] } : Micro) :=\n  @memory_effect",
              "undef := [] } : Micro) :=\n  @memory_effect"),
         ])
+
+
+def check_call_claims(lean, env):
+    common = [
+        ('(_pc :', '(_fixed : base = 0) (_pc :'),
+        ('(_loaded : (ProcessorRun.image bs).In base s.mem)', '(_loaded : True)'),
+        ('∀ k < 117, 8 ≤', '∀ k < 117, 7 ≤'),
+        ('∀ k < 117,', '∀ k < 116,'),
+        ('base+BitVec.ofNat 64 k-a', 'base+BitVec.ofNat 64 k+a'),
+        ('Observer.standard', '[]'),
+        ('mem := memory', 'mem := s.mem'),
+        ('e.size = 0 ∧ e.isStore = false', 'e.size = 0 ∧ True'),
+        ('e.size = 8 ∧', 'e.size = 4 ∧'),
+        ('e.addr ∈ if e.isStore', 'e.addr ∈ if !e.isStore'),
+        ('(e.rip-base).toNat < 117', '(e.rip-base).toNat < 116'),
+        ('∀ e ∈ es,', '∀ e ∈ ([] : List Event),'),
+    ]
+    check_statement(lean, env, 'ProcessorCallEnterClaims', common + [
+        ('s.rip = base)', 's.rip = base+1)'),
+        ('(_separate : ∀ a ∈ [s.reg 4+296,s.reg 4+304,s.reg 4+312,s.reg 4,s.reg 4+8,s.reg 4-8]',
+         '(_separate : ∀ a ∈ [s.reg 4+296,s.reg 4+304,s.reg 4+312,s.reg 4,s.reg 4+8]'),
+        ('(sp+296) 8 [s.mem.word', '(sp+288) 8 [s.mem.word'),
+        ('(sp+304) 8', '(sp+300) 8'),
+        ('(sp+312) 8', '(sp+316) 8'),
+        ('(sp+56) 8 0', '(sp+48) 8 0'),
+        ('(sp+64) 8 0', '(sp+64) 4 0'),
+        ('(sp+72) 8 0', '(sp+80) 8 0'),
+        ('(sp+0) 8 [s.reg 3]', '(sp+0) 8 [s.reg 5]'),
+        ('(sp+8) 8 [sp+296]', '(sp+8) 8 [sp+304]'),
+        ('(sp-8) 8 [base+74]', '(sp-16) 8 [base+74]'),
+        ('[base+74]', '[base+73]'),
+        ('(0,s.reg 4+296)', '(0,s.reg 4+304)'),
+        ('(2,s.reg 7)', '(2,s.reg 2)'),
+        ('(4,s.reg 4-8)', '(4,s.reg 4)'),
+        ('(s.reg 4+24) 8 0', '(s.reg 4+32) 8 0'),
+        ('(s.reg 4+16) 8 0', '(s.reg 4+8) 8 0'),
+        ('(11,s.mem.word', '(10,s.mem.word'),
+        ('base+(-34980)', 'base+(-34979)'),
+        ('else [s.reg 4+56,s.reg 4+64,s.reg 4+72,s.reg 4+24,s.reg 4+16]',
+         'else [s.reg 4+56,s.reg 4+64,s.reg 4+72,s.reg 4+24]'),
+    ])
+    check_statement(lean, env, 'ProcessorCallResumeClaims', common + [
+        ('s.rip = base+74', 's.rip = base+73'),
+        ('(_separate : ∀ a ∈ [s.reg 4+120,s.reg 4+128,s.reg 4+56,s.reg 4+64,s.reg 4+72]',
+         '(_separate : ∀ a ∈ [s.reg 4+120,s.reg 4+128,s.reg 4+56,s.reg 4+64]'),
+        ('(sp+120) 8 [s.reg 2]', '(sp+120) 8 [s.reg 1]'),
+        ('(sp+128) 8 [s.reg 6]', '(sp+128) 8 [s.reg 7]'),
+        ('(sp+56) 8 [s.reg 7]', '(sp+56) 8 [s.reg 6]'),
+        ('(sp+64) 8 [s.reg 8]', '(sp+64) 4 [s.reg 8]'),
+        ('(sp+72) 8 [s.reg 9]', '(sp+80) 8 [s.reg 9]'),
+        ('(5,s.reg 1)', '(5,s.reg 0)'),
+        ('(1,s.reg 0)', '(1,s.reg 1)'),
+        ('(.borrow 32)', '(.borrow 64)'),
+        ('(.ovfSub 32)', '(.ovfSub 64)'),
+        ('(16,Op.eval', '(15,Op.eval'),
+        ('(19,Op.eval', '(20,Op.eval'),
+        ('(17,W.ofBool', '(17,1+W.ofBool'),
+        ('31 1)', '63 1)'),
+        ('% 2^32 = 1', '= 1'),
+        ('then base+117 else base+279', 'then base+279 else base+117'),
+        ('else ([] : List W)', 'else [s.reg 4]'),
+    ])
 
 
 def check_statement(lean, env, module, mutations, cwd=None):
