@@ -2063,7 +2063,9 @@ workflow runs two additional checks inspired by
   the real allocator calls, copy and caller return. It returns capacity
   `max 4 request` and specifies the original-source bytes, saved registers and
   allocation/frame writes. Its Sail transfer and bounded witness retain explicit
-  heap-layout and separation premises. Nonempty resizing, larger allocations,
+  heap-layout and separation premises. [Code-image preservation](tests/ProcessorCloneImages.lean)
+  derives the allocator's intermediate loaded images from the original memory
+  and separation from the preceding stack stores. Nonempty resizing, larger allocations,
   fallback paths and heap ownership remain open.
   The [coverage audit](PROCESSOR.md) additionally checks all 100 native
   code lists: the pinned baseline fully decodes 61 lists. A separately built
@@ -2071,7 +2073,7 @@ workflow runs two additional checks inspired by
   in two lists still unsupported. Its supported prefixes contain 5,477
   instructions with defined semantics. Con-leche replays both suites. The extension includes Sail
   instruction correspondence. The native Mac checks also replay all 23 reported
-  Sail claims plus seventy runtime execution and witness claims and their 35,003 declarations
+  Sail claims plus seventy runtime execution and witness claims and their 35,005 declarations
   with con-leche, including the complete general simulation proof. Establishing
   Sail's setup premises for the actual process remains open. Decoder coverage does not
   prove execution of those routines.

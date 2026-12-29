@@ -1411,6 +1411,17 @@ theorem resumes_saved (base : W) (s returned : State) (u : Nat → Loc → W)
   · exact (returned_inputs base s returned sep saved).2.2.2.2
 
 end
+theorem growth_byte (base : W) (s : State) (a : W)
+    (separate : ∀ p ∈ [s.reg 4-16,s.reg 4-8,s.reg 4-24,s.reg 4-48], 8 ≤ (a-p).toNat) :
+    (growthOutput base s).mem a = s.mem a := by
+  change (growthMemory base s) a = s.mem a
+  unfold growthMemory growthWords entrySaved
+  simp only [Mem.write]
+  rw [ite_eq_right (Nat.not_lt.mpr (separate (s.reg 4-48) (by simp)))]
+  rw [ite_eq_right (Nat.not_lt.mpr (separate (s.reg 4-24) (by simp)))]
+  rw [ite_eq_right (Nat.not_lt.mpr (separate (s.reg 4-8) (by simp)))]
+  rw [ite_eq_right (Nat.not_lt.mpr (separate (s.reg 4-16) (by simp)))]
+
 #print axioms result
 #print axioms growth
 #print axioms resumes
@@ -1425,4 +1436,5 @@ end
 #print axioms returned_inputs
 #print axioms returned_growth
 #print axioms resumes_saved
+#print axioms growth_byte
 end ProcessorSlots

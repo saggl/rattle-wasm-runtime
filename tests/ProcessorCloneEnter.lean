@@ -516,14 +516,10 @@ theorem stack (base : W) (s : State) :
     rw [ProcessorRun.word_outside _ _ _ _ (by intro j hj; bv_omega)]
     rw [ProcessorRun.word_outside _ _ _ _ (by intro j hj; bv_omega)]
 
-theorem loaded_image (base : W) (s : State)
-    (image : (ProcessorRun.image bs).In base s.mem) (code : Separate base s) :
-    (ProcessorRun.image bs).In base (output base s).mem := by
-  intro i v hv
-  have bound : i < bs.length := List.getElem?_eq_some_iff.mp hv |>.1
-  change (memory base s) (base+BitVec.ofNat 64 i) = v
-  have outside a (ha : a ∈ addresses s) : ¬ (base+BitVec.ofNat 64 i-a).toNat < 8 :=
-    Nat.not_lt.mpr (code a ha i bound)
+theorem original_byte (base : W) (s : State) (a : W)
+    (separate : ∀ p ∈ addresses s, 8 ≤ (a-p).toNat) : (output base s).mem a = s.mem a := by
+  change (memory base s) a = s.mem a
+  have outside p (hp : p ∈ addresses s) : ¬ (a-p).toNat < 8 := Nat.not_lt.mpr (separate p hp)
   unfold memory words saved
   simp only [Mem.write]
   rw [ite_eq_right (outside (s.reg 4-160) (by simp [addresses]))]
@@ -536,9 +532,21 @@ theorem loaded_image (base : W) (s : State)
   rw [ite_eq_right (outside (s.reg 4-24) (by simp [addresses]))]
   rw [ite_eq_right (outside (s.reg 4-16) (by simp [addresses]))]
   rw [ite_eq_right (outside (s.reg 4-8) (by simp [addresses]))]
-  exact image i v hv
+
+theorem image_preserved (base : W) (s : State) (I : Image) (origin : W)
+    (image : I.In origin s.mem)
+    (code : ∀ a ∈ addresses s, ∀ i < I.bytes.length, 8 ≤ (origin+BitVec.ofNat 64 i-a).toNat) :
+    I.In origin (output base s).mem := by
+  intro i v hv
+  exact (original_byte base s _ (fun a ha => code a ha i (List.getElem?_eq_some_iff.mp hv).1)).trans (image i v hv)
+
+theorem loaded_image (base : W) (s : State)
+    (image : (ProcessorRun.image bs).In base s.mem) (code : Separate base s) :
+    (ProcessorRun.image bs).In base (output base s).mem :=
+  image_preserved base s (ProcessorRun.image bs) base image code
 
 #print axioms enters
 #print axioms stack
 #print axioms loaded_image
+#print axioms image_preserved
 end ProcessorCloneEnter

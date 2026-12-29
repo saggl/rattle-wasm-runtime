@@ -543,6 +543,16 @@ feature premises, permissions, relation and bounded setup. These proofs do not
 establish ownership or block size/alignment, and the bounded witness retains the
 execution theorem's structural premises.
 
+[ProcessorCloneImages](tests/ProcessorCloneImages.lean) discharges the three
+intermediate loaded-image premises from original-memory images and separation.
+Trace its fifteen store addresses through clone entry, `growthMemory` and
+`entry_memory`, especially the final call write at entry RSP minus 224.
+The image lemmas preserve arbitrary image bytes using modular address
+differences. The expanded statement checks protect the 39-, 172- and 392-byte
+images and distinguish the wrapper-entry state from the inner-call state.
+The earlier execution statements remain unchanged; this does not establish
+Linux loading or the heap's structural invariants.
+
 [ProcessorUnary.result](tests/ProcessorUnary.lean) proves the complete
 278-byte, 87-instruction unary routine with the reviewed processor extension.
 In [the machine proof](tests/ProcessorUnaryMachine.lean), `linked` connects
@@ -652,7 +662,7 @@ fuel failure in the original arithmetic certificate. Its exponent premise
 and arbitrary mantissa must remain unchanged. Six
 [SailFloatClaims](tests/SailFloatClaims.lean) mutations protect the statement.
 The Sail runner exports all 23 names in its checked statement/axiom record
-and the seventy runtime execution and witness claims. Con-leche accepts their 35,003
+and the seventy runtime execution and witness claims. Con-leche accepts their 35,005
 declarations in verified mode, including `simulates`, `walks`, state witnesses
 and call-contract corollaries. The feature vocabulary now also includes LZCNT;
 review its meaning and the extended enabled/disabled witnesses. The new TZCNT
