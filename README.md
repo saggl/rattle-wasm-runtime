@@ -2016,13 +2016,19 @@ workflow runs two additional checks inspired by
   It derives the saved-state conditions, executes the final descriptor updates,
   and proves the count, capacity bound, caller return and all ten memory writes.
   Its Sail transfer retains explicit heap, stack and process-model premises.
+  [ProcessorCopy](tests/ProcessorCopy.lean) and
+  [ProcessorCopyVector](tests/ProcessorCopyVector.lean) prove the clone helper's
+  scalar and VEX copy blocks for 8–64 bytes, with exact register, flag and
+  memory effects and Sail correspondence. Both endpoints are loaded before
+  storing, so the byte results permit overlapping source/destination ranges.
+  The caller's block selection, shared return and larger copy loop remain open.
   The [coverage audit](PROCESSOR.md) additionally checks all 100 native
   code lists: the pinned baseline fully decodes 61 lists. A separately built
   reviewed processor extension fully decodes 98, with the final `UD2` trap
   in two lists still unsupported. Its supported prefixes contain 5,477
   instructions with defined semantics. Con-leche replays both suites. The extension includes Sail
   instruction correspondence. The native Mac checks also replay all 23 reported
-  Sail claims plus forty runtime execution and witness claims and their 33,852 declarations
+  Sail claims plus forty-four runtime execution and witness claims and their 33,964 declarations
   with con-leche, including the complete general simulation proof. Establishing
   Sail's setup premises for the actual process remains open. Decoder coverage does not
   prove execution of those routines.

@@ -13,10 +13,12 @@ import subprocess
 from lean_proof import check_assumptions
 from processor_model import baseline, extension
 from processor_proof import (
-    argument_sources, call_sources, check_statement, comparison_sources, division_sources,
+    argument_sources, call_sources, check_statement, comparison_sources, copy_sources,
+    copy_statement_mutations, copy_code_mutations, division_sources,
     heap_sources, heap_statement_mutations, lookup_sources, relocation_sources, resize_sources,
     resize_heap_statement_mutations, resize_wrapper_sources, resize_wrapper_statement_mutations,
-    slots_sources, slots_allocate_statement_mutations, unary_sources,
+    slots_sources, slots_allocate_statement_mutations, unary_sources, vector_copy_sources,
+    vector_copy_statement_mutations, vector_copy_code_mutations,
 )
 from replay import check_exported
 
@@ -124,9 +126,9 @@ def main():
     for name in ("Compose", "SailX86"):
         config.append(f'\n[[lean_lib]]\nname = "{name}"\nglobs = ["{name}.+"]')
     runtime = {}
-    runtime_modules = ["SailUnary", "SailDivision32", "SailDivision64", "SailComparison", "SailRelocate", "SailArguments", "SailResolution", "SailGlobal", "SailCall", "SailSlots", "SailResize", "SailResizeEnter", "SailHeap", "SailResizeHeap", "SailResizeOrAbortAllocate", "SailSlotsAllocate"] if args.extension else []
+    runtime_modules = ["SailUnary", "SailDivision32", "SailDivision64", "SailComparison", "SailRelocate", "SailArguments", "SailResolution", "SailGlobal", "SailCall", "SailSlots", "SailResize", "SailResizeEnter", "SailHeap", "SailResizeHeap", "SailResizeOrAbortAllocate", "SailSlotsAllocate", "SailCopy", "SailCopyVector"] if args.extension else []
     if args.extension:
-        runtime = {**unary_sources(), **division_sources(), **comparison_sources(), **relocation_sources(), **argument_sources(), **lookup_sources(), **call_sources(), **slots_sources(), **resize_sources(), **heap_sources(), **resize_wrapper_sources(),
+        runtime = {**unary_sources(), **division_sources(), **comparison_sources(), **relocation_sources(), **argument_sources(), **lookup_sources(), **call_sources(), **slots_sources(), **resize_sources(), **heap_sources(), **resize_wrapper_sources(), **copy_sources(), **vector_copy_sources(),
                    **{name: Path(__file__).with_name(f"{name}.lean").read_text()
                       for name in ["SailReturn", *runtime_modules]}}
         for name, source in runtime.items():
@@ -154,6 +156,8 @@ def main():
         check_assumptions(runtime_claims, assumptions)
         print(assumptions, end="", flush=True)
         claims += runtime_claims
+        check_copy_statements(env, work)
+        check_vector_copy_statements(env, work)
         check_slots_allocate_statements(env, work)
         check_resize_wrapper_statements(env, work)
         check_heap_statements(env, work)
@@ -815,6 +819,70 @@ def main():
             list(pool.map(replay, modules))
         kinds = "Compose, SailX86 and runtime" if runtime else "Compose and SailX86"
         print(f"Replayed all {len(modules)} {kinds} modules", flush=True)
+
+
+def check_copy_statements(env, work):
+    lean = ["lake", "env", "lean", "-DwarningAsError=true"]
+    common = copy_statement_mutations() + [
+        ('∀ i < 518+14,', '∀ i < 518,'),
+        ('T.can (·.x)', 'T.can (·.r)'),
+        ('SailX86.Rel T out τ ∧', 'True ∧'),
+        ('out = expected ∧', 'out = s ∧'),
+        ('base s.mem footprint', 'base s.mem (fun _ => True)'),
+    ]
+    check_statement(lean, env, "SailCopyClaims", common + copy_code_mutations() + [
+        ('(_relation : SailX86.Rel T s σ)', '(_relation : True)'),
+        ('(_features : ∀ a, (a-base).toNat < 518', '(_features : ∀ a, (a-base).toNat < 517'),
+        ('SailX86.Has σ s.mem a)', 'True)'),
+        ('(_reads : ∀ a ∈ [s.reg 3,q+s.reg 3],', '(_reads : ∀ a ∈ [s.reg 3],'),
+        ('(_writes : ∀ a ∈ [s.reg 1,q+s.reg 1],', '(_writes : ∀ a ∈ [s.reg 1],'),
+        ('∀ j < 8, T.can (·.r)', '∀ j < 7, T.can (·.r)'),
+        ('∀ j < 8, T.can (·.w)', '∀ j < 7, T.can (·.w)'),
+        ('T.can (·.w)', 'T.can (·.r)'),
+    ], cwd=work)
+    check_statement(lean, env, "SailCopyHostedClaims", common + [
+        ('base.toNat+518+14', 'base.toNat+518'),
+        ('≤ 2^21)', '≤ 2^22)'),
+        ('(_readRoom : ∀ a ∈ [s.reg 3,q+s.reg 3],', '(_readRoom : ∀ a ∈ [s.reg 3],'),
+        ('(_writeRoom : ∀ a ∈ [s.reg 1,q+s.reg 1],', '(_writeRoom : ∀ a ∈ [s.reg 1],'),
+        ('[Loc.cf,Loc.zf,Loc.sf,Loc.of]', '[Loc.cf,Loc.zf,Loc.sf]'),
+        ('(s.reg l).toNat < 2)', '(s.reg l).toNat < 3)'),
+        ('< 2^16)', '< 2^17)'),
+        ('SailX86.Rel T s σ ∧', 'True ∧'),
+        ('2^21 ≤ a.toNat', '0 ≤ a.toNat'),
+    ], cwd=work)
+
+
+def check_vector_copy_statements(env, work):
+    lean = ["lake", "env", "lean", "-DwarningAsError=true"]
+    common = vector_copy_statement_mutations() + [
+        ('∀ i < 518+14,', '∀ i < 518,'),
+        ('T.can (·.x)', 'T.can (·.r)'),
+        ('SailX86.Rel T out τ ∧', 'True ∧'),
+        ('out = expected ∧', 'out = s ∧'),
+        ('base s.mem footprint', 'base s.mem (fun _ => True)'),
+    ]
+    check_statement(lean, env, "SailCopyVectorClaims", common + vector_copy_code_mutations() + [
+        ('(_relation : SailX86.Rel T s σ)', '(_relation : True)'),
+        ('(_features : ∀ a, (a-base).toNat < 518', '(_features : ∀ a, (a-base).toNat < 517'),
+        ('SailX86.Has σ s.mem a)', 'True)'),
+        ('(_reads : ∀ a ∈ [s.reg 3,q+s.reg 3],', '(_reads : ∀ a ∈ [s.reg 3],'),
+        ('(_writes : ∀ a ∈ [s.reg 1,q+s.reg 1],', '(_writes : ∀ a ∈ [s.reg 1],'),
+        ('∀ j < w, T.can (·.r)', '∀ j < w-1, T.can (·.r)'),
+        ('∀ j < w, T.can (·.w)', '∀ j < w-1, T.can (·.w)'),
+        ('T.can (·.w)', 'T.can (·.r)'),
+    ], cwd=work)
+    check_statement(lean, env, "SailCopyVectorHostedClaims", common + [
+        ('base.toNat+518+14', 'base.toNat+518'),
+        ('≤ 2^21)', '≤ 2^22)'),
+        ('(_readRoom : ∀ a ∈ [s.reg 3,q+s.reg 3],', '(_readRoom : ∀ a ∈ [s.reg 3],'),
+        ('(_writeRoom : ∀ a ∈ [s.reg 1,q+s.reg 1],', '(_writeRoom : ∀ a ∈ [s.reg 1],'),
+        ('[Loc.cf,Loc.zf,Loc.sf,Loc.of]', '[Loc.cf,Loc.zf,Loc.sf]'),
+        ('(s.reg l).toNat < 2)', '(s.reg l).toNat < 3)'),
+        ('< 2^16)', '< 2^17)'),
+        ('SailX86.Rel T s σ ∧', 'True ∧'),
+        ('2^21 ≤ a.toNat', '0 ≤ a.toNat'),
+    ], cwd=work)
 
 
 def check_slots_allocate_statements(env, work):
