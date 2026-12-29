@@ -146,6 +146,68 @@ runtime theorems and their 6,439 declarations still replay with the pinned
 Lean 4.15 exporter and nanoda. No proof statement or toolchain pin changes
 are needed for the additional statement checks.
 
+## Native AnTT checking
+
+The pinned AnTT source builds as ARM64 Mach-O executables on this Mac with
+its own pinned Rust nightly. Keep its Rust installation and build products
+under the project cache; this does not change Homebrew Rust or the default
+toolchain of another project.
+
+```sh
+cache="$HOME/Library/Caches/rattle-wasm-runtime"
+mkdir -p "$cache/rust-install" "$cache/sources"
+curl -fsSL --retry 3 \
+  https://static.rust-lang.org/rustup/archive/1.29.4/aarch64-apple-darwin/rustup-init \
+  -o "$cache/rust-install/rustup-init"
+printf '%s  %s\n' \
+  217d1f3386b158fa54c14e234bf59b060abfb955d511e2603e94ace0467796f8 \
+  "$cache/rust-install/rustup-init" | shasum -a 256 --check || exit 1
+chmod +x "$cache/rust-install/rustup-init"
+export RUSTUP_HOME="$cache/rustup" CARGO_HOME="$cache/cargo"
+export CARGO_TARGET_DIR="$cache/build/antt-arm64"
+"$cache/rust-install/rustup-init" -y --no-modify-path \
+  --default-toolchain none --profile minimal
+export PATH="$CARGO_HOME/bin:$PATH"
+rustup toolchain install nightly-2026-08-15 --profile minimal \
+  --component clippy --component rustfmt
+gh repo clone anthropics/rattle "$cache/sources/rattle-recheck" -- --filter=blob:none --no-checkout
+git -C "$cache/sources/rattle-recheck" sparse-checkout set antt
+git -C "$cache/sources/rattle-recheck" checkout --detach 3237c1496bb7566637d2bacf51c67d8c984d4e56
+(
+  cd "$cache/sources/rattle-recheck/antt"
+  cargo build --release --locked -p antt -p antt-core
+  cargo test --release --locked -p antt-judge --tests -- --test-threads=2
+  "$CARGO_TARGET_DIR/release/antt" check fixtures/surface/libraries/basic/src/App/Main.antt
+  "$CARGO_TARGET_DIR/release/antt-core" --kernel new --show coe-pi \
+    kernels/judge/tests/rules.core.antt
+)
+```
+
+Use the clone commands for a fresh checkout. The build used Rust
+`1.99.0-nightly (d453bdd8f 2026-08-14)` and finished in 11 minutes 35 seconds.
+All 86 main-kernel unit and integration tests passed. The basic library
+fixture admitted its declaration without holes, and the core checker
+accepted the 42-item cubical rules fixture. Its printed `coe-pi` statement
+reported no axioms or native extensions. These are host-tool validation
+results, not additional runtime correctness theorems.
+
+Two upstream platform limits remain. The AnTT cache obtains its build ID
+through `/proc/self/exe`; on macOS, AnTT reports that caching is disabled
+and checks without reading or writing caches. The slow `proved` kernel is
+explicitly Linux-only: asking for it on macOS exits with status 2.
+`--kernel both` therefore cannot complete on macOS either. Keep those guards
+and do not report the native main-kernel run as a two-kernel replay.
+
+The upstream verdict-recheck pipeline requires complete checked dependency
+files, an independently supplied claim and Linux for the slow kernel.
+The normal distribution's interface files do not satisfy that requirement.
+The two kernels also share serialization code and ancestry; their agreement
+is an additional check with documented trust assumptions. The slow kernel's
+upstream verification proof is not published. See the pinned
+[core-checker contract](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/antt/docs/core-checker.md)
+and [verdict-recheck requirements](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/bootstrap/recheck/README.md).
+
+
 ## Coq
 
 Use a separate opam root and switch. The proof versions match Debian
@@ -403,7 +465,7 @@ The 143-theorem runtime suite, its six protected statements and its
 6,439-declaration nanoda replay passed again with the original toolchain.
 
 The full native Coq run also passed, including `coqchk`, its context audit
-and the command-theorem assumption checks. The AnTT compiler and native
+and the command-theorem assumption checks. The Rattle compiler and native
 executable tests still require the retained Linux x86-64 CI jobs.
 
 The subsequent [coverage audit](PROCESSOR.md) added 97 kernel-checked
