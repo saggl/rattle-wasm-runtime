@@ -63,6 +63,7 @@ def report(model, models, work, env, expected_path, extended):
     if extended:
         groups.append(["SailX86.AluInc", "SailX86", "cmpImmByte", "testRegByte"])
         groups.append(["SailX86.CompiledMove", "SailX86", "movupsLoad", "movupsStore"])
+        groups.append(["SailX86.MvDqu", "SailX86", "vexUpsLoad", "vexUpsStore"])
     names = [f"{space}.{name}" for _, space, *ns in groups for name in ns]
     parts.append(lean("import SailX86.Closing\nimport SailX86.Encodings\n"
                       "#print SailX86.twoBlocks\n" + "".join(f"#check {n}\n" for n in names)))
@@ -133,11 +134,20 @@ def main():
             ("(h.rm bs (h.k + 1)).vop 128,", "(h.rm bs h.k).vop 128,"),
             ("(h.rm bs (h.k + 1)).vop 128])", "(h.rm bs (h.k + 1)).vop 128] 1)"),
         ], cwd=work)
+        check_statement(["lake", "env", "lean", "-DwarningAsError=true"], env, "SailVmovupsClaims", [
+            ("== 0x10#8", "== 0x11#8"),
+            ("h.pp == 0#2 && h.op == 0x11#8", "h.pp == 2#2 && h.op == 0x11#8"),
+            ("h.op == 0x10#8 && h.v == 0", "h.op == 0x10#8 && h.v == 1"),
+            ("(h.rm bs).vop h.vl])", "(h.rm bs).vop 128])"),
+            (".v (reg4 h.r (regF bs h.k)) h.vl])", ".v (reg4 h.b (regF bs h.k)) h.vl])"),
+            ("(h.rm bs).vop h.vl])", "(h.rm bs).vop h.vl] 1)"),
+        ], cwd=work)
     if args.exporter:
-        claims = ["SailX86.cmpImmByte", "SailX86.testRegByte", "SailX86.movupsLoad", "SailX86.movupsStore"]
+        claims = ["SailX86.cmpImmByte", "SailX86.testRegByte", "SailX86.movupsLoad", "SailX86.movupsStore",
+                  "SailX86.vexUpsLoad", "SailX86.vexUpsStore"]
         export = work / "extension-claims.ndjson"
         with export.open("wb") as stream:
-            subprocess.run(["lake", "env", args.exporter.resolve(), "SailX86.CompiledMove", "--", *claims],
+            subprocess.run(["lake", "env", args.exporter.resolve(), "SailX86.All", "--", *claims],
                            cwd=work, env=env, stdout=stream, check=True)
         check_exported(export, claims)
         subprocess.run(["con-leche", "--verified", "--jobs=2", export], check=True)

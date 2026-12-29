@@ -87,17 +87,17 @@ boundary and layout. The surrounding call path still needs composition.
 Before extending these proofs to another routine, consult the
 [independent coverage audit](PROCESSOR.md). It checks all 97 code lists
 used by the ELF tests. The pinned baseline records gaps in 37 lists; the
-reviewed `CMP`/`TEST`/`MOVUPS` extension reduces that to six.
+reviewed `CMP`/`TEST`/`MOVUPS`/`VMOVUPS` extension reduces that to five.
 For each claim, trace `scan` from the exact literal bytes to either full
 consumption or the first rejected encoding. A supported prefix proves
 neither the semantics of its unexamined suffix nor a complete execution.
 The representative protected statements reject altered byte and
 instruction counts and any change between completion and a decoder gap.
 
-Review the seven-file [processor patch](tests/processor.patch) separately
-from the pristine upstream tree. Follow its four new decoder rows through
-the general Sail family proofs, `legacyAlu_ok`, `legacyCompiled_ok`, and
-`SailX86.simulates`.
+Review the eight-file [processor patch](tests/processor.patch) separately
+from the pristine upstream tree. Follow its six new decoder rows through
+the general Sail family proofs, `legacyAlu_ok`, `legacyCompiled_ok`,
+`vexVMoves_ok`, and `SailX86.simulates`.
 The existing semantics, state relation and upstream theorem statements
 are unchanged. [ProcessorByteClaims](tests/ProcessorByteClaims.lean) and
 [SailByteClaims](tests/SailByteClaims.lean) protect the byte aliases,
@@ -106,8 +106,12 @@ altered byte statements respectively. [ProcessorMovupsClaims](tests/ProcessorMov
 and [SailMovupsClaims](tests/SailMovupsClaims.lean) add twelve and six mutations
 for both MOVUPS opcode directions, addressing, 16-byte unaligned transfers
 and preservation of upper vector lanes. Three additional coverage mutations
-protect `EnterCode.pushCode`. Compare both coverage records: a newly
-complete list has a decoding proof, not a new whole-routine execution proof.
+protect `EnterCode.pushCode`. [ProcessorVmovupsClaims](tests/ProcessorVmovupsClaims.lean)
+and [SailVmovupsClaims](tests/SailVmovupsClaims.lean) add sixteen and six
+mutations for VEX widths, reserved fields, register aliases, address decoding,
+transfer effects and upper-lane clearing. Three more coverage mutations protect
+the complete `Clone.code` and the later gap in `IndirectCode.runsCode`.
+Compare both coverage records: a newly complete list has a decoding proof, not a new whole-routine execution proof.
 
 ## Trace a claim
 

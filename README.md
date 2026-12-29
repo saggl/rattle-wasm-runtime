@@ -1902,8 +1902,8 @@ workflow runs two additional checks inspired by
   for the other native routines remain open.
   The [coverage audit](PROCESSOR.md) additionally checks all 97 native
   code lists: the pinned baseline fully decodes 60 lists. A separately built
-  `CMP`/`TEST`/`MOVUPS` extension fully decodes 91, with six first decoder gaps
-  remaining. Its supported prefixes contain 5,012 instructions with defined
+  `CMP`/`TEST`/`MOVUPS`/`VMOVUPS` extension fully decodes 92, with five first
+  decoder gaps remaining. Its supported prefixes contain 5,054 instructions with defined
   semantics. Con-leche replays both suites. The extension includes Sail
   instruction correspondence and rebuilds its general simulation proof;
   runtime-specific Sail premises remain open. Decoder coverage does not

@@ -10,3 +10,7 @@ example : scan Unary_code.length Unary_code = (59, 19, .decode) :=
   @checked_Unary_code
 example : scan EnterCode_pushCode.length EnterCode_pushCode = (825, 145, .complete) :=
   @checked_EnterCode_pushCode
+example : scan Clone_code.length Clone_code = (518, 126, .complete) :=
+  @checked_Clone_code
+example : scan IndirectCode_runsCode.length IndirectCode_runsCode = (131, 33, .decode) :=
+  @checked_IndirectCode_runsCode

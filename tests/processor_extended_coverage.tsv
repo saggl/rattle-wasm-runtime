@@ -1,8 +1,8 @@
-# Byte CMP/TEST extension: list, bytes, decoded prefix, instructions, ending
+# Reviewed processor extension: list, bytes, decoded prefix, instructions, ending
 Arguments.code	93	93	32	complete
 Arithmetic.code32	367	367	112	complete
 Arithmetic.code64	382	382	111	complete
-Clone.code	518	365	92	decode
+Clone.code	518	518	126	complete
 Clone.slotsCode	177	175	43	decode
 Compare.code	486	207	52	decode
 Constant.code	108	108	37	complete
@@ -26,7 +26,7 @@ IndirectCode.resolveCode	260	260	73	complete
 IndirectCode.lookupCode	116	116	40	complete
 IndirectCode.matchesCode	189	189	56	complete
 IndirectCode.equalCode	252	252	74	complete
-IndirectCode.runsCode	363	85	25	decode
+IndirectCode.runsCode	363	131	33	decode
 InstructionCode.startCode	428	428	71	complete
 InstructionCode.immediateCode	59	59	11	complete
 InstructionCode.dynamicCode	159	159	30	complete

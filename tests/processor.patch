@@ -13,6 +13,17 @@
    { is bs h := h.plain && h.op == 0x38#8 && (h.rm bs h.k).isReg,
      len bs h := (h.rm bs h.k).fin,
      ins bs h := sI .cmp [.r (reg8 h.rex (h.rm bs h.k).n) 8, .r (reg8 h.rex (reg4 h.r (regF bs h.k))) 8] },
+@@ -269,6 +275,10 @@
+     ins bs h := vI .vpblendd [.v (reg4 h.r (regF bs h.k)) h.vl, .v h.v h.vl, (h.rm bs).vop h.vl, (.imm ((bs.getD (h.rm bs).fin 0#8).setWidth 64))] },
+   { map := 3, pp := 1, op := 0x4c, w := some false, imm := 1,
+     ins bs h := vI .vpblendvb [.v (reg4 h.r (regF bs h.k)) h.vl, .v h.v h.vl, (h.rm bs).vop h.vl, .v ((bs.getD (h.rm bs).fin 0#8).extractLsb' 4 4).toNat h.vl] },
++  { map := 1, pp := 0, op := 0x10, v := false,
++    ins bs h := vI .vmovups [.v (reg4 h.r (regF bs h.k)) h.vl, (h.rm bs).vop h.vl] },
++  { map := 1, pp := 0, op := 0x11, v := false,
++    ins bs h := vI .vmovups [(h.rm bs).vop h.vl, .v (reg4 h.r (regF bs h.k)) h.vl] },
+   { map := 1, pp := 2, op := 0x6f, v := false,
+     ins bs h := vI .vmovdqu [.v (reg4 h.r (regF bs h.k)) h.vl, (h.rm bs).vop h.vl] },
+   { map := 1, pp := 1, op := 0x6f, reg := some true, v := false,
 --- a/Isa/X86/Decode/Compiled.lean
 +++ b/Isa/X86/Decode/Compiled.lean
 @@ -37,6 +37,12 @@
@@ -98,6 +109,15 @@
    · hrow cmpByte []
    · hrow aluRegRm []; simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at ok; rw [← alu_op _ ok.1.2]; exact aluRegRm bs h H (by simp [ok, hl])
    · hrow aluRmReg []; simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at ok; rw [← alu_op _ ok.1.2]; exact aluRmReg bs h H (by simp [ok, hl])
+@@ -153,6 +155,8 @@
+   · vrow vexBcast128 []
+   · vrow vexBlendD []
+   · vrow vexBlendVb []
++  · vrow vexUpsLoad []
++  · vrow vexUpsStore []
+   · vrow vexDquLoad []
+   · vrow vexDqaLoad []
+   · vrow vexDquStore []
 --- a/sail/SailX86/CompiledMove.lean
 +++ b/sail/SailX86/CompiledMove.lean
 @@ -52,6 +52,38 @@
@@ -152,7 +172,7 @@
    · hrow sseBin []
 --- a/sail/SailX86/encodings.txt
 +++ b/sail/SailX86/encodings.txt
-@@ -1991,3 +1991,7 @@
+@@ -1991,3 +1991,9 @@
  62f3fd0022c801 vpinsrq $0x1, %rax, %xmm16, %xmm1
  62d3dd483aa1c083000001 vinserti64x4 $0x1, 0x83c0(%r9), %zmm4, %zmm4
  62f3f5413a500100 vinserti64x4 $0x0, 0x20(%rax), %zmm17, %zmm2{%k1}
@@ -160,3 +180,67 @@
 +84c9 test %cl, %cl
 +0f1007 movups (%rdi), %xmm0
 +0f1106 movups %xmm0, (%rsi)
++c5fc1007 vmovups (%rdi), %ymm0
++c5f81106 vmovups %xmm0, (%rsi)
+--- a/sail/SailX86/MvDqu.lean
++++ b/sail/SailX86/MvDqu.lean
+@@ -1,5 +1,5 @@
+ import SailX86.MvBase
+-/-! # vmovdqu, vmovdqa -/
++/-! # vmovups, vmovdqu, vmovdqa -/
+ noncomputable section
+ namespace SailX86
+ open Sail Sail.ConcurrencyInterfaceV1 _root_.X86 _root_.X86.Functions Register Isa Isa.Core Isa.X86 Isa.X86.Dec
+@@ -8,6 +8,52 @@
+ set_option maxHeartbeats 1000000
+ set_option maxRecDepth 20000
+ attribute [local ours] mv_ne
++
++theorem vexUpsLoad (bs h) (H : vhd bs = some h)
++    (ok : (h.map == 1 && h.pp == 0#2 && h.op == 0x10#8 && h.v == 0 && bs.length == (h.rm bs).fin && vexOk [] h.map h.op h.pfx (bs.getD h.k 0#8)) = true) :
++    Executes bs [] (vI .vmovups [.v (reg4 h.r (regF bs h.k)) h.vl, (h.rm bs).vop h.vl]) := by
++  obtain ⟨hv, -, hk⟩ := vhd_lt H
++  obtain ⟨r, x, b, w, vl, v, pp, map, op, k⟩ := h
++  simp only [Bool.and_eq_true, beq_iff_eq] at ok
++  obtain ⟨⟨⟨⟨⟨rfl, rfl⟩, rfl⟩, rfl⟩, hl⟩, ok⟩ := ok
++  simp only [VH.rm, VH.vl, regF] at *
++  generalize hR : rmo x b bs k 1 = R at *
++  open_exec
++  have hd := reg4_lt r ((bs.getD k 0#8).extractLsb' 3 3)
++  rm_cases <;> cases vl
++  all_goals
++    vec_sem [nb, reg4_lt, Vec.move, Vec.bitW, Vec.isBcast, Option.any_some, Option.any_none, ite_self] at h1
++    subst h1
++    open_access
++    refine vex_spec H hs code p (.inl (by dsimp only; omega)) F ok ?_
++    run_rm []
++    post_plain
++    plain_write
++    elems [hr]
++
++theorem vexUpsStore (bs h) (H : vhd bs = some h)
++    (ok : (h.map == 1 && h.pp == 0#2 && h.op == 0x11#8 && h.v == 0 && bs.length == (h.rm bs).fin && vexOk [] h.map h.op h.pfx (bs.getD h.k 0#8)) = true) :
++    Executes bs [] (vI .vmovups [(h.rm bs).vop h.vl, .v (reg4 h.r (regF bs h.k)) h.vl]) := by
++  obtain ⟨hv, -, hk⟩ := vhd_lt H
++  obtain ⟨r, x, b, w, vl, v, pp, map, op, k⟩ := h
++  simp only [Bool.and_eq_true, beq_iff_eq] at ok
++  obtain ⟨⟨⟨⟨⟨rfl, rfl⟩, rfl⟩, rfl⟩, hl⟩, ok⟩ := ok
++  simp only [VH.rm, VH.vl, regF] at *
++  generalize hR : rmo x b bs k 1 = R at *
++  open_exec
++  have hd := reg4_lt r ((bs.getD k 0#8).extractLsb' 3 3)
++  rm_cases <;> cases vl
++  all_goals
++    vec_sem [nb, reg4_lt, Vec.move, Vec.bitW, Vec.isBcast, Option.any_some, Option.any_none, ite_self] at h1
++    subst h1
++    open_access
++    refine vex_spec H hs code p (.inl (by dsimp only; omega)) F ok ?_
++    run_rm []
++    first
++    | post_plain; plain_write; elems [hr]
++    | post_store
++      · rw [List.map_map]; exact mv_words (fun i hi => by simp only [Function.comp, Vec.pack, if_true]; elems [hr]) (by omega)
++      · sail_inv
+ theorem vexDquLoad (bs h) (H : vhd bs = some h)
+     (ok : (h.map == 1 && h.pp == 2#2 && h.op == 0x6f#8 && h.v == 0 && bs.length == (h.rm bs).fin && vexOk [] h.map h.op h.pfx (bs.getD h.k 0#8)) = true) :
+     Executes bs [] (vI .vmovdqu [.v (reg4 h.r (regF bs h.k)) h.vl, (h.rm bs).vop h.vl]) := by

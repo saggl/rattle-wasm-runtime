@@ -21,6 +21,8 @@ THEOREMS = ["argumentsDecoded", "relocationDecoded", "ProcessorRun.run_loaded",
 BYTE_THEOREMS = [f"ProcessorByte.{name}" for name in ("decoded", "rejects", "cmp_effect", "test_effect")]
 MOVUPS_THEOREMS = [f"ProcessorMovups.{name}" for name in
                    ("decoded", "rejects", "load_effect", "store_effect", "register_effect")]
+VMOVUPS_THEOREMS = [f"ProcessorVmovups.{name}" for name in
+                    ("decoded", "rejects", "load_effect", "store_effect", "register_effect")]
 
 
 def coverage(extended=False):
@@ -86,7 +88,8 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
         inventory, coverage_claims = coverage(extended)
-        additions = [("ProcessorByte", BYTE_THEOREMS), ("ProcessorMovups", MOVUPS_THEOREMS)] if extended else []
+        additions = [("ProcessorByte", BYTE_THEOREMS), ("ProcessorMovups", MOVUPS_THEOREMS),
+                     ("ProcessorVmovups", VMOVUPS_THEOREMS)] if extended else []
         theorems = [*THEOREMS, *coverage_claims, *[name for _, names in additions for name in names]]
         (work / "ProcessorCoverage.lean").write_text(inventory)
         (work / "Processor.lean").write_text(source.replace("-- INPUTS\n", "\n".join(literals) + "\n"))
@@ -192,7 +195,10 @@ def check_claims(lean, env, extended):
          ("(4, 1, .decode)", "(4, 1, .complete)")),
         *([("(825, 145, .complete)", "(824, 145, .complete)"),
            ("(825, 145, .complete)", "(825, 144, .complete)"),
-           ("(825, 145, .complete)", "(825, 145, .decode)")] if extended else []),
+           ("(825, 145, .complete)", "(825, 145, .decode)"),
+           ("(518, 126, .complete)", "(517, 126, .complete)"),
+           ("(518, 126, .complete)", "(518, 125, .complete)"),
+           ("(131, 33, .decode)", "(131, 33, .complete)")] if extended else []),
     ])
     if extended:
         check_statement(lean, env, "ProcessorByteClaims", [
@@ -219,6 +225,27 @@ def check_claims(lean, env, extended):
             ("(Loc.v d 1, .m 1)", "(Loc.v d 1, .m 0)"),
             ("store := [.reg (Loc.v a 0), .reg (Loc.v a 1)]", "store := [.reg (Loc.v a 1), .reg (Loc.v a 0)]"),
             ("(Loc.v d 1, .reg (Loc.v a 1))]", "(Loc.v d 1, .reg (Loc.v a 1)), (Loc.v d 2, .c 0)]"),
+        ])
+        check_statement(lean, env, "ProcessorVmovupsClaims", [
+            ("[.v 15 128, .v 9 128]", "[.v 7 128, .v 1 128]"),
+            ("[.v 9 256, .v 15 256]", "[.v 15 256, .v 9 256]"),
+            ("[.v 0 128, .v 0 128]", "[.v 0 128, .v 1 128]"),
+            ("[0xc5,0xfc,0x10,0x07]", "[0xc5,0xf8,0x10,0x07]"),
+            ("[0xc4,0xe1,0xf8,0x10,0xc1]", "[0xc4,0xe1,0xfc,0x10,0xc1]"),
+            ("[0xc5,0xf0,0x10,0xc1]", "[0xc5,0xf8,0x10,0xc1]"),
+            ("vI .vmovupd", "vI .vmovups"),
+            ("disp := -16", "disp := 240"),
+            ("index := some (12,4), disp := 1", "index := some (4,4), disp := 1"),
+            ("rel := true, disp := -4", "rel := false, disp := -4"),
+            ("(p.2, p.1.length)", "(p.2, 4)"),
+            ("size := if wide then 32 else 16, align := 1, load := true",
+             "size := 16, align := 1, load := true"),
+            ("size := if wide then 32 else 16, align := 1, load := false",
+             "size := if wide then 32 else 16, align := 16, load := false"),
+            ("(Loc.v d 3, if wide then .m 3 else .c 0)", "(Loc.v d 3, .m 3)"),
+            ("store := [.reg (Loc.v a 0), .reg (Loc.v a 1)]", "store := [.reg (Loc.v a 1), .reg (Loc.v a 0)]"),
+            ("(Loc.v d 2, if wide then .reg (Loc.v a 2) else .c 0)",
+             "(Loc.v d 2, if wide then .reg (Loc.v a 2) else .reg (Loc.v d 2))"),
         ])
 
 
