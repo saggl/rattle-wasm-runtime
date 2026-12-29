@@ -87,19 +87,20 @@ boundary and layout. The surrounding call path still needs composition.
 Before extending these proofs to another routine, consult the
 [independent coverage audit](PROCESSOR.md). It checks all 97 code lists
 used by the ELF tests. The pinned baseline records gaps in 37 lists; the
-reviewed processor extension reduces that to three.
+reviewed processor extension reduces that to two.
 For each claim, trace `scan` from the exact literal bytes to either full
 consumption or the first rejected encoding. A supported prefix proves
 neither the semantics of its unexamined suffix nor a complete execution.
 The representative protected statements reject altered byte and
 instruction counts and any change between completion and a decoder gap.
 
-Review the eleven-file [processor patch](tests/processor.patch) separately
-from the pristine upstream tree. Follow its eight new decoder rows through
+Review the eighteen-file [processor patch](tests/processor.patch) separately
+from the pristine upstream tree. Follow its ten new decoder rows through
 the general Sail family proofs, `legacyAlu_ok`, `legacyCompiled_ok`,
-`vexVMoves_ok`, `vexOther_ok`, and `SailX86.simulates`.
+`legacyRare_ok`, `vexVMoves_ok`, `vexOther_ok`, `vexMasks_ok`, and `SailX86.simulates`.
 The existing semantics, state relation and upstream theorem statements
-are unchanged. [ProcessorByteClaims](tests/ProcessorByteClaims.lean) and
+are unchanged. The new TZCNT form uses the existing `.bmi` feature premise;
+review its added `needs` case alongside the decoder row. [ProcessorByteClaims](tests/ProcessorByteClaims.lean) and
 [SailByteClaims](tests/SailByteClaims.lean) protect the byte aliases,
 immediates, lengths and flag-only effects. The runners reject nine and six
 altered byte statements respectively. [ProcessorMovupsClaims](tests/ProcessorMovupsClaims.lean)
@@ -123,6 +124,14 @@ zero extension, undefined flags, timing observations, the exact nonzero and
 quotient-fit guard, and decoding. Three coverage mutations protect the complete
 `Division.code32` list. The successful Sail execution theorem requires that
 guard; it does not prove fault delivery for invalid division.
+[ProcessorTzcntClaims](tests/ProcessorTzcntClaims.lean) and
+[SailTzcntClaims](tests/SailTzcntClaims.lean) add seventeen and seven mutations
+for 64-bit trailing-zero count, flags, memory reads and the BMI feature premise.
+Trace the popcount/count identity, especially its zero-input case.
+[ProcessorMovmskpdClaims](tests/ProcessorMovmskpdClaims.lean) and
+[SailMovmskpdClaims](tests/SailMovmskpdClaims.lean) add eleven and six mutations
+for sign-bit extraction, lane order, output width and VEX restrictions. Three
+coverage mutations protect the complete `Compare.code` list.
 Compare both coverage records: a newly complete list has a decoding proof, not a new whole-routine execution proof.
 
 ## Trace a claim

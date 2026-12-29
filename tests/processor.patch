@@ -187,7 +187,7 @@
    · hrow sseBin []
 --- a/sail/SailX86/encodings.txt
 +++ b/sail/SailX86/encodings.txt
-@@ -1991,3 +1991,11 @@
+@@ -1991,3 +1991,13 @@
  62f3fd0022c801 vpinsrq $0x1, %rax, %xmm16, %xmm1
  62d3dd483aa1c083000001 vinserti64x4 $0x1, 0x83c0(%r9), %zmm4, %zmm4
  62f3f5413a500100 vinserti64x4 $0x0, 0x20(%rax), %zmm17, %zmm2{%k1}
@@ -199,6 +199,8 @@
 +c5f81106 vmovups %xmm0, (%rsi)
 +c5dc54c3 vandps %ymm3, %ymm4, %ymm0
 +f7f1 div %ecx
++f3480fbcc1 tzcnt %rcx, %rax
++c4c17d50c7 vmovmskpd %ymm15, %eax
 --- a/sail/SailX86/MvDqu.lean
 +++ b/sail/SailX86/MvDqu.lean
 @@ -1,5 +1,5 @@
@@ -382,3 +384,220 @@
 +  simp only [E.1, E.2]
 +
  end SailX86
+--- a/Isa/X86/Decode/Rare.lean
++++ b/Isa/X86/Decode/Rare.lean
+@@ -40,6 +40,9 @@
+   { is bs h := !h.o66 && !h.f2 && h.f3 && h.op == 0x0f#8 && bs.getD h.k 0#8 == 0xb8#8,
+     len bs h := (h.rm bs (h.k + 1)).fin,
+     ins bs h := sI .popcnt [.r (reg4 h.r (regF bs (h.k + 1))) h.os, (h.rm bs (h.k + 1)).op h.os] },
++  { is bs h := !h.o66 && !h.f2 && h.f3 && h.w && h.op == 0x0f#8 && bs.getD h.k 0#8 == 0xbc#8,
++    len bs h := (h.rm bs (h.k + 1)).fin,
++    ins bs h := sI .tzcnt [.r (reg4 h.r (regF bs (h.k + 1))) 64, (h.rm bs (h.k + 1)).op 64] },
+   { is bs h := h.plain && h.op == 0xd1#8 && h.w && (h.rm bs h.k).isReg && (regF bs h.k == 0#3 || regF bs h.k == 1#3 || regF bs h.k == 3#3),
+     len _ h := h.k + 1,
+     ins bs h := sI (if regF bs h.k = 0#3 then .rol else if regF bs h.k = 1#3 then .ror else .rcr) [.r (h.rm bs h.k).n 64, .imm 1] },
+--- a/sail/SailX86/Step.lean
++++ b/sail/SailX86/Step.lean
+@@ -16,7 +16,7 @@
+   (if bs.head? = some 0x62 ∨ i.ops.any (· matches .k _) then [.avx512] else []) ++
+   match i.mn with
+   | .s .adcx | .s .adox => [.adx]
+-  | .s .andn | .s .bzhi | .s .mulx | .s .rorx | .s .sarx | .s .shlx | .s .shrx | .s .pdep | .s .pext => [.bmi]
++  | .s .andn | .s .bzhi | .s .mulx | .s .rorx | .s .sarx | .s .shlx | .s .shrx | .s .pdep | .s .pext | .s .tzcnt => [.bmi]
+   | .s .popcnt => [.popcnt]
+   | .v .vpmadd52luq | .v .vpmadd52huq => [.ifma]
+   | .v .vpshldq | .v .vpshrdq | .v .vpcompressb | .v .vpcompressw => [.vbmi2]
+--- a/sail/SailX86/RarePop.lean
++++ b/sail/SailX86/RarePop.lean
+@@ -83,4 +83,141 @@
+     post_plain
+     refine Regs.pop (by sail_inv) hd ?_ ?_ <;> simp (disch := omega) only [op_pop, b_eqz, zb_wide, Nat.mul_zero, slice_zero, hr.g _ (reg4_lt ..), BitVec.setWidth_eq]
+
++/-! ## 64-bit trailing-zero count
++
++Sail implements CTZ through popcount of the mask below the first set bit.
++The arithmetic lemmas include the zero input, whose result is 64.
++-/
++attribute [local semireducible] popAux
++
++theorem complement_and (n x : Nat) (hx : x < 2 ^ n) :
++    ((2 ^ n - 1) ^^^ x) &&& x = 0 := by
++  rw [Nat.and_xor_distrib_right, Nat.and_comm (2 ^ n - 1),
++    Nat.and_two_pow_sub_one_of_lt_two_pow hx, Nat.and_self, Nat.xor_self]
++
++theorem pop_zero (n : Nat) : popAux n 0 = 0 := by
++  induction n with
++  | zero => rfl
++  | succ n ih => simpa [popAux] using ih
++
++theorem tz_pop (n x : Nat) (hx : x < 2 ^ n) :
++    popAux n (((2 ^ n - 1) ^^^ x) &&& ((x + 2 ^ n - 1) % 2 ^ n)) = tzAux n x := by
++  induction n generalizing x with
++  | zero => rfl
++  | succ n ih =>
++    have hp := Nat.two_pow_pos n
++    have hb : x / 2 < 2 ^ n := by rw [Nat.pow_succ] at hx; omega
++    have hm : (2 ^ (n + 1) - 1) / 2 = 2 ^ n - 1 := by rw [Nat.pow_succ]; omega
++    have hz : (2 ^ (n + 1) - 1) % 2 = 1 := by rw [Nat.pow_succ]; omega
++    rw [popAux, tzAux, Nat.and_div_two, Nat.xor_div_two, hm]
++    by_cases h : x % 2 = 1
++    · have low : (((2 ^ (n + 1) - 1) ^^^ x) &&& ((x + 2 ^ (n + 1) - 1) % 2 ^ (n + 1))) % 2 = 0 := by
++        have : ((2 ^ (n + 1) - 1) ^^^ x) % 2 = 0 := by
++          have := Nat.xor_mod_two_eq_one (a := 2 ^ (n + 1) - 1) (b := x)
++          omega
++        have := Nat.and_mod_two_eq_one (a := (2 ^ (n + 1) - 1) ^^^ x) (b := (x + 2 ^ (n + 1) - 1) % 2 ^ (n + 1))
++        omega
++      have high : ((x + 2 ^ (n + 1) - 1) % 2 ^ (n + 1)) / 2 = x / 2 := by
++        rw [Nat.pow_succ', Nat.mod_mul_right_div_self]
++        have e : (x + 2 * 2 ^ n - 1) / 2 = x / 2 + 2 ^ n := by omega
++        rw [e, Nat.add_mod_right, Nat.mod_eq_of_lt hb]
++      rw [low, high, complement_and n _ hb, pop_zero, ite_eq_left h]
++    · have h0 : x % 2 = 0 := by omega
++      have low : (((2 ^ (n + 1) - 1) ^^^ x) &&& ((x + 2 ^ (n + 1) - 1) % 2 ^ (n + 1))) % 2 = 1 := by
++        rw [Nat.and_mod_two_eq_one]
++        constructor
++        · rw [Nat.xor_mod_two_eq_one]; omega
++        · rw [Nat.pow_succ', Nat.mod_mul_right_mod]; omega
++      have high : ((x + 2 ^ (n + 1) - 1) % 2 ^ (n + 1)) / 2 = (x / 2 + 2 ^ n - 1) % 2 ^ n := by
++        rw [Nat.pow_succ', Nat.mod_mul_right_div_self]
++        congr 1
++        omega
++      rw [low, high, ih _ hb, ite_eq_right h]
++
++attribute [local irreducible] popAux tzAux
++
++
++theorem tz_mask (x : W) : ((~~~x) &&& BitVec.subInt x 1).toNat =
++    ((2 ^ 64 - 1) ^^^ x.toNat) &&& ((x.toNat + 2 ^ 64 - 1) % 2 ^ 64) := by
++  rw [BitVec.toNat_and, ← BitVec.allOnes_xor, BitVec.toNat_xor, BitVec.toNat_allOnes]
++  change _ &&& (x - 1#64).toNat = _
++  rw [BitVec.toNat_sub]
++  congr 2
++  change (2 ^ 64 - 1) + x.toNat = x.toNat + 2 ^ 64 - 1
++  omega
++
++theorem tz_count (x : W) : popAux 64 ((~~~x) &&& BitVec.subInt x 1).toNat = tzAux 64 x.toNat := by
++  rw [tz_mask]
++  exact tz_pop 64 x.toNat x.isLt
++
++theorem tz_spec (x : W) : X86.Functions.ctz x σ = .ok (tzAux 64 x.toNat) σ := by
++  calc
++    X86.Functions.ctz x σ = .ok (popAux 64 ((~~~x) &&& BitVec.subInt x 1).toNat) σ := pop_spec _
++    _ = .ok (tzAux 64 x.toNat) σ := congrArg (fun n => EStateM.Result.ok n σ) (tz_count x)
++
++
++
++set_option maxHeartbeats 1000000
++attribute [local semireducible] tzAux
++
++theorem tz_le (n x : Nat) : tzAux n x ≤ n := by
++  induction n generalizing x with
++  | zero => exact Nat.le_refl _
++  | succ n ih => rw [tzAux]; split <;> have := ih (x / 2) <;> omega
++
++theorem tz_zf (x : W) : W.ofBool (BitVec.ofNat 64 (tzAux 64 x.toNat) = 0#64) =
++    (BitVec.access x 0).setWidth 64 := by
++  have b := tz_le 64 x.toNat
++  have z : tzAux 64 x.toNat = 0 ↔ x.toNat % 2 = 1 := by
++    rw [tzAux]
++    split <;> omega
++  have ez : BitVec.ofNat 64 (tzAux 64 x.toNat) = 0#64 ↔ x.toNat % 2 = 1 := by
++    rw [← BitVec.toNat_inj]
++    simpa only [BitVec.toNat_ofNat, BitVec.toNat_zero, Nat.mod_eq_of_lt (by omega : tzAux 64 x.toNat < 2 ^ 64)] using z
++  apply BitVec.eq_of_toNat_eq
++  by_cases h : x.toNat % 2 = 1 <;>
++    simp [W.ofBool, ez, h, access_eq, BitVec.extractLsb'_toNat, BitVec.toNat_setWidth] <;> omega
++
++
++attribute [local irreducible] tzAux
++
++theorem Regs.tz {d : Nat} {v v' c z : W} {cf zf : BitVec 1}
++    (hr : Regs reg σ) (hd : d < 16) (e : v = v')
++    (ec : c = cf.setWidth 64) (ez : z = zf.setWidth 64) :
++    Regs (upd (upd (upd (upd (upd reg d v) Loc.cf c) Loc.zf z) Loc.sf 0#64) Loc.of 0#64)
++      (SailX86.set (SailX86.set (SailX86.set (SailX86.set (SailX86.set (SailX86.set (SailX86.setG σ d v') CF cf) ZF zf) OF 0#1) SF 0#1) AF 0#1) PF 0#1) := by
++  subst e ec ez
++  regs_vals <;> rfl
++
++theorem tz_value (x : W) : Op.eval .tzcnt x b c = to_bits_truncate (tzAux 64 x.toNat : Int) := by
++  rw [trunc_int, BitVec.ofInt_natCast]
++  rfl
++
++theorem tz_flag (x : W) : Op.eval .eqz (Op.eval .tzcnt x 0 0) 0 0 = (BitVec.access x 0).setWidth 64 := tz_zf x
++
++theorem tzcnt64 (bs h) (H : hd bs = some h)
++    (ok : (!h.o66 && !h.f2 && h.f3 && h.w && h.op == 0x0f#8 && bs.getD h.k 0#8 == 0xbc#8 && bs.length == (h.rm bs (h.k + 1)).fin) = true) :
++    Executes bs [.bmi] (sI .tzcnt [.r (reg4 h.r (regF bs (h.k + 1))) 64, (h.rm bs (h.k + 1)).op 64]) := by
++  k_hd
++  obtain ⟨⟨⟨⟨⟨⟨rfl, rfl⟩, rfl⟩, rfl⟩, rfl⟩, o⟩, hl⟩ := ok
++  generalize hR : rmo x b bs (k + 1) 1 = R at *
++  k_open
++  have ft : get σ has_bmi1 = true := (F .bmi (.head _)).1
++  have hd := reg4_lt r ((bs.getD (k + 1) 0#8).extractLsb' 3 3)
++  rm_cases
++  all_goals
++    k_sem [ternary, Option.isNone_some]
++    open_access
++    sail_run [hc.long, p, o, ft] using [sc] until [fetch_modrm]
++    run_rm [] using [tz_spec]
++    post_plain
++    try ours_simp [hr.g]
++    simp only [sail_simp]
++    refine Regs.tz (by sail_inv) hd ?_ ?_ ?_
++    all_goals simp only [Nat.mul_zero, slice_zero, BitVec.setWidth_eq]
++    · exact tz_value _
++    · exact b_eqz _
++    · simpa only [access_eq, slice_zero] using tz_flag _
++
++
+ end SailX86
+--- a/sail/SailX86/Rare.lean
++++ b/sail/SailX86/Rare.lean
+@@ -28,6 +28,7 @@
+   · hrow movImmByte []
+   · hrow movsxd []
+   · hrow popcntF [.popcnt]
++  · hrow tzcnt64 [.bmi]
+   · hrow rorRcr []
+   · hrow rolWord []
+   · hrow testByte []
+--- a/Isa/X86/Decode/Masks.lean
++++ b/Isa/X86/Decode/Masks.lean
+@@ -16,6 +16,8 @@
+     ins bs h := vI .kunpckwd [.k (regF bs h.k).toNat, .k h.v, .k (rmF bs h.k).toNat] },
+   { map := 1, pp := 0, op := 0x50, reg := some true, v := false,
+     ins bs h := vI .vmovmskps [.r (reg4 h.r (regF bs h.k)) 32, (h.rm bs).vop h.vl] },
++  { map := 1, pp := 1, op := 0x50, reg := some true, v := false,
++    ins bs h := vI .vmovmskpd [.r (reg4 h.r (regF bs h.k)) 32, (h.rm bs).vop h.vl] },
+   { map := 1, pp := 1, op := 0x41, w := some false, l := some true, reg := some true, k := true,
+     ins bs h := vI .kandb [.k (regF bs h.k).toNat, .k h.v, .k (rmF bs h.k).toNat] },
+   { map := 1, pp := 1, op := 0x44, w := some false, l := some false, reg := some true, v := false, k := true,
+--- a/sail/SailX86/MasksMsk.lean
++++ b/sail/SailX86/MasksMsk.lean
+@@ -39,6 +39,16 @@
+     · elems [hr]
+       rcases (by omega : i = 0 ∨ i = 1 ∨ i = 2 ∨ i = 3 ∨ i = 4 ∨ i = 5 ∨ i = 6 ∨ i = 7) with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> simp [app_bit, -BitVec.getLsbD_eq_getElem]
+     · rw [decide_eq_false (by omega), msk_high _ _ (by omega)]; rfl
++theorem vMovmskpd (bs h) (H : vhd bs = some h) (ok : mskOk 1#2 0x50#8 bs h = true) :
++    Executes bs [] (vI .vmovmskpd [.r (reg4 h.r (regF bs h.k)) 32, (h.rm bs).vop h.vl]) := by
++  vex_msk
++  all_goals
++    by_cases c : i < 4
++    · elems [hr]
++      rcases (by omega : i = 0 ∨ i = 1 ∨ i = 2 ∨ i = 3) with rfl | rfl | rfl | rfl <;>
++        simp [app_bit, -BitVec.getLsbD_eq_getElem]
++    · rw [decide_eq_false (by omega), msk_high _ _ (by omega)]; rfl
++
+ theorem vMovmskb (bs h) (H : vhd bs = some h) (ok : mskOk 1#2 0xd7#8 bs h = true) : Executes bs [] (vI .vpmovmskb [.r (reg4 h.r (regF bs h.k)) 32, (h.rm bs).vop h.vl]) := by
+   vex_msk
+   all_goals
+--- a/sail/SailX86/Masks.lean
++++ b/sail/SailX86/Masks.lean
+@@ -47,6 +47,7 @@
+   · vrow' kUnpdq [.avx512]
+   · vrow' kUnpwd [.avx512]
+   · vrow' vMovmskps []
++  · vrow' vMovmskpd []
+   · vrow' kAndb [.avx512]
+   · vrow' kNotb [.avx512]
+   · vrow' kXorb [.avx512]

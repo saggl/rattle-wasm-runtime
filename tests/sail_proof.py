@@ -66,6 +66,8 @@ def report(model, models, work, env, expected_path, extended):
         groups.append(["SailX86.MvDqu", "SailX86", "vexUpsLoad", "vexUpsStore"])
         groups.append(["SailX86.MixedOther", "SailX86", "vAndps"])
         groups.append(["SailX86.CompiledMul", "SailX86", "div32"])
+        groups.append(["SailX86.RarePop", "SailX86", "tzcnt64"])
+        groups.append(["SailX86.MasksMsk", "SailX86", "vMovmskpd"])
     names = [f"{space}.{name}" for _, space, *ns in groups for name in ns]
     parts.append(lean("import SailX86.Closing\nimport SailX86.Encodings\n"
                       "#print SailX86.twoBlocks\n" + "".join(f"#check {n}\n" for n in names)))
@@ -160,9 +162,26 @@ def main():
             (".r (h.rm bs h.k).n 32", ".r (h.rm bs h.k).n 64"),
             ("h.k + 1", "h.k + 2"),
         ], cwd=work)
+        check_statement(["lake", "env", "lean", "-DwarningAsError=true"], env, "SailTzcntClaims", [
+            ("h.f3 && h.w", "!h.f3 && h.w"),
+            ("h.f3 && h.w", "h.f3 && !h.w"),
+            ("== 0xbc#8", "== 0xbd#8"),
+            ("Executes bs [.bmi]", "Executes bs []"),
+            ("reg4 h.r", "reg4 h.b"),
+            ("(h.rm bs (h.k + 1)).op 64", "(h.rm bs (h.k + 1)).op 32"),
+            (".fin) = true", ".fin + 1) = true"),
+        ], cwd=work)
+        check_statement(["lake", "env", "lean", "-DwarningAsError=true"], env, "SailMovmskpdClaims", [
+            ("h.pp == 1#2", "h.pp == 0#2"),
+            ("h.op == 0x50#8", "h.op == 0x51#8"),
+            ("h.v == 0", "h.v == 1"),
+            ("&& (h.rm bs).isReg", "&& !(h.rm bs).isReg"),
+            ("reg4 h.r", "reg4 h.b"),
+            ("(h.rm bs).vop h.vl", "(h.rm bs).vop 128"),
+        ], cwd=work)
     if args.exporter:
         claims = ["SailX86.cmpImmByte", "SailX86.testRegByte", "SailX86.movupsLoad", "SailX86.movupsStore",
-                  "SailX86.vexUpsLoad", "SailX86.vexUpsStore", "SailX86.vAndps", "SailX86.div32"]
+                  "SailX86.vexUpsLoad", "SailX86.vexUpsStore", "SailX86.vAndps", "SailX86.div32", "SailX86.tzcnt64", "SailX86.vMovmskpd"]
         export = work / "extension-claims.ndjson"
         with export.open("wb") as stream:
             subprocess.run(["lake", "env", args.exporter.resolve(), "SailX86.All", "--", *claims],

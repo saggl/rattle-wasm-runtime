@@ -16,3 +16,5 @@ example : scan IndirectCode_runsCode.length IndirectCode_runsCode = (363, 102, .
   @checked_IndirectCode_runsCode
 example : scan Division_code32.length Division_code32 = (232, 80, .complete) :=
   @checked_Division_code32
+example : scan Compare_code.length Compare_code = (486, 112, .complete) :=
+  @checked_Compare_code

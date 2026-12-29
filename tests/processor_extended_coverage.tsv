@@ -4,7 +4,7 @@ Arithmetic.code32	367	367	112	complete
 Arithmetic.code64	382	382	111	complete
 Clone.code	518	518	126	complete
 Clone.slotsCode	177	175	43	decode
-Compare.code	486	207	52	decode
+Compare.code	486	486	112	complete
 Constant.code	108	108	37	complete
 CycleCode.startCode	466	466	81	complete
 CycleCode.outputCode	563	563	93	complete

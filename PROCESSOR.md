@@ -154,33 +154,67 @@ guard. Three additional coverage mutations protect `Division.code32`.
 The Sail `div32` theorem proves the row sound under the existing execution
 premises, including the guard. Six [Sail mutations](tests/SailDiv32Claims.lean)
 protect the opcode, width, register-only restriction, selector and length.
-The cumulative processor suite rejects 116 statement mutations.
+
+## TZCNT and VMOVMSKPD extensions
+
+One legacy row adds 64-bit `TZCNT` (`F3 REX.W 0F BC /r`) for register and
+memory sources. [ProcessorTzcnt](tests/ProcessorTzcnt.lean) checks nine exact
+encodings and eleven rejected sequences. Two general equalities specify the
+entire effects: the destination receives the trailing-zero count, CF reports
+zero input, ZF reports zero result, and SF/OF are unspecified. Memory sources
+read eight bytes without an alignment requirement. The other registers and
+memory are preserved. Seventeen [mutations](tests/ProcessorTzcntClaims.lean)
+protect the operands, widths, addresses, flags, access and absence of extra effects.
+
+The Sail `tzcnt64` proof relates Sail's popcount-based CTZ algorithm to the
+model's recursive count for arbitrary 64-bit words, including zero returning
+64. It proves the flag identities and both operand forms. The new instruction's
+`needs` classification uses the existing `.bmi` requirement (BMI1 and BMI2),
+which is stronger than TZCNT's BMI1 requirement and is met by the runtime's
+x86-64-v3 target. This changes feature classification only for the newly decoded
+instruction. Seven [Sail mutations](tests/SailTzcntClaims.lean) protect that
+premise, the prefix, width, opcode, operands and length.
+
+After TZCNT, the next rejected encoding in `Compare.code` was `VMOVMSKPD`
+at byte 278. One VEX row now decodes that register-only instruction at both
+128 and 256 bits, reusing the existing sign-bit semantics.
+[ProcessorMovmskpd](tests/ProcessorMovmskpd.lean) checks seven exact encodings,
+including neighboring VMOVMSKPS, and eleven rejected sequences. A general
+equality specifies every effect: the two or four 64-bit lane sign bits fill
+the destination general register's low bits in lane order, with the remaining
+bits zero. It has no vector, flag or memory writes. Eleven
+[processor mutations](tests/ProcessorMovmskpdClaims.lean) and six
+[Sail mutations](tests/SailMovmskpdClaims.lean) protect the encoding, operands,
+widths, reserved fields, bit positions and complete effect. Three coverage
+mutations protect the now-complete `Compare.code` list. The cumulative
+processor suite rejects 147 statement mutations.
 
 ## Extended coverage and correspondence
 
 The [extended coverage record](tests/processor_extended_coverage.tsv) proves
-all 97 outcomes again. It finds 5,192 instructions in 24,907 supported
-bytes; 94 lists totaling 24,466 bytes decode completely. All 22 lists
+all 97 outcomes again. It finds 5,252 instructions in 25,186 supported
+bytes; 95 lists totaling 24,952 bytes decode completely. All 22 lists
 previously blocked by MOVUPS are complete. VMOVUPS also completes `Clone.code`,
-VANDPS completes `IndirectCode.runsCode`, and 32-bit DIV completes `Division.code32`.
-All 126 exported processor claims and their 5,801 declarations pass con-leche
+VANDPS completes `IndirectCode.runsCode`, 32-bit DIV completes `Division.code32`,
+and TZCNT plus VMOVMSKPD complete `Compare.code`.
+All 133 exported processor claims and their 5,822 declarations pass con-leche
 in verified mode. These counts establish decoder coverage and preserve the
 two routine execution proofs and the function-address block proof; they
 do not prove execution correctness of the other lists.
 
 The patch proves `SailX86.cmpImmByte`, `testRegByte`, `movupsLoad`,
-`movupsStore`, `vexUpsLoad`, `vexUpsStore`, `vAndps` and `div32`, installs their row-soundness
+`movupsStore`, `vexUpsLoad`, `vexUpsStore`, `vAndps`, `div32`, `tzcnt64` and `vMovmskpd`, installs their row-soundness
 proofs, and rebuilds the general `decode_refines`, `simulates` and `walks`
 chain. The generated Sail models
 remain unchanged. The separate
 [statement/axiom record](tests/sail-extended-report.txt) preserves the eleven
-upstream statements and records the eight additions, 85 legacy and 191 VEX
-decoder rows, and the extended sample-encoding hash. Thirty Sail statement
+upstream statements and records the ten additions, 86 legacy and 192 VEX
+decoder rows, and the extended sample-encoding hash. Forty-three Sail statement
 mutations protect the added family statements. Sail's system, state-relation,
 access and feature premises still apply.
 
-Con-leche independently accepts the eight added Sail family proofs and all
-10,592 exported declarations in verified mode. All 138 extended Compose/SailX86
+Con-leche independently accepts the ten added Sail family proofs and all
+10,803 exported declarations in verified mode. All 138 extended Compose/SailX86
 modules also pass Lean-checker replay, which uses Lean's own kernel.
 
 Full independent replay remains open. The earlier export including
@@ -191,14 +225,13 @@ macOS process stack. Neither attempt is a successful proof replay.
 
 ## Remaining decoder gaps with the extension
 
-These are the first gaps in the three incomplete lists, grouped by encoding.
+These are the first gaps in the two incomplete lists, grouped by encoding.
 Instruction names were inspected with Apple's LLVM disassembler; the
 formal evidence is the extended Lean decoder's rejection of the actual
 bytes. Later gaps may remain after these are addressed.
 
 | Encoding family | Lists | Examples: code list and byte offset |
 |---|---:|---|
-| `TZCNT` | 1 | `Compare.code + 207` |
 | `UD2` | 1 | `Clone.slotsCode + 175` |
 | 32-bit `LZCNT` | 1 | `Unary.code + 59` |
 

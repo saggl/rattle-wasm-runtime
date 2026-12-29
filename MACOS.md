@@ -229,21 +229,21 @@ PATH="$LEAN434/bin:$PATH" python3.14 -B tests/processor_proof.py \
   --replay "$cache/sources/exporter-4.34/.lake/build/bin/lean4export"
 PATH="$LEAN434/bin:$PATH" python3.14 -B tests/sail_proof.py \
   --model "$model" --models "$cache/sail-work" \
-  --work "$cache/sail-div32-verified" --extension "$cache/processor-extensions" --replay \
+  --work "$cache/sail-tzcnt-verified" --extension "$cache/processor-extensions" --replay \
   --exporter "$cache/sources/exporter-4.34/.lake/build/bin/lean4export"
 ```
 
-The extended processor suite checks 126 claims, rejects 116 statement
-mutations, and replays 5,801 declarations with con-leche in verified mode.
-The extended Sail build matches its separate 19-theorem statement/axiom
-record, rejects thirty statement mutations, and replays all 138 Compose and
+The extended processor suite checks 133 claims, rejects 147 statement
+mutations, and replays 5,822 declarations with con-leche in verified mode.
+The extended Sail build matches its separate 21-theorem statement/axiom
+record, rejects forty-three statement mutations, and replays all 138 Compose and
 SailX86 modules with Lean's checker. Its generated-file hashes are identical
-to the baseline. This establishes correspondence for the eight added
+to the baseline. This establishes correspondence for the ten added
 instruction forms under the existing Sail premises. It does not establish
 those premises for a runtime invocation or supply native x86 hardware tests.
 
-`--exporter` additionally exports the eight added Sail family proofs and checks
-them with con-leche in verified mode: 10,592 declarations accepted. An earlier
+`--exporter` additionally exports the ten added Sail family proofs and checks
+them with con-leche in verified mode: 10,803 declarations accepted. An earlier
 848 MiB export also containing `simulates` and `walks` exhausted con-leche's
 fixed reduction fuel at `SailX86.Fp.components`, after 105 seconds and
 12.0 GiB peak resident memory. More RAM does not resolve that checker limit;
