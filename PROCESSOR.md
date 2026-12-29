@@ -115,34 +115,51 @@ widths, including aliasing. Sixteen
 [statement mutations](tests/ProcessorVmovupsClaims.lean) protect VEX fields,
 direction, width, addressing, reserved `vvvv`, the neighboring `VMOVUPD`
 prefix, transfer size, alignment and upper-lane clearing. Three more coverage
-mutations protect `Clone.code` and the later gap in `IndirectCode.runsCode`.
-The cumulative processor suite rejects 80 mutations.
+mutations protect the decoding results for `Clone.code` and `IndirectCode.runsCode`.
+
+## VANDPS extension
+
+One VEX row adds `VANDPS` (`VEX.0F 54 /r`), reusing the existing bitwise
+semantics. [ProcessorVandps](tests/ProcessorVandps.lean) checks nine exact
+encodings and twelve rejected sequences. Two general theorems specify all
+register and memory effects for every source and destination register and
+both vector widths: bitwise AND, upper-lane clearing, an unaligned memory
+read where present, and no other register or memory writes. The statements
+include aliased operands. Fifteen
+[mutations](tests/ProcessorVandpsClaims.lean) protect the operands, VEX fields,
+addressing, transfer size, alignment and complete effects.
+
+The Sail `vAndps` theorem proves the new decoder row sound for both widths
+and register or memory sources. Its
+[expanded row statement](tests/SailVandpsClaims.lean) has six mutations,
+including the opcode, prefix, source selection, register extension, width
+and reserved-field policy. The cumulative processor suite rejects 95 mutations.
 
 ## Extended coverage and correspondence
 
 The [extended coverage record](tests/processor_extended_coverage.tsv) proves
-all 97 outcomes again. It finds 5,054 instructions in 24,468 supported
-bytes; 92 lists totaling 23,871 bytes decode completely. All 22 lists
+all 97 outcomes again. It finds 5,123 instructions in 24,700 supported
+bytes; 93 lists totaling 24,234 bytes decode completely. All 22 lists
 previously blocked by MOVUPS are complete. VMOVUPS also completes `Clone.code`
-and advances `IndirectCode.runsCode` to `VANDPS`.
-All 118 exported processor claims and their 5,739 declarations pass con-leche
+and VANDPS completes `IndirectCode.runsCode`.
+All 122 exported processor claims and their 5,747 declarations pass con-leche
 in verified mode. These counts establish decoder coverage and preserve the
 two routine execution proofs and the function-address block proof; they
 do not prove execution correctness of the other lists.
 
 The patch proves `SailX86.cmpImmByte`, `testRegByte`, `movupsLoad`,
-`movupsStore`, `vexUpsLoad` and `vexUpsStore`, installs their row-soundness
+`movupsStore`, `vexUpsLoad`, `vexUpsStore` and `vAndps`, installs their row-soundness
 proofs, and rebuilds the general `decode_refines`, `simulates` and `walks`
 chain. The generated Sail models
 remain unchanged. The separate
 [statement/axiom record](tests/sail-extended-report.txt) preserves the eleven
-upstream statements and records the six additions, 84 legacy and 190 VEX
-decoder rows, and the extended sample-encoding hash. Eighteen Sail statement
+upstream statements and records the seven additions, 84 legacy and 191 VEX
+decoder rows, and the extended sample-encoding hash. Twenty-four Sail statement
 mutations protect the added family statements. Sail's system, state-relation,
 access and feature premises still apply.
 
-Con-leche independently accepts the six added Sail family proofs and all
-10,406 exported declarations in verified mode. All 138 extended Compose/SailX86
+Con-leche independently accepts the seven added Sail family proofs and all
+10,482 exported declarations in verified mode. All 138 extended Compose/SailX86
 modules also pass Lean-checker replay, which uses Lean's own kernel.
 
 Full independent replay remains open. The earlier export including
@@ -153,14 +170,13 @@ macOS process stack. Neither attempt is a successful proof replay.
 
 ## Remaining decoder gaps with the extension
 
-These are the first gaps in the five incomplete lists, grouped by encoding.
+These are the first gaps in the four incomplete lists, grouped by encoding.
 Instruction names were inspected with Apple's LLVM disassembler; the
 formal evidence is the extended Lean decoder's rejection of the actual
 bytes. Later gaps may remain after these are addressed.
 
 | Encoding family | Lists | Examples: code list and byte offset |
 |---|---:|---|
-| AVX `VANDPS` | 1 | `IndirectCode.runsCode + 131` |
 | `TZCNT` | 1 | `Compare.code + 207` |
 | `UD2` | 1 | `Clone.slotsCode + 175` |
 | 32-bit `DIV` | 1 | `Division.code32 + 25` |

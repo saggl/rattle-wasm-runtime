@@ -64,6 +64,7 @@ def report(model, models, work, env, expected_path, extended):
         groups.append(["SailX86.AluInc", "SailX86", "cmpImmByte", "testRegByte"])
         groups.append(["SailX86.CompiledMove", "SailX86", "movupsLoad", "movupsStore"])
         groups.append(["SailX86.MvDqu", "SailX86", "vexUpsLoad", "vexUpsStore"])
+        groups.append(["SailX86.MixedOther", "SailX86", "vAndps"])
     names = [f"{space}.{name}" for _, space, *ns in groups for name in ns]
     parts.append(lean("import SailX86.Closing\nimport SailX86.Encodings\n"
                       "#print SailX86.twoBlocks\n" + "".join(f"#check {n}\n" for n in names)))
@@ -142,9 +143,17 @@ def main():
             (".v (reg4 h.r (regF bs h.k)) h.vl])", ".v (reg4 h.b (regF bs h.k)) h.vl])"),
             ("(h.rm bs).vop h.vl])", "(h.rm bs).vop h.vl] 1)"),
         ], cwd=work)
+        check_statement(["lake", "env", "lean", "-DwarningAsError=true"], env, "SailVandpsClaims", [
+            ("pp := 0", "pp := 1"),
+            ("op := 0x54", "op := 0x55"),
+            ("op := 0x54,", "op := 0x54, v := false,"),
+            (".v h.v h.vl", ".v 0 h.vl"),
+            ("reg4 h.r", "reg4 h.b"),
+            ("(h.rm bs).vop h.vl", "(h.rm bs).vop 128"),
+        ], cwd=work)
     if args.exporter:
         claims = ["SailX86.cmpImmByte", "SailX86.testRegByte", "SailX86.movupsLoad", "SailX86.movupsStore",
-                  "SailX86.vexUpsLoad", "SailX86.vexUpsStore"]
+                  "SailX86.vexUpsLoad", "SailX86.vexUpsStore", "SailX86.vAndps"]
         export = work / "extension-claims.ndjson"
         with export.open("wb") as stream:
             subprocess.run(["lake", "env", args.exporter.resolve(), "SailX86.All", "--", *claims],

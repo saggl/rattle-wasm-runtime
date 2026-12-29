@@ -26,7 +26,7 @@ IndirectCode.resolveCode	260	260	73	complete
 IndirectCode.lookupCode	116	116	40	complete
 IndirectCode.matchesCode	189	189	56	complete
 IndirectCode.equalCode	252	252	74	complete
-IndirectCode.runsCode	363	131	33	decode
+IndirectCode.runsCode	363	363	102	complete
 InstructionCode.startCode	428	428	71	complete
 InstructionCode.immediateCode	59	59	11	complete
 InstructionCode.dynamicCode	159	159	30	complete

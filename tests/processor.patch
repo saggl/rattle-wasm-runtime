@@ -44,7 +44,7 @@
 @@ -136,4 +136,56 @@
    simp only [sail_simp] at hf
    exact Regs.alu hf (by sail_inv) (by simp [isW]) (v1 ..) (v2 ..) hr.cf
- 
+
 +theorem testRegByte (bs h) (H : hd bs = some h) (ok : (h.plain && h.op == 0x84#8 && (h.rm bs h.k).isReg && bs.length == (h.rm bs h.k).fin) = true) :
 +    Executes bs [] (sI .test [.r (reg8 h.rex (h.rm bs h.k).n) 8, .r (reg8 h.rex (reg4 h.r (regF bs h.k))) 8]) := by
 +  obtain ⟨o66, f2, f3, rex, w, r, x, b, op, k⟩ := h
@@ -172,7 +172,7 @@
    · hrow sseBin []
 --- a/sail/SailX86/encodings.txt
 +++ b/sail/SailX86/encodings.txt
-@@ -1991,3 +1991,9 @@
+@@ -1991,3 +1991,10 @@
  62f3fd0022c801 vpinsrq $0x1, %rax, %xmm16, %xmm1
  62d3dd483aa1c083000001 vinserti64x4 $0x1, 0x83c0(%r9), %zmm4, %zmm4
  62f3f5413a500100 vinserti64x4 $0x0, 0x20(%rax), %zmm17, %zmm2{%k1}
@@ -182,6 +182,7 @@
 +0f1106 movups %xmm0, (%rsi)
 +c5fc1007 vmovups (%rdi), %ymm0
 +c5f81106 vmovups %xmm0, (%rsi)
++c5dc54c3 vandps %ymm3, %ymm4, %ymm0
 --- a/sail/SailX86/MvDqu.lean
 +++ b/sail/SailX86/MvDqu.lean
 @@ -1,5 +1,5 @@
@@ -244,3 +245,46 @@
  theorem vexDquLoad (bs h) (H : vhd bs = some h)
      (ok : (h.map == 1 && h.pp == 2#2 && h.op == 0x6f#8 && h.v == 0 && bs.length == (h.rm bs).fin && vexOk [] h.map h.op h.pfx (bs.getD h.k 0#8)) = true) :
      Executes bs [] (vI .vmovdqu [.v (reg4 h.r (regF bs h.k)) h.vl, (h.rm bs).vop h.vl]) := by
+--- a/Isa/X86/Decode/Mixed.lean
++++ b/Isa/X86/Decode/Mixed.lean
+@@ -45,7 +45,9 @@
+   { map := 3, pp := 1, op := 0x4a, w := some false, imm := 1,
+     ins bs h := vI .vblendvps [.v (reg4 h.r (regF bs h.k)) h.vl, .v h.v h.vl, (h.rm bs).vop h.vl, .v ((bs.getD (h.rm bs).fin 0#8).extractLsb' 4 4).toNat h.vl] },
+   { map := 3, pp := 3, op := 0xf0, w := some false, l := some false, v := false, imm := 1,
+-    ins bs h := sI .rorx [.r (reg4 h.r (regF bs h.k)) 32, (h.rm bs).op 32, .imm ((bs.getD (h.rm bs).fin 0#8).setWidth 64)] }]
++    ins bs h := sI .rorx [.r (reg4 h.r (regF bs h.k)) 32, (h.rm bs).op 32, .imm ((bs.getD (h.rm bs).fin 0#8).setWidth 64)] },
++  { map := 1, pp := 0, op := 0x54,
++    ins bs h := vI .vandps (vexOps bs h) }]
+
+ def vexMixed : List VRow := vexDoubleMoves ++ vexDoubleShuffles ++ vexOther
+
+--- a/sail/SailX86/MixedOther.lean
++++ b/sail/SailX86/MixedOther.lean
+@@ -3,7 +3,7 @@
+ import SailX86.BBmi
+ import SailX86.KNop
+ import Isa.X86.Decode.Mixed
+-/-! # prefetcht0, vxorpd, vpsrlvd, vblendvps, rorx on 32 bits -/
++/-! # prefetcht0, vandps, vxorpd, vpsrlvd, vblendvps, rorx on 32 bits -/
+ noncomputable section
+ namespace SailX86
+ open Sail Sail.ConcurrencyInterfaceV1 _root_.X86 _root_.X86.Functions Register Isa Isa.Core Isa.X86 Isa.X86.Dec
+@@ -34,6 +34,11 @@
+   refine id_lanes _ (count_nat _) fun r j _ => Eq.trans ?_ (update_elem r (by omega) _ rfl rfl)
+   simp only [mv_blend, access_eq, access_lsb, Int.toNat_natCast, velem_eq _ (show 0 < 32 by omega), show ((j : Int) * (32 : Nat) + (32 : Nat) - 1).toNat = j * 32 + 31 by omega]
+   split <;> rfl
++theorem vAndps : vexOther[4].Sound := by
++  unfold vexOther
++  v_lanes [Vec.bitW, Vec.isBcast, Option.any_some, Option.any_none, ite_self] [] using ar_and
++  all_goals bin_elems [slice_slice, Nat.zero_add]
++
+ theorem vXorpd : vexOther[0].Sound := by
+   unfold vexOther
+   v_lanes [] [] using ar_or
+@@ -84,5 +89,6 @@
+   · exact vSrlvd
+   · exact vBlendvps
+   · vrow rorx32 [.bmi]
++  · exact vAndps
+
+ end SailX86
