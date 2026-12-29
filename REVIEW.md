@@ -277,6 +277,25 @@ fifty-one [Sail](tests/SailResizeEnterClaims.lean)/[witness](tests/SailResizeEnt
 mutations protect the exact boundary. No heap instruction is executed and
 no allocation postcondition is assumed or discharged.
 
+[ProcessorHeap.result](tests/ProcessorHeap.lean) follows the small-bin heap
+success path. Trace the loaded TLS slot, bin index, page and block through
+`run_prefix`, `run_selected` and `run_finish`, then inspect `raw_exact`.
+The SHR overflow flag is unspecified; `select_run` must quantify over every
+choice and prove that TEST overwrites it before branching. The two metadata
+writes must preserve code and the original return word. `bin_spec` connects
+the word computation to natural ceiling division; `metadata` distinguishes
+the unconditional modular increment from a natural increment under a bound.
+The full image and the heap data-symbol displacement are matched against the ELF.
+
+The expanded [processor statement](tests/ProcessorHeapClaims.lean) and its
+arithmetic/metadata statements have 52 mutations; coverage adds three per
+runner. [SailHeap](tests/SailHeap.lean) adds 94 mutations for conditional
+execution and the bounded model witness. Check each byte permission and
+retain the final state relation. The bounded witness does not describe the
+actual Linux TLS slot when R14=0. Initial heap layout, ownership, allocation
+size/alignment guarantees and fallback execution remain unproved. This adds
+a partial path, not a seventh complete routine.
+
 [ProcessorUnary.result](tests/ProcessorUnary.lean) proves the complete
 278-byte, 87-instruction unary routine with the reviewed processor extension.
 In [the machine proof](tests/ProcessorUnaryMachine.lean), `linked` connects
@@ -366,8 +385,8 @@ conditional/hosted Sail boundaries. Caller normalization and process setup
 remain separate obligations.
 
 Before extending these proofs to another routine, consult the
-[independent coverage audit](PROCESSOR.md). It checks all 98 code lists
-used by the ELF tests. The pinned baseline records gaps in 37 lists; the
+[independent coverage audit](PROCESSOR.md). It checks all 99 code lists
+used by the ELF tests. The pinned baseline records gaps in 38 lists; the
 reviewed processor extension reduces that to one.
 For each claim, trace `scan` from the exact literal bytes to either full
 consumption or the first rejected encoding. A supported prefix proves
@@ -386,7 +405,7 @@ fuel failure in the original arithmetic certificate. Its exponent premise
 and arbitrary mantissa must remain unchanged. Six
 [SailFloatClaims](tests/SailFloatClaims.lean) mutations protect the statement.
 The Sail runner exports all 23 names in its checked statement/axiom record
-and the thirty-two runtime execution and witness claims. Con-leche accepts their 33,450
+and the thirty-four runtime execution and witness claims. Con-leche accepts their 33,606
 declarations in verified mode, including `simulates`, `walks`, state witnesses
 and call-contract corollaries. The feature vocabulary now also includes LZCNT;
 review its meaning and the extended enabled/disabled witnesses. The new TZCNT

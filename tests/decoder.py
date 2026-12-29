@@ -72,7 +72,7 @@ def check_native_code(executable):
     listing = subprocess.check_output(["readelf", "-Wls", executable], text=True)
     rows = [line.split() for line in listing.splitlines() if line.strip()]
     segments = load_segments(image, rows)
-    text, data, _ = segments
+    text, data, end = segments
 
     def locate(symbol, size=None, address=None):
         matches = [row for row in rows if row[-1] == symbol and row[3:5] == ["FUNC", "GLOBAL"]]
@@ -104,7 +104,7 @@ def check_native_code(executable):
 
     def check_target(source, name, entry, target):
         if target - entry != relative_offset(source, name):
-            raise SystemExit(f"{name} call target differs from Lean")
+            raise SystemExit(f"{name} relative target differs from Lean")
 
     def check_blocks(symbol, address, body, blocks):
         cursor = 0
@@ -145,8 +145,17 @@ def check_native_code(executable):
     resize, _ = locate("alloc::vec::buffer::resize_or_abort")
     resize_source = (lean / "Resize.lean").read_text()
     resize_entry = match("alloc::vec::buffer::resize", resize_source)
-    check_target(resize_source, "allocator", resize_entry,
-                 locate("heap::alloc::impl-Allocator-for-Heap::allocate")[0])
+    heap_source = (lean / "Heap.lean").read_text()
+    heap_entry = match("heap::alloc::impl-Allocator-for-Heap::allocate", heap_source)
+    check_target(resize_source, "allocator", resize_entry, heap_entry)
+    heap_slots = [row for row in rows if row[-1] == "heap::HEAP" and row[3:5] == ["OBJECT", "GLOBAL"]]
+    if len(heap_slots) != 1 or int(heap_slots[0][2]) != 8:
+        raise SystemExit("Expected one eight-byte heap::HEAP object")
+    heap_slot = int(heap_slots[0][1], 16)
+    if not data <= heap_slot <= end - 8:
+        raise SystemExit("Expected heap::HEAP in the writable segment")
+    check_target(heap_source, "tls", heap_entry, heap_slot)
+    print(f"Matched heap::HEAP slot at {heap_slot:#x} against Lean")
     check_target(output, "resize", writer, resize)
     dispatch = (lean / "Dispatch.lean").read_text()
     entry = match("wasm::integer::binary", dispatch, "caller")

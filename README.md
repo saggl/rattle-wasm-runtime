@@ -1362,10 +1362,10 @@ text formatting are outside the proofs.
 
 ### Native code and trusted components
 
-The [native tests](tests/decoder.py) locate 62 symbols with GNU
-`readelf`. They compare 25,579 bytes with Lean across 36 complete
+The [native tests](tests/decoder.py) locate 62 function symbols and one data symbol
+with GNU `readelf`. They compare 25,971 bytes with Lean across 37 complete
 symbol bodies and the relocation loop in `_start`. The build checks
-58 relative target offsets. The proofs below
+59 relative target offsets. The proofs below
 specify which paths and behaviors the byte checks cover. Run
 [the build](#build-and-test) and the [Lean checks](#lean-4-checks)
 on the same revision to reproduce both checks.
@@ -1997,13 +1997,18 @@ workflow runs two additional checks inspired by
   Con-leche replays these claims in verified mode. The normal build
   matches the byte lists against the ELF. Independent execution proofs
   for the other native routines remain open.
-  The [coverage audit](PROCESSOR.md) additionally checks all 98 native
+  [ProcessorHeap](tests/ProcessorHeap.lean) also proves the allocator's
+  small-bin success path: it returns the free-list head, updates the head and
+  usage words, and preserves all other memory. Its Sail transfer retains
+  explicit page, state and feature premises. Heap initialization, ownership,
+  block size/alignment guarantees and fallback paths remain open.
+  The [coverage audit](PROCESSOR.md) additionally checks all 99 native
   code lists: the pinned baseline fully decodes 61 lists. A separately built
-  reviewed processor extension fully decodes 97, with the final `UD2` trap
-  in one list still unsupported. Its supported prefixes contain 5,368
+  reviewed processor extension fully decodes 98, with the final `UD2` trap
+  in one list still unsupported. Its supported prefixes contain 5,467
   instructions with defined semantics. Con-leche replays both suites. The extension includes Sail
   instruction correspondence. The native Mac checks also replay all 23 reported
-  Sail claims plus thirty-two runtime execution and witness claims and their 33,450 declarations
+  Sail claims plus thirty-four runtime execution and witness claims and their 33,606 declarations
   with con-leche, including the complete general simulation proof. Establishing
   Sail's setup premises for the actual process remains open. Decoder coverage does not
   prove execution of those routines.

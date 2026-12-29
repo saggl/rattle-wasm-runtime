@@ -75,6 +75,7 @@ RequestCode.finishCode	533	533	86	complete
 Resolution.addressCode	65	65	16	complete
 Resolution.callCode	117	117	22	complete
 Resolution.readCode	71	71	16	complete
+Heap.code	392	392	99	complete
 Resize.code	172	172	48	complete
 ResumeCode.startCode	375	375	72	complete
 ResumeCode.finishCode	1008	1008	197	complete
