@@ -240,22 +240,22 @@ PATH="$LEAN434/bin:$PATH" python3.14 -B tests/sail_proof.py \
   --exporter "$cache/sources/exporter-4.34/.lake/build/bin/lean4export"
 ```
 
-The extended processor suite checks 158 claims, rejects 548 statement
-mutations, and replays 10,867 declarations with con-leche in verified mode.
+The extended processor suite checks 160 claims, rejects 592 statement
+mutations, and replays 10,988 declarations with con-leche in verified mode.
 The extended Sail build matches its separate 23-theorem statement/axiom
-record and additionally checks twenty-four runtime execution and witness claims.
-It rejects 647 statement mutations and replays all 138 Compose/SailX86 modules
+record and additionally checks twenty-six runtime execution and witness claims.
+It rejects 699 statement mutations and replays all 138 Compose/SailX86 modules
 and thirty-four runtime proof modules with Lean's checker. Its generated-file hashes are identical
 to the baseline. This establishes correspondence for the eleven added
 instruction forms under the stated Sail premises, including the added LZCNT
-feature requirement. The six routine/loop, four internal-block and two partial reservation
+feature requirement. The six routine/loop, four internal-block and three partial reservation
 execution theorems retain explicit system, page, feature and initial-state premises. Their separate witnesses
 construct satisfying Sail setups within stated address limits. It does not establish
 Linux process setup or supply native x86 hardware tests.
 
 `--exporter` exports all 23 reported Sail claims, including `simulates`,
-`walks`, the state witnesses and call-contract corollaries, plus the twenty-four
-runtime execution and witness claims. Con-leche accepts all 33,172 declarations in verified mode.
+`walks`, the state witnesses and call-contract corollaries, plus the twenty-six
+runtime execution and witness claims. Con-leche accepts all 33,294 declarations in verified mode.
 Measured cached-build runs include mutation checks, export, con-leche and
 Lean-checker replay, with two workers:
 

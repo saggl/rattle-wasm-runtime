@@ -1947,6 +1947,11 @@ workflow runs two additional checks inspired by
   The Sail transfer retains that exact state and access footprint. These
   continuation proofs start in an arbitrary returned state; the allocator
   and its relationship to the caller's saved state remain unproved.
+  The separate `enters` theorem covers setup through `CALL` for a nonzero
+  request on an empty vector, proving the capacity is `max 4 request`, the
+  allocator arguments, stack writes and return address. It also has a Sail
+  transfer and bounded model witness. It stops before the allocator executes;
+  growth from a nonzero capacity and complete call composition remain open.
   With the reviewed processor extension, [ProcessorUnary](tests/ProcessorUnary.lean)
   proves the complete 278-byte integer-unary routine against AnTT
   `unary_integer`. It covers every opcode byte and 64-bit input value,
@@ -1980,7 +1985,7 @@ workflow runs two additional checks inspired by
   in one list still unsupported. Its supported prefixes contain 5,320
   instructions with defined semantics. Con-leche replays both suites. The extension includes Sail
   instruction correspondence. The native Mac checks also replay all 23 reported
-  Sail claims plus twenty-four runtime execution and witness claims and their 33,172 declarations
+  Sail claims plus twenty-six runtime execution and witness claims and their 33,294 declarations
   with con-leche, including the complete general simulation proof. Establishing
   Sail's setup premises for the actual process remains open. Decoder coverage does not
   prove execution of those routines.

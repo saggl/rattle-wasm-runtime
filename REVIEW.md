@@ -198,6 +198,21 @@ Neither the processor nor Sail statement establishes that an allocator call
 returns, preserves the saved words, or produces the pointer in RAX. These
 remain obligations for composing the two native paths with the actual callee.
 
+The [empty-vector setup](tests/ProcessorSlotsEnterClaims.lean) separately
+follows thirty instructions through `CALL`. Check the zero count/capacity
+and nonzero request premises, the natural stack bounds used to justify the
+signed comparison, and the descriptor-read separation from earlier writes.
+The exact state includes all six allocator argument registers, the saved
+request/descriptor/capacity, pushed return address and relative callee target.
+`wanted_size` proves the capacity is `max 4 request` without restricting the
+request's word value. Forty-four processor mutations protect this boundary.
+
+The Sail setup and witness add fifty-two mutations. Their footprint includes
+the call's return-address write; their page premises retain the complete image
+and padding. The target's first instruction is outside these executions.
+This establishes setup for an empty descriptor, leaving nonzero-capacity
+growth, allocation behavior and caller/callee composition open.
+
 [ProcessorUnary.result](tests/ProcessorUnary.lean) proves the complete
 278-byte, 87-instruction unary routine with the reviewed processor extension.
 In [the machine proof](tests/ProcessorUnaryMachine.lean), `linked` connects
@@ -307,7 +322,7 @@ fuel failure in the original arithmetic certificate. Its exponent premise
 and arbitrary mantissa must remain unchanged. Six
 [SailFloatClaims](tests/SailFloatClaims.lean) mutations protect the statement.
 The Sail runner exports all 23 names in its checked statement/axiom record
-and the twenty-four runtime execution and witness claims. Con-leche accepts their 33,172
+and the twenty-six runtime execution and witness claims. Con-leche accepts their 33,294
 declarations in verified mode, including `simulates`, `walks`, state witnesses
 and call-contract corollaries. The feature vocabulary now also includes LZCNT;
 review its meaning and the extended enabled/disabled witnesses. The new TZCNT
