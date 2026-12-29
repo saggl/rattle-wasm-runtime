@@ -14,7 +14,7 @@ CycleCode.readCode	409	409	68	complete
 CycleCode.wasmCode	678	678	111	complete
 CycleCode.stepCode	276	276	47	complete
 Dispatch.caller	338	338	90	complete
-Division.code32	232	25	11	decode
+Division.code32	232	232	80	complete
 Division.code64	279	279	85	complete
 EnterCode.selectCode	1035	1035	176	complete
 EnterCode.splitCode	755	755	125	complete

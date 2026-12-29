@@ -25,6 +25,7 @@ VMOVUPS_THEOREMS = [f"ProcessorVmovups.{name}" for name in
                     ("decoded", "rejects", "load_effect", "store_effect", "register_effect")]
 VANDPS_THEOREMS = [f"ProcessorVandps.{name}" for name in
                    ("decoded", "rejects", "memory_effect", "register_effect")]
+DIV32_THEOREMS = [f"ProcessorDiv32.{name}" for name in ("decoded", "rejects", "effect", "bound_exact")]
 
 
 def coverage(extended=False):
@@ -91,7 +92,8 @@ def main():
         work = Path(tmp)
         inventory, coverage_claims = coverage(extended)
         additions = [("ProcessorByte", BYTE_THEOREMS), ("ProcessorMovups", MOVUPS_THEOREMS),
-                     ("ProcessorVmovups", VMOVUPS_THEOREMS), ("ProcessorVandps", VANDPS_THEOREMS)] if extended else []
+                     ("ProcessorVmovups", VMOVUPS_THEOREMS), ("ProcessorVandps", VANDPS_THEOREMS),
+                     ("ProcessorDiv32", DIV32_THEOREMS)] if extended else []
         theorems = [*THEOREMS, *coverage_claims, *[name for _, names in additions for name in names]]
         (work / "ProcessorCoverage.lean").write_text(inventory)
         (work / "Processor.lean").write_text(source.replace("-- INPUTS\n", "\n".join(literals) + "\n"))
@@ -200,7 +202,10 @@ def check_claims(lean, env, extended):
            ("(825, 145, .complete)", "(825, 145, .decode)"),
            ("(518, 126, .complete)", "(517, 126, .complete)"),
            ("(518, 126, .complete)", "(518, 125, .complete)"),
-           ("(363, 102, .complete)", "(363, 102, .decode)")] if extended else []),
+           ("(363, 102, .complete)", "(363, 102, .decode)"),
+           ("(232, 80, .complete)", "(231, 80, .complete)"),
+           ("(232, 80, .complete)", "(232, 79, .complete)"),
+           ("(232, 80, .complete)", "(232, 80, .decode)")] if extended else []),
     ])
     if extended:
         check_statement(lean, env, "ProcessorByteClaims", [
@@ -268,6 +273,27 @@ def check_claims(lean, env, extended):
              "(Loc.v d 3, if wide then .and (.reg (Loc.v a 3)) (.m 3) else .reg (Loc.v d 3))"),
             ("(Loc.v d 1, .and (.reg (Loc.v a 1)) (.m 1))",
              "(Loc.v d 1, .and (.reg (Loc.v a 1)) (.m 0))"),
+        ])
+        check_statement(lean, env, "ProcessorDiv32Claims", [
+            ("sI .div [.r 9 32]", "sI .div [.r 1 32]"),
+            ("sI .div [.r 2 32]", "sI .div [.r 1 32]"),
+            ("sI .div [.r 1 32]", "sI .div [.r 1 64]"),
+            ("sI .not [.r 1 32]", "sI .div [.r 1 32]"),
+            ("[0xf7,0x31]", "[0xf7,0xf1]"),
+            ("[0x66,0xf7,0xf1]", "[0xf7,0xf1]"),
+            ("(p.2, p.1.length)", "(p.2, 1)"),
+            ("(rax, .op .div2", "(rax, .op .rem2"),
+            ("sets := [(rax,", "sets := [(rdx,"),
+            ("(rdx, .op .rem2", "(rax, .op .rem2"),
+            ("undef := [.cf, .zf, .sf, .of]", "undef := []"),
+            ("leaks := [(E.reg rdx).ext 0 32, (E.reg rax).ext 0 32, (E.reg c).ext 0 32]", "leaks := []"),
+            ("require := [.op2 .ltu", "require := [.op2 .eqz"),
+            ("require := [.op2 .ltu ((E.reg rdx).ext 0 32) ((E.reg c).ext 0 32)]",
+             "require := [.op2 .ltu ((E.reg rdx).ext 0 32) ((E.reg c).ext 0 64)]"),
+            ("d.toNat < c.toNat", "d.toNat ≤ c.toNat"),
+            ("< 2 ^ 32", "< 2 ^ 64"),
+            ("c.toNat ≠ 0", "True"),
+            ("d.toNat < c.toNat ↔", "a.toNat < c.toNat ↔"),
         ])
 
 

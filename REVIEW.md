@@ -87,15 +87,15 @@ boundary and layout. The surrounding call path still needs composition.
 Before extending these proofs to another routine, consult the
 [independent coverage audit](PROCESSOR.md). It checks all 97 code lists
 used by the ELF tests. The pinned baseline records gaps in 37 lists; the
-reviewed processor extension reduces that to four.
+reviewed processor extension reduces that to three.
 For each claim, trace `scan` from the exact literal bytes to either full
 consumption or the first rejected encoding. A supported prefix proves
 neither the semantics of its unexamined suffix nor a complete execution.
 The representative protected statements reject altered byte and
 instruction counts and any change between completion and a decoder gap.
 
-Review the ten-file [processor patch](tests/processor.patch) separately
-from the pristine upstream tree. Follow its seven new decoder rows through
+Review the eleven-file [processor patch](tests/processor.patch) separately
+from the pristine upstream tree. Follow its eight new decoder rows through
 the general Sail family proofs, `legacyAlu_ok`, `legacyCompiled_ok`,
 `vexVMoves_ok`, `vexOther_ok`, and `SailX86.simulates`.
 The existing semantics, state relation and upstream theorem statements
@@ -116,6 +116,13 @@ the complete `Clone.code` and now-complete `IndirectCode.runsCode`.
 for the bitwise operation, three operands, VEX fields, widths, memory effects
 and upper-lane clearing. The Sail statement expands the complete decoder row;
 changing its referenced row definition must not silently change the claim.
+[ProcessorDiv32Claims](tests/ProcessorDiv32Claims.lean) and
+[SailDiv32Claims](tests/SailDiv32Claims.lean) add eighteen and six mutations
+for register DIV: dividend halves, aliased divisors, quotient/remainder outputs,
+zero extension, undefined flags, timing observations, the exact nonzero and
+quotient-fit guard, and decoding. Three coverage mutations protect the complete
+`Division.code32` list. The successful Sail execution theorem requires that
+guard; it does not prove fault delivery for invalid division.
 Compare both coverage records: a newly complete list has a decoding proof, not a new whole-routine execution proof.
 
 ## Trace a claim

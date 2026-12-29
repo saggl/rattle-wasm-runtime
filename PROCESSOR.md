@@ -133,33 +133,54 @@ The Sail `vAndps` theorem proves the new decoder row sound for both widths
 and register or memory sources. Its
 [expanded row statement](tests/SailVandpsClaims.lean) has six mutations,
 including the opcode, prefix, source selection, register extension, width
-and reserved-field policy. The cumulative processor suite rejects 95 mutations.
+and reserved-field policy.
+
+## 32-bit unsigned DIV extension
+
+One register-only row adds `DIV r32` (`F7 /6`), reusing the existing scalar
+semantics. [ProcessorDiv32](tests/ProcessorDiv32.lean) checks ten exact
+encodings and eight rejected sequences, including accumulator aliases,
+extended registers, ignored REX fields, prefixes and unsupported memory forms.
+A general equality specifies the complete effect for all sixteen divisors:
+EDX:EAX form the 64-bit dividend, quotient and remainder replace
+RAX and RDX with zero-extended 32-bit results, four modeled flags become
+unspecified, and the standard timing observer records the three input words.
+The high-word guard is proved equivalent to a nonzero divisor and a quotient
+that fits in 32 bits. No new fault-handling theorem is claimed.
+
+Eighteen [statement mutations](tests/ProcessorDiv32Claims.lean) protect
+these operands, widths, outputs, observations, undefined flags and the exact
+guard. Three additional coverage mutations protect `Division.code32`.
+The Sail `div32` theorem proves the row sound under the existing execution
+premises, including the guard. Six [Sail mutations](tests/SailDiv32Claims.lean)
+protect the opcode, width, register-only restriction, selector and length.
+The cumulative processor suite rejects 116 statement mutations.
 
 ## Extended coverage and correspondence
 
 The [extended coverage record](tests/processor_extended_coverage.tsv) proves
-all 97 outcomes again. It finds 5,123 instructions in 24,700 supported
-bytes; 93 lists totaling 24,234 bytes decode completely. All 22 lists
-previously blocked by MOVUPS are complete. VMOVUPS also completes `Clone.code`
-and VANDPS completes `IndirectCode.runsCode`.
-All 122 exported processor claims and their 5,747 declarations pass con-leche
+all 97 outcomes again. It finds 5,192 instructions in 24,907 supported
+bytes; 94 lists totaling 24,466 bytes decode completely. All 22 lists
+previously blocked by MOVUPS are complete. VMOVUPS also completes `Clone.code`,
+VANDPS completes `IndirectCode.runsCode`, and 32-bit DIV completes `Division.code32`.
+All 126 exported processor claims and their 5,801 declarations pass con-leche
 in verified mode. These counts establish decoder coverage and preserve the
 two routine execution proofs and the function-address block proof; they
 do not prove execution correctness of the other lists.
 
 The patch proves `SailX86.cmpImmByte`, `testRegByte`, `movupsLoad`,
-`movupsStore`, `vexUpsLoad`, `vexUpsStore` and `vAndps`, installs their row-soundness
+`movupsStore`, `vexUpsLoad`, `vexUpsStore`, `vAndps` and `div32`, installs their row-soundness
 proofs, and rebuilds the general `decode_refines`, `simulates` and `walks`
 chain. The generated Sail models
 remain unchanged. The separate
 [statement/axiom record](tests/sail-extended-report.txt) preserves the eleven
-upstream statements and records the seven additions, 84 legacy and 191 VEX
-decoder rows, and the extended sample-encoding hash. Twenty-four Sail statement
+upstream statements and records the eight additions, 85 legacy and 191 VEX
+decoder rows, and the extended sample-encoding hash. Thirty Sail statement
 mutations protect the added family statements. Sail's system, state-relation,
 access and feature premises still apply.
 
-Con-leche independently accepts the seven added Sail family proofs and all
-10,482 exported declarations in verified mode. All 138 extended Compose/SailX86
+Con-leche independently accepts the eight added Sail family proofs and all
+10,592 exported declarations in verified mode. All 138 extended Compose/SailX86
 modules also pass Lean-checker replay, which uses Lean's own kernel.
 
 Full independent replay remains open. The earlier export including
@@ -170,7 +191,7 @@ macOS process stack. Neither attempt is a successful proof replay.
 
 ## Remaining decoder gaps with the extension
 
-These are the first gaps in the four incomplete lists, grouped by encoding.
+These are the first gaps in the three incomplete lists, grouped by encoding.
 Instruction names were inspected with Apple's LLVM disassembler; the
 formal evidence is the extended Lean decoder's rejection of the actual
 bytes. Later gaps may remain after these are addressed.
@@ -179,7 +200,6 @@ bytes. Later gaps may remain after these are addressed.
 |---|---:|---|
 | `TZCNT` | 1 | `Compare.code + 207` |
 | `UD2` | 1 | `Clone.slotsCode + 175` |
-| 32-bit `DIV` | 1 | `Division.code32 + 25` |
 | 32-bit `LZCNT` | 1 | `Unary.code + 59` |
 
 A successful execution theorem through an unsupported instruction cannot

@@ -65,6 +65,7 @@ def report(model, models, work, env, expected_path, extended):
         groups.append(["SailX86.CompiledMove", "SailX86", "movupsLoad", "movupsStore"])
         groups.append(["SailX86.MvDqu", "SailX86", "vexUpsLoad", "vexUpsStore"])
         groups.append(["SailX86.MixedOther", "SailX86", "vAndps"])
+        groups.append(["SailX86.CompiledMul", "SailX86", "div32"])
     names = [f"{space}.{name}" for _, space, *ns in groups for name in ns]
     parts.append(lean("import SailX86.Closing\nimport SailX86.Encodings\n"
                       "#print SailX86.twoBlocks\n" + "".join(f"#check {n}\n" for n in names)))
@@ -151,9 +152,17 @@ def main():
             ("reg4 h.r", "reg4 h.b"),
             ("(h.rm bs).vop h.vl", "(h.rm bs).vop 128"),
         ], cwd=work)
+        check_statement(["lake", "env", "lean", "-DwarningAsError=true"], env, "SailDiv32Claims", [
+            ("== 0xf7#8", "== 0xf6#8"),
+            ("!h.w", "h.w"),
+            ("(h.rm bs h.k).isReg", "!(h.rm bs h.k).isReg"),
+            ("regF bs h.k == 6#3", "regF bs h.k == 4#3"),
+            (".r (h.rm bs h.k).n 32", ".r (h.rm bs h.k).n 64"),
+            ("h.k + 1", "h.k + 2"),
+        ], cwd=work)
     if args.exporter:
         claims = ["SailX86.cmpImmByte", "SailX86.testRegByte", "SailX86.movupsLoad", "SailX86.movupsStore",
-                  "SailX86.vexUpsLoad", "SailX86.vexUpsStore", "SailX86.vAndps"]
+                  "SailX86.vexUpsLoad", "SailX86.vexUpsStore", "SailX86.vAndps", "SailX86.div32"]
         export = work / "extension-claims.ndjson"
         with export.open("wb") as stream:
             subprocess.run(["lake", "env", args.exporter.resolve(), "SailX86.All", "--", *claims],

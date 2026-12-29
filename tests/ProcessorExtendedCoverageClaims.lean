@@ -14,3 +14,5 @@ example : scan Clone_code.length Clone_code = (518, 126, .complete) :=
   @checked_Clone_code
 example : scan IndirectCode_runsCode.length IndirectCode_runsCode = (363, 102, .complete) :=
   @checked_IndirectCode_runsCode
+example : scan Division_code32.length Division_code32 = (232, 80, .complete) :=
+  @checked_Division_code32

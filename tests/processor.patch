@@ -26,7 +26,17 @@
    { map := 1, pp := 1, op := 0x6f, reg := some true, v := false,
 --- a/Isa/X86/Decode/Compiled.lean
 +++ b/Isa/X86/Decode/Compiled.lean
-@@ -37,6 +37,12 @@
+@@ -25,6 +25,9 @@
+   { is bs h := h.plain && h.op == 0xd3#8 && (h.rm bs h.k).isReg && (regF bs h.k == 4#3 || regF bs h.k == 5#3 || regF bs h.k == 0#3 && h.w),
+     len bs h := h.k + 1,
+     ins bs h := sI (if regF bs h.k = 0#3 then .rol else shMn (regF bs h.k)) [.r (h.rm bs h.k).n h.os, .r 1 8] },
++  { is bs h := h.plain && h.op == 0xf7#8 && !h.w && (h.rm bs h.k).isReg && regF bs h.k == 6#3,
++    len bs h := h.k + 1,
++    ins bs h := sI .div [.r (h.rm bs h.k).n 32] },
+   { is bs h := h.plain && h.op == 0xf7#8 && (h.rm bs h.k).isReg && (regF bs h.k == 2#3 || h.w && (regF bs h.k == 4#3 || regF bs h.k == 6#3)),
+     len bs h := h.k + 1,
+     ins bs h := sI (if regF bs h.k = 2#3 then .not else if regF bs h.k = 4#3 then .mul else .div) [.r (h.rm bs h.k).n h.os] },
+@@ -37,6 +40,12 @@
    { is bs h := h.o66 && !h.f2 && !h.f3 && h.w && h.op == 0x0f#8 && bs.getD h.k 0#8 == 0x6e#8 && (h.rm bs (h.k + 1)).isReg,
      len bs h := h.k + 2,
      ins bs h := vI .movq [.v (reg4 h.r (regF bs (h.k + 1))) 128, .r (h.rm bs (h.k + 1)).n 64] },
@@ -161,7 +171,12 @@
    k_hd
 --- a/sail/SailX86/Compiled.lean
 +++ b/sail/SailX86/Compiled.lean
-@@ -50,6 +50,8 @@
+@@ -46,10 +46,13 @@
+   · hrow (imulImm32 4 _ (.inr ⟨rfl, rfl⟩)) []
+   · hrow rolImm []
+   · hrow shiftCl' []
++  · hrow div32 []
+   · hrow group3 []
    · hrow callReg []
    · hrow movWord []
    · hrow movqFrom []
@@ -172,7 +187,7 @@
    · hrow sseBin []
 --- a/sail/SailX86/encodings.txt
 +++ b/sail/SailX86/encodings.txt
-@@ -1991,3 +1991,10 @@
+@@ -1991,3 +1991,11 @@
  62f3fd0022c801 vpinsrq $0x1, %rax, %xmm16, %xmm1
  62d3dd483aa1c083000001 vinserti64x4 $0x1, 0x83c0(%r9), %zmm4, %zmm4
  62f3f5413a500100 vinserti64x4 $0x0, 0x20(%rax), %zmm17, %zmm2{%k1}
@@ -183,6 +198,7 @@
 +c5fc1007 vmovups (%rdi), %ymm0
 +c5f81106 vmovups %xmm0, (%rsi)
 +c5dc54c3 vandps %ymm3, %ymm4, %ymm0
++f7f1 div %ecx
 --- a/sail/SailX86/MvDqu.lean
 +++ b/sail/SailX86/MvDqu.lean
 @@ -1,5 +1,5 @@
@@ -287,4 +303,82 @@
    · vrow rorx32 [.bmi]
 +  · exact vAndps
 
+ end SailX86
+--- a/sail/SailX86/CompiledMul.lean
++++ b/sail/SailX86/CompiledMul.lean
+@@ -89,4 +89,75 @@
+     regs_vals
+     exact two _ ‹_› ..
+
++theorem div32_small (d a c : BitVec 32) (h : d.toNat < c.toNat) :
++    (d ++ a).toNat / c.toNat < 2 ^ 32 := by
++  have := a.isLt
++  have b : (d.toNat + 1) * 2 ^ 32 ≤ c.toNat * 2 ^ 32 := Nat.mul_le_mul_right _ h
++  rw [BitVec.toNat_append, ← Nat.shiftLeft_add_eq_or_of_lt a.isLt, Nat.shiftLeft_eq]
++  exact Nat.div_lt_of_lt_mul (by omega)
++
++theorem div32_spec {c : BitVec 32} (hc : Cfg σ) (h : ((G σ 2).setWidth 32).toNat < c.toNat) :
++    exec_div c σ =
++    .ok () (set (set (set (set (set (set
++      (setG (setG σ 0 ((BitVec.ofNat 32 (((G σ 2).setWidth 32 ++ (G σ 0).setWidth 32).toNat / c.toNat)).setWidth 64))
++        2 ((BitVec.ofNat 32 (((G σ 2).setWidth 32 ++ (G σ 0).setWidth 32).toNat % c.toNat)).setWidth 64))
++      CF 0#1) OF 0#1) SF 0#1) ZF 0#1) AF 0#1) PF 0#1) := WP.eq (by
++  have b := div32_small _ ((G σ 0).setWidth 32) _ h
++  generalize hN : ((G σ 2).setWidth 32 ++ (G σ 0).setWidth 32).toNat = N at *
++  generalize hq : N / c.toNat = q at *
++  have a : (N : Int).tdiv c.toNat = q := hq ▸ tdiv_nat ..
++  have e : (N : Int) - q * c.toNat = (N % c.toNat : Nat) := hq ▸ div_rest ..
++  generalize N % c.toNat = m at *
++  sail_run [hN, a, e, trunc_int, BitVec.ofInt_natCast]
++  exact ⟨rfl, rfl⟩)
++
++theorem pair32 (d a : BitVec 32) : d.setWidth 64 <<< 32 ||| a.setWidth 64 = d ++ a := by
++  simpa only [BitVec.setWidth_eq] using
++    (BitVec.setWidth_append_eq_shiftLeft_setWidth_or (b := d) (b' := a) (w'' := 64)).symm
++
++theorem div32_evals (d a c : BitVec 32) (h : d.toNat < c.toNat) :
++    Op.eval .div2 0#64 (d ++ a) (c.setWidth 64) = (BitVec.ofNat 32 ((d ++ a).toNat / c.toNat)).setWidth 64 ∧
++    Op.eval .rem2 0#64 (d ++ a) (c.setWidth 64) = (BitVec.ofNat 32 ((d ++ a).toNat % c.toNat)).setWidth 64 := by
++  have q := div32_small d a c h
++  have r : (d ++ a).toNat % c.toNat < 2 ^ 32 :=
++    Nat.lt_trans (Nat.mod_lt _ (by omega)) c.isLt
++  have cc : c.toNat < 2 ^ 64 := Nat.lt_trans c.isLt (by decide)
++  rw [BitVec.setWidth_ofNat_of_le_of_lt (by decide) q,
++      BitVec.setWidth_ofNat_of_le_of_lt (by decide) r]
++  simp [Op.eval, Nat.mod_eq_of_lt cc]
++
++theorem div32 (bs h) (H : hd bs = some h)
++    (ok : (h.plain && h.op == 0xf7#8 && !h.w && (h.rm bs h.k).isReg && regF bs h.k == 6#3 && bs.length == h.k + 1) = true) :
++    Executes bs [] (sI .div [.r (h.rm bs h.k).n 32]) := by
++  leg_open
++  obtain ⟨⟨⟨⟨⟨⟨⟨rfl, rfl⟩, rfl⟩, rfl⟩, rfl⟩, rg⟩, dg⟩, hl⟩ := ok
++  simp only [Hd.rm, Hd.os, regF] at *
++  generalize hR : rmo x b bs k 1 = R at *
++  reg_rm
++  open_exec
++  have sc := (scan_spec H hs code p).1
++  have hd := reg4_lt b ((bs.getD k 0#8).extractLsb' 0 3)
++  rw [sem_sI] at h1
++  x86_sem [reg4_lt, not16] at h1
++  subst h1
++  have rq := fi.2 _ (.head _)
++  ours_simp [rdx, hr.g 2 (by decide), hr.g _ hd] at rq
++  have lt : ((G σ 2).setWidth 32).toNat < ((G σ (reg4 b ((bs.getD k 0#8).extractLsb' 0 3))).setWidth 32).toNat := by
++    have wideNat (x : BitVec 32) : (x.setWidth 64).toNat = x.toNat :=
++      BitVec.toNat_setWidth_of_le (by decide)
++    simp only [Op.eval, wideNat] at rq
++    simpa [W.ofBool, BitVec.toNat_setWidth] using rq
++  open_access
++  sail_run [p, hc.long, md, dg] using [sc] until [exec_div]
++  refine .of_eq (div32_spec (by sail_inv) (by simpa only [sail_simp] using lt)) ?_
++  sail_run
++  post_plain
++  ours_simp [hr.g, rax, rdx]
++  regs_vals
++  simp only [upd_ite, hr.g _ hn, hr.g 0 (by decide), hr.g 2 (by decide)]
++  simp only [show ∀ x : W, x.extractLsb' 0 32 = x.setWidth 32 from fun _ => rfl, pair32]
++  have E := div32_evals ((G σ 2).setWidth 32) ((G σ 0).setWidth 32)
++    ((G σ (reg4 b ((bs.getD k 0#8).extractLsb' 0 3))).setWidth 32) lt
++  simp only [E.1, E.2]
++
  end SailX86
