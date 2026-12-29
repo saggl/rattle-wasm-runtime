@@ -18,14 +18,11 @@ def Outcome (base : W) (s out : State) : Prop :=
       (s.reg 6).toNat ≤ (out.reg 0).toNat ∧
       (∀ l, l ∉ [0,1,2,4,6,7,8,9,10,16,17,18,19] → out.reg l = s.reg l)
 
-def reads (base : W) (s : State) : List W :=
-  [s.reg 7,s.reg 7+8,s.reg 7+16,
-   ProcessorHeap.tlsAddress (heapBase base) (view base s),ProcessorHeap.binAddress (heapBase base) (view base s),
-   page base s+16,block base s,page base s+24,s.reg 4-64,s.reg 4-48,s.reg 4-24,s.reg 4-16,s.reg 4-8,s.reg 4]
-def writes (base : W) (s : State) : List W :=
-  [s.reg 4-16,s.reg 4-8,s.reg 4-24,s.reg 4-48,s.reg 4-64,page base s+16,page base s+24,s.reg 7,s.reg 7+8,s.reg 7+16]
+abbrev reads := ProcessorSlotsAllocate.reads
+abbrev writes := ProcessorSlotsAllocate.stores
+attribute [local simp] ProcessorSlotsAllocate.stores ProcessorSlotsAllocate.reads
 
-private theorem inside (base : W) (s : State) (e : Event) (h : Access base s e) :
+theorem inside (base : W) (s : State) (e : Event) (h : Access base s e) :
     (img base s).Runs (heapBase base) e := by
   change (e.rip-heapBase base).toNat < (s.mem.bytes (heapBase base) 25809).length
   simp only [Mem.bytes,List.length_map,List.length_range]
@@ -61,52 +58,6 @@ private theorem inside (base : W) (s : State) (e : Event) (h : Access base s e) 
     simp only [List.mem_cons,List.not_mem_nil,or_false] at h
     omega
 
-private theorem locations (base : W) (s : State) (e : Event) (h : Access base s e) :
-    e.size = 0 ∨ (e.size = 8 ∧ e.addr ∈ if e.isStore then writes base s else reads base s) := by
-  have sp : (growthOutput base s).reg 4 = s.reg 4-48 := rfl
-  have inner : (ProcessorResizeOrAbort.entryOutput (wrapperBase base) (growthOutput base s)).reg 4 = s.reg 4-64 := by
-    rw [ProcessorResizeOrAbort.entry_sp,sp]
-    bv_omega
-  have call : (growthOutput base s).reg 4-16 = s.reg 4-64 := by rw [sp]; bv_omega
-  rcases h with ⟨h,_⟩ | h | ⟨h,_⟩
-  · rcases h with ⟨zero,_⟩ | ⟨size,addr⟩
-    · exact Or.inl zero
-    · refine Or.inr ⟨size,?_⟩
-      cases st : e.isStore <;> simp only [st,Bool.false_eq_true,↓reduceIte] at addr ⊢
-      · simp only [List.mem_cons,List.not_mem_nil,or_false] at addr
-        rcases addr with addrEq | addrEq | addrEq <;> simp [reads,addrEq]
-      · simp only [List.mem_cons,List.not_mem_nil,or_false] at addr
-        rcases addr with addrEq | addrEq | addrEq | addrEq <;> simp [writes,addrEq]
-  · rcases h with ⟨h,_⟩ | h | ⟨h,_⟩
-    · rcases h with ⟨zero,_⟩ | ⟨size,store,addr⟩
-      · exact Or.inl zero
-      · exact Or.inr ⟨size,by rw [store,addr,call]; simp [writes]⟩
-    · rcases h with ⟨zero,_⟩ | ⟨h,_⟩
-      · exact Or.inl zero
-      · rcases h with ⟨zero,_⟩ | ⟨size,addr⟩
-        · exact Or.inl zero
-        · refine Or.inr ⟨size,?_⟩
-          change (if e.isStore then e.addr ∈ [page base s+16,page base s+24]
-            else e.addr ∈ [ProcessorHeap.tlsAddress (heapBase base) (view base s),ProcessorHeap.binAddress (heapBase base) (view base s),
-              page base s+16,block base s,page base s+24,
-              (ProcessorResizeOrAbort.entryOutput (wrapperBase base) (growthOutput base s)).reg 4]) at addr
-          rw [inner] at addr
-          cases st : e.isStore <;> simp only [st,Bool.false_eq_true,↓reduceIte] at addr ⊢
-          · simp only [List.mem_cons,List.not_mem_nil,or_false] at addr
-            rcases addr with addrEq | addrEq | addrEq | addrEq | addrEq | addrEq <;> simp [reads,addrEq]
-          · simp only [List.mem_cons,List.not_mem_nil,or_false] at addr
-            rcases addr with addrEq | addrEq <;> simp [writes,addrEq]
-    · rcases h with ⟨zero,_⟩ | ⟨size,store,addr⟩
-      · exact Or.inl zero
-      · exact Or.inr ⟨size,by rw [store,addr,sp]; simp [reads]⟩
-  · rcases h with ⟨zero,_⟩ | ⟨size,addr⟩
-    · exact Or.inl zero
-    · refine Or.inr ⟨size,?_⟩
-      cases st : e.isStore <;> simp only [st,Bool.false_eq_true,↓reduceIte] at addr ⊢
-      · simp only [List.mem_cons,List.not_mem_nil,or_false] at addr
-        rcases addr with addrEq | addrEq | addrEq | addrEq | addrEq <;> simp [reads,addrEq]
-      · simp only [List.mem_cons,List.not_mem_nil,or_false] at addr
-        rcases addr with addrEq | addrEq | addrEq <;> simp [writes,addrEq]
 
 theorem result (base : W) (s : State) (T : SailX86.Setup) (σ : SailX86.St)
     (empty : ProcessorSlots.Empty s)

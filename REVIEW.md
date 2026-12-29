@@ -516,6 +516,33 @@ vacuously; nonzero requests retain the existing bounded-memory requirements.
 Mutation checks protect both zero-length disjunctions and prevent an added
 positivity premise from excluding the zero case.
 
+[ProcessorCloneAllocate](tests/ProcessorCloneAllocate.lean) connects the empty-vector
+allocation result to clone entry and copying for 1–128 elements. Review
+`stack_room` at the 224-byte stack boundary and the stack limit of entry RSP minus
+216. `stack_separation` derives the allocator's descriptor/count and continuation
+read conditions from the actual prologue addresses. `saved_words` must preserve
+the original request, RBX/RBP and outer return word across the heap metadata writes;
+its metadata separation is an explicit premise.
+
+Follow `ProcessorRun.runM_memory` from `Isa.Link.step_mem` through the step-count
+induction. It requires each recorded store to miss the queried byte, using modular
+address differences; it adds no non-wrapping address premise. The allocator's
+shared `locations` proof supplies the store footprint used by `preserves`.
+Twelve mutations protect this generic byte theorem and eight protect the final
+descriptor words. The existing allocator Sail statement fixtures must still pass
+after their read/write definitions move to the processor layer.
+
+Check `capacity_size`, the original-source preservation in `copied_outcome`, and
+the exact copy branch in `finished`. The source must miss every earlier write;
+source/destination disjointness applies only above 16 elements. The final statement
+exposes the restored caller state, capacity `max 4 request`, complete byte equation
+and bounded footprint. Its 87 mutations include all loaded-image and separation
+premises, the allocator's state snapshots and metadata writes, and both copy paths.
+The 180 Sail mutations additionally protect the original memory image, page and
+feature premises, permissions, relation and bounded setup. These proofs do not
+establish ownership or block size/alignment, and the bounded witness retains the
+execution theorem's structural premises.
+
 [ProcessorUnary.result](tests/ProcessorUnary.lean) proves the complete
 278-byte, 87-instruction unary routine with the reviewed processor extension.
 In [the machine proof](tests/ProcessorUnaryMachine.lean), `linked` connects
@@ -625,7 +652,7 @@ fuel failure in the original arithmetic certificate. Its exponent premise
 and arbitrary mantissa must remain unchanged. Six
 [SailFloatClaims](tests/SailFloatClaims.lean) mutations protect the statement.
 The Sail runner exports all 23 names in its checked statement/axiom record
-and the sixty-eight runtime execution and witness claims. Con-leche accepts their 34,858
+and the seventy runtime execution and witness claims. Con-leche accepts their 35,003
 declarations in verified mode, including `simulates`, `walks`, state witnesses
 and call-contract corollaries. The feature vocabulary now also includes LZCNT;
 review its meaning and the extended enabled/disabled witnesses. The new TZCNT

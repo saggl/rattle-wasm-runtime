@@ -250,4 +250,91 @@ theorem result (base : W) (s : State) (u : Nat → Loc → W)
         BitVec.sub_add_cancel] using h.1
 
 #print axioms result
+
+def stores (base : W) (s : State) : List W :=
+  [s.reg 4-16,s.reg 4-8,s.reg 4-24,s.reg 4-48,s.reg 4-64,
+    page base s+16,page base s+24,s.reg 7,s.reg 7+8,s.reg 7+16]
+
+def reads (base : W) (s : State) : List W :=
+  [s.reg 7,s.reg 7+8,s.reg 7+16,
+   ProcessorHeap.tlsAddress (heapBase base) (view base s),ProcessorHeap.binAddress (heapBase base) (view base s),
+   page base s+16,block base s,page base s+24,s.reg 4-64,s.reg 4-48,s.reg 4-24,s.reg 4-16,s.reg 4-8,s.reg 4]
+
+theorem locations (base : W) (s : State) (e : Event) (h : Access base s e) :
+    e.size = 0 ∨ (e.size = 8 ∧ e.addr ∈ if e.isStore then stores base s else reads base s) := by
+  have sp : (growthOutput base s).reg 4 = s.reg 4-48 := rfl
+  have inner : (ProcessorResizeOrAbort.entryOutput (wrapperBase base) (growthOutput base s)).reg 4 = s.reg 4-64 := by
+    rw [ProcessorResizeOrAbort.entry_sp,sp]
+    bv_omega
+  have call : (growthOutput base s).reg 4-16 = s.reg 4-64 := by rw [sp]; bv_omega
+  rcases h with ⟨h,_⟩ | h | ⟨h,_⟩
+  · rcases h with ⟨zero,_⟩ | ⟨size,addr⟩
+    · exact Or.inl zero
+    · refine Or.inr ⟨size,?_⟩
+      cases st : e.isStore <;> simp only [st,Bool.false_eq_true,↓reduceIte] at addr ⊢
+      · simp only [List.mem_cons,List.not_mem_nil,or_false] at addr
+        rcases addr with addrEq | addrEq | addrEq <;> simp [reads,addrEq]
+      · simp only [List.mem_cons,List.not_mem_nil,or_false] at addr
+        rcases addr with addrEq | addrEq | addrEq | addrEq <;> simp [stores,addrEq]
+  · rcases h with ⟨h,_⟩ | h | ⟨h,_⟩
+    · rcases h with ⟨zero,_⟩ | ⟨size,store,addr⟩
+      · exact Or.inl zero
+      · exact Or.inr ⟨size,by rw [store,addr,call]; simp [stores]⟩
+    · rcases h with ⟨zero,_⟩ | ⟨h,_⟩
+      · exact Or.inl zero
+      · rcases h with ⟨zero,_⟩ | ⟨size,addr⟩
+        · exact Or.inl zero
+        · refine Or.inr ⟨size,?_⟩
+          change (if e.isStore then e.addr ∈ [page base s+16,page base s+24]
+            else e.addr ∈ [ProcessorHeap.tlsAddress (heapBase base) (view base s),ProcessorHeap.binAddress (heapBase base) (view base s),
+              page base s+16,block base s,page base s+24,
+              (ProcessorResizeOrAbort.entryOutput (wrapperBase base) (growthOutput base s)).reg 4]) at addr
+          rw [inner] at addr
+          cases st : e.isStore <;> simp only [st,Bool.false_eq_true,↓reduceIte] at addr ⊢
+          · simp only [List.mem_cons,List.not_mem_nil,or_false] at addr
+            rcases addr with addrEq | addrEq | addrEq | addrEq | addrEq | addrEq <;> simp [reads,addrEq]
+          · simp only [List.mem_cons,List.not_mem_nil,or_false] at addr
+            rcases addr with addrEq | addrEq <;> simp [stores,addrEq]
+    · rcases h with ⟨zero,_⟩ | ⟨size,store,addr⟩
+      · exact Or.inl zero
+      · exact Or.inr ⟨size,by rw [store,addr,sp]; simp [reads]⟩
+  · rcases h with ⟨zero,_⟩ | ⟨size,addr⟩
+    · exact Or.inl zero
+    · refine Or.inr ⟨size,?_⟩
+      cases st : e.isStore <;> simp only [st,Bool.false_eq_true,↓reduceIte] at addr ⊢
+      · simp only [List.mem_cons,List.not_mem_nil,or_false] at addr
+        rcases addr with addrEq | addrEq | addrEq | addrEq | addrEq <;> simp [reads,addrEq]
+      · simp only [List.mem_cons,List.not_mem_nil,or_false] at addr
+        rcases addr with addrEq | addrEq | addrEq <;> simp [stores,addrEq]
+
+
+theorem store_address (base : W) (s : State) (e : Event)
+    (access : Access base s e) (store : e.isStore = true) :
+    e.size = 0 ∨ (e.size = 8 ∧ e.addr ∈ stores base s) := by
+  rcases locations base s e access with zero | ⟨size,addr⟩
+  · exact Or.inl zero
+  · exact Or.inr ⟨size,by simpa only [store,↓reduceIte] using addr⟩
+
+theorem final_words (base : W) (s : State) :
+    (finalMemory base s).word (s.reg 7) 8 0 = block base s ∧
+    (finalMemory base s).word (s.reg 7+8) 8 0 = ProcessorSlots.growthWanted s ∧
+    (finalMemory base s).word (s.reg 7+16) 8 0 = s.reg 6 := by
+  unfold finalMemory
+  refine ⟨?_,?_,ProcessorRun.word_write _ _ _⟩
+  · rw [ProcessorRun.word_outside _ _ _ _ (by intro j hj; bv_omega),
+      ProcessorRun.word_outside _ _ _ _ (by intro j hj; bv_omega),ProcessorRun.word_write]
+  · rw [ProcessorRun.word_outside _ _ _ _ (by intro j hj; bv_omega),ProcessorRun.word_write]
+
+theorem preserves (base : W) (s out : State) (n : Nat) (u : Nat → Loc → W) (es : List Event)
+    (ran : runM X86.fetch Observer.standard n u s = some (out,es))
+    (access : ∀ e ∈ es, Access base s e) (a : W)
+    (outside : ∀ p ∈ stores base s, 8 ≤ (a-p).toNat) : out.mem a = s.mem a := by
+  apply ProcessorRun.runM_memory ran
+  intro e he store
+  rcases store_address base s e (access e he) store with zero | ⟨size,addr⟩
+  · rw [zero]; exact Nat.zero_le _
+  · rw [size]; exact outside e.addr addr
+
+#print axioms final_words
+
 end ProcessorSlotsAllocate

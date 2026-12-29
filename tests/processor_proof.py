@@ -16,7 +16,7 @@ from processor_model import baseline, extension
 
 
 ROOT = Path(__file__).resolve().parents[1]
-THEOREMS = ["argumentsDecoded", "relocationDecoded", "ProcessorRun.run_loaded", "ProcessorRun.run_inside",
+THEOREMS = ["argumentsDecoded", "relocationDecoded", "ProcessorRun.run_loaded", "ProcessorRun.run_inside", "ProcessorRun.runM_memory",
             "ProcessorArguments.result", "ProcessorArguments.traced", "ProcessorRelocate.result", "ProcessorRelocate.traced",
             "ProcessorResolution.result", "ProcessorResolution.resolves",
             "ProcessorResolution.traced", "ProcessorResolution.traced_resolves",
@@ -34,7 +34,7 @@ THEOREMS = ["argumentsDecoded", "relocationDecoded", "ProcessorRun.run_loaded", 
             "ProcessorResize.rejects", "ProcessorResizeEnter.enters",
             "ProcessorHeap.result", "ProcessorHeap.bin_spec", "ProcessorHeap.metadata", "ProcessorResizeHeap.result",
             "ProcessorResizeOrAbort.enters", "ProcessorResizeOrAbort.resumes", "ProcessorResizeOrAbort.entry_register", "ProcessorResizeOrAbort.entry_sp", "ProcessorResizeOrAbort.entry_memory", "ProcessorResizeOrAbort.entry_return", "ProcessorResizeOrAbort.entry_outer_return", "ProcessorResizeOrAbort.entry_loaded",
-            "ProcessorResizeOrAbortAllocate.result", "ProcessorSlotsAllocate.allocated", "ProcessorSlotsAllocate.result", "ProcessorCopy.result", "ProcessorCopy.memory_spec", "ProcessorCopyReturn.result", "ProcessorCopyFinish.result", "ProcessorCopySelect.result", "ProcessorCloneEnter.enters", "ProcessorCloneEnter.stack", "ProcessorCloneEnter.loaded_image", "ProcessorCloneReserve.result", "ProcessorCloneResume.result", "ProcessorCloneReserve.stack", "ProcessorCloneReserve.loaded_image", "ProcessorCloneResume.zero", "ProcessorCloneZero.exact_state", "ProcessorCloneZero.restores", "ProcessorCloneZero.result"]
+            "ProcessorResizeOrAbortAllocate.result", "ProcessorSlotsAllocate.allocated", "ProcessorSlotsAllocate.result", "ProcessorSlotsAllocate.final_words", "ProcessorCopy.result", "ProcessorCopy.memory_spec", "ProcessorCopyReturn.result", "ProcessorCopyFinish.result", "ProcessorCopySelect.result", "ProcessorCloneEnter.enters", "ProcessorCloneEnter.stack", "ProcessorCloneEnter.loaded_image", "ProcessorCloneReserve.result", "ProcessorCloneResume.result", "ProcessorCloneReserve.stack", "ProcessorCloneReserve.loaded_image", "ProcessorCloneResume.zero", "ProcessorCloneZero.exact_state", "ProcessorCloneZero.restores", "ProcessorCloneZero.result"]
 BYTE_THEOREMS = [f"ProcessorByte.{name}" for name in ("decoded", "rejects", "cmp_effect", "test_effect")]
 MOVUPS_THEOREMS = [f"ProcessorMovups.{name}" for name in
                    ("decoded", "rejects", "load_effect", "store_effect", "register_effect")]
@@ -333,12 +333,15 @@ def main():
                      ("ProcessorCopyWideSpec", ["ProcessorCopyWideSpec.memory"]),
                      ("ProcessorCopyWide", ["ProcessorCopyWide.result", "ProcessorCopyWide.run", "ProcessorCopyWide.loop_memory",
                                             "ProcessorCopyWide.memory_spec", "ProcessorCopyWide.loop_counter", "ProcessorCopyWide.output_memory"]),
-                     ("ProcessorCopyWideBody", ["ProcessorCopyWideBody.result"]),
                      ("ProcessorCopyBody", ["ProcessorCopyBody.result"]),
+                     ("ProcessorCopyWideBody", ["ProcessorCopyWideBody.result"]),
                      ("ProcessorCloneWithin", ["ProcessorCloneWithin.result", "ProcessorCloneWithin.footprint",
                                                "ProcessorCloneWithin.byte_count_bounded"]),
                      ("ProcessorCloneWide", ["ProcessorCloneWide.result"]),
-                     ("ProcessorCloneCapacity", ["ProcessorCloneCapacity.result"])] if extended else []
+                     ("ProcessorCloneCapacity", ["ProcessorCloneCapacity.result"]),
+                     ("ProcessorCloneAllocate", ["ProcessorCloneAllocate.reserve", "ProcessorCloneAllocate.saved_words",
+                                                "ProcessorCloneAllocate.capacity_size", "ProcessorCloneAllocate.footprint",
+                                                "ProcessorCloneAllocate.result"])] if extended else []
         theorems = [*THEOREMS, *coverage_claims, *[name for _, names in additions for name in names]]
         (work / "ProcessorCoverage.lean").write_text(inventory)
         for module, source in relocation_sources().items():
@@ -362,7 +365,7 @@ def main():
         subprocess.run([*lean, "-o", work / "Relocate.olean",
                         work / "Relocate.lean"], env=env, check=True)
         for module, claims in [("Processor", ["relocationDecoded", "argumentsDecoded"]),
-                               ("ProcessorRun", ["ProcessorRun.run_loaded", "ProcessorRun.run_inside"]),
+                               ("ProcessorRun", ["ProcessorRun.run_loaded", "ProcessorRun.run_inside", "ProcessorRun.runM_memory"]),
                                ("ProcessorArguments", ["ProcessorArguments.traced", "ProcessorArguments.result"]),
                                ("ProcessorMemory", []),
                                ("ProcessorRelocate", ["ProcessorRelocate.traced", "ProcessorRelocate.result"]),
@@ -387,7 +390,7 @@ def main():
                                ("ProcessorResizeHeap", ["ProcessorResizeHeap.result"]),
                                ("ProcessorResizeOrAbort", ['ProcessorResizeOrAbort.enters', 'ProcessorResizeOrAbort.resumes', 'ProcessorResizeOrAbort.entry_register', 'ProcessorResizeOrAbort.entry_sp', 'ProcessorResizeOrAbort.entry_memory', 'ProcessorResizeOrAbort.entry_return', 'ProcessorResizeOrAbort.entry_outer_return', 'ProcessorResizeOrAbort.entry_loaded']),
                                ("ProcessorResizeOrAbortAllocate", ["ProcessorResizeOrAbortAllocate.result"]),
-                               ("ProcessorSlotsAllocate", ["ProcessorSlotsAllocate.allocated", "ProcessorSlotsAllocate.result"]),
+                               ("ProcessorSlotsAllocate", ["ProcessorSlotsAllocate.allocated", "ProcessorSlotsAllocate.result", "ProcessorSlotsAllocate.final_words"]),
                                ("ProcessorCopy", ["ProcessorCopy.result", "ProcessorCopy.memory_spec"]),
                                ("ProcessorCopySelect", ["ProcessorCopySelect.result"]),
                                ("ProcessorCloneEnter", ["ProcessorCloneEnter.enters", "ProcessorCloneEnter.stack", "ProcessorCloneEnter.loaded_image"]),
@@ -433,6 +436,8 @@ def check_claims(lean, env, extended):
         check_clone_within_claims(lean, env)
         check_clone_wide_claims(lean, env)
         check_clone_capacity_claims(lean, env)
+        check_clone_allocate_claims(lean, env)
+    check_allocation_memory_claims(lean, env)
     check_slots_allocate_claims(lean, env)
     check_resize_wrapper_claims(lean, env)
     check_heap_claims(lean, env, extended)
@@ -2508,6 +2513,137 @@ def check_clone_capacity_claims(lean, env):
  ('≤ 16 then ProcessorCopyReturn.output', '≤ 17 then ProcessorCopyReturn.output'),
  ('then ProcessorCloneZero.exactOutput base s', 'then s'),
  ('ProcessorCopyWideBody.copied base', 'ProcessorCopyBody.copied base')])
+
+
+def check_allocation_memory_claims(lean, env):
+    check_statement(lean, env, "ProcessorRunMemoryClaims", [
+        ("runM fetch o n u s = some", "runM fetch o (n+1) u s = some"),
+        ("runM fetch o n u s = some", "runM X86.fetch o n u s = some"),
+        ("runM fetch o n u s = some", "runM fetch Observer.standard n u s = some"),
+        ("runM fetch o n u s = some", "runM fetch o n u out = some"),
+        ("some (out,es)", "some (out,[])"),
+        ("∀ (a : W),", "∀ (a : W), a = 0 →"),
+        ("∀ e ∈ es,", "∀ e ∈ es.tail,"),
+        ("e.isStore = true →", "e.isStore = false →"),
+        ("e.size ≤", "e.size-1 ≤"),
+        ("(a-e.addr).toNat", "(a+e.addr).toNat"),
+        ("out.mem a = s.mem a", "s.mem a = s.mem a"),
+        ("out.mem a = s.mem a", "out.mem (a+1) = s.mem a"),
+    ])
+    check_statement(lean, env, "ProcessorSlotsAllocateMemoryClaims", [
+        ("(s.reg 7) 8 [ProcessorSlotsAllocate.block base s]", "(s.reg 7) 4 [ProcessorSlotsAllocate.block base s]"),
+        ("(s.reg 7+8) 8 [ProcessorSlots.growthWanted s]", "(s.reg 7+16) 8 [ProcessorSlots.growthWanted s]"),
+        ("(s.reg 7+16) 8 [s.reg 6]", "(s.reg 7+16) 8 [s.reg 2]"),
+        ("m.word (s.reg 7) 8 0", "m.word (s.reg 7) 4 0"),
+        ("m.word (s.reg 7+8) 8 0", "m.word (s.reg 7+16) 8 0"),
+        ("m.word (s.reg 7+16) 8 0", "m.word (s.reg 7+8) 8 0"),
+        ("8 0 = s.reg 6", "8 0 = s.reg 2"),
+        ("example : ∀ (base : W) (s : State),", "example : ∀ (base : W) (s : State), s.reg 7 = 0 →"),
+    ])
+
+
+def clone_allocate_statement_mutations():
+    """Protect entry, real allocation, copy, frame effects and original-source bytes."""
+    return [('∀ (_image :', '∀ (_fixed : base = 0) (_image :'),
+ ('(_image : ∀ i v, ProcessorCopy.bs[i]? = some v → s.mem (base+BitVec.ofNat 64 i) = v)', '(_image : True)'),
+ ('(_pc : s.rip = base)', '(_pc : s.rip = base+1)'),
+ ('224 ≤ (s.reg 4).toNat', '216 ≤ (s.reg 4).toNat'),
+ ('(s.reg 4).toNat < 2^63', '(s.reg 4).toNat < 2^64'),
+ ('(s.reg 15).toNat ≤ (s.reg 4).toNat-216', '(s.reg 15).toNat ≤ (s.reg 4).toNat-208'),
+ ('(_descriptor : ∀ a ∈ [s.reg 4-8,s.reg 4-16,s.reg 4-24],', '(_descriptor : ∀ a ∈ [s.reg 4-8,s.reg 4-16],'),
+ ('∀ off ∈ [0,8,16], ∀ j < 8,', '∀ off ∈ [0,8,16], ∀ j < 7,'),
+ ('(_slots : ∀ i v, ProcessorSlots.bs[i]? = some v → s.mem (sb+BitVec.ofNat 64 i) = v)', '(_slots : True)'),
+ ('(_slotsCode : ∀ a ∈ initialStores, ∀ i < 177,', '(_slotsCode : ∀ a ∈ initialStores, ∀ i < 176,'),
+ ('(_empty : s.mem.word (s.reg 7+16) 8 0 = 0 ∧ s.mem.word (s.reg 7+8) 8 0 = 0)', '(_empty : True)'),
+ ('s.mem.word (s.reg 7+16) 8 0 = 0', 's.mem.word (s.reg 7+16) 8 0 = 1'),
+ ('s.mem.word (s.reg 7+8) 8 0 = 0', 's.mem.word (s.reg 7+8) 8 0 = 1'),
+ ('(_positive : 0 < (s.reg 2).toNat)', '(_positive : 0 ≤ (s.reg 2).toNat)'),
+ ('(_small : (s.reg 2).toNat ≤ 128)', '(_small : (s.reg 2).toNat ≤ 129)'),
+ ('let slot := ProcessorCloneEnter.output base s', 'let slot := ProcessorCloneEnter.output (base+1) s'),
+ ('let sb := base+992', 'let sb := base+991'),
+ ('let wb := sb-21808', 'let wb := sb-21800'),
+ ('let hb := wb+48-3872', 'let hb := wb+48-3864'),
+ ('let entered := ProcessorSlots.growthOutput sb slot',
+  'let entered := ProcessorSlots.growthOutput (sb+1) slot'),
+ ('let inner := ProcessorResizeOrAbort.entryOutput wb entered',
+  'let inner := ProcessorResizeOrAbort.entryOutput (wb+1) entered'),
+ ('let t := inner.reg 14+(hb+268825280)', 'let t := inner.reg 15+(hb+268825280)'),
+ ('let h := m.word t 8 0', 'let h := m.word t 4 0'),
+ ('let k := (BitVec.ofNat 64 ((inner.reg 1).toNat*8)+15) >>> 4',
+  'let k := (BitVec.ofNat 64 ((inner.reg 1).toNat*4)+15) >>> 4'),
+ ('let p := m.word (k*8+(h+32)) 8 0', 'let p := m.word (k*8+(h+24)) 8 0'),
+ ('let b := m.word (p+16) 8 0', 'let b := m.word (p+8) 8 0'),
+ ('let nxt := m.word b 8 0', 'let nxt := m.word b 4 0'),
+ ('let used := m.word (p+24) 8 0', 'let used := m.word (p+16) 8 0'),
+ ('let cap := ProcessorSlots.growthWanted slot', 'let cap := ProcessorSlots.growthWanted s'),
+ ('let size := (s.reg 2).toNat*8', 'let size := (s.reg 2).toNat*4'),
+ ('slot.reg 4-24,slot.reg 4-48,slot.reg 4-64,', 'slot.reg 4-24,slot.reg 4-48,'),
+ ('slot.reg 4-16,slot.reg 4-8,slot.reg 4]', 'slot.reg 4-16,slot.reg 4-8]'),
+ ('(m.write (p+16) 8 [nxt])', '(m.write (p+16) 4 [nxt])'),
+ ('(p+24) 8 [used+1]', '(p+24) 8 [used]'),
+ ('(slot.reg 7) 8 [b]', '(slot.reg 7) 8 [p]'),
+ ('(slot.reg 7+8) 8 [cap]', '(slot.reg 7+8) 8 [slot.reg 6]'),
+ ('(slot.reg 7+16) 8 [slot.reg 6]', '(slot.reg 7+16) 8 [0]'),
+ ('let footprint : Event → Prop := fun e => e.size = 0 ∨', 'let footprint : Event → Prop := fun e => True ∨'),
+ ('e.size = 8 ∧ e.addr ∈ if e.isStore', 'e.size = 4 ∧ e.addr ∈ if e.isStore'),
+ ('0 < e.size ∧ e.size ≤ 32', '0 < e.size ∧ e.size ≤ 16'),
+ ('(if e.isStore then b else s.reg 6)', '(if e.isStore then s.reg 6 else b)'),
+ ('(_wrapperLoaded : ∀ i v, ProcessorResizeOrAbort.bs[i]? = some v → entered.mem (wb+BitVec.ofNat 64 i) = v)',
+  '(_wrapperLoaded : True)'),
+ ('(_wrapperCode : ∀ i < 39,', '(_wrapperCode : ∀ i < 38,'),
+ ('(_resizeLoaded : ∀ i v, ProcessorResizeEnter.bs[i]? = some v → m (wb+48+BitVec.ofNat 64 i) = v)',
+  '(_resizeLoaded : True)'),
+ ('(_heapLoaded : ∀ i v, ProcessorHeap.bs[i]? = some v → m (hb+BitVec.ofNat 64 i) = v)',
+  '(_heapLoaded : True)'),
+ ('(wb+48).toNat+172 ≤ 2^64', '(wb+48).toNat+171 ≤ 2^64'),
+ ('(_local : h ≠ 0)', '(_local : True)'),
+ ('(_page : p ≠ 0)', '(_page : True)'),
+ ('(_block : b ≠ 0)', '(_block : True)'),
+ ('(_ret : ∀ a ∈ [p+16,p+24], ∀ j < 8,', '(_ret : ∀ a ∈ [p+16,p+24], ∀ j < 7,'),
+ ('(_heapCode : ∀ a ∈ [p+16,p+24], ∀ i < 392,', '(_heapCode : ∀ a ∈ [p+16,p+24], ∀ i < 391,'),
+ ('(_keepWrapper : ∀ a ∈ [p+16,p+24], ∀ i < 39,', '(_keepWrapper : ∀ a ∈ [p+16,p+24], ∀ i < 38,'),
+ ('(_keepReturn : ∀ a ∈ [p+16,p+24], ∀ j < 8,', '(_keepReturn : ∀ a ∈ [p+16,p+24], ∀ j < 7,'),
+ ('(_savedSeparate : ∀ a ∈ [slot.reg 4-64,p+16,p+24],', '(_savedSeparate : ∀ a ∈ [slot.reg 4-64,p+16],'),
+ ('(_allocatorCode : ∀ a ∈ [slot.reg 4-64,p+16,p+24], ∀ i < 177,',
+  '(_allocatorCode : ∀ a ∈ [slot.reg 4-64,p+16,p+24], ∀ i < 176,'),
+ ('(_resumeCode : ∀ a ∈ [slot.reg 7,slot.reg 7+8,slot.reg 7+16],',
+  '(_resumeCode : ∀ a ∈ [slot.reg 7,slot.reg 7+8],'),
+ ('(_reserveCode : ∀ a ∈ stores, ∀ i < 518,', '(_reserveCode : ∀ a ∈ stores, ∀ i < 517,'),
+ ('(_outer : ∀ a ∈ [p+16,p+24],', '(_outer : ∀ a ∈ [p+16],'),
+ ('∀ q ∈ [s.reg 4-24,s.reg 4-16,s.reg 4-8,s.reg 4], ∀ j < 8,',
+  '∀ q ∈ [s.reg 4-24,s.reg 4-16,s.reg 4-8,s.reg 4], ∀ j < 7,'),
+ ('(_copyCode : ∀ i < 518,', '(_copyCode : ∀ i < 517,'),
+ ('(_copyStack : ∀ a ∈ [s.reg 4-120,s.reg 4-112,s.reg 4-104,s.reg 4-16,s.reg 4-8,s.reg 4],',
+  '(_copyStack : ∀ a ∈ [s.reg 4-120,s.reg 4-112,s.reg 4-104,s.reg 4-16,s.reg 4-8],'),
+ ('(_source : ∀ j < size,', '(_source : ∀ j < size-1,'),
+ ('(_apart : 16 < (s.reg 2).toNat →', '(_apart : 15 < (s.reg 2).toNat →'),
+ ('→ ∀ j < size, size ≤', '→ ∀ j < size-1, size ≤'),
+ ('out.reg 4 = s.reg 4+8', 'out.reg 4 = s.reg 4+16'),
+ ('out.rip = s.mem.word (s.reg 4) 8 0', 'out.rip = s.mem.word (s.reg 4) 4 0'),
+ ('out.reg 0 = b', 'out.reg 0 = p'),
+ ('out.reg 2 = cap', 'out.reg 2 = s.reg 2'),
+ ('out.reg 1 = s.reg 2', 'out.reg 1 = s.reg 1'),
+ ('out.reg 5 = s.reg 5', 'out.reg 5 = s.reg 6'),
+ ('out.reg 3 = s.reg 3', 'True'),
+ ('if (a-b).toNat < size then', 'if (a-b).toNat ≤ size then'),
+ ('then s.mem (s.reg 6+(a-b)) else frame a', 'then s.mem (s.reg 3+(a-b)) else frame a'),
+ ('else frame a', 'else s.mem a'),
+ ('max 4 (s.reg 2).toNat', 'max 8 (s.reg 2).toNat'),
+ ('Observer.standard', '[]')]
+
+def check_clone_allocate_claims(lean, env):
+    check_statement(lean, env, "ProcessorCloneAllocateClaims", clone_allocate_statement_mutations() + [('some (out,es)', 'some (s,es)'),
+ ('mid.reg 4 = s.reg 4-152', 'mid.reg 4 = s.reg 4-160'),
+ ('mid.rip = base+83', 'mid.rip = base+82'),
+ ('mid.reg 3 = s.reg 6', 'mid.reg 3 = s.reg 3'),
+ ('mid.reg 5 = 0', 'mid.reg 5 = 1'),
+ ('mid.mem = frame', 'mid.mem = s.mem'),
+ ('∀ q ∈ allocatedStores, 8 ≤', '∀ q ∈ allocatedStores, 7 ≤'),
+ ('mid.mem a = slot.mem a', 'mid.mem a = s.mem a'),
+ ('if (s.reg 2).toNat ≤ 16 then', 'if (s.reg 2).toNat ≤ 17 then'),
+ ('(ProcessorCopyWideBody.copied base', '(ProcessorCopyBody.copied base'),
+ ('footprint e ∧', 'True ∧')])
+
 
 
 def check_statement(lean, env, module, mutations, cwd=None):

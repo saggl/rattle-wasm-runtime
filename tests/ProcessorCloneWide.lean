@@ -11,14 +11,6 @@ attribute [local irreducible] Mem.word Mem.write
 def CopySeparate (s : State) : Prop :=
   ∀ j < length s, length s ≤ (s.reg 6+BitVec.ofNat 64 j-destination s).toNat
 
-private theorem access (s : State) (e : Event) (h : ProcessorCopyWideBody.Access s e) :
-    ProcessorCopyBody.Access s e := by
-  rcases h with copy | ret
-  · apply Or.inl
-    rcases copy with zero | ⟨size,span⟩
-    · exact Or.inl zero
-    · exact Or.inr ⟨by omega,by omega,by rwa [size]⟩
-  · exact Or.inr ret
 
 theorem result (base : W) (s : State) (u : Nat → Loc → W)
     (loaded : (ProcessorRun.image ProcessorCopy.bs).In base s.mem) (pc : s.rip = base)
@@ -60,7 +52,7 @@ theorem result (base : W) (s : State) (u : Nat → Loc → W)
     · rcases List.mem_append.mp early with one | two
       · exact (first e one).elim Or.inl (fun h => Or.inr (Or.inl h))
       · exact Or.inr (Or.inr (Or.inl (middle e two)))
-    · exact Or.inr (Or.inr (Or.inr ⟨access _ _ (last e late).1,(last e late).2⟩))
+    · exact Or.inr (Or.inr (Or.inr ⟨ProcessorCopyWideBody.bounded_access _ _ (last e late).1,(last e late).2⟩))
   exact ⟨n+10+k,v,out,(xs++ys)++zs,Isa.Link.runM_append (Isa.Link.runM_append reserve resume) copy,
     answer,ProcessorCloneWithin.copied_outcome base s out v fits source answer.2,
     fun e he => ⟨ProcessorCloneWithin.footprint_bounded base s e fits (trace e he),trace e he⟩⟩

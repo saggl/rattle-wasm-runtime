@@ -1,4 +1,5 @@
 -- SPDX-License-Identifier: Apache-2.0
+import ProcessorCopyBody
 import ProcessorCopySelect
 import ProcessorCopyWide
 import ProcessorCopyFinish
@@ -113,6 +114,15 @@ theorem result (base : W) (s : State) (u : Nat → Loc → W)
   · have access := (returnTrace e last).1
     rw [ProcessorCopyReturn.Access,copied_sp] at access
     exact ⟨Or.inr access,(returnTrace e last).2⟩
+
+theorem bounded_access (s : State) (e : Event) (h : ProcessorCopyWideBody.Access s e) :
+    ProcessorCopyBody.Access s e := by
+  rcases h with copy | ret
+  · apply Or.inl
+    rcases copy with zero | ⟨size,span⟩
+    · exact Or.inl zero
+    · exact Or.inr ⟨by omega,by omega,by rwa [size]⟩
+  · exact Or.inr ret
 
 #print axioms result
 end ProcessorCopyWideBody

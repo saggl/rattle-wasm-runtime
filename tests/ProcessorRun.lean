@@ -255,6 +255,40 @@ theorem ret (env : Env) (s : State) (u : Loc → W) (nx : W)
   simp [Nat.mod_one]
 
 
+theorem stepM_memory {fetch : Mem → Env} {o : Observer} {u : Loc → W}
+    {s out : State} {e : Event} (ran : stepM fetch o u s = some (out,e))
+    (a : W) (outside : e.isStore = true → e.size ≤ (a-e.addr).toNat) :
+    out.mem a = s.mem a := by
+  unfold stepM step at ran
+  split at ran
+  · cases ran
+  · split at ran
+    · cases ran
+    · exact (Isa.Link.step_mem ran).2 a (fun h => Nat.not_lt.mpr (outside h))
+
+-- Bytes outside every recorded store retain their initial values.
+theorem runM_memory {fetch : Mem → Env} {o : Observer} {n : Nat}
+    {u : Nat → Loc → W} {s out : State} {es : List Event}
+    (ran : runM fetch o n u s = some (out,es)) (a : W)
+    (outside : ∀ e ∈ es, e.isStore = true → e.size ≤ (a-e.addr).toNat) :
+    out.mem a = s.mem a := by
+  induction n generalizing u s es with
+  | zero =>
+    cases ran
+    rfl
+  | succ n ih =>
+    unfold runM at ran
+    split at ran
+    · cases ran
+    · rename_i s1 e step
+      split at ran
+      · cases ran
+      · rename_i s2 rest run
+        cases ran
+        exact (ih run (fun e he => outside e (by simp [he]))).trans
+          (stepM_memory step a (outside e (by simp)))
+
 #print axioms run_loaded
 #print axioms run_inside
+#print axioms runM_memory
 end ProcessorRun

@@ -27,7 +27,7 @@ def output (base : W) (s : State) : State :=
    mem := memory base s
    rip := base+83}
 
-private theorem fields (base : W) (s : State) :
+theorem fields (base : W) (s : State) :
     ProcessorSlots.count (entered base s) = field s 16 ∧
     ProcessorSlots.capacity (entered base s) = field s 8 ∧
     (entered base s).mem.word ((entered base s).reg 4) 8 0 = base+83 := by
@@ -48,7 +48,7 @@ private theorem output_exact (base : W) (s : State) :
   simp only [ProcessorSlots.output,ProcessorSlots.memory,cnt,cap,ret,sp,addr]
   rfl
 
-private theorem entry_image (base : W) (s : State)
+theorem entry_image (base : W) (s : State)
     (image : (ProcessorRun.image ProcessorSlots.bs).In (base+992) s.mem) (code : Separate base s) :
     (ProcessorRun.image ProcessorSlots.bs).In (base+992) (entered base s).mem := by
   intro i v hv

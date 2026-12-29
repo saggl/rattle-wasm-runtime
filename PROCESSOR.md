@@ -880,8 +880,48 @@ including both size boundaries and the conditional separation premise.
 and a bounded witness. The witness requires no source or destination address
 bounds when the request is zero; its nonzero branch derives the multiplication
 bound from the source-memory limit. The earlier short and large Sail statements
-retain their signatures. Allocation growth, Linux process mappings and complete
-executable verification remain open.
+retain their signatures. The empty-vector allocation path below extends the
+composition to one growth case. Linux process mappings and complete executable
+verification remain open.
+
+## Clone execution through allocation
+
+[ProcessorCloneAllocate.result](tests/ProcessorCloneAllocate.lean) executes clone
+entry, reservation, the resize wrapper and small-bin heap allocator, continuation,
+copy and the real caller return for an initially empty vector requesting 1–128
+eight-byte elements. It returns the selected block pointer, capacity exactly
+`max 4 request` and the requested count. RSP advances by eight, RBX/RBP and the
+original return word are restored, and every destination byte comes from memory
+before clone entry. Outside the destination, the memory equation retains the
+exact prologue, allocator, heap-metadata and descriptor writes.
+
+The proof derives the allocator's pointer/count separation and continuation
+reads from the clone frame. It needs 224 bytes of stack address room and a stack
+limit at or below entry RSP minus 216. Heap metadata must preserve the outer
+saved words, and the original source must miss all prologue and allocator stores.
+Source/destination disjointness is required only above 16 elements. Code images
+and their separation are explicit, including the wrapper and heap images in the
+specified states after the actual earlier calls.
+
+`ProcessorRun.runM_memory` derives byte preservation outside all recorded stores
+from the processor's step semantics, for arbitrary fetch functions, observers,
+step counts and unspecified-value choices. `ProcessorSlotsAllocate` now owns
+its shared read/store footprint and descriptor-word lemmas; the existing Sail
+allocator statements retain their types. Twenty mutations protect the new byte
+and descriptor-word boundaries. Another 87 protect the expanded clone result,
+including the allocation writes, exact copy selection, capacity and footprint.
+
+[SailCloneAllocate](tests/SailCloneAllocate.lean) transfers this execution using
+the same 25,809-byte span from heap entry through the reservation helper. The
+clone code also lies in this span. Its bounded witness constructs a Sail setup
+with that executable span below 2 MiB and writes in 2–4 MiB, under explicit read,
+copy, flag and MXCSR limits. It retains the execution theorem's heap, stack,
+image and separation premises. Another 180 mutations protect both Sail statements.
+
+This proves a bounded empty-vector success path. It does not prove heap ownership,
+the selected block's size/alignment, nonempty resizing, larger allocations,
+heap expansion, aborts, stack-overflow handling or Linux initialization. The
+complete routine/loop count remains six.
 
 ## Byte CMP and TEST extension
 
@@ -1004,7 +1044,7 @@ bits zero. It has no vector, flag or memory writes. Eleven
 [Sail mutations](tests/SailMovmskpdClaims.lean) protect the encoding, operands,
 widths, reserved fields, bit positions and complete effect. Three coverage
 mutations protect the now-complete `Compare.code` list. The cumulative
-processor suite now rejects 1,958 statement mutations, including the trace, LZCNT, unary, division, comparison, saved-state and resize checks.
+processor suite now rejects 2,065 statement mutations, including the trace, LZCNT, unary, division, comparison, saved-state and resize checks.
 
 ## LZCNT extension
 
@@ -1206,7 +1246,7 @@ bytes; 98 lists totaling 25,794 bytes decode completely. All 22 lists
 previously blocked by MOVUPS are complete. VMOVUPS also completes `Clone.code`,
 VANDPS completes `IndirectCode.runsCode`, 32-bit DIV completes `Division.code32`,
 TZCNT plus VMOVMSKPD complete `Compare.code`, and LZCNT completes `Unary.code`.
-All 237 exported processor claims and their 12,348 declarations pass con-leche
+All 244 exported processor claims and their 12,484 declarations pass con-leche
 in verified mode. These counts establish decoder coverage and preserve the
 six routine/loop execution proofs and the function-address, global-read, call-boundary
 and reservation, resize and small-bin heap paths; they do not prove execution
@@ -1225,14 +1265,14 @@ rows, and the extended sample-encoding hash. Fifty-seven Sail statement
 mutations protect the added families and the packing theorem. Sail's system, state-relation,
 access and feature premises still apply.
 
-Con-leche independently accepts all 23 reported claims, the sixty-eight runtime execution and witness claims
-and their 34,858 declarations in verified mode. These include the general `simulates` and
+Con-leche independently accepts all 23 reported claims, the seventy runtime execution and witness claims
+and their 35,003 declarations in verified mode. These include the general `simulates` and
 `walks` theorems, decoder refinement, enabled/disabled state witnesses,
 encoding checks, and call-contract corollaries. The runner exports the names
 from the checked statement/axiom record and the runtime modules, including
-every dependency. All 138 extended Compose/SailX86 modules and eighty-three runtime
+every dependency. All 138 extended Compose/SailX86 modules and eighty-five runtime
 proof modules also pass Lean-checker replay, which uses Lean's own kernel.
-The combined Sail suite rejects 2,905 statement mutations. Each runtime witness
+The combined Sail suite rejects 3,085 statement mutations. Each runtime witness
 discharges its premises for a constructed model setup; establishing the
 correspondence for the actual Linux process remains open.
 
