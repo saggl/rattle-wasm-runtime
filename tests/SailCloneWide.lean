@@ -54,7 +54,7 @@ theorem hosted (base : W) (s : State)
       SailX86.Goes T Observer.standard (img base s) base s.mem (Footprint s) s σ es out τ ∧
       SailX86.Rel T out τ ∧ Outcome base s out := by
   have fits : (s.reg 2).toNat < 2^61 := by unfold length at sourceRoom; omega
-  apply SailCloneWithin.hosted_execution base s ?_ codeRoom readRoom stackRoom limit sourceRoom writeRoom flags mxcsr
+  apply SailCloneWithin.hosted_execution base s ?_ codeRoom readRoom stackRoom limit (Or.inr sourceRoom) (Or.inr writeRoom) flags mxcsr
   intro stack code slotsCode copyCode u
   obtain ⟨n,_,out,es,ran,_,answer,safe⟩ := ProcessorCloneWide.result base s u loaded pc stack descriptor code
     slots slotsCode room large fits copyCode copyStack source apart

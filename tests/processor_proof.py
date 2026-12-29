@@ -337,7 +337,8 @@ def main():
                      ("ProcessorCopyBody", ["ProcessorCopyBody.result"]),
                      ("ProcessorCloneWithin", ["ProcessorCloneWithin.result", "ProcessorCloneWithin.footprint",
                                                "ProcessorCloneWithin.byte_count_bounded"]),
-                     ("ProcessorCloneWide", ["ProcessorCloneWide.result"])] if extended else []
+                     ("ProcessorCloneWide", ["ProcessorCloneWide.result"]),
+                     ("ProcessorCloneCapacity", ["ProcessorCloneCapacity.result"])] if extended else []
         theorems = [*THEOREMS, *coverage_claims, *[name for _, names in additions for name in names]]
         (work / "ProcessorCoverage.lean").write_text(inventory)
         for module, source in relocation_sources().items():
@@ -431,6 +432,7 @@ def check_claims(lean, env, extended):
         check_copy_body_claims(lean, env)
         check_clone_within_claims(lean, env)
         check_clone_wide_claims(lean, env)
+        check_clone_capacity_claims(lean, env)
     check_slots_allocate_claims(lean, env)
     check_resize_wrapper_claims(lean, env)
     check_heap_claims(lean, env, extended)
@@ -2482,6 +2484,30 @@ def check_clone_wide_claims(lean, env):
  ('s.reg 2 <<< (3 : Nat)', 's.reg 2 <<< (2 : Nat)'),
  ('(s.reg 2).toNat*8', '(s.reg 2).toNat*4'),
  ('(_fits :', '(_positive : 0 < (s.reg 2).toNat) (_fits :')])
+
+
+def clone_capacity_statement_mutations():
+    # Cover all size branches, retaining overlap support for short copies.
+    common = []
+    for a, b in clone_wide_statement_mutations():
+        if a == "(_large : 16 < (s.reg 2).toNat)":
+            continue
+        if a == "(_apart : ∀ j < size,":
+            a = "(_apart : 16 < (s.reg 2).toNat → ∀ j < size,"
+            b = "(_apart : 16 < (s.reg 2).toNat → ∀ j < size-1,"
+        common.append((a, b))
+    return common + [('(_apart : 16 < (s.reg 2).toNat →', '(_apart : 15 < (s.reg 2).toNat →'),
+ ('(_source :', '(_positive : 0 < (s.reg 2).toNat) (_source :')]
+
+
+def check_clone_capacity_claims(lean, env):
+    check_statement(lean, env, "ProcessorCloneCapacityClaims", clone_capacity_statement_mutations() +
+                    clone_size_mutations() + clone_within_code_mutations() + [('some (out,es)', 'some (s,es)'),
+ ('footprint e ∧', 'True ∧'),
+ ('if s.reg 2 = 0 then', 'if s.reg 2 = 1 then'),
+ ('≤ 16 then ProcessorCopyReturn.output', '≤ 17 then ProcessorCopyReturn.output'),
+ ('then ProcessorCloneZero.exactOutput base s', 'then s'),
+ ('ProcessorCopyWideBody.copied base', 'ProcessorCopyBody.copied base')])
 
 
 def check_statement(lean, env, module, mutations, cwd=None):

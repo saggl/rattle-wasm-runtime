@@ -503,6 +503,19 @@ these claims. The bounded Sail witness derives the size bound from its memory
 limit. Its shared transfer and setup proofs preserve the existing short-path
 statements. Allocation growth remains outside this composition.
 
+[ProcessorCloneCapacity](tests/ProcessorCloneCapacity.lean) combines the zero,
+short and large cases without changing their proofs or protected statements.
+Review both branches of its exact-output expression, the common normalized
+outcome and the trace embedding for the zero path. Its request bound is
+`<2^61`, and source/destination disjointness applies only when the request
+exceeds 16 elements. Seventy processor and 150 Sail mutations protect the
+unified contracts. In [SailCloneCapacity.hosted](tests/SailCloneCapacity.lean),
+check that zero requests need no source or destination address bounds. The
+shared setup proof discharges their copy permissions and code separation
+vacuously; nonzero requests retain the existing bounded-memory requirements.
+Mutation checks protect both zero-length disjunctions and prevent an added
+positivity premise from excluding the zero case.
+
 [ProcessorUnary.result](tests/ProcessorUnary.lean) proves the complete
 278-byte, 87-instruction unary routine with the reviewed processor extension.
 In [the machine proof](tests/ProcessorUnaryMachine.lean), `linked` connects
@@ -612,7 +625,7 @@ fuel failure in the original arithmetic certificate. Its exponent premise
 and arbitrary mantissa must remain unchanged. Six
 [SailFloatClaims](tests/SailFloatClaims.lean) mutations protect the statement.
 The Sail runner exports all 23 names in its checked statement/axiom record
-and the sixty-six runtime execution and witness claims. Con-leche accepts their 34,843
+and the sixty-eight runtime execution and witness claims. Con-leche accepts their 34,858
 declarations in verified mode, including `simulates`, `walks`, state witnesses
 and call-contract corollaries. The feature vocabulary now also includes LZCNT;
 review its meaning and the extended enabled/disabled witnesses. The new TZCNT

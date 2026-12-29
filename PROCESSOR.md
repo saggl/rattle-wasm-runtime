@@ -866,9 +866,22 @@ transfers it under explicit system premises and supplies a bounded witness.
 That witness derives the multiplication bound from its source-memory limit.
 The short and large paths share the normalized copy/return contract and Sail
 transfer infrastructure; the existing protected theorem statements are unchanged.
-Together with the short and zero-request results, this covers the size cases
-within existing capacity under their stated premises. Allocation growth,
-Linux process mappings and complete executable verification remain open.
+[ProcessorCloneCapacity.result](tests/ProcessorCloneCapacity.lean) unifies all
+three request-size cases below `2^61` within existing capacity. Its exact
+final state selects the zero, short or large result, and its common outcome
+specifies the original-source byte equation, exact frame writes, result words,
+caller return and restored registers. Source/destination disjointness is
+required only above 16 elements, preserving the short path's overlap support.
+Source/frame and copy-separation conditions are vacuous for zero requests.
+
+Seventy processor and 150 Sail mutations protect this unified statement,
+including both size boundaries and the conditional separation premise.
+[SailCloneCapacity](tests/SailCloneCapacity.lean) provides the system transfer
+and a bounded witness. The witness requires no source or destination address
+bounds when the request is zero; its nonzero branch derives the multiplication
+bound from the source-memory limit. The earlier short and large Sail statements
+retain their signatures. Allocation growth, Linux process mappings and complete
+executable verification remain open.
 
 ## Byte CMP and TEST extension
 
@@ -991,7 +1004,7 @@ bits zero. It has no vector, flag or memory writes. Eleven
 [Sail mutations](tests/SailMovmskpdClaims.lean) protect the encoding, operands,
 widths, reserved fields, bit positions and complete effect. Three coverage
 mutations protect the now-complete `Compare.code` list. The cumulative
-processor suite now rejects 1,888 statement mutations, including the trace, LZCNT, unary, division, comparison, saved-state and resize checks.
+processor suite now rejects 1,958 statement mutations, including the trace, LZCNT, unary, division, comparison, saved-state and resize checks.
 
 ## LZCNT extension
 
@@ -1193,7 +1206,7 @@ bytes; 98 lists totaling 25,794 bytes decode completely. All 22 lists
 previously blocked by MOVUPS are complete. VMOVUPS also completes `Clone.code`,
 VANDPS completes `IndirectCode.runsCode`, 32-bit DIV completes `Division.code32`,
 TZCNT plus VMOVMSKPD complete `Compare.code`, and LZCNT completes `Unary.code`.
-All 236 exported processor claims and their 12,341 declarations pass con-leche
+All 237 exported processor claims and their 12,348 declarations pass con-leche
 in verified mode. These counts establish decoder coverage and preserve the
 six routine/loop execution proofs and the function-address, global-read, call-boundary
 and reservation, resize and small-bin heap paths; they do not prove execution
@@ -1212,14 +1225,14 @@ rows, and the extended sample-encoding hash. Fifty-seven Sail statement
 mutations protect the added families and the packing theorem. Sail's system, state-relation,
 access and feature premises still apply.
 
-Con-leche independently accepts all 23 reported claims, the sixty-six runtime execution and witness claims
-and their 34,843 declarations in verified mode. These include the general `simulates` and
+Con-leche independently accepts all 23 reported claims, the sixty-eight runtime execution and witness claims
+and their 34,858 declarations in verified mode. These include the general `simulates` and
 `walks` theorems, decoder refinement, enabled/disabled state witnesses,
 encoding checks, and call-contract corollaries. The runner exports the names
 from the checked statement/axiom record and the runtime modules, including
-every dependency. All 138 extended Compose/SailX86 modules and eighty-one runtime
+every dependency. All 138 extended Compose/SailX86 modules and eighty-three runtime
 proof modules also pass Lean-checker replay, which uses Lean's own kernel.
-The combined Sail suite rejects 2,755 statement mutations. Each runtime witness
+The combined Sail suite rejects 2,905 statement mutations. Each runtime witness
 discharges its premises for a constructed model setup; establishing the
 correspondence for the actual Linux process remains open.
 
