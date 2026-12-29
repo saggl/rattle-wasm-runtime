@@ -296,6 +296,23 @@ actual Linux TLS slot when R14=0. Initial heap layout, ownership, allocation
 size/alignment guarantees and fallback execution remain unproved. This adds
 a partial path, not a seventh complete routine.
 
+[ProcessorResizeHeap.result](tests/ProcessorResizeHeap.lean) composes resize
+and the small-bin allocator without a callee postcondition. Check that the
+natural byte count, alignment, R14, stack and memory facts establish the
+heap entry conditions, then follow `Isa.Link.runM_append` with the shifted
+unspecified-value sequence. The output must return through the original
+stack word and retain the exact two metadata writes and register frame.
+Forty-five statement mutations protect this combined result.
+
+[SailResizeHeap](tests/SailResizeHeap.lean) uses the original memory's 4,044-byte
+span containing both images. Its `inside` lemma proves that either original
+instruction footprint lies in that span. Bytes in the gap are unrestricted;
+the proof must not replace them with a fabricated instruction stream.
+The Sail permissions cover the span and fetch padding, and the two state
+relations remain visible. Another 112 mutations protect these conditional
+and bounded-model claims. Heap initialization, ownership and the aborting
+wrapper remain separate obligations.
+
 [ProcessorUnary.result](tests/ProcessorUnary.lean) proves the complete
 278-byte, 87-instruction unary routine with the reviewed processor extension.
 In [the machine proof](tests/ProcessorUnaryMachine.lean), `linked` connects
@@ -405,7 +422,7 @@ fuel failure in the original arithmetic certificate. Its exponent premise
 and arbitrary mantissa must remain unchanged. Six
 [SailFloatClaims](tests/SailFloatClaims.lean) mutations protect the statement.
 The Sail runner exports all 23 names in its checked statement/axiom record
-and the thirty-four runtime execution and witness claims. Con-leche accepts their 33,606
+and the thirty-six runtime execution and witness claims. Con-leche accepts their 33,632
 declarations in verified mode, including `simulates`, `walks`, state witnesses
 and call-contract corollaries. The feature vocabulary now also includes LZCNT;
 review its meaning and the extended enabled/disabled witnesses. The new TZCNT

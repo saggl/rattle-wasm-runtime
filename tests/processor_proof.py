@@ -32,7 +32,7 @@ THEOREMS = ["argumentsDecoded", "relocationDecoded", "ProcessorRun.run_loaded", 
             "ProcessorSlots.growth_count", "ProcessorSlots.returned_inputs",
             "ProcessorSlots.returned_growth", "ProcessorSlots.resumes_saved",
             "ProcessorResize.rejects", "ProcessorResizeEnter.enters",
-            "ProcessorHeap.result", "ProcessorHeap.bin_spec", "ProcessorHeap.metadata"]
+            "ProcessorHeap.result", "ProcessorHeap.bin_spec", "ProcessorHeap.metadata", "ProcessorResizeHeap.result"]
 BYTE_THEOREMS = [f"ProcessorByte.{name}" for name in ("decoded", "rejects", "cmp_effect", "test_effect")]
 MOVUPS_THEOREMS = [f"ProcessorMovups.{name}" for name in
                    ("decoded", "rejects", "load_effect", "store_effect", "register_effect")]
@@ -147,7 +147,8 @@ def heap_sources():
         raise ValueError("Missing or duplicate heap proof marker")
     data = lean_bytes((ROOT / "lean/Heap.lean").read_text(), "code")
     return {"ProcessorHeap": source.replace("-- INPUTS",
-        f"def bs : List Byte := [{', '.join(map(str, data))}].map (BitVec.ofNat 8)")}
+        f"def bs : List Byte := [{', '.join(map(str, data))}].map (BitVec.ofNat 8)"),
+            "ProcessorResizeHeap": (ROOT / "tests/ProcessorResizeHeap.lean").read_text()}
 
 
 def unary_sources():
@@ -285,7 +286,7 @@ def main():
             for module, source in {**unary_sources(), **division_sources(), **comparison_sources()}.items():
                 (work / f"{module}.lean").write_text(source)
         (work / "ProcessorSuite.lean").write_text(
-            "import ProcessorArguments\nimport ProcessorRelocate\nimport ProcessorResolution\nimport ProcessorGlobal\nimport ProcessorCall\nimport ProcessorSlots\nimport ProcessorResize\nimport ProcessorResizeEnter\nimport ProcessorHeap\nimport ProcessorCoverage\n" +
+            "import ProcessorArguments\nimport ProcessorRelocate\nimport ProcessorResolution\nimport ProcessorGlobal\nimport ProcessorCall\nimport ProcessorSlots\nimport ProcessorResize\nimport ProcessorResizeEnter\nimport ProcessorHeap\nimport ProcessorResizeHeap\nimport ProcessorCoverage\n" +
             "".join(f"import {module}\n" for module, _ in additions))
         for module, source in argument_sources().items():
             (work / f"{module}.lean").write_text(source)
@@ -320,6 +321,7 @@ def main():
                                ("ProcessorResizeEnterMachine", []),
                                ("ProcessorResizeEnter", ["ProcessorResizeEnter.enters"]),
                                ("ProcessorHeap", ["ProcessorHeap.result", "ProcessorHeap.bin_spec", "ProcessorHeap.metadata"]),
+                               ("ProcessorResizeHeap", ["ProcessorResizeHeap.result"]),
                                ("ProcessorCoverage", coverage_claims),
                                *additions,
                                ("ProcessorSuite", [])]:
@@ -916,6 +918,53 @@ def check_slots_enter_claims(lean, env):
     ])
 
 
+def resize_heap_statement_mutations():
+    """Protect the composed allocation result at both processor and Sail boundaries."""
+    return [
+        ('∀ (_empty :', '∀ (_fixed : s.reg 4 = 0) (_empty :'),
+        ('(_empty : s.reg 2 = 0)', '(_empty : True)'),
+        ('(_size : s.reg 8 = 8)', '(_size : s.reg 8 = 16)'),
+        ('0 < (s.reg 1).toNat', '0 ≤ (s.reg 1).toNat'),
+        ('≤ 128)', '≤ 129)'),
+        ('(_align : (s.reg 9).toNat ≤ 16)', '(_align : (s.reg 9).toNat ≤ 32)'),
+        ('let hb := base-3872', 'let hb := base-3864'),
+        ('let bytes := BitVec.ofNat 64 ((s.reg 1).toNat*8)', 'let bytes := BitVec.ofNat 64 ((s.reg 1).toNat*4)'),
+        ('let t := s.reg 14+(hb+268825280)', 'let t := s.reg 15+(hb+268825280)'),
+        ('let t := s.reg 14+(hb+268825280)', 'let t := s.reg 14+(hb+268825288)'),
+        ('let h := s.mem.word t 8 0', 'let h := s.mem.word t 4 0'),
+        ('let k := (bytes+15) >>> 4', 'let k := (bytes+7) >>> 4'),
+        ('let k := (bytes+15) >>> 4', 'let k := (bytes+15) >>> 3'),
+        ('let p := s.mem.word (k*8+(h+32)) 8 0', 'let p := s.mem.word (k*8+(h+24)) 8 0'),
+        ('let b := s.mem.word (p+16) 8 0', 'let b := s.mem.word (p+8) 8 0'),
+        ('let nxt := s.mem.word b 8 0', 'let nxt := s.mem.word b 4 0'),
+        ('let used := s.mem.word (p+24) 8 0', 'let used := s.mem.word (p+16) 8 0'),
+        ('(_loaded : ∀ i v, ProcessorResizeEnter.bs[i]? = some v → s.mem (base+BitVec.ofNat 64 i) = v)', '(_loaded : True)'),
+        ('(_heapLoaded : ∀ i v, ProcessorHeap.bs[i]? = some v → s.mem (hb+BitVec.ofNat 64 i) = v)', '(_heapLoaded : True)'),
+        ('(_pc : s.rip = base)', '(_pc : s.rip = base+1)'),
+        ('(_local : h ≠ 0)', '(_local : True)'),
+        ('(_page : p ≠ 0)', '(_page : True)'),
+        ('(_block : b ≠ 0)', '(_block : True)'),
+        ('(_ret : ∀ a ∈ [p+16,p+24],', '(_ret : ∀ a ∈ [p+16],'),
+        ('(_ret : ∀ a ∈ [p+16,p+24], ∀ j < 8,', '(_ret : ∀ a ∈ [p+16,p+24], ∀ j < 7,'),
+        ('Observer.standard', '[]'),
+        ('out.reg 0 = 0', 'out.reg 0 = 1'),
+        ('out.reg 2 = b', 'out.reg 2 = p'),
+        ('out.reg 4 = s.reg 4+8', 'out.reg 4 = s.reg 4+16'),
+        ('out.rip = s.mem.word (s.reg 4) 8 0', 'out.rip = s.mem.word (s.reg 4) 4 0'),
+        ('(s.mem.write (p+16) 8 [nxt])', '(s.mem.write (p+16) 4 [nxt])'),
+        ('.write (p+24) 8 [used+1]', '.write (p+24) 8 [used+2]'),
+        ('(out.reg 6).toNat = (s.reg 1).toNat*8', '(out.reg 6).toNat = (s.reg 1).toNat*4'),
+        ('[0,1,2,4,6,7,8,9,10,16,17,18,19]', '[0,1,2,4,6,7,8,9,10,14,16,17,18,19]'),
+        ('(e.size = 0 ∧ (e.rip-base).toNat < 172)', '(e.size = 8 ∧ (e.rip-base).toNat < 172)'),
+        ('(e.rip-base).toNat < 172', '(e.rip-base).toNat < 171'),
+        ('e.isStore = false', 'True'),
+        ('e.size = 8 ∧', 'e.size = 16 ∧'),
+        ('then e.addr ∈ [p+16,p+24]', 'then True'),
+        ('else e.addr ∈ [t,k*8+(h+32),p+16,b,p+24,s.reg 4]', 'else True'),
+        ('(e.rip-hb).toNat < 392', '(e.rip-hb).toNat < 391'),
+    ]
+
+
 def heap_statement_mutations():
     """Shared expanded execution statement, also protected at the Sail boundary."""
     return [
@@ -959,6 +1008,12 @@ def heap_statement_mutations():
 
 
 def check_heap_claims(lean, env, extended):
+    check_statement(lean, env, "ProcessorResizeHeapClaims", resize_heap_statement_mutations() + [
+        ('base.toNat + 172 ≤', 'base.toNat + 171 ≤'),
+        ('(_code : ∀ a ∈ [p+16,p+24],', '(_code : ∀ a ∈ [p+16],'),
+        ('∀ i < 392, 8 ≤', '∀ i < 391, 8 ≤'),
+        ('∀ i < 392, 8 ≤', '∀ i < 392, 7 ≤'),
+    ])
     check_statement(lean, env, "ProcessorHeapClaims", heap_statement_mutations() + [
         ('∀ i < 392, 8 ≤', '∀ i < 391, 8 ≤'),
         ('∀ i < 392, 8 ≤', '∀ i < 392, 7 ≤'),

@@ -2002,13 +2002,17 @@ workflow runs two additional checks inspired by
   usage words, and preserves all other memory. Its Sail transfer retains
   explicit page, state and feature premises. Heap initialization, ownership,
   block size/alignment guarantees and fallback paths remain open.
+  [ProcessorResizeHeap](tests/ProcessorResizeHeap.lean) composes resize with
+  that allocation path for empty vectors of up to 128 eight-byte elements,
+  including the real tail jump and return. Its Sail transfer retains those
+  same heap assumptions and explicit system permissions.
   The [coverage audit](PROCESSOR.md) additionally checks all 99 native
   code lists: the pinned baseline fully decodes 61 lists. A separately built
   reviewed processor extension fully decodes 98, with the final `UD2` trap
   in one list still unsupported. Its supported prefixes contain 5,467
   instructions with defined semantics. Con-leche replays both suites. The extension includes Sail
   instruction correspondence. The native Mac checks also replay all 23 reported
-  Sail claims plus thirty-four runtime execution and witness claims and their 33,606 declarations
+  Sail claims plus thirty-six runtime execution and witness claims and their 33,632 declarations
   with con-leche, including the complete general simulation proof. Establishing
   Sail's setup premises for the actual process remains open. Decoder coverage does not
   prove execution of those routines.
