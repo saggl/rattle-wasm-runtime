@@ -190,6 +190,32 @@ def compareState (s : State) (nx : W) (w : Nat) (a b : W) : State :=
       (17, W.ofBool (W.ext (a - b) 0 w = 0)), (18, W.ext (a - b) (w-1) 1)]
     rip := nx }
 
+-- A nonnegative ordered subtraction has neither a negative result nor signed overflow.
+theorem comparison_safe (a b : W) (small : a.toNat < 2^63) (le : b.toNat ≤ a.toNat) :
+    W.ext (a-b) 63 1 ^^^ Op.eval (.ovfSub 64) a b 0 = 0 := by
+  have ba := a.isLt
+  have bb := b.isLt
+  have diff : (a-b).toNat = a.toNat-b.toNat := by rw [BitVec.toNat_sub]; omega
+  have neg : W.ext (a-b) 63 1 = 0 := by
+    simp only [W.ext,diff,Nat.shiftRight_eq_div_pow]
+    rw [Nat.div_eq_of_lt (by omega)]
+    rfl
+  have aval : W.sval a 64 = (a.toNat : Int) := by
+    simp only [W.sval,Nat.mod_eq_of_lt ba]
+    rw [ite_eq_left (by omega)]
+  have bval : W.sval b 64 = (b.toNat : Int) := by
+    simp only [W.sval,Nat.mod_eq_of_lt bb]
+    rw [ite_eq_left (by omega)]
+  have ovf : Op.eval (.ovfSub 64) a b 0 = 0 := by
+    change W.ofBool (2 * (W.sval a 64-W.sval b 64-(((0 : W).toNat % 2 : Nat) : Int)) < -(2^64 : Nat) ||
+      (2^64 : Nat) ≤ 2 * (W.sval a 64-W.sval b 64-(((0 : W).toNat % 2 : Nat) : Int))) = 0
+    rw [aval,bval]
+    simp [W.ofBool]
+    omega
+  rw [neg,ovf]
+  rfl
+
+
 def zeroState (s : State) (nx : W) : State :=
   { s with
     reg := (fun l => if l = 17 then 1 else if l = 0 ∨ l = 16 ∨ l = 18 ∨ l = 19 then 0 else s.reg l)

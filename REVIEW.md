@@ -408,8 +408,42 @@ alone is insufficient. `copied_memory` relates every selected block to the
 original source, which supplies code preservation and all saved stack words.
 `runM_append` carries the actual states and shifted unknown-value streams
 through both joins. Forty processor and 97 Sail mutations protect these
-properties and the explicit setup conditions. The preceding allocation and
-frame construction, zero-length exit and loop for larger copies remain open.
+properties and the explicit setup conditions. The following proofs supply
+frame construction and existing-capacity reservation. Allocation growth, the
+zero-length exit and loop for larger copies remain open.
+
+
+[ProcessorCloneEnter](tests/ProcessorCloneEnter.lean) derives the actual clone
+frame before the slot call. Check the first three stores against
+`DescriptorSeparate`: the descriptor is read only after those writes. Follow
+`stacked`, `loaded`, `filled` and `checked` to the normalized final state.
+The 136-byte frame plus two pushes and the CALL consume 160 bytes. `stack`
+checks both descriptor copies, saved registers, count and return addresses;
+`loaded_image` excludes all ten stores from the clone bytes. The CALL target is
+`base+992`, and its saved return is `base+83`. Fifty-seven processor and 128
+Sail mutations protect these statements. The shared signed-comparison lemma
+must retain both the nonnegative bound and the order premise. The bounded
+Sail witness supplies a writable frame but retains descriptor separation;
+it does not establish a Linux stack or execute the helper.
+
+[ProcessorCloneReserve](tests/ProcessorCloneReserve.lean) reads the helper's
+count, capacity and return word from the prologue frame. Check that its code
+separation includes both the clone and the helper at `base+992`, and that its
+room premise bounds count addition. The helper's return reaches `base+83`.
+[ProcessorCloneResume](tests/ProcessorCloneResume.lean) then executes the actual
+count check, nonzero branch, shift and address calculation. The shift's
+undefined overflow bit must remain arbitrary at the correct step index.
+
+[ProcessorCloneWithin](tests/ProcessorCloneWithin.lean) joins entry, reservation,
+continuation and the bounded copy/return proof for 1–16 elements. Trace the
+saved-stack readback and original-source preservation into `Outcome`; source
+bytes must exclude all preceding frame stores. Destination writes must preserve
+the saved descriptor, registers and return word. The full copy-body outcome
+remains in the processor result alongside the normalized caller-facing result.
+The 130 new processor mutations and 143 Sail mutations protect these contracts.
+The Sail witness spans both loaded code images and still requires the stated
+separation and existing-capacity conditions. It proves neither allocation growth
+nor the zero-length or larger-copy paths.
 
 [ProcessorUnary.result](tests/ProcessorUnary.lean) proves the complete
 278-byte, 87-instruction unary routine with the reviewed processor extension.
@@ -520,7 +554,7 @@ fuel failure in the original arithmetic certificate. Its exponent premise
 and arbitrary mantissa must remain unchanged. Six
 [SailFloatClaims](tests/SailFloatClaims.lean) mutations protect the statement.
 The Sail runner exports all 23 names in its checked statement/axiom record
-and the fifty-two runtime execution and witness claims. Con-leche accepts their 34,235
+and the fifty-six runtime execution and witness claims. Con-leche accepts their 34,235
 declarations in verified mode, including `simulates`, `walks`, state witnesses
 and call-contract corollaries. The feature vocabulary now also includes LZCNT;
 review its meaning and the extended enabled/disabled witnesses. The new TZCNT

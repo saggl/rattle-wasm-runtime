@@ -117,30 +117,6 @@ private theorem step31 (base : W) (s : State) (u : Loc → W) (pc : s.rip = base
   rw [pc]
   exact h
 
--- A nonnegative ordered subtraction has neither a negative result nor signed overflow.
-private theorem comparison_safe (a b : W) (small : a.toNat < 2^63) (le : b.toNat ≤ a.toNat) :
-    W.ext (a-b) 63 1 ^^^ Op.eval (.ovfSub 64) a b 0 = 0 := by
-  have ba := a.isLt
-  have bb := b.isLt
-  have diff : (a-b).toNat = a.toNat-b.toNat := by rw [BitVec.toNat_sub]; omega
-  have neg : W.ext (a-b) 63 1 = 0 := by
-    simp only [W.ext,diff,Nat.shiftRight_eq_div_pow]
-    rw [Nat.div_eq_of_lt (by omega)]
-    rfl
-  have aval : W.sval a 64 = (a.toNat : Int) := by
-    simp only [W.sval,Nat.mod_eq_of_lt ba]
-    rw [ite_eq_left (by omega)]
-  have bval : W.sval b 64 = (b.toNat : Int) := by
-    simp only [W.sval,Nat.mod_eq_of_lt bb]
-    rw [ite_eq_left (by omega)]
-  have ovf : Op.eval (.ovfSub 64) a b 0 = 0 := by
-    change W.ofBool (2 * (W.sval a 64-W.sval b 64-(((0 : W).toNat % 2 : Nat) : Int)) < -(2^64 : Nat) ||
-      (2^64 : Nat) ≤ 2 * (W.sval a 64-W.sval b 64-(((0 : W).toNat % 2 : Nat) : Int))) = 0
-    rw [aval,bval]
-    simp [W.ofBool]
-    omega
-  rw [neg,ovf]
-  rfl
 
 def StackRoom (s : State) : Prop :=
   8 ≤ (s.reg 4).toNat ∧ (s.reg 4).toNat < 2^63 ∧ (s.reg 15).toNat ≤ (s.reg 4).toNat-8
@@ -179,7 +155,7 @@ private theorem entry_run (base : W) (s : State) (pc : s.rip = base) (room : Sta
       have := room.1
       change (2^64-8+(s.reg 4).toNat)%2^64 = (s.reg 4).toNat-8
       omega
-    apply comparison_safe
+    apply ProcessorRun.comparison_safe
     · rw [val]; have := room.2.1; omega
     · rw [val]; exact room.2.2
   apply RunWith.trans (RunWith.one (fun u => step0 base _ u (by simpa using pc)) (Or.inl ⟨rfl,rfl⟩))

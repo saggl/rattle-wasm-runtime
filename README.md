@@ -2028,15 +2028,23 @@ workflow runs two additional checks inspired by
   [ProcessorCopyBody](tests/ProcessorCopyBody.lean) follows the actual size-selection
   branches through those copies and the shared return for 8–128 bytes. It derives
   preservation of the loaded code and saved stack words, and bounds every copy
-  access to the source or destination interval. Entry, allocation and the larger
-  copy loop remain open.
+  access to the source or destination interval.
+  [ProcessorCloneEnter](tests/ProcessorCloneEnter.lean) separately executes the
+  prologue through the actual slot-helper CALL, with exact descriptor copies,
+  saved stack words and a Sail transfer.
+  [ProcessorCloneWithin](tests/ProcessorCloneWithin.lean) composes that prologue,
+  the real slot-helper call and return, continuation, size selection and copy
+  through the caller return for 1–16 eight-byte elements within existing capacity.
+  It derives the original return word, saved registers, updated descriptor and
+  copied bytes, with an explicit footprint and Sail correspondence. Allocation
+  growth, zero-length execution and the larger copy loop remain open.
   The [coverage audit](PROCESSOR.md) additionally checks all 100 native
   code lists: the pinned baseline fully decodes 61 lists. A separately built
   reviewed processor extension fully decodes 98, with the final `UD2` trap
   in two lists still unsupported. Its supported prefixes contain 5,477
   instructions with defined semantics. Con-leche replays both suites. The extension includes Sail
   instruction correspondence. The native Mac checks also replay all 23 reported
-  Sail claims plus fifty-two runtime execution and witness claims and their 34,235 declarations
+  Sail claims plus fifty-six runtime execution and witness claims and their 34,524 declarations
   with con-leche, including the complete general simulation proof. Establishing
   Sail's setup premises for the actual process remains open. Decoder coverage does not
   prove execution of those routines.
