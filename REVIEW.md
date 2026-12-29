@@ -313,6 +313,24 @@ relations remain visible. Another 112 mutations protect these conditional
 and bounded-model claims. Heap initialization, ownership and the aborting
 wrapper remain separate obligations.
 
+[ProcessorResizeOrAbort](tests/ProcessorResizeOrAbort.lean) follows the wrapper's
+stack check and `CALL`, then separately the success continuation. Check the
+signed comparison's bounds, the sixteen-byte stack displacement and the exact
+return word. Its helper lemmas establish memory, register and return-slot
+readback without assuming anything about the callee.
+
+[ProcessorResizeOrAbortAllocate.result](tests/ProcessorResizeOrAbortAllocate.lean)
+composes those runs with the proved resize/heap path. Loaded resize/heap bytes
+and layout values refer to the explicit memory after the wrapper's call-stack
+write. Follow preservation of the wrapper image, inner return and outer
+return through the two heap writes. Check both shifted unspecified-value
+sequences in `runM_append`. The final memory retains all three writes and RAX
+contains the selected block. The 105 processor mutations protect these
+expanded statements; another 140 protect the conditional Sail transfer and
+bounded witness. The actual ELF checks match all 39 wrapper bytes and its
+resize, stack-overflow and out-of-memory targets. The two failure paths and
+`UD2` delivery remain unproved; this is still a partial success path.
+
 [ProcessorUnary.result](tests/ProcessorUnary.lean) proves the complete
 278-byte, 87-instruction unary routine with the reviewed processor extension.
 In [the machine proof](tests/ProcessorUnaryMachine.lean), `linked` connects
@@ -402,9 +420,9 @@ conditional/hosted Sail boundaries. Caller normalization and process setup
 remain separate obligations.
 
 Before extending these proofs to another routine, consult the
-[independent coverage audit](PROCESSOR.md). It checks all 99 code lists
-used by the ELF tests. The pinned baseline records gaps in 38 lists; the
-reviewed processor extension reduces that to one.
+[independent coverage audit](PROCESSOR.md). It checks all 100 code lists
+used by the ELF tests. The pinned baseline records gaps in 39 lists; the
+reviewed processor extension reduces that to two.
 For each claim, trace `scan` from the exact literal bytes to either full
 consumption or the first rejected encoding. A supported prefix proves
 neither the semantics of its unexamined suffix nor a complete execution.
@@ -422,7 +440,7 @@ fuel failure in the original arithmetic certificate. Its exponent premise
 and arbitrary mantissa must remain unchanged. Six
 [SailFloatClaims](tests/SailFloatClaims.lean) mutations protect the statement.
 The Sail runner exports all 23 names in its checked statement/axiom record
-and the thirty-six runtime execution and witness claims. Con-leche accepts their 33,632
+and the thirty-eight runtime execution and witness claims. Con-leche accepts their 33,733
 declarations in verified mode, including `simulates`, `walks`, state witnesses
 and call-contract corollaries. The feature vocabulary now also includes LZCNT;
 review its meaning and the extended enabled/disabled witnesses. The new TZCNT

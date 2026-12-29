@@ -79,6 +79,7 @@ Resolution.callCode	117	117	22	complete
 Resolution.readCode	71	71	16	complete
 Heap.code	392	348	89	decode
 Resize.code	172	172	48	complete
+ResizeOrAbort.code	39	37	10	decode
 ResumeCode.startCode	375	153	29	decode
 ResumeCode.finishCode	1008	139	23	decode
 ResumeCode.restoreCode	651	220	43	decode

@@ -15,7 +15,7 @@ from processor_model import baseline, extension
 from processor_proof import (
     argument_sources, call_sources, check_statement, comparison_sources, division_sources,
     heap_sources, heap_statement_mutations, lookup_sources, relocation_sources, resize_sources,
-    resize_heap_statement_mutations,
+    resize_heap_statement_mutations, resize_wrapper_sources, resize_wrapper_statement_mutations,
     slots_sources, unary_sources,
 )
 from replay import check_exported
@@ -124,9 +124,9 @@ def main():
     for name in ("Compose", "SailX86"):
         config.append(f'\n[[lean_lib]]\nname = "{name}"\nglobs = ["{name}.+"]')
     runtime = {}
-    runtime_modules = ["SailUnary", "SailDivision32", "SailDivision64", "SailComparison", "SailRelocate", "SailArguments", "SailResolution", "SailGlobal", "SailCall", "SailSlots", "SailResize", "SailResizeEnter", "SailHeap", "SailResizeHeap"] if args.extension else []
+    runtime_modules = ["SailUnary", "SailDivision32", "SailDivision64", "SailComparison", "SailRelocate", "SailArguments", "SailResolution", "SailGlobal", "SailCall", "SailSlots", "SailResize", "SailResizeEnter", "SailHeap", "SailResizeHeap", "SailResizeOrAbortAllocate"] if args.extension else []
     if args.extension:
-        runtime = {**unary_sources(), **division_sources(), **comparison_sources(), **relocation_sources(), **argument_sources(), **lookup_sources(), **call_sources(), **slots_sources(), **resize_sources(), **heap_sources(),
+        runtime = {**unary_sources(), **division_sources(), **comparison_sources(), **relocation_sources(), **argument_sources(), **lookup_sources(), **call_sources(), **slots_sources(), **resize_sources(), **heap_sources(), **resize_wrapper_sources(),
                    **{name: Path(__file__).with_name(f"{name}.lean").read_text()
                       for name in ["SailReturn", *runtime_modules]}}
         for name, source in runtime.items():
@@ -154,6 +154,7 @@ def main():
         check_assumptions(runtime_claims, assumptions)
         print(assumptions, end="", flush=True)
         claims += runtime_claims
+        check_resize_wrapper_statements(env, work)
         check_heap_statements(env, work)
         check_slots_statements(env, work)
         check_call_statements(env, work)
@@ -813,6 +814,52 @@ def main():
             list(pool.map(replay, modules))
         kinds = "Compose, SailX86 and runtime" if runtime else "Compose and SailX86"
         print(f"Replayed all {len(modules)} {kinds} modules", flush=True)
+
+
+def check_resize_wrapper_statements(env, work):
+    lean = ["lake", "env", "lean", "-DwarningAsError=true"]
+    check_statement(lean, env, "SailResizeOrAbortAllocateClaims", resize_wrapper_statement_mutations() + [
+        ('(_entryCode : ∀ i < 39, 8 ≤', '(_entryCode : ∀ i < 38, 8 ≤'),
+        ('(_entryCode : ∀ i < 39, 8 ≤', '(_entryCode : ∀ i < 39, 7 ≤'),
+        ('(base+48).toNat+172 ≤', '(base+48).toNat+171 ≤'),
+        ('(_heapCode : ∀ a ∈ [p+16,p+24],', '(_heapCode : ∀ a ∈ [p+16],'),
+        ('∀ i < 392, 8 ≤', '∀ i < 391, 8 ≤'),
+        ('∀ i < 392, 8 ≤', '∀ i < 392, 7 ≤'),
+        ('(_keepCode : ∀ a ∈ [p+16,p+24],', '(_keepCode : ∀ a ∈ [p+16],'),
+        ('(_keepCode : ∀ a ∈ [p+16,p+24], ∀ i < 39,', '(_keepCode : ∀ a ∈ [p+16,p+24], ∀ i < 38,'),
+        ('let image := ProcessorRun.image (s.mem.bytes hb 4044)', 'let image := ProcessorRun.image (s.mem.bytes hb 4043)'),
+        ('let image := ProcessorRun.image (s.mem.bytes hb 4044)', 'let image := ProcessorRun.image (s.mem.bytes base 4044)'),
+        ('(s.mem.bytes hb 4044).length+14', '(s.mem.bytes hb 4044).length'),
+        ('T.can (·.x)', 'T.can (·.r)'),
+        ('SailX86.Rel T out τ ∧', 'True ∧'),
+        ('(_relation : SailX86.Rel T s σ)', '(_relation : True)'),
+        ('(_features : ∀ a, (a-hb).toNat < 4044', '(_features : ∀ a, (a-hb).toNat < 4043'),
+        ('SailX86.Has σ s.mem a)', 'True)'),
+        ('(_reads : ∀ a ∈ [t,k*8+(h+32),p+16,b,p+24,s.reg 4-16,s.reg 4],', '(_reads : ∀ a ∈ [t,k*8+(h+32),p+16,b,p+24,s.reg 4-16],'),
+        ('(_reads : ∀ a ∈ [t,k*8+(h+32),p+16,b,p+24,s.reg 4-16,s.reg 4],', '(_reads : ∀ a ∈ [t,k*8+(h+32),p+16,b,p+24,s.reg 4],'),
+        ('(_writes : ∀ a ∈ [s.reg 4-16,p+16,p+24],', '(_writes : ∀ a ∈ [p+16,p+24],'),
+        ('(_writes : ∀ a ∈ [s.reg 4-16,p+16,p+24],', '(_writes : ∀ a ∈ [s.reg 4-16,p+16],'),
+        ('∀ j < 8, T.can (·.r)', '∀ j < 7, T.can (·.r)'),
+        ('∀ j < 8, T.can (·.w)', '∀ j < 7, T.can (·.w)'),
+        ('T.can (·.w)', 'T.can (·.r)'),
+    ], cwd=work)
+    check_statement(lean, env, "SailResizeOrAbortAllocateHostedClaims", resize_wrapper_statement_mutations() + [
+        ('let image := ProcessorRun.image (s.mem.bytes hb 4044)', 'let image := ProcessorRun.image (s.mem.bytes hb 4043)'),
+        ('let image := ProcessorRun.image (s.mem.bytes hb 4044)', 'let image := ProcessorRun.image (s.mem.bytes base 4044)'),
+        ('(s.mem.bytes hb 4044).length+14', '(s.mem.bytes hb 4044).length'),
+        ('T.can (·.x)', 'T.can (·.r)'),
+        ('SailX86.Rel T out τ ∧', 'True ∧'),
+        ('hb.toNat+4044+14', 'hb.toNat+4044'),
+        ('≤ 2^21)', '≤ 2^22)'),
+        ('(_readRoom : ∀ a ∈ [t,k*8+(h+32),p+16,b,p+24,s.reg 4-16,s.reg 4],', '(_readRoom : ∀ a ∈ [t,k*8+(h+32),p+16,b,p+24,s.reg 4-16],'),
+        ('(_readRoom : ∀ a ∈ [t,k*8+(h+32),p+16,b,p+24,s.reg 4-16,s.reg 4],', '(_readRoom : ∀ a ∈ [t,k*8+(h+32),p+16,b,p+24,s.reg 4],'),
+        ('(_writeRoom : ∀ a ∈ [s.reg 4-16,p+16,p+24],', '(_writeRoom : ∀ a ∈ [p+16,p+24],'),
+        ('(_writeRoom : ∀ a ∈ [s.reg 4-16,p+16,p+24],', '(_writeRoom : ∀ a ∈ [s.reg 4-16,p+16],'),
+        ('2^21 ≤ a.toNat', '0 ≤ a.toNat'),
+        ('[Loc.cf,Loc.zf,Loc.sf,Loc.of]', '[Loc.cf,Loc.zf,Loc.sf]'),
+        ('< 2^16)', '< 2^17)'),
+        ('SailX86.Rel T s σ ∧', 'True ∧'),
+    ], cwd=work)
 
 
 def check_heap_statements(env, work):

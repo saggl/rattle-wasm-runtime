@@ -32,7 +32,9 @@ THEOREMS = ["argumentsDecoded", "relocationDecoded", "ProcessorRun.run_loaded", 
             "ProcessorSlots.growth_count", "ProcessorSlots.returned_inputs",
             "ProcessorSlots.returned_growth", "ProcessorSlots.resumes_saved",
             "ProcessorResize.rejects", "ProcessorResizeEnter.enters",
-            "ProcessorHeap.result", "ProcessorHeap.bin_spec", "ProcessorHeap.metadata", "ProcessorResizeHeap.result"]
+            "ProcessorHeap.result", "ProcessorHeap.bin_spec", "ProcessorHeap.metadata", "ProcessorResizeHeap.result",
+            "ProcessorResizeOrAbort.enters", "ProcessorResizeOrAbort.resumes", "ProcessorResizeOrAbort.entry_register", "ProcessorResizeOrAbort.entry_sp", "ProcessorResizeOrAbort.entry_memory", "ProcessorResizeOrAbort.entry_return", "ProcessorResizeOrAbort.entry_outer_return", "ProcessorResizeOrAbort.entry_loaded",
+            "ProcessorResizeOrAbortAllocate.result"]
 BYTE_THEOREMS = [f"ProcessorByte.{name}" for name in ("decoded", "rejects", "cmp_effect", "test_effect")]
 MOVUPS_THEOREMS = [f"ProcessorMovups.{name}" for name in
                    ("decoded", "rejects", "load_effect", "store_effect", "register_effect")]
@@ -138,6 +140,17 @@ def resize_sources():
         **{name: (ROOT / f"tests/{name}.lean").read_text()
            for name in ("ProcessorResize", "ProcessorResizeEnterMachine", "ProcessorResizeEnter")},
     }
+
+
+def resize_wrapper_sources():
+    """Share the full resize_or_abort image, including its unreachable trap suffix."""
+    source = (ROOT / "tests/ProcessorResizeOrAbort.lean").read_text()
+    if source.count("-- INPUTS\n") != 1:
+        raise ValueError("Missing or duplicate resize wrapper proof marker")
+    data = lean_bytes((ROOT / "lean/ResizeOrAbort.lean").read_text(), "code")
+    return {"ProcessorResizeOrAbort": source.replace("-- INPUTS",
+        f"def bs : List Byte := [{', '.join(map(str, data))}].map (BitVec.ofNat 8)"),
+            "ProcessorResizeOrAbortAllocate": (ROOT / "tests/ProcessorResizeOrAbortAllocate.lean").read_text()}
 
 
 def heap_sources():
@@ -286,11 +299,11 @@ def main():
             for module, source in {**unary_sources(), **division_sources(), **comparison_sources()}.items():
                 (work / f"{module}.lean").write_text(source)
         (work / "ProcessorSuite.lean").write_text(
-            "import ProcessorArguments\nimport ProcessorRelocate\nimport ProcessorResolution\nimport ProcessorGlobal\nimport ProcessorCall\nimport ProcessorSlots\nimport ProcessorResize\nimport ProcessorResizeEnter\nimport ProcessorHeap\nimport ProcessorResizeHeap\nimport ProcessorCoverage\n" +
+            "import ProcessorArguments\nimport ProcessorRelocate\nimport ProcessorResolution\nimport ProcessorGlobal\nimport ProcessorCall\nimport ProcessorSlots\nimport ProcessorResize\nimport ProcessorResizeEnter\nimport ProcessorHeap\nimport ProcessorResizeHeap\nimport ProcessorResizeOrAbortAllocate\nimport ProcessorCoverage\n" +
             "".join(f"import {module}\n" for module, _ in additions))
         for module, source in argument_sources().items():
             (work / f"{module}.lean").write_text(source)
-        for module, source in {**lookup_sources(), **call_sources(), **slots_sources(), **resize_sources(), **heap_sources()}.items():
+        for module, source in {**lookup_sources(), **call_sources(), **slots_sources(), **resize_sources(), **heap_sources(), **resize_wrapper_sources()}.items():
             (work / f"{module}.lean").write_text(source)
         env = {**os.environ, "LEAN_PATH": os.pathsep.join([tmp, str(model / ".lake/build/lib/lean")])}
         lean = ["lean", "-DwarningAsError=true", f"--root={work}"]
@@ -322,6 +335,8 @@ def main():
                                ("ProcessorResizeEnter", ["ProcessorResizeEnter.enters"]),
                                ("ProcessorHeap", ["ProcessorHeap.result", "ProcessorHeap.bin_spec", "ProcessorHeap.metadata"]),
                                ("ProcessorResizeHeap", ["ProcessorResizeHeap.result"]),
+                               ("ProcessorResizeOrAbort", ['ProcessorResizeOrAbort.enters', 'ProcessorResizeOrAbort.resumes', 'ProcessorResizeOrAbort.entry_register', 'ProcessorResizeOrAbort.entry_sp', 'ProcessorResizeOrAbort.entry_memory', 'ProcessorResizeOrAbort.entry_return', 'ProcessorResizeOrAbort.entry_outer_return', 'ProcessorResizeOrAbort.entry_loaded']),
+                               ("ProcessorResizeOrAbortAllocate", ["ProcessorResizeOrAbortAllocate.result"]),
                                ("ProcessorCoverage", coverage_claims),
                                *additions,
                                ("ProcessorSuite", [])]:
@@ -340,6 +355,7 @@ def main():
 
 
 def check_claims(lean, env, extended):
+    check_resize_wrapper_claims(lean, env)
     check_heap_claims(lean, env, extended)
     check_resize_claims(lean, env)
     check_slots_claims(lean, env)
@@ -915,6 +931,126 @@ def check_slots_enter_claims(lean, env):
         ('min (2^64-1)', 'min (2^64-2)'),
         ('(2*(s.mem.word', '(3*(s.mem.word'),
         ('(s.reg 7+8) 8 0).toNat)))', '(s.reg 7+16) 8 0).toNat)))'),
+    ])
+
+
+def resize_wrapper_statement_mutations():
+    """Protect the composed call, allocation and return at both model boundaries."""
+    return [
+        ('∀ (_empty :', '∀ (_fixed : s.reg 4 = 0) (_empty :'),
+        ('(_empty : s.reg 2 = 0)', '(_empty : True)'),
+        ('(_size : s.reg 8 = 8)', '(_size : s.reg 8 = 16)'),
+        ('0 < (s.reg 1).toNat', '0 ≤ (s.reg 1).toNat'),
+        ('≤ 128)', '≤ 129)'),
+        ('(_align : (s.reg 9).toNat ≤ 16)', '(_align : (s.reg 9).toNat ≤ 32)'),
+        ('(_stack : 8 ≤', '(_stack : 7 ≤'),
+        ('< 2^63 ∧', '< 2^64 ∧'),
+        ('(s.reg 15).toNat ≤', '(s.reg 14).toNat ≤'),
+        ('(s.reg 4).toNat-8)', '(s.reg 4).toNat-7)'),
+        ('let entered := entryOutput base s', 'let entered := s'),
+        ('let m := entered.mem', 'let m := s.mem'),
+        ('let hb := base+48-3872', 'let hb := base+47-3872'),
+        ('let hb := base+48-3872', 'let hb := base+48-3864'),
+        ('let t := entered.reg 14+(hb+268825280)', 'let t := entered.reg 15+(hb+268825280)'),
+        ('let t := entered.reg 14+(hb+268825280)', 'let t := entered.reg 14+(hb+268825288)'),
+        ('let h := m.word t 8 0', 'let h := m.word t 4 0'),
+        ('(entered.reg 1).toNat*8', '(entered.reg 1).toNat*4'),
+        ('+15) >>> 4', '+7) >>> 4'),
+        ('+15) >>> 4', '+15) >>> 3'),
+        ('let p := m.word (k*8+(h+32)) 8 0', 'let p := m.word (k*8+(h+24)) 8 0'),
+        ('let b := m.word (p+16) 8 0', 'let b := m.word (p+8) 8 0'),
+        ('let nxt := m.word b 8 0', 'let nxt := m.word b 4 0'),
+        ('let used := m.word (p+24) 8 0', 'let used := m.word (p+16) 8 0'),
+        ('(_loaded : ∀ i v, bs[i]? = some v → s.mem (base+BitVec.ofNat 64 i) = v)', '(_loaded : True)'),
+        ('(_resizeLoaded : ∀ i v, ProcessorResizeEnter.bs[i]? = some v → m (base+48+BitVec.ofNat 64 i) = v)', '(_resizeLoaded : True)'),
+        ('(_heapLoaded : ∀ i v, ProcessorHeap.bs[i]? = some v → m (hb+BitVec.ofNat 64 i) = v)', '(_heapLoaded : True)'),
+        ('(_pc : s.rip = base)', '(_pc : s.rip = base+1)'),
+        ('(_local : h ≠ 0)', '(_local : True)'),
+        ('(_page : p ≠ 0)', '(_page : True)'),
+        ('(_block : b ≠ 0)', '(_block : True)'),
+        ('(_ret : ∀ a ∈ [p+16,p+24],', '(_ret : ∀ a ∈ [p+16],'),
+        ('(_ret : ∀ a ∈ [p+16,p+24], ∀ j < 8,', '(_ret : ∀ a ∈ [p+16,p+24], ∀ j < 7,'),
+        ('(_keepReturn : ∀ a ∈ [p+16,p+24],', '(_keepReturn : ∀ a ∈ [p+16],'),
+        ('(_keepReturn : ∀ a ∈ [p+16,p+24], ∀ j < 8,', '(_keepReturn : ∀ a ∈ [p+16,p+24], ∀ j < 7,'),
+        ('Observer.standard', '[]'),
+        ('out.reg 0 = b', 'out.reg 0 = p'),
+        ('out.reg 2 = b', 'out.reg 2 = nxt'),
+        ('out.reg 4 = s.reg 4+8', 'out.reg 4 = s.reg 4+16'),
+        ('out.rip = s.mem.word (s.reg 4) 8 0', 'out.rip = s.mem.word (s.reg 4) 4 0'),
+        ('(m.write (p+16) 8 [nxt])', '(m.write (p+16) 4 [nxt])'),
+        ('.write (p+24) 8 [used+1]', '.write (p+24) 8 [used+2]'),
+        ('(out.reg 6).toNat = (s.reg 1).toNat*8', '(out.reg 6).toNat = (s.reg 1).toNat*4'),
+        ('[0,1,2,4,6,7,8,9,10,16,17,18,19]', '[0,1,2,4,6,7,8,9,10,14,16,17,18,19]'),
+        ('e.size = 8 ∧ e.isStore = true ∧ e.addr = s.reg 4-16', 'e.size = 8 ∧ e.isStore = true ∧ e.addr = s.reg 4-8'),
+        ('(e.size = 0 ∧ (e.rip-(base+48)).toNat < 172)', '(e.size = 8 ∧ (e.rip-(base+48)).toNat < 172)'),
+        ('(e.rip-(base+48)).toNat < 172', '(e.rip-(base+48)).toNat < 171'),
+        ('if e.isStore then e.addr ∈ [p+16,p+24]', 'if e.isStore then True'),
+        ('else e.addr ∈ [t,k*8+(h+32),p+16,b,p+24,entered.reg 4]', 'else True'),
+        ('(e.rip-hb).toNat < 392', '(e.rip-hb).toNat < 391'),
+        ('e.size = 8 ∧ e.isStore = false ∧ e.addr = s.reg 4', 'e.size = 8 ∧ e.isStore = false ∧ e.addr = s.reg 4+8'),
+    ]
+
+
+def check_resize_wrapper_claims(lean, env):
+    check_statement(lean, env, "ProcessorResizeOrAbortEnterClaims", [
+        ('∀ (_loaded :', '∀ (_fixed : s.reg 4 = 0) (_loaded :'),
+        ('(_loaded : ∀ i v, bs[i]? = some v → s.mem (base+BitVec.ofNat 64 i) = v)', '(_loaded : True)'),
+        ('(_pc : s.rip = base)', '(_pc : s.rip = base+1)'),
+        ('(_stack : 8 ≤', '(_stack : 7 ≤'),
+        ('< 2^63 ∧', '< 2^64 ∧'),
+        ('(s.reg 15).toNat ≤', '(s.reg 14).toNat ≤'),
+        ('(s.reg 4).toNat-8)', '(s.reg 4).toNat-7)'),
+        ('(_code : ∀ i < 39, 8 ≤', '(_code : ∀ i < 38, 8 ≤'),
+        ('(_code : ∀ i < 39, 8 ≤', '(_code : ∀ i < 39, 7 ≤'),
+        ('(4,s.reg 4-16)', '(4,s.reg 4-8)'),
+        ('(16,Op.eval', '(15,Op.eval'),
+        ('(.borrow 64)', '(.borrow 32)'),
+        ('(.ovfSub 64)', '(.ovfAdd 64)'),
+        ('W.ofBool (s.reg 4-8-s.reg 15=0)', 'W.ofBool (s.reg 4-8-s.reg 15=1)'),
+        ('W.ext (s.reg 4-8-s.reg 15) 63 1', 'W.ext (s.reg 4-8-s.reg 15) 31 1'),
+        ('mem := s.mem.write (s.reg 4-16) 8 [base+18]', 'mem := s.mem.write (s.reg 4-8) 8 [base+18]'),
+        ('mem := s.mem.write (s.reg 4-16) 8 [base+18]', 'mem := s.mem.write (s.reg 4-16) 4 [base+18]'),
+        ('[base+18]', '[base+17]'),
+        ('rip := base+48', 'rip := base+49'),
+        ('Observer.standard', '[]'),
+        ('e.size = 0 ∧ e.isStore = false', 'e.size = 0 ∧ True'),
+        ('e.size = 8 ∧ e.isStore = true', 'e.size = 8 ∧ e.isStore = false'),
+        ('e.size = 8 ∧ e.isStore = true', 'e.size = 4 ∧ e.isStore = true'),
+        ('e.addr = s.reg 4-16', 'e.addr = s.reg 4-8'),
+        ('(e.rip-base).toNat < 39', '(e.rip-base).toNat < 38'),
+    ])
+    check_statement(lean, env, "ProcessorResizeOrAbortResumeClaims", [
+        ('∀ (_loaded :', '∀ (_fixed : s.reg 4 = 0) (_loaded :'),
+        ('(_loaded : ∀ i v, bs[i]? = some v → s.mem (base+BitVec.ofNat 64 i) = v)', '(_loaded : True)'),
+        ('(_pc : s.rip = base+18)', '(_pc : s.rip = base+17)'),
+        ('(_success : s.reg 0 = 0)', '(_success : s.reg 0 = 1)'),
+        ('(_success : s.reg 0 = 0)', '(_success : True)'),
+        ('(0,s.reg 2)', '(0,s.reg 1)'),
+        ('(4,s.reg 4+16)', '(4,s.reg 4+8)'),
+        ('(.carry 64) (s.reg 4) 8 0', '(.carry 64) (s.reg 4) 16 0'),
+        ('(.ovfAdd 64)', '(.ovfAdd 32)'),
+        ('W.ofBool (s.reg 4+8=0)', 'W.ofBool (s.reg 4+8=1)'),
+        ('W.ext (s.reg 4+8) 63 1', 'W.ext (s.reg 4+8) 31 1'),
+        ('(17,W.ofBool', '(20,W.ofBool'),
+        ('mem := s.mem', 'mem := fun a => s.mem (a+1)'),
+        ('rip := s.mem.word (s.reg 4+8) 8 0', 'rip := s.mem.word (s.reg 4) 8 0'),
+        ('rip := s.mem.word (s.reg 4+8) 8 0', 'rip := s.mem.word (s.reg 4+8) 4 0'),
+        ('Observer.standard', '[]'),
+        ('e.size = 0 ∧ e.isStore = false', 'e.size = 0 ∧ True'),
+        ('e.size = 8 ∧ e.isStore = false', 'e.size = 8 ∧ True'),
+        ('e.size = 8 ∧ e.isStore = false', 'e.size = 4 ∧ e.isStore = false'),
+        ('e.addr = s.reg 4+8', 'e.addr = s.reg 4+16'),
+        ('(e.rip-base).toNat < 39', '(e.rip-base).toNat < 38'),
+    ])
+    check_statement(lean, env, "ProcessorResizeOrAbortAllocateClaims", resize_wrapper_statement_mutations() + [
+        ('(_entryCode : ∀ i < 39, 8 ≤', '(_entryCode : ∀ i < 38, 8 ≤'),
+        ('(_entryCode : ∀ i < 39, 8 ≤', '(_entryCode : ∀ i < 39, 7 ≤'),
+        ('(base+48).toNat+172 ≤', '(base+48).toNat+171 ≤'),
+        ('(_heapCode : ∀ a ∈ [p+16,p+24],', '(_heapCode : ∀ a ∈ [p+16],'),
+        ('∀ i < 392, 8 ≤', '∀ i < 391, 8 ≤'),
+        ('∀ i < 392, 8 ≤', '∀ i < 392, 7 ≤'),
+        ('(_keepCode : ∀ a ∈ [p+16,p+24],', '(_keepCode : ∀ a ∈ [p+16],'),
+        ('(_keepCode : ∀ a ∈ [p+16,p+24], ∀ i < 39,', '(_keepCode : ∀ a ∈ [p+16,p+24], ∀ i < 38,'),
     ])
 
 
