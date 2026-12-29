@@ -219,17 +219,17 @@ are required for this local Sail check.
 
 Keep the baseline checkout and build above. These commands create a separate
 source tree from the same Git revision and apply only the repository's
-`tests/processor-byte.patch`. Cached source is compared byte-for-byte with
+`tests/processor.patch`. Cached source is compared byte-for-byte with
 that result on every invocation; unexpected edits cause a failure. The
 content-addressed source cache is shared by the processor and Sail builds.
 
 ```sh
 PATH="$LEAN434/bin:$PATH" python3.14 -B tests/processor_proof.py \
-  --model "$model" --byte-extension "$cache/processor-extensions" \
+  --model "$model" --extension "$cache/processor-extensions" \
   --replay "$cache/sources/exporter-4.34/.lake/build/bin/lean4export"
 PATH="$LEAN434/bin:$PATH" python3.14 -B tests/sail_proof.py \
   --model "$model" --models "$cache/sail-work" \
-  --work "$cache/sail-extended" --byte-extension "$cache/processor-extensions" --replay \
+  --work "$cache/sail-extended" --extension "$cache/processor-extensions" --replay \
   --exporter "$cache/sources/exporter-4.34/.lake/build/bin/lean4export"
 ```
 

@@ -84,7 +84,7 @@ neither the semantics of its unexamined suffix nor a complete execution.
 The representative protected statements reject altered byte and
 instruction counts and any change between completion and a decoder gap.
 
-Review the four-file [byte patch](tests/processor-byte.patch) separately
+Review the four-file [byte patch](tests/processor.patch) separately
 from the pristine upstream tree. Follow its two new decoder rows through
 the general Sail family proofs, `legacyAlu_ok`, and `SailX86.simulates`.
 The existing semantics, state relation and upstream theorem statements

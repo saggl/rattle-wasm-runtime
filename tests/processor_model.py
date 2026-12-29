@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Keep the pinned processor baseline separate from the reviewed byte extension."""
+"""Keep the pinned processor baseline separate from the reviewed processor extension."""
 
 import hashlib
 import io
@@ -11,7 +11,7 @@ import tempfile
 
 
 REV = "a9d52cd52f439085d5bcb306a8c318cd258878e9"
-PATCH = Path(__file__).with_name("processor-byte.patch")
+PATCH = Path(__file__).with_name("processor.patch")
 
 
 def baseline(model):
@@ -24,7 +24,7 @@ def baseline(model):
         raise ValueError(f"Processor note has local source changes:\n{status}")
 
 
-def byte_extension(model, cache):
+def extension(model, cache):
     """Export the pinned tree, apply the patch, and verify any cached source byte-for-byte."""
     baseline(model)
     prefix = subprocess.check_output(["git", "rev-parse", "--show-prefix"], cwd=model, text=True).strip().rstrip("/")
@@ -53,5 +53,5 @@ def byte_extension(model, cache):
                 actual[relative] = path.read_bytes()
         if destination.is_symlink() or actual != expected:
             raise ValueError(f"Extended processor source differs from the pinned tree plus patch: {destination}")
-    print(f"Verified byte extension source: {digest}", flush=True)
+    print(f"Verified processor extension source: {digest}", flush=True)
     return destination

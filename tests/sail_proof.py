@@ -11,7 +11,7 @@ import re
 import subprocess
 
 from lean_proof import check_assumptions
-from processor_model import baseline, byte_extension
+from processor_model import baseline, extension
 from processor_proof import check_statement
 from replay import check_exported
 
@@ -84,21 +84,21 @@ def main():
     parser.add_argument("--models", type=Path, required=True, help="patched generated x86 and lean-sail directories")
     parser.add_argument("--work", type=Path, required=True, help="dedicated persistent build directory")
     parser.add_argument("--replay", action="store_true", help="also replay all Compose and SailX86 modules with leanchecker")
-    parser.add_argument("--byte-extension", type=Path, help="cache for the pinned model plus reviewed byte CMP/TEST patch")
+    parser.add_argument("--extension", "--byte-extension", dest="extension", type=Path, help="cache for the pinned model plus reviewed processor patch")
     parser.add_argument("--exporter", type=Path,
-                        help="replay the two added Sail family proofs with lean4export and con-leche (requires --byte-extension)")
+                        help="replay the two added Sail family proofs with lean4export and con-leche (requires --extension)")
     args = parser.parse_args()
-    if args.exporter and not args.byte_extension:
-        parser.error("--exporter requires --byte-extension")
+    if args.exporter and not args.extension:
+        parser.error("--exporter requires --extension")
     model, models, work = (p.resolve() for p in (args.model, args.models, args.work))
     version = subprocess.check_output(["lean", "--version"], text=True)
     if not version.startswith("Lean (version 4.34.1,"):
         raise ValueError(f"Expected Lean 4.34.1, got {version.strip()}")
     baseline(model)
     expected = model.parent / "results/sail-report-x86.txt"
-    if args.byte_extension:
-        model = byte_extension(model, args.byte_extension)
-        expected = Path(__file__).with_name("sail-byte-report.txt")
+    if args.extension:
+        model = extension(model, args.extension)
+        expected = Path(__file__).with_name("sail-extended-report.txt")
     generated(models, model / "sail/generated.txt")
     work.mkdir(parents=True, exist_ok=True)
     for name in ("Compose", "SailX86", "X86Ext.lean"):
@@ -114,8 +114,8 @@ def main():
     env = {**os.environ, "LEAN_NUM_THREADS": "2", "LEAN_STACK_SIZE_KB": "65520",
            "LAKE_ARTIFACT_CACHE": "false"}
     subprocess.run(["lake", "--no-cache", "build", "Compose", "SailX86"], cwd=work, env=env, check=True)
-    report(model, models, work, env, expected, bool(args.byte_extension))
-    if args.byte_extension:
+    report(model, models, work, env, expected, bool(args.extension))
+    if args.extension:
         check_statement(["lake", "env", "lean", "-DwarningAsError=true"], env, "SailByteClaims", [
             ("regF bs h.k == 7#3", "regF bs h.k == 6#3"),
             (".fin + 1", ".fin + 2"),

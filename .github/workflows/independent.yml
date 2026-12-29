@@ -45,7 +45,7 @@ jobs:
             --replay exporter/.lake/build/bin/lean4export
           python3 -B tests/processor_proof.py \
             --model notes/notes/000015-processor-model/lean \
-            --byte-extension "$RUNNER_TEMP/processor-extensions" \
+            --extension "$RUNNER_TEMP/processor-extensions" \
             --replay exporter/.lake/build/bin/lean4export
 
   replay:

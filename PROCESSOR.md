@@ -9,7 +9,7 @@ meaning with the project's handwritten block semantics.
 The baseline model revision is `a9d52cd52f439085d5bcb306a8c318cd258878e9`,
 checked with Lean 4.34.1. The [runner](tests/processor_proof.py) requires
 that exact revision and a clean processor-note source tree. The optional
-[byte extension](tests/processor-byte.patch) is applied to an exported Git
+[byte extension](tests/processor.patch) is applied to an exported Git
 tree in a separate cache, whose sources are checked byte-for-byte before
 each build. Linux CI checks both versions and retains its
 existing toolchain pins. [Apple Silicon instructions](MACOS.md) reproduce
@@ -57,7 +57,7 @@ with no operand write, memory access, jump or undefined model value. The
 model does not represent AF or PF. Nine new statement mutations protect
 these claims, bringing the extended processor suite to 29 mutations.
 
-The [extended coverage record](tests/processor_byte_coverage.tsv) proves
+The [extended coverage record](tests/processor_extended_coverage.tsv) proves
 all 97 outcomes again. It finds 3,366 instructions in 14,916 supported
 bytes; 69 lists totaling 10,225 bytes decode completely. Nine more lists
 are complete than in the baseline. Four other lists reach later gaps.
@@ -68,7 +68,7 @@ previous execution proofs, not execution correctness of the other lists.
 The patch also proves `SailX86.cmpImmByte` and `testRegByte`, installs their
 row-soundness proofs, and rebuilds the general `decode_refines`, `simulates`
 and `walks` chain. The generated Sail models remain unchanged. The separate
-[statement/axiom record](tests/sail-byte-report.txt) preserves the eleven
+[statement/axiom record](tests/sail-extended-report.txt) preserves the eleven
 upstream statements and records the two new ones, 82 legacy decoder rows,
 and the extended sample-encoding hash. Six Sail statement mutations protect
 the group selector, length, immediate extension, operand width, high-byte

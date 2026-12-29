@@ -11,7 +11,7 @@ import tempfile
 from lean_bytes import lean_bytes
 from lean_proof import argument_cases, check_assumptions
 from replay import check_exported
-from processor_model import baseline, byte_extension
+from processor_model import baseline, extension
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -32,7 +32,7 @@ def coverage(extended=False):
                     raise ValueError(f"Ambiguous native code definition: {key}")
                 inputs[key] = lean_bytes(source, name)
     cases, claims, seen = [], [], set()
-    manifest = "processor_byte_coverage.tsv" if extended else "processor_coverage.tsv"
+    manifest = "processor_extended_coverage.tsv" if extended else "processor_coverage.tsv"
     for line in (ROOT / "tests" / manifest).read_text().splitlines():
         if not line or line.startswith("#"):
             continue
@@ -62,16 +62,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", type=Path, required=True, help="note 000015's lean directory")
     parser.add_argument("--replay", type=Path, help="Lean 4.34-compatible lean4export executable")
-    parser.add_argument("--byte-extension", type=Path, help="cache for the pinned model plus reviewed byte CMP/TEST patch")
+    parser.add_argument("--extension", "--byte-extension", dest="extension", type=Path, help="cache for the pinned model plus reviewed processor patch")
     args = parser.parse_args()
     version = subprocess.check_output(["lean", "--version"], text=True)
     if not version.startswith("Lean (version 4.34.1,"):
         raise SystemExit(f"Expected Lean 4.34.1, got {version.strip()}")
     model = args.model.resolve()
     baseline(model)
-    extended = bool(args.byte_extension)
+    extended = bool(args.extension)
     if extended:
-        model = byte_extension(model, args.byte_extension)
+        model = extension(model, args.extension)
     subprocess.run(["lake", "build", "+Isa.LinkSound:olean", "+Isa.AbiLemmas:olean"], cwd=model, check=True)
     literals = []
     for module, name in [("Arguments", "arguments"), ("Relocate", "relocation")]:
@@ -149,7 +149,7 @@ def check_claims(lean, env, extended):
         ("Observer.standard", "[]"),
     ])
 
-    check_statement(lean, env, "ProcessorByteCoverageClaims" if extended else "ProcessorCoverageClaims", [
+    check_statement(lean, env, "ProcessorExtendedCoverageClaims" if extended else "ProcessorCoverageClaims", [
         ("(93, 32, .complete)", "(92, 32, .complete)"),
         ("(93, 32, .complete)", "(93, 31, .complete)"),
         ("(93, 32, .complete)", "(93, 32, .decode)"),
