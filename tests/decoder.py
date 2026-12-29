@@ -143,6 +143,7 @@ def check_native_code(executable):
     output = (lean / "Output.lean").read_text()
     writer = match("wasm::execute::write_byte", output)
     resize, _ = locate("alloc::vec::buffer::resize_or_abort")
+    match("alloc::vec::buffer::resize", (lean / "Resize.lean").read_text())
     check_target(output, "resize", writer, resize)
     dispatch = (lean / "Dispatch.lean").read_text()
     entry = match("wasm::integer::binary", dispatch, "caller")

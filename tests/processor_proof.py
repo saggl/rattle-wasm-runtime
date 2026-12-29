@@ -30,7 +30,8 @@ THEOREMS = ["argumentsDecoded", "relocationDecoded", "ProcessorRun.run_loaded", 
             "ProcessorSlots.enters_growth", "ProcessorSlots.growth_wanted_size",
             "ProcessorSlots.entry_stack", "ProcessorSlots.growth_stack",
             "ProcessorSlots.growth_count", "ProcessorSlots.returned_inputs",
-            "ProcessorSlots.returned_growth", "ProcessorSlots.resumes_saved"]
+            "ProcessorSlots.returned_growth", "ProcessorSlots.resumes_saved",
+            "ProcessorResize.rejects"]
 BYTE_THEOREMS = [f"ProcessorByte.{name}" for name in ("decoded", "rejects", "cmp_effect", "test_effect")]
 MOVUPS_THEOREMS = [f"ProcessorMovups.{name}" for name in
                    ("decoded", "rejects", "load_effect", "store_effect", "register_effect")]
@@ -122,6 +123,19 @@ def slots_sources():
     data = lean_bytes((ROOT / "lean/Clone.lean").read_text(), "slotsCode")
     return {"ProcessorSlots": source.replace("-- INPUTS",
         f"def bs : List Byte := [{', '.join(map(str, data))}].map (BitVec.ofNat 8)")}
+
+
+def resize_sources():
+    """Use the complete allocator wrapper bytes checked against its ELF symbol."""
+    source = (ROOT / "tests/ProcessorResizeMachine.lean").read_text()
+    if source.count("-- INPUTS\n") != 1:
+        raise ValueError("Missing or duplicate resize proof marker")
+    data = lean_bytes((ROOT / "lean/Resize.lean").read_text(), "code")
+    return {
+        "ProcessorResizeMachine": source.replace("-- INPUTS",
+            f"def bs : List Byte := [{', '.join(map(str, data))}].map (BitVec.ofNat 8)"),
+        "ProcessorResize": (ROOT / "tests/ProcessorResize.lean").read_text(),
+    }
 
 
 def unary_sources():
@@ -231,9 +245,7 @@ def main():
     extended = bool(args.extension)
     if extended:
         model = extension(model, args.extension)
-    targets = ["+Isa.LinkSound:olean", "+Isa.AbiLemmas:olean"]
-    if extended:
-        targets += ["+Isa.Sym.Sound:olean", "+Isa.FnTerm:olean"]
+    targets = ["+Isa.LinkSound:olean", "+Isa.AbiLemmas:olean", "+Isa.Sym.Sound:olean", "+Isa.FnTerm:olean"]
     subprocess.run(["lake", "build", *targets], cwd=model, check=True)
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
@@ -261,11 +273,11 @@ def main():
             for module, source in {**unary_sources(), **division_sources(), **comparison_sources()}.items():
                 (work / f"{module}.lean").write_text(source)
         (work / "ProcessorSuite.lean").write_text(
-            "import ProcessorArguments\nimport ProcessorRelocate\nimport ProcessorResolution\nimport ProcessorGlobal\nimport ProcessorCall\nimport ProcessorSlots\nimport ProcessorCoverage\n" +
+            "import ProcessorArguments\nimport ProcessorRelocate\nimport ProcessorResolution\nimport ProcessorGlobal\nimport ProcessorCall\nimport ProcessorSlots\nimport ProcessorResize\nimport ProcessorCoverage\n" +
             "".join(f"import {module}\n" for module, _ in additions))
         for module, source in argument_sources().items():
             (work / f"{module}.lean").write_text(source)
-        for module, source in {**lookup_sources(), **call_sources(), **slots_sources()}.items():
+        for module, source in {**lookup_sources(), **call_sources(), **slots_sources(), **resize_sources()}.items():
             (work / f"{module}.lean").write_text(source)
         env = {**os.environ, "LEAN_PATH": os.pathsep.join([tmp, str(model / ".lake/build/lib/lean")])}
         lean = ["lean", "-DwarningAsError=true", f"--root={work}"]
@@ -291,6 +303,8 @@ def main():
                                                    "ProcessorSlots.entry_stack", "ProcessorSlots.growth_stack",
                                                    "ProcessorSlots.growth_count", "ProcessorSlots.returned_inputs",
                                                    "ProcessorSlots.returned_growth", "ProcessorSlots.resumes_saved"]),
+                               ("ProcessorResizeMachine", []),
+                               ("ProcessorResize", ["ProcessorResize.rejects"]),
                                ("ProcessorCoverage", coverage_claims),
                                *additions,
                                ("ProcessorSuite", [])]:
@@ -309,6 +323,7 @@ def main():
 
 
 def check_claims(lean, env, extended):
+    check_resize_claims(lean, env)
     check_slots_claims(lean, env)
     check_call_claims(lean, env)
     check_statement(lean, env, "ProcessorRunClaims", [
@@ -882,6 +897,39 @@ def check_slots_enter_claims(lean, env):
         ('min (2^64-1)', 'min (2^64-2)'),
         ('(2*(s.mem.word', '(3*(s.mem.word'),
         ('(s.reg 7+8) 8 0).toNat)))', '(s.reg 7+16) 8 0).toNat)))'),
+    ])
+
+
+def check_resize_claims(lean, env):
+    check_statement(lean, env, "ProcessorResizeCoverageClaims", [
+        ('(172,48,.complete)', '(171,48,.complete)'),
+        ('(172,48,.complete)', '(172,47,.complete)'),
+        ('(172,48,.complete)', '(172,48,.decode)'),
+    ])
+    check_statement(lean, env, "ProcessorResizeClaims", [
+        ('(_invalid :', '(_fixed : base = 0) (_invalid :'),
+        ('2^63 ≤ (s.reg 1).toNat ∨', '2^63 < (s.reg 1).toNat ∨'),
+        ('(s.reg 1).toNat ∨ 2^63', '(s.reg 1).toNat ∧ 2^63'),
+        ('2^63 ≤ (s.reg 1).toNat*', '2^62 ≤ (s.reg 1).toNat*'),
+        ('(s.reg 1).toNat*(s.reg 8).toNat', '((s.reg 1)*(s.reg 8)).toNat'),
+        ('(s.reg 8).toNat)', '(s.reg 9).toNat)'),
+        ('(_loaded : ∀ k b, bs[k]? = some b → s.mem (base + BitVec.ofNat 64 k) = b)', '(_loaded : True)'),
+        ('s.rip = base)', 's.rip = base+1)'),
+        ('out.reg 0 = 1', 'out.reg 0 = 0'),
+        ('out.reg 2 = 0', 'out.reg 2 = 1'),
+        ('out.rip = s.mem.word (s.reg 4) 8 0', 'out.rip = s.mem.word (s.reg 4) 4 0'),
+        ('out.reg 4 = s.reg 4+8', 'out.reg 4 = s.reg 4+16'),
+        ('out.mem = s.mem', 'True'),
+        ('[0,2,4,10,16,17,18,19]', '[0,1,2,4,10,16,17,18,19]'),
+        ('[0,2,4,10,16,17,18,19]', '[0,2,4,8,10,16,17,18,19]'),
+        ('Observer.standard', '[]'),
+        ('e.isStore = false', 'True'),
+        ('e.addr.toNat+e.size ≤', 'e.addr.toNat ≤'),
+        ('base.toNat + 172 ≤', 'base.toNat + 171 ≤'),
+        ('(_stackRoom : (s.reg 4).toNat + 8', '(_stackRoom : (s.reg 4).toNat + 7'),
+        ('(e.rip-base).toNat < 172', '(e.rip-base).toNat < 171'),
+        ('(e.rip-base).toNat < 172', 'True'),
+        ('(∀ e ∈ es, e.size = 0 ∨', '(∀ e ∈ es, True ∨'),
     ])
 
 

@@ -1362,8 +1362,8 @@ text formatting are outside the proofs.
 
 ### Native code and trusted components
 
-The [native tests](tests/decoder.py) locate 61 symbols with GNU
-`readelf`. They compare 25,407 bytes with Lean across 35 complete
+The [native tests](tests/decoder.py) locate 62 symbols with GNU
+`readelf`. They compare 25,579 bytes with Lean across 36 complete
 symbol bodies and the relocation loop in `_start`. The build checks
 57 relative target offsets. The proofs below
 specify which paths and behaviors the byte checks cover. Run
@@ -1960,6 +1960,11 @@ workflow runs two additional checks inspired by
   `resumes_saved` then proves the count update, capacity bound and original
   caller's return address. The allocator's satisfaction of those preservation
   conditions remains an explicit obligation.
+  [ProcessorResize](tests/ProcessorResize.lean) separately proves that the
+  native resize helper rejects every count or mathematical byte product
+  outside the signed size limit. These paths preserve memory and return
+  without calling the heap. Their Sail correspondence retains the system
+  premises; successful allocation and reallocation remain open.
   With the reviewed processor extension, [ProcessorUnary](tests/ProcessorUnary.lean)
   proves the complete 278-byte integer-unary routine against AnTT
   `unary_integer`. It covers every opcode byte and 64-bit input value,
@@ -1987,13 +1992,13 @@ workflow runs two additional checks inspired by
   Con-leche replays these claims in verified mode. The normal build
   matches the byte lists against the ELF. Independent execution proofs
   for the other native routines remain open.
-  The [coverage audit](PROCESSOR.md) additionally checks all 97 native
-  code lists: the pinned baseline fully decodes 60 lists. A separately built
-  reviewed processor extension fully decodes 96, with the final `UD2` trap
-  in one list still unsupported. Its supported prefixes contain 5,320
+  The [coverage audit](PROCESSOR.md) additionally checks all 98 native
+  code lists: the pinned baseline fully decodes 61 lists. A separately built
+  reviewed processor extension fully decodes 97, with the final `UD2` trap
+  in one list still unsupported. Its supported prefixes contain 5,368
   instructions with defined semantics. Con-leche replays both suites. The extension includes Sail
   instruction correspondence. The native Mac checks also replay all 23 reported
-  Sail claims plus twenty-eight runtime execution and witness claims and their 33,306 declarations
+  Sail claims plus thirty runtime execution and witness claims and their 33,383 declarations
   with con-leche, including the complete general simulation proof. Establishing
   Sail's setup premises for the actual process remains open. Decoder coverage does not
   prove execution of those routines.

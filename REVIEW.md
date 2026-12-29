@@ -249,6 +249,23 @@ caller return word and final RSP against the initial caller state. Seventy-one
 mutations protect these six statements. They do not establish that the allocator
 returns or that other caller memory survives it.
 
+The [resize rejection statement](tests/ProcessorResizeClaims.lean) covers a
+count or byte product outside the signed allocation-size limit. Trace RCX
+and R8 through the 32,768 fast checks, signed-count rejection and unsigned
+division. `product_pre` proves the division guard and its comparison from
+the natural-number product; a wrapped product is not an adequate replacement.
+The two literal path certificates return the error tag and zero payload
+without calling the heap. Their register frame, unchanged memory, return
+address, stack increment and event footprint are explicit.
+
+The complete 172-byte symbol is compared with the ELF and has its own
+protected decoding record. Twenty-three execution and three coverage
+mutations protect this addition. [SailResizeClaims](tests/SailResizeClaims.lean)
+and [its witness](tests/SailResizeHostedClaims.lean) add fifty-five mutations
+covering the rejection condition, result and system premises. The successful
+allocation paths and `resize_or_abort` remain outside these proofs; this does
+not discharge the saved-state obligations above.
+
 [ProcessorUnary.result](tests/ProcessorUnary.lean) proves the complete
 278-byte, 87-instruction unary routine with the reviewed processor extension.
 In [the machine proof](tests/ProcessorUnaryMachine.lean), `linked` connects
@@ -338,7 +355,7 @@ conditional/hosted Sail boundaries. Caller normalization and process setup
 remain separate obligations.
 
 Before extending these proofs to another routine, consult the
-[independent coverage audit](PROCESSOR.md). It checks all 97 code lists
+[independent coverage audit](PROCESSOR.md). It checks all 98 code lists
 used by the ELF tests. The pinned baseline records gaps in 37 lists; the
 reviewed processor extension reduces that to one.
 For each claim, trace `scan` from the exact literal bytes to either full
@@ -358,7 +375,7 @@ fuel failure in the original arithmetic certificate. Its exponent premise
 and arbitrary mantissa must remain unchanged. Six
 [SailFloatClaims](tests/SailFloatClaims.lean) mutations protect the statement.
 The Sail runner exports all 23 names in its checked statement/axiom record
-and the twenty-eight runtime execution and witness claims. Con-leche accepts their 33,306
+and the thirty runtime execution and witness claims. Con-leche accepts their 33,383
 declarations in verified mode, including `simulates`, `walks`, state witnesses
 and call-contract corollaries. The feature vocabulary now also includes LZCNT;
 review its meaning and the extended enabled/disabled witnesses. The new TZCNT
