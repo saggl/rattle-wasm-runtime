@@ -1873,6 +1873,10 @@ stack increment, store prohibition, observer or specification input.
 the independent relocation theorem with nine further mutations covering
 an added load-bias premise, record stride and order, memory and register
 preservation, final pointer and PC, store extent and observer.
+[ProcessorResolutionClaims.lean](tests/ProcessorResolutionClaims.lean) protects
+the function-address block and table layout with seventeen mutations,
+including the result registers, imported-table stride, exit PC, memory
+preservation and register frame.
 
 The manual [Independent Lean checks](.github/workflows/independent.yml)
 workflow runs two additional checks inspired by
@@ -1890,13 +1894,16 @@ workflow runs two additional checks inspired by
   [ProcessorRelocate](tests/ProcessorRelocate.lean) proves the relocation
   loop against the existing ordered-update specification, using
   [ProcessorMemory](tests/ProcessorMemory.lean) to relate the byte models.
-  Con-leche replays all five theorems in verified mode. The normal build
+  [ProcessorResolution](tests/ProcessorResolution.lean) follows the 65-byte
+  function-address block through both branches to the next block. Its result
+  agrees with the AnTT `func_addr` equations for the specified table layout.
+  Con-leche replays these claims in verified mode. The normal build
   matches the byte lists against the ELF. Independent execution proofs
   for the other native routines remain open.
   The [coverage audit](PROCESSOR.md) additionally checks all 97 native
   code lists: the pinned baseline fully decodes 60 lists. A separately built
-  byte `CMP`/`TEST` extension fully decodes 69, with 28 first decoder gaps
-  remaining. Its supported prefixes contain 3,366 instructions with defined
+  `CMP`/`TEST`/`MOVUPS` extension fully decodes 91, with six first decoder gaps
+  remaining. Its supported prefixes contain 5,012 instructions with defined
   semantics. Con-leche replays both suites. The extension includes Sail
   instruction correspondence and rebuilds its general simulation proof;
   runtime-specific Sail premises remain open. Decoder coverage does not

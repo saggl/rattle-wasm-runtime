@@ -9,14 +9,15 @@ import subprocess
 import tempfile
 
 from lean_bytes import lean_bytes
-from lean_proof import argument_cases, check_assumptions
+from lean_proof import argument_cases, batch, check_assumptions
 from replay import check_exported
 from processor_model import baseline, extension
 
 
 ROOT = Path(__file__).resolve().parents[1]
 THEOREMS = ["argumentsDecoded", "relocationDecoded", "ProcessorRun.run_loaded",
-            "ProcessorArguments.result", "ProcessorRelocate.result"]
+            "ProcessorArguments.result", "ProcessorRelocate.result",
+            "ProcessorResolution.result", "ProcessorResolution.resolves"]
 BYTE_THEOREMS = [f"ProcessorByte.{name}" for name in ("decoded", "rejects", "cmp_effect", "test_effect")]
 MOVUPS_THEOREMS = [f"ProcessorMovups.{name}" for name in
                    ("decoded", "rejects", "load_effect", "store_effect", "register_effect")]
@@ -95,13 +96,24 @@ def main():
         for module, _ in additions:
             (work / f"{module}.lean").write_text((ROOT / f"tests/{module}.lean").read_text())
         (work / "ProcessorSuite.lean").write_text(
-            "import ProcessorArguments\nimport ProcessorRelocate\nimport ProcessorCoverage\n" +
+            "import ProcessorArguments\nimport ProcessorRelocate\nimport ProcessorResolution\nimport ProcessorCoverage\n" +
             "".join(f"import {module}\n" for module, _ in additions))
         arguments = (ROOT / "tests/ProcessorArguments.lean").read_text()
         if arguments.count("-- ARGUMENT SPECIFICATION\n") != 1:
             raise ValueError("Missing or duplicate argument specification marker")
         (work / "ProcessorArguments.lean").write_text(
             arguments.replace("-- ARGUMENT SPECIFICATION", argument_cases()))
+        resolution = (ROOT / "tests/ProcessorResolution.lean").read_text()
+        if resolution.count("-- INPUTS\n") != 1 or resolution.count("-- FUNCTION ADDRESS SPECIFICATION\n") != 1:
+            raise ValueError("Missing or duplicate resolution proof marker")
+        # Reuse the existing AnTT translator for at_index and func_addr.
+        specification = batch()
+        if specification.count("\ndef read_global") != 1:
+            raise ValueError("Missing or duplicate function-address specification boundary")
+        data = lean_bytes((ROOT / "lean/Resolution.lean").read_text(), "addressCode")
+        (work / "ProcessorResolution.lean").write_text(
+            resolution.replace("-- INPUTS", f"def address : List Nat := [{', '.join(map(str, data))}]")
+            .replace("-- FUNCTION ADDRESS SPECIFICATION", specification.split("\ndef read_global")[0].strip()))
         env = {**os.environ, "LEAN_PATH": os.pathsep.join([tmp, str(model / ".lake/build/lib/lean")])}
         lean = ["lean", "-DwarningAsError=true", f"--root={work}"]
         # Recheck the unchanged 4.15 specification with 4.34. Only deprecated
@@ -113,6 +125,7 @@ def main():
                                ("ProcessorArguments", ["ProcessorArguments.result"]),
                                ("ProcessorMemory", []),
                                ("ProcessorRelocate", ["ProcessorRelocate.result"]),
+                               ("ProcessorResolution", ["ProcessorResolution.result", "ProcessorResolution.resolves"]),
                                ("ProcessorCoverage", coverage_claims),
                                *additions,
                                ("ProcessorSuite", [])]:
@@ -152,6 +165,25 @@ def check_claims(lean, env, extended):
         ("Observer.standard", "[]"),
     ])
 
+    check_statement(lean, env, "ProcessorResolutionClaims", [
+        ("if (s.reg 5).toNat <", "if (s.reg 5).toNat ≤"),
+        ("(s.reg 5 <<< 1)*8", "(s.reg 5 <<< 2)*8"),
+        ("position s+120", "position s+128"),
+        ("(s.mem.word slot 8 0, s.mem.word (slot+8) 8 0)", "(s.mem.word (slot+8) 8 0, s.mem.word slot 8 0)"),
+        ("(s.reg 4+112)", "(s.reg 4+104)"),
+        ("(s.reg 4+16)", "(s.reg 4+24)"),
+        ("xs.length < 2^64", "xs.length ≤ 2^64"),
+        ("BitVec.ofNat 64 xs.length", "BitVec.ofNat 64 (xs.length+1)"),
+        ("(_pc :", "(_fixed : base = 0) (_pc :"),
+        ("out.rip = base+65", "out.rip = base+64"),
+        ("out.mem = s.mem", "True"),
+        ("((out.reg 7).toNat, (out.reg 1).toNat)", "((out.reg 1).toNat, (out.reg 7).toNat)"),
+        ("[0,1,2,6,7,11,16,17,18,19]", "[0,1,2,6,7,11,12,16,17,18,19]"),
+        ("Observer.standard", "[]"),
+        ("∀ e ∈ es, e.isStore = false", "True"),
+        ("xs[i]? = some p", "xs[i+1]? = some p"),
+        ("(16*i)) 8 0 = p.1", "(8*i)) 8 0 = p.1"),
+    ])
     check_statement(lean, env, "ProcessorExtendedCoverageClaims" if extended else "ProcessorCoverageClaims", [
         ("(93, 32, .complete)", "(92, 32, .complete)"),
         ("(93, 32, .complete)", "(93, 31, .complete)"),

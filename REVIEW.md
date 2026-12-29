@@ -74,6 +74,16 @@ types are rejected, and con-leche replays all five processor claims in
 verified mode. Mapped pages, canonical addresses, the initial ELF image,
 and the rest of `_start` remain separate obligations.
 
+[ProcessorResolution.resolves](tests/ProcessorResolution.lean) follows both
+branches of the internal function-address block. Trace the loaded stack
+slots to the imported count and table pointer, then the 16-byte pair or
+local-index subtraction. Its `Layout` must identify the imported table
+already represented by memory; it establishes no page permissions. The
+proof ends at the next block, preserves memory and the stated register
+frame, and uses the generated AnTT `func_addr` specification. Seventeen
+[statement mutations](tests/ProcessorResolutionClaims.lean) protect that
+boundary and layout. The surrounding call path still needs composition.
+
 Before extending these proofs to another routine, consult the
 [independent coverage audit](PROCESSOR.md). It checks all 97 code lists
 used by the ELF tests. The pinned baseline records gaps in 37 lists; the
