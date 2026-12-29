@@ -24,6 +24,7 @@ from processor_proof import (
     copy_body_statement_mutations, copy_body_code_mutations,
     clone_enter_statement_mutations, clone_enter_room_mutations,
     clone_within_statement_mutations, clone_within_code_mutations,
+    clone_zero_statement_mutations, clone_reserve_code_mutations,
 )
 from replay import check_exported
 
@@ -131,7 +132,7 @@ def main():
     for name in ("Compose", "SailX86"):
         config.append(f'\n[[lean_lib]]\nname = "{name}"\nglobs = ["{name}.+"]')
     runtime = {}
-    runtime_modules = ["SailUnary", "SailDivision32", "SailDivision64", "SailComparison", "SailRelocate", "SailArguments", "SailResolution", "SailGlobal", "SailCall", "SailSlots", "SailResize", "SailResizeEnter", "SailHeap", "SailResizeHeap", "SailResizeOrAbortAllocate", "SailSlotsAllocate", "SailCopy", "SailCopyVector", "SailCopyLarge", "SailCopyReturn", "SailCopyFinish", "SailCopyBody", "SailCloneEnter", "SailCloneWithin"] if args.extension else []
+    runtime_modules = ["SailUnary", "SailDivision32", "SailDivision64", "SailComparison", "SailRelocate", "SailArguments", "SailResolution", "SailGlobal", "SailCall", "SailSlots", "SailResize", "SailResizeEnter", "SailHeap", "SailResizeHeap", "SailResizeOrAbortAllocate", "SailSlotsAllocate", "SailCopy", "SailCopyVector", "SailCopyLarge", "SailCopyReturn", "SailCopyFinish", "SailCopyBody", "SailCloneEnter", "SailCloneWithin", "SailCloneZero"] if args.extension else []
     if args.extension:
         runtime = {**unary_sources(), **division_sources(), **comparison_sources(), **relocation_sources(), **argument_sources(), **lookup_sources(), **call_sources(), **slots_sources(), **resize_sources(), **heap_sources(), **resize_wrapper_sources(), **copy_sources(), **vector_copy_sources(), **large_copy_sources(), **copy_return_sources(),
                    **{name: Path(__file__).with_name(f"{name}.lean").read_text()
@@ -169,6 +170,7 @@ def main():
         check_copy_body_statements(env, work)
         check_clone_enter_statements(env, work)
         check_clone_within_statements(env, work)
+        check_clone_zero_statements(env, work)
         check_slots_allocate_statements(env, work)
         check_resize_wrapper_statements(env, work)
         check_heap_statements(env, work)
@@ -830,6 +832,31 @@ def main():
             list(pool.map(replay, modules))
         kinds = "Compose, SailX86 and runtime" if runtime else "Compose and SailX86"
         print(f"Replayed all {len(modules)} {kinds} modules", flush=True)
+
+
+def check_clone_zero_statements(env, work):
+    lean = ["lake", "env", "lean", "-DwarningAsError=true"]
+    common = clone_zero_statement_mutations() + [('∀ i < 1169+14,', '∀ i < 1169,'),
+ ('T.can (·.x)', 'T.can (·.r)'),
+ ('(s.mem.bytes base 1169)', '(s.mem.bytes base 1168)'),
+ ('base s.mem footprint', 'base s.mem (fun _ => True)'),
+ ('SailX86.Rel T expected τ', 'True')]
+    check_statement(lean, env, "SailCloneZeroClaims", common + clone_reserve_code_mutations() + [('(_relation : SailX86.Rel T s σ)', '(_relation : True)'),
+ ('(a-base).toNat < 1169', '(a-base).toNat < 1168'),
+ ('SailX86.Has σ s.mem a)', 'True)'),
+ ('(_readable : ∀ a ∈ readAddresses, ∀ j < 8,', '(_readable : ∀ a ∈ readAddresses, ∀ j < 7,'),
+ ('(_writable : ∀ a ∈ stores, ∀ j < 8,', '(_writable : ∀ a ∈ stores, ∀ j < 7,'),
+ ('T.can (·.w)', 'T.can (·.r)')], cwd=work)
+    check_statement(lean, env, "SailCloneZeroHostedClaims", common + [('base.toNat+1169+14', 'base.toNat+1169'),
+ ('≤ 2^21)', '≤ 2^22)'),
+ ('(s.reg 7).toNat+24 ≤ 2^22', '(s.reg 7).toNat+16 ≤ 2^22'),
+ ('2^21+160 ≤', '2^21+152 ≤'),
+ ('(s.reg 4).toNat+8 ≤ 2^22', '(s.reg 4).toNat ≤ 2^22'),
+ ('(s.reg 15).toNat ≤ (s.reg 4).toNat-152', '(s.reg 15).toNat ≤ (s.reg 4).toNat-144'),
+ ('[Loc.cf,Loc.zf,Loc.sf,Loc.of]', '[Loc.cf,Loc.zf,Loc.sf]'),
+ ('(s.reg l).toNat < 2)', '(s.reg l).toNat < 3)'),
+ ('< 2^16)', '< 2^17)'),
+ ('SailX86.Rel T s σ ∧', 'True ∧')], cwd=work)
 
 
 def check_clone_within_statements(env, work):

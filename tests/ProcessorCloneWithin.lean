@@ -11,54 +11,12 @@ attribute [local irreducible] Mem.word Mem.write
 abbrev reserved := ProcessorCloneReserve.output
 abbrev prepared (base : W) (s : State) (v : W) := ProcessorCloneResume.output base (reserved base s) v
 
-private theorem reserved_stack (base : W) (s : State) :
-    (reserved base s).mem.word ((reserved base s).reg 4+32) 8 0 = field s 0 ∧
-    (reserved base s).mem.word ((reserved base s).reg 4+40) 8 0 = field s 8 ∧
-    (reserved base s).mem.word ((reserved base s).reg 4+48) 8 0 = field s 16+s.reg 2 ∧
-    (reserved base s).mem.word ((reserved base s).reg 4+128) 8 0 = s.reg 2 ∧
-    (reserved base s).mem.word ((reserved base s).reg 4+136) 8 0 = s.reg 5 ∧
-    (reserved base s).mem.word ((reserved base s).reg 4+144) 8 0 = s.reg 3 ∧
-    (reserved base s).mem.word ((reserved base s).reg 4+152) 8 0 = s.mem.word (s.reg 4) 8 0 := by
-  have saved := ProcessorCloneEnter.stack base s
-  change (ProcessorCloneReserve.memory base s).word (s.reg 4-152+32) 8 0 = _ ∧
-    (ProcessorCloneReserve.memory base s).word (s.reg 4-152+40) 8 0 = _ ∧
-    (ProcessorCloneReserve.memory base s).word (s.reg 4-152+48) 8 0 = _ ∧
-    (ProcessorCloneReserve.memory base s).word (s.reg 4-152+128) 8 0 = _ ∧
-    (ProcessorCloneReserve.memory base s).word (s.reg 4-152+136) 8 0 = _ ∧
-    (ProcessorCloneReserve.memory base s).word (s.reg 4-152+144) 8 0 = _ ∧
-    (ProcessorCloneReserve.memory base s).word (s.reg 4-152+152) 8 0 = _
-  rw [show s.reg 4-152+32 = s.reg 4-120 by bv_omega,
-    show s.reg 4-152+40 = s.reg 4-112 by bv_omega,
-    show s.reg 4-152+48 = s.reg 4-104 by bv_omega,
-    show s.reg 4-152+128 = s.reg 4-24 by bv_omega,
-    show s.reg 4-152+136 = s.reg 4-16 by bv_omega,
-    show s.reg 4-152+144 = s.reg 4-8 by bv_omega,
-    show s.reg 4-152+152 = s.reg 4 by bv_omega]
-  unfold ProcessorCloneReserve.memory
-  refine ⟨?_,?_,ProcessorRun.word_write _ _ _,?_,?_,?_,?_⟩
-  · rw [ProcessorRun.word_outside _ _ _ _ (by intro j hj; bv_omega)]
-    exact saved.2.2.2.2.2.2.1
-  · rw [ProcessorRun.word_outside _ _ _ _ (by intro j hj; bv_omega)]
-    exact saved.2.2.2.2.2.2.2.1
-  · rw [ProcessorRun.word_outside _ _ _ _ (by intro j hj; bv_omega)]
-    exact saved.2.2.1
-  · rw [ProcessorRun.word_outside _ _ _ _ (by intro j hj; bv_omega)]
-    exact saved.2.1
-  · rw [ProcessorRun.word_outside _ _ _ _ (by intro j hj; bv_omega)]
-    exact saved.1
-  · rw [ProcessorRun.word_outside _ _ _ _ (by intro j hj; bv_omega)]
-    exact saved.2.2.2.2.2.2.2.2.2.2
-
-private theorem reserved_bases (base : W) (s : State) :
-    (reserved base s).reg 5 = field s 16 ∧ (reserved base s).reg 3 = s.reg 6 := by
-  simp [reserved,ProcessorCloneReserve.output,ProcessorCloneReserve.entered,ProcessorCloneEnter.output,setAll]
-
 private theorem selected_values (base : W) (s : State) :
     ProcessorCloneResume.amount (reserved base s) = s.reg 2 ∧
     ProcessorCloneResume.requested (reserved base s) = s.reg 2 ∧
     ProcessorCloneResume.pointer (reserved base s) = field s 0 := by
-  have stack := reserved_stack base s
-  have regs := reserved_bases base s
+  have stack := ProcessorCloneReserve.stack base s
+  have regs := ProcessorCloneReserve.bases base s
   unfold ProcessorCloneResume.amount ProcessorCloneResume.requested ProcessorCloneResume.pointer
   rw [stack.2.2.1,regs.1,stack.2.2.2.1,stack.1]
   refine ⟨?_,rfl,rfl⟩
@@ -71,20 +29,10 @@ theorem prepared_values (base : W) (s : State) (v : W) :
     (prepared base s v).reg 4 = s.reg 4-152 ∧
     (prepared base s v).mem = (reserved base s).mem := by
   have values := selected_values base s
-  have regs := reserved_bases base s
+  have regs := ProcessorCloneReserve.bases base s
   simp only [prepared,ProcessorCloneResume.output,setAll,Nat.reduceEqDiff,↓reduceIte,values.1,values.2.2,regs.1,regs.2]
   exact ⟨trivial,trivial,trivial,rfl,trivial⟩
 
-private theorem reserved_image (base : W) (s : State)
-    (image : (ProcessorRun.image ProcessorCopy.bs).In base s.mem) (code : ProcessorCloneEnter.Separate base s) :
-    (ProcessorRun.image ProcessorCopy.bs).In base (reserved base s).mem := by
-  intro i v hv
-  have bound : i < ProcessorCopy.bs.length := List.getElem?_eq_some_iff.mp hv |>.1
-  change (ProcessorCloneReserve.memory base s) (base+BitVec.ofNat 64 i) = v
-  unfold ProcessorCloneReserve.memory
-  simp only [Mem.write]
-  rw [ite_eq_right (Nat.not_lt.mpr (code _ (by simp [addresses]) i bound))]
-  exact ProcessorCloneEnter.loaded_image base s image code i v hv
 
 
 def destination (s : State) : W := field s 16*8+(field s 0+0)
@@ -147,13 +95,13 @@ private theorem executes (base : W) (s : State) (u : Nat → Loc → W)
     rw [zero] at lo
     exact (by decide : ¬ 1 ≤ (0 : W).toNat) lo
   obtain ⟨ys,resume,middle⟩ := ProcessorCloneResume.result base (reserved base s) (fun t => u (t+n))
-    (reserved_image base s loaded code) rfl (values.1.trans values.2.1.symm) nonzero
+    (ProcessorCloneReserve.loaded_image base s loaded code) rfl (values.1.trans values.2.1.symm) nonzero
   let v := u (7+n) 19
   have p := prepared_values base s v
   have count : ((prepared base s v).reg 0).toNat = length s := by rw [p.1,byte_count s hi]
   have afterImage : (ProcessorRun.image ProcessorCopy.bs).In base (prepared base s v).mem := by
     rw [p.2.2.2.2]
-    exact reserved_image base s loaded code
+    exact ProcessorCloneReserve.loaded_image base s loaded code
   have separate := copy_separate base s v hi copyCode copyStack
   obtain ⟨k,out,zs,copy,answer,last⟩ := ProcessorCopyBody.result base (prepared base s v) (fun t => u (t+(n+10)))
     (by rw [count]; unfold length; omega) (by rw [count]; unfold length; omega)
@@ -201,7 +149,7 @@ private theorem outcome (base : W) (s out : State) (v : W) (hi : (s.reg 2).toNat
   obtain ⟨_,sp,ret,r0,r2,r1,r5,r3,mem⟩ := h
   have p := prepared_values base s v
   have sameSp : (prepared base s v).reg 4 = (reserved base s).reg 4 := rfl
-  have saved := reserved_stack base s
+  have saved := ProcessorCloneReserve.stack base s
   rw [p.2.2.2.1,show s.reg 4-152+160=s.reg 4+8 by bv_omega] at sp
   rw [sameSp,p.2.2.2.2,saved.2.2.2.2.2.2] at ret
   rw [sameSp,p.2.2.2.2,saved.1] at r0

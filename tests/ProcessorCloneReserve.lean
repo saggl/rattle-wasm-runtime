@@ -102,5 +102,62 @@ theorem result (base : W) (s : State) (u : Nat → Loc → W)
   intro e he
   exact (List.mem_append.mp he).elim (fun h => Or.inl (first e h)) (fun h => Or.inr (last e h))
 
+theorem stack (base : W) (s : State) :
+    (output base s).mem.word ((output base s).reg 4+32) 8 0 = field s 0 ∧
+    (output base s).mem.word ((output base s).reg 4+40) 8 0 = field s 8 ∧
+    (output base s).mem.word ((output base s).reg 4+48) 8 0 = field s 16+s.reg 2 ∧
+    (output base s).mem.word ((output base s).reg 4+128) 8 0 = s.reg 2 ∧
+    (output base s).mem.word ((output base s).reg 4+136) 8 0 = s.reg 5 ∧
+    (output base s).mem.word ((output base s).reg 4+144) 8 0 = s.reg 3 ∧
+    (output base s).mem.word ((output base s).reg 4+152) 8 0 = s.mem.word (s.reg 4) 8 0 := by
+  have saved := ProcessorCloneEnter.stack base s
+  change (ProcessorCloneReserve.memory base s).word (s.reg 4-152+32) 8 0 = _ ∧
+    (ProcessorCloneReserve.memory base s).word (s.reg 4-152+40) 8 0 = _ ∧
+    (ProcessorCloneReserve.memory base s).word (s.reg 4-152+48) 8 0 = _ ∧
+    (ProcessorCloneReserve.memory base s).word (s.reg 4-152+128) 8 0 = _ ∧
+    (ProcessorCloneReserve.memory base s).word (s.reg 4-152+136) 8 0 = _ ∧
+    (ProcessorCloneReserve.memory base s).word (s.reg 4-152+144) 8 0 = _ ∧
+    (ProcessorCloneReserve.memory base s).word (s.reg 4-152+152) 8 0 = _
+  rw [show s.reg 4-152+32 = s.reg 4-120 by bv_omega,
+    show s.reg 4-152+40 = s.reg 4-112 by bv_omega,
+    show s.reg 4-152+48 = s.reg 4-104 by bv_omega,
+    show s.reg 4-152+128 = s.reg 4-24 by bv_omega,
+    show s.reg 4-152+136 = s.reg 4-16 by bv_omega,
+    show s.reg 4-152+144 = s.reg 4-8 by bv_omega,
+    show s.reg 4-152+152 = s.reg 4 by bv_omega]
+  unfold ProcessorCloneReserve.memory
+  refine ⟨?_,?_,ProcessorRun.word_write _ _ _,?_,?_,?_,?_⟩
+  · rw [ProcessorRun.word_outside _ _ _ _ (by intro j hj; bv_omega)]
+    exact saved.2.2.2.2.2.2.1
+  · rw [ProcessorRun.word_outside _ _ _ _ (by intro j hj; bv_omega)]
+    exact saved.2.2.2.2.2.2.2.1
+  · rw [ProcessorRun.word_outside _ _ _ _ (by intro j hj; bv_omega)]
+    exact saved.2.2.1
+  · rw [ProcessorRun.word_outside _ _ _ _ (by intro j hj; bv_omega)]
+    exact saved.2.1
+  · rw [ProcessorRun.word_outside _ _ _ _ (by intro j hj; bv_omega)]
+    exact saved.1
+  · rw [ProcessorRun.word_outside _ _ _ _ (by intro j hj; bv_omega)]
+    exact saved.2.2.2.2.2.2.2.2.2.2
+
+
+theorem bases (base : W) (s : State) :
+    (output base s).reg 5 = field s 16 ∧ (output base s).reg 3 = s.reg 6 := by
+  simp [ProcessorCloneReserve.output,ProcessorCloneReserve.entered,ProcessorCloneEnter.output,setAll]
+
+
+theorem loaded_image (base : W) (s : State)
+    (image : (ProcessorRun.image ProcessorCopy.bs).In base s.mem) (code : ProcessorCloneEnter.Separate base s) :
+    (ProcessorRun.image ProcessorCopy.bs).In base (output base s).mem := by
+  intro i v hv
+  have bound : i < ProcessorCopy.bs.length := List.getElem?_eq_some_iff.mp hv |>.1
+  change (ProcessorCloneReserve.memory base s) (base+BitVec.ofNat 64 i) = v
+  unfold ProcessorCloneReserve.memory
+  simp only [Mem.write]
+  rw [ite_eq_right (Nat.not_lt.mpr (code _ (by simp [addresses]) i bound))]
+  exact ProcessorCloneEnter.loaded_image base s image code i v hv
+
 #print axioms result
+#print axioms stack
+#print axioms loaded_image
 end ProcessorCloneReserve

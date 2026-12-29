@@ -409,8 +409,8 @@ original source, which supplies code preservation and all saved stack words.
 `runM_append` carries the actual states and shifted unknown-value streams
 through both joins. Forty processor and 97 Sail mutations protect these
 properties and the explicit setup conditions. The following proofs supply
-frame construction and existing-capacity reservation. Allocation growth, the
-zero-length exit and loop for larger copies remain open.
+frame construction and existing-capacity reservation. Allocation growth and
+the loop for larger copies remain open; the zero-length exit is proved below.
 
 
 [ProcessorCloneEnter](tests/ProcessorCloneEnter.lean) derives the actual clone
@@ -443,7 +443,18 @@ remains in the processor result alongside the normalized caller-facing result.
 The 130 new processor mutations and 143 Sail mutations protect these contracts.
 The Sail witness spans both loaded code images and still requires the stated
 separation and existing-capacity conditions. It proves neither allocation growth
-nor the zero-length or larger-copy paths.
+nor the larger-copy path; the zero-length case follows below.
+
+[ProcessorCloneZero](tests/ProcessorCloneZero.lean) composes the zero-request
+path without source-memory premises. Trace the seven-instruction continuation
+through its taken branch at byte 112 to byte 300, then the shared return.
+`exact_state` normalizes every register and frame write; `restores` identifies
+the original descriptor, caller return and saved registers. The shared
+`ProcessorCloneReserve.stack` and `loaded_image` lemmas now serve both paths.
+The 80 new processor and 129 Sail mutations cover this branch, complete final
+state, absence of source-bound restrictions, footprint and setup premises.
+Check that the hosted stack range includes the caller's full return word and
+that the output memory retains the prologue writes even for an empty request.
 
 [ProcessorUnary.result](tests/ProcessorUnary.lean) proves the complete
 278-byte, 87-instruction unary routine with the reviewed processor extension.
@@ -554,7 +565,7 @@ fuel failure in the original arithmetic certificate. Its exponent premise
 and arbitrary mantissa must remain unchanged. Six
 [SailFloatClaims](tests/SailFloatClaims.lean) mutations protect the statement.
 The Sail runner exports all 23 names in its checked statement/axiom record
-and the fifty-six runtime execution and witness claims. Con-leche accepts their 34,235
+and the fifty-eight runtime execution and witness claims. Con-leche accepts their 34,235
 declarations in verified mode, including `simulates`, `walks`, state witnesses
 and call-contract corollaries. The feature vocabulary now also includes LZCNT;
 review its meaning and the extended enabled/disabled witnesses. The new TZCNT

@@ -34,7 +34,7 @@ THEOREMS = ["argumentsDecoded", "relocationDecoded", "ProcessorRun.run_loaded", 
             "ProcessorResize.rejects", "ProcessorResizeEnter.enters",
             "ProcessorHeap.result", "ProcessorHeap.bin_spec", "ProcessorHeap.metadata", "ProcessorResizeHeap.result",
             "ProcessorResizeOrAbort.enters", "ProcessorResizeOrAbort.resumes", "ProcessorResizeOrAbort.entry_register", "ProcessorResizeOrAbort.entry_sp", "ProcessorResizeOrAbort.entry_memory", "ProcessorResizeOrAbort.entry_return", "ProcessorResizeOrAbort.entry_outer_return", "ProcessorResizeOrAbort.entry_loaded",
-            "ProcessorResizeOrAbortAllocate.result", "ProcessorSlotsAllocate.allocated", "ProcessorSlotsAllocate.result", "ProcessorCopy.result", "ProcessorCopy.memory_spec", "ProcessorCopyReturn.result", "ProcessorCopyFinish.result", "ProcessorCopySelect.result", "ProcessorCloneEnter.enters", "ProcessorCloneEnter.stack", "ProcessorCloneEnter.loaded_image", "ProcessorCloneReserve.result", "ProcessorCloneResume.result"]
+            "ProcessorResizeOrAbortAllocate.result", "ProcessorSlotsAllocate.allocated", "ProcessorSlotsAllocate.result", "ProcessorCopy.result", "ProcessorCopy.memory_spec", "ProcessorCopyReturn.result", "ProcessorCopyFinish.result", "ProcessorCopySelect.result", "ProcessorCloneEnter.enters", "ProcessorCloneEnter.stack", "ProcessorCloneEnter.loaded_image", "ProcessorCloneReserve.result", "ProcessorCloneResume.result", "ProcessorCloneReserve.stack", "ProcessorCloneReserve.loaded_image", "ProcessorCloneResume.zero", "ProcessorCloneZero.exact_state", "ProcessorCloneZero.restores", "ProcessorCloneZero.result"]
 BYTE_THEOREMS = [f"ProcessorByte.{name}" for name in ("decoded", "rejects", "cmp_effect", "test_effect")]
 MOVUPS_THEOREMS = [f"ProcessorMovups.{name}" for name in
                    ("decoded", "rejects", "load_effect", "store_effect", "register_effect")]
@@ -129,7 +129,8 @@ def copy_sources():
             "ProcessorCopySelect": (ROOT / "tests/ProcessorCopySelect.lean").read_text(),
             "ProcessorCloneEnter": (ROOT / "tests/ProcessorCloneEnter.lean").read_text(),
             "ProcessorCloneReserve": (ROOT / "tests/ProcessorCloneReserve.lean").read_text(),
-            "ProcessorCloneResume": (ROOT / "tests/ProcessorCloneResume.lean").read_text()}
+            "ProcessorCloneResume": (ROOT / "tests/ProcessorCloneResume.lean").read_text(),
+            "ProcessorCloneZero": (ROOT / "tests/ProcessorCloneZero.lean").read_text()}
 
 
 def vector_copy_sources():
@@ -331,7 +332,7 @@ def main():
             for module, source in {**unary_sources(), **division_sources(), **comparison_sources(), **vector_copy_sources(), **large_copy_sources()}.items():
                 (work / f"{module}.lean").write_text(source)
         (work / "ProcessorSuite.lean").write_text(
-            "import ProcessorArguments\nimport ProcessorRelocate\nimport ProcessorResolution\nimport ProcessorGlobal\nimport ProcessorCall\nimport ProcessorSlots\nimport ProcessorResize\nimport ProcessorResizeEnter\nimport ProcessorHeap\nimport ProcessorResizeHeap\nimport ProcessorResizeOrAbortAllocate\nimport ProcessorSlotsAllocate\nimport ProcessorCopy\nimport ProcessorCopySelect\nimport ProcessorCloneEnter\nimport ProcessorCloneReserve\nimport ProcessorCloneResume\nimport ProcessorCopyReturn\nimport ProcessorCopyFinish\nimport ProcessorCoverage\n" +
+            "import ProcessorArguments\nimport ProcessorRelocate\nimport ProcessorResolution\nimport ProcessorGlobal\nimport ProcessorCall\nimport ProcessorSlots\nimport ProcessorResize\nimport ProcessorResizeEnter\nimport ProcessorHeap\nimport ProcessorResizeHeap\nimport ProcessorResizeOrAbortAllocate\nimport ProcessorSlotsAllocate\nimport ProcessorCopy\nimport ProcessorCopySelect\nimport ProcessorCloneEnter\nimport ProcessorCloneReserve\nimport ProcessorCloneResume\nimport ProcessorCloneZero\nimport ProcessorCopyReturn\nimport ProcessorCopyFinish\nimport ProcessorCoverage\n" +
             "".join(f"import {module}\n" for module, _ in additions))
         for module, source in argument_sources().items():
             (work / f"{module}.lean").write_text(source)
@@ -373,16 +374,18 @@ def main():
                                ("ProcessorCopy", ["ProcessorCopy.result", "ProcessorCopy.memory_spec"]),
                                ("ProcessorCopySelect", ["ProcessorCopySelect.result"]),
                                ("ProcessorCloneEnter", ["ProcessorCloneEnter.enters", "ProcessorCloneEnter.stack", "ProcessorCloneEnter.loaded_image"]),
-                               ("ProcessorCloneReserve", ["ProcessorCloneReserve.result"]),
-                               ("ProcessorCloneResume", ["ProcessorCloneResume.result"]),
+                               ("ProcessorCloneReserve", ["ProcessorCloneReserve.result", "ProcessorCloneReserve.stack", "ProcessorCloneReserve.loaded_image"]),
+                               ("ProcessorCloneResume", ["ProcessorCloneResume.result", "ProcessorCloneResume.zero"]),
                                ("ProcessorCopyReturn", ["ProcessorCopyReturn.result"]),
                                ("ProcessorCopyFinish", ["ProcessorCopyFinish.result"]),
+                               ("ProcessorCloneZero", ["ProcessorCloneZero.exact_state", "ProcessorCloneZero.restores", "ProcessorCloneZero.result"]),
                                ("ProcessorCoverage", coverage_claims),
                                *additions,
                                ("ProcessorSuite", [])]:
             checked = subprocess.run([*lean, "-o", work / f"{module}.olean", work / f"{module}.lean"],
-                                     env=env, text=True, stdout=subprocess.PIPE, check=True)
-            print(checked.stdout, end="")
+                                     env=env, text=True, stdout=subprocess.PIPE)
+            print(checked.stdout, end="", flush=True)
+            checked.check_returncode()
             check_assumptions(claims, checked.stdout)
         check_claims(lean, env, extended)
         if args.replay:
@@ -400,6 +403,7 @@ def check_claims(lean, env, extended):
     check_clone_enter_claims(lean, env)
     check_clone_reserve_claims(lean, env)
     check_clone_resume_claims(lean, env)
+    check_clone_zero_claims(lean, env)
     check_copy_return_claims(lean, env)
     check_copy_finish_claims(lean, env)
     if extended:
@@ -1175,6 +1179,88 @@ def check_large_copy_claims(lean, env):
     check_statement(lean, env, "ProcessorCopyLargeClaims", large_copy_statement_mutations() + large_copy_code_mutations() + [('some (expected,es)', 'some (s,es)'),
      ('∀ e ∈ es, footprint e', '∀ e ∈ es, True'),
      ('∧ (e.rip-base).toNat < 518', '∧ (e.rip-base).toNat < 517')])
+
+
+def clone_zero_statement_mutations():
+    return [('∀ (_image :', '∀ (_fixed : base = 0) (_image :'),
+ ('(_image : ∀ i v, bs[i]? = some v → s.mem (base+BitVec.ofNat 64 i) = v)', '(_image : True)'),
+ ('(_pc : s.rip = base)', '(_pc : s.rip = base+1)'),
+ ('let capacity := s.mem.word (s.reg 7+8) 8 0', 'let capacity := s.mem.word (s.reg 7+8) 4 0'),
+ ('let count := s.mem.word (s.reg 7+16) 8 0', 'let count := s.mem.word (s.reg 7+8) 8 0'),
+ ('s.reg 4-120,s.reg 4-112,s.reg 4-104,s.reg 4-160]', 's.reg 4-120,s.reg 4-112,s.reg 4-104]'),
+ ('(_descriptor : ∀ a ∈ [s.reg 4-8,s.reg 4-16,s.reg 4-24],',
+  '(_descriptor : ∀ a ∈ [s.reg 4-8,s.reg 4-16],'),
+ ('∀ off ∈ [0,8,16],', '∀ off ∈ [0,8],'),
+ ('∀ off ∈ [0,8,16], ∀ j < 8,', '∀ off ∈ [0,8,16], ∀ j < 7,'),
+ ('8 ≤ (s.reg 7+BitVec.ofNat 64 off+BitVec.ofNat 64 j-a).toNat',
+  '7 ≤ (s.reg 7+BitVec.ofNat 64 off+BitVec.ofNat 64 j-a).toNat'),
+ ('(_slots : ∀ i v, ProcessorSlots.bs[i]? = some v → s.mem (base+992+BitVec.ofNat 64 i) = v)',
+  '(_slots : True)'),
+ ('Observer.standard', '[]'),
+ ('let pointer := s.mem.word (s.reg 7+0) 8 0', 'let pointer := s.mem.word (s.reg 7+8) 8 0'),
+ ('e.size = 0 ∧ e.isStore = false', 'e.size = 0 ∧ True'),
+ ('e.size = 8 ∧ e.addr', 'e.size = 4 ∧ e.addr'),
+ ('then stores else readAddresses', 'then readAddresses else stores'),
+ ('s.reg 4-104,s.reg 4-24,s.reg 4-16,s.reg 4-8,s.reg 4]',
+  's.reg 4-104,s.reg 4-24,s.reg 4-16,s.reg 4-8]'),
+ ('(m3.write (s.reg 4-160) 8 [base+83])', '(m3.write (s.reg 4-160) 8 [base+84])'),
+ ('.write (s.reg 4-104) 8 [count+s.reg 2]', '.write (s.reg 4-104) 8 [s.reg 2]'),
+ ('.write (s.reg 4-8) 8 [s.reg 3]', '.write (s.reg 4-9) 8 [s.reg 3]'),
+ ('.write (s.reg 4-16) 8 [s.reg 5]', '.write (s.reg 4-17) 8 [s.reg 5]'),
+ ('.write (s.reg 4-24) 8 [s.reg 2]', '.write (s.reg 4-25) 8 [s.reg 2]'),
+ ('.write (s.reg 4-152) 8 [pointer]', '.write (s.reg 4-153) 8 [pointer]'),
+ ('.write (s.reg 4-144) 8 [capacity]', '.write (s.reg 4-145) 8 [capacity]'),
+ ('.write (s.reg 4-136) 8 [count]', '.write (s.reg 4-137) 8 [count]'),
+ ('.write (s.reg 4-120) 8 [pointer]', '.write (s.reg 4-121) 8 [pointer]'),
+ ('.write (s.reg 4-112) 8 [capacity]', '.write (s.reg 4-113) 8 [capacity]'),
+ ('.write (s.reg 4-104) 8 [count]', '.write (s.reg 4-105) 8 [count]'),
+ ('(_valid : count.toNat ≤ capacity.toNat)', '(_valid : True)'),
+ ('(_zero : s.reg 2 = 0)', '(_sourceBound : s.reg 6 = 0) (_zero : s.reg 2 = 0)'),
+ ('if l = 4 then s.reg 4+8', 'if l = 4 then s.reg 4+16'),
+ ('(List.range 16).flatMap', '(List.range 15).flatMap'),
+ ('(List.range 6).map', '(List.range 5).map'),
+ ('Loc.v r (k+2)', 'Loc.v r (k+1)'),
+ ('then 0 else\n            setAll', 'then 1 else\n            setAll'),
+ ('setAll s.reg', 'setAll (fun _ => 0)'),
+ ('(0,pointer)', '(0,capacity)'),
+ ('(1,count+s.reg 2)', '(1,s.reg 2)'),
+ ('(2,capacity)', '(2,count)'),
+ ('(6,s.reg 2)', '(6,s.reg 6)'),
+ ('(7,s.reg 4-120)', '(7,s.reg 4-152)'),
+ ('(8,pointer)', '(8,capacity)'),
+ ('(16,0)', '(16,1)'),
+ ('(17,1)', '(17,0)'),
+ ('(18,0)', '(18,1)'),
+ ('(19,0)', '(19,1)'),
+ ('mem := frame', 'mem := s.mem'),
+ ('rip := s.mem.word (s.reg 4) 8 0', 'rip := s.mem.word (s.reg 4-8) 8 0')]
+
+
+def check_clone_zero_claims(lean, env):
+    check_statement(lean, env, "ProcessorCloneResumeZeroClaims", [('∀ (_image :', '∀ (_fixed : base = 0) (_image :'),
+ ('(_image : ∀ i v, bs[i]? = some v → s.mem (base+BitVec.ofNat 64 i) = v)', '(_image : True)'),
+ ('(_pc : s.rip = base+83)', '(_pc : s.rip = base+84)'),
+ ('(_accepted : n = q)', '(_accepted : True)'),
+ ('(_zero : q = 0)', '(_zero : True)'),
+ ('let q := s.mem.word (s.reg 4+128) 8 0', 'let q := s.mem.word (s.reg 4+128) 4 0'),
+ ('let n := s.mem.word (s.reg 4+48) 8 0-s.reg 5', 'let n := s.mem.word (s.reg 4+40) 8 0-s.reg 5'),
+ ('let n := s.mem.word (s.reg 4+48) 8 0-s.reg 5', 'let n := s.mem.word (s.reg 4+48) 8 0'),
+ ('setAll s.reg', 'setAll (fun _ => 0)'),
+ ('(0,0)', '(0,1)'),
+ ('(1,0)', '(1,1)'),
+ ('(16,0)', '(16,1)'),
+ ('(19,0)', '(19,1)'),
+ ('(18,0)', '(18,1)'),
+ ('(17,1)', '(17,0)'),
+ ('rip := base+300', 'rip := base+118'),
+ ('Observer.standard', '[]'),
+ ('Observer.standard 7 u', 'Observer.standard 6 u'),
+ ('some (expected,es)', 'some (s,es)'),
+ ('e.isStore = false ∧', 'True ∧'),
+ ('e.size = 0 ∨ e.size = 8', 'e.size = 0 ∨ e.size = 4'),
+ ('[s.reg 4+48,s.reg 4+128,s.reg 4+32]', '[s.reg 4+48,s.reg 4+128]'),
+ ('(e.rip-base).toNat < 518', '(e.rip-base).toNat < 517')])
+    check_statement(lean, env, "ProcessorCloneZeroClaims", clone_zero_statement_mutations() + clone_reserve_code_mutations() + [('footprint e ∧','True ∧'),('some (expected,es)','some (s,es)')])
 
 
 def clone_reserve_statement_mutations():
