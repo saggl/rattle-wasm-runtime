@@ -215,7 +215,7 @@ not connect these theorems to a particular runtime routine. Those remain
 separate obligations. No Linux CI platform, pin or existing job changes
 are required for this local Sail check.
 
-### Reviewed byte-instruction extension
+### Reviewed processor extension
 
 Keep the baseline checkout and build above. These commands create a separate
 source tree from the same Git revision and apply only the repository's
@@ -229,21 +229,21 @@ PATH="$LEAN434/bin:$PATH" python3.14 -B tests/processor_proof.py \
   --replay "$cache/sources/exporter-4.34/.lake/build/bin/lean4export"
 PATH="$LEAN434/bin:$PATH" python3.14 -B tests/sail_proof.py \
   --model "$model" --models "$cache/sail-work" \
-  --work "$cache/sail-extended" --extension "$cache/processor-extensions" --replay \
+  --work "$cache/sail-movups-verified" --extension "$cache/processor-extensions" --replay \
   --exporter "$cache/sources/exporter-4.34/.lake/build/bin/lean4export"
 ```
 
-The extended processor suite checks 106 claims, rejects 29 statement
-mutations, and replays 5,604 declarations with con-leche in verified mode.
-The extended Sail build matches its separate 13-theorem statement/axiom
-record, rejects six statement mutations, and replays all 138 Compose and
+The extended processor suite checks 111 claims, rejects 44 statement
+mutations, and replays 5,619 declarations with con-leche in verified mode.
+The extended Sail build matches its separate 15-theorem statement/axiom
+record, rejects twelve statement mutations, and replays all 138 Compose and
 SailX86 modules with Lean's checker. Its generated-file hashes are identical
-to the baseline. This establishes correspondence for the two added
+to the baseline. This establishes correspondence for the four added
 instruction forms under the existing Sail premises. It does not establish
 those premises for a runtime invocation or supply native x86 hardware tests.
 
-`--exporter` additionally exports the two new Sail family proofs and checks
-them with con-leche in verified mode: 8,927 declarations accepted. An
+`--exporter` additionally exports the four added Sail family proofs and checks
+them with con-leche in verified mode: 9,454 declarations accepted. An earlier
 848 MiB export also containing `simulates` and `walks` exhausted con-leche's
 fixed reduction fuel at `SailX86.Fp.components`, after 105 seconds and
 12.0 GiB peak resident memory. More RAM does not resolve that checker limit;

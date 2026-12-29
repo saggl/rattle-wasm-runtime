@@ -5,7 +5,7 @@ f59f34aae8ffa58b16c498707a964de6e2b294e5aa9f6d72c879342911d23099  SailX86/Relati
 bbc506f36bb1acc73c73ded259064a40ecea3ee805dd3acad82f6f9f71019949  SailX86/Whole.lean
 9fc6fb851f1533521fb6f6e2e63f3c47c1135409f23901d75a3cfe7807f5c8dd  SailX86/Call.lean
 18b909198c352f4d0a2305c64fd27f1f9edd50055274b35c44678edd9516b5ac  SailX86/Reads.lean
-df2c0f97a88474bb5b56ae84297a57f2a5a4efb2bf3aabff7170146acac8515c  SailX86/encodings.txt
+3e0b39182c352be32cd94c56420bd35c91f6d53f43cebaa8f950988172013320  SailX86/encodings.txt
 .lake/models/x86/X86/CoreTypes.lean:3
 .lake/models/x86/X86/Defs.lean:1
 .lake/models/x86/X86/InsnBaseline.lean:1
@@ -18,7 +18,7 @@ df2c0f97a88474bb5b56ae84297a57f2a5a4efb2bf3aabff7170146acac8515c  SailX86/encodi
 .lake/models/x86/X86/Vmx.lean:8
 .lake/models/x86/X86/VmxVmcs.lean:246
 .lake/models/x86/X86/X86Ext.lean:2
-(82, 188, 149)
+(84, 188, 149)
 def SailX86.twoBlocks : SailX86.Setup :=
 {
   page := fun p =>
@@ -82,6 +82,16 @@ SailX86.testRegByte (bs : Isa.X86.Dec.Bytes) (h : Isa.X86.Dec.Hd) (H : Isa.X86.D
     (Isa.X86.Dec.sI Isa.X86.SMn.test
       [Isa.Core.Operand.r (Isa.X86.Dec.reg8 h.rex (h.rm bs h.k).n) 8,
         Isa.Core.Operand.r (Isa.X86.Dec.reg8 h.rex (Isa.X86.Dec.reg4 h.r (Isa.X86.Dec.regF bs h.k))) 8])
+SailX86.movupsLoad (bs : Isa.X86.Dec.Bytes) (h : Isa.X86.Dec.Hd) (H : Isa.X86.Dec.hd bs = some h)
+  (ok : (h.plain && h.op == 15#8 && List.getD bs h.k 0#8 == 16#8 && List.length bs == (h.rm bs (h.k + 1)).fin) = true) :
+  SailX86.Executes bs []
+    (Isa.X86.Dec.vI Isa.X86.VMn.movups
+      [Isa.Core.Operand.v (Isa.X86.Dec.reg4 h.r (Isa.X86.Dec.regF bs (h.k + 1))) 128, (h.rm bs (h.k + 1)).vop 128])
+SailX86.movupsStore (bs : Isa.X86.Dec.Bytes) (h : Isa.X86.Dec.Hd) (H : Isa.X86.Dec.hd bs = some h)
+  (ok : (h.plain && h.op == 15#8 && List.getD bs h.k 0#8 == 17#8 && List.length bs == (h.rm bs (h.k + 1)).fin) = true) :
+  SailX86.Executes bs []
+    (Isa.X86.Dec.vI Isa.X86.VMn.movups
+      [(h.rm bs (h.k + 1)).vop 128, Isa.Core.Operand.v (Isa.X86.Dec.reg4 h.r (Isa.X86.Dec.regF bs (h.k + 1))) 128])
 'SailX86.simulates' depends on axioms: [propext, Classical.choice, Quot.sound]
 'SailX86.walks' depends on axioms: [propext, Classical.choice, Quot.sound]
 'SailX86.decode_refines' depends on axioms: [propext, Classical.choice, Quot.sound]
@@ -95,3 +105,5 @@ SailX86.testRegByte (bs : Isa.X86.Dec.Bytes) (h : Isa.X86.Dec.Hd) (H : Isa.X86.D
 'SailX86.hosted' depends on axioms: [propext, Classical.choice, Quot.sound]
 'SailX86.cmpImmByte' depends on axioms: [propext, Classical.choice, Quot.sound]
 'SailX86.testRegByte' depends on axioms: [propext, Classical.choice, Quot.sound]
+'SailX86.movupsLoad' depends on axioms: [propext, Classical.choice, Quot.sound]
+'SailX86.movupsStore' depends on axioms: [propext, Classical.choice, Quot.sound]

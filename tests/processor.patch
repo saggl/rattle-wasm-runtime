@@ -13,6 +13,21 @@
    { is bs h := h.plain && h.op == 0x38#8 && (h.rm bs h.k).isReg,
      len bs h := (h.rm bs h.k).fin,
      ins bs h := sI .cmp [.r (reg8 h.rex (h.rm bs h.k).n) 8, .r (reg8 h.rex (reg4 h.r (regF bs h.k))) 8] },
+--- a/Isa/X86/Decode/Compiled.lean
++++ b/Isa/X86/Decode/Compiled.lean
+@@ -37,6 +37,12 @@
+   { is bs h := h.o66 && !h.f2 && !h.f3 && h.w && h.op == 0x0f#8 && bs.getD h.k 0#8 == 0x6e#8 && (h.rm bs (h.k + 1)).isReg,
+     len bs h := h.k + 2,
+     ins bs h := vI .movq [.v (reg4 h.r (regF bs (h.k + 1))) 128, .r (h.rm bs (h.k + 1)).n 64] },
++  { is bs h := h.plain && h.op == 0x0f#8 && bs.getD h.k 0#8 == 0x10#8,
++    len bs h := (h.rm bs (h.k + 1)).fin,
++    ins bs h := vI .movups [.v (reg4 h.r (regF bs (h.k + 1))) 128, (h.rm bs (h.k + 1)).vop 128] },
++  { is bs h := h.plain && h.op == 0x0f#8 && bs.getD h.k 0#8 == 0x11#8,
++    len bs h := (h.rm bs (h.k + 1)).fin,
++    ins bs h := vI .movups [(h.rm bs (h.k + 1)).vop 128, .v (reg4 h.r (regF bs (h.k + 1))) 128] },
+   { is bs h := !h.o66 && !h.f2 && h.f3 && h.op == 0x0f#8 && bs.getD h.k 0#8 == 0x6f#8 && !(h.rm bs (h.k + 1)).isReg,
+     len bs h := (h.rm bs (h.k + 1)).fin,
+     ins bs h := vI .movdqu [.v (reg4 h.r (regF bs (h.k + 1))) 128, .mem (h.rm bs (h.k + 1)).m] },
 --- a/sail/SailX86/AluInc.lean
 +++ b/sail/SailX86/AluInc.lean
 @@ -136,4 +136,56 @@
@@ -83,11 +98,65 @@
    · hrow cmpByte []
    · hrow aluRegRm []; simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at ok; rw [← alu_op _ ok.1.2]; exact aluRegRm bs h H (by simp [ok, hl])
    · hrow aluRmReg []; simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at ok; rw [← alu_op _ ok.1.2]; exact aluRmReg bs h H (by simp [ok, hl])
+--- a/sail/SailX86/CompiledMove.lean
++++ b/sail/SailX86/CompiledMove.lean
+@@ -52,6 +52,38 @@
+   post_store
+   · rw [List.map_map]; exact mv_words (fun i hi => by simp (disch := omega) only [Function.comp, Vec.pack, if_true, Vec.lane, ours, hr.z _ (reg4_lt32 ..), slice_wide]) (by omega)
+   · sail_inv
++theorem movupsLoad (bs h) (H : hd bs = some h) (ok : (h.plain && h.op == 0x0f#8 && bs.getD h.k 0#8 == 0x10#8 && bs.length == (h.rm bs (h.k + 1)).fin) = true) :
++    Executes bs [] (vI .movups [.v (reg4 h.r (regF bs (h.k + 1))) 128, (h.rm bs (h.k + 1)).vop 128]) := by
++  k_hd
++  obtain ⟨⟨⟨⟨⟨rfl, rfl⟩, rfl⟩, rfl⟩, o⟩, hl⟩ := ok
++  generalize hR : rmo x b bs (k + 1) 1 = R at *
++  k_open
++  rm_cases
++  all_goals
++    vec_sem [Vec.sseMove, nb] at h1; subst h1
++    open_access
++    sail_run [hc.long, p, o, md] using [sc] until [modrm_rm]
++    run_rm []
++    post_plain
++    refine Regs.setLow hr (by sail_inv) (reg4_lt32 ..) ?_ ?_ <;> simp (disch := omega) only [Vec.lane, hr.z _ (reg4_lt32 ..), nb, Bool.false_eq_true, if_false, ours, slice_wide]
++attribute [local ours] mv_ne in
++theorem movupsStore (bs h) (H : hd bs = some h) (ok : (h.plain && h.op == 0x0f#8 && bs.getD h.k 0#8 == 0x11#8 && bs.length == (h.rm bs (h.k + 1)).fin) = true) :
++    Executes bs [] (vI .movups [(h.rm bs (h.k + 1)).vop 128, .v (reg4 h.r (regF bs (h.k + 1))) 128]) := by
++  k_hd
++  obtain ⟨⟨⟨⟨⟨rfl, rfl⟩, rfl⟩, rfl⟩, o⟩, hl⟩ := ok
++  generalize hR : rmo x b bs (k + 1) 1 = R at *
++  k_open
++  rm_cases
++  all_goals
++    vec_sem [Vec.sseMove, nb] at h1; subst h1
++    open_access
++    sail_run [hc.long, p, o, md] using [sc] until [modrm_rm]
++    run_rm []
++  · post_store
++    · rw [List.map_map]; exact mv_words (fun i hi => by simp (disch := omega) only [Function.comp, Vec.pack, if_true, Vec.lane, ours, hr.z _ (reg4_lt32 ..), slice_wide]) (by omega)
++    · sail_inv
++  · post_plain
++    refine Regs.setLow hr (by sail_inv) (reg4_lt32 ..) ?_ ?_ <;> simp (disch := omega) only [Vec.lane, ours, hr.z _ (reg4_lt32 ..), slice_wide]
+ theorem movWord (bs h) (H : hd bs = some h) (ok : (h.o66 && !h.f2 && !h.f3 && !h.w && h.op == 0x89#8 && !(h.rm bs h.k).isReg && bs.length == (h.rm bs h.k).fin) = true) :
+     Executes bs [] (sI .mov [(h.rm bs h.k).op 16, .r (reg4 h.r (regF bs h.k)) 16]) := by
+   k_hd
+--- a/sail/SailX86/Compiled.lean
++++ b/sail/SailX86/Compiled.lean
+@@ -50,6 +50,8 @@
+   · hrow callReg []
+   · hrow movWord []
+   · hrow movqFrom []
++  · hrow movupsLoad []
++  · hrow movupsStore []
+   · hrow movdquLoad []
+   · hrow movdquStore []
+   · hrow sseBin []
 --- a/sail/SailX86/encodings.txt
 +++ b/sail/SailX86/encodings.txt
-@@ -1991,3 +1991,5 @@
+@@ -1991,3 +1991,7 @@
  62f3fd0022c801 vpinsrq $0x1, %rax, %xmm16, %xmm1
  62d3dd483aa1c083000001 vinserti64x4 $0x1, 0x83c0(%r9), %zmm4, %zmm4
  62f3f5413a500100 vinserti64x4 $0x0, 0x20(%rax), %zmm17, %zmm2{%k1}
 +4080ff45 cmp $0x45, %dil
 +84c9 test %cl, %cl
++0f1007 movups (%rdi), %xmm0
++0f1106 movups %xmm0, (%rsi)

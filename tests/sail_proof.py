@@ -62,6 +62,7 @@ def report(model, models, work, env, expected_path, extended):
               if line.startswith("SailX86.")]
     if extended:
         groups.append(["SailX86.AluInc", "SailX86", "cmpImmByte", "testRegByte"])
+        groups.append(["SailX86.CompiledMove", "SailX86", "movupsLoad", "movupsStore"])
     names = [f"{space}.{name}" for _, space, *ns in groups for name in ns]
     parts.append(lean("import SailX86.Closing\nimport SailX86.Encodings\n"
                       "#print SailX86.twoBlocks\n" + "".join(f"#check {n}\n" for n in names)))
@@ -86,7 +87,7 @@ def main():
     parser.add_argument("--replay", action="store_true", help="also replay all Compose and SailX86 modules with leanchecker")
     parser.add_argument("--extension", "--byte-extension", dest="extension", type=Path, help="cache for the pinned model plus reviewed processor patch")
     parser.add_argument("--exporter", type=Path,
-                        help="replay the two added Sail family proofs with lean4export and con-leche (requires --extension)")
+                        help="replay the added Sail family proofs with lean4export and con-leche (requires --extension)")
     args = parser.parse_args()
     if args.exporter and not args.extension:
         parser.error("--exporter requires --extension")
@@ -124,11 +125,19 @@ def main():
             (".r (reg8 h.rex (reg4 h.r (regF bs h.k))) 8", ".r (reg4 h.r (regF bs h.k)) 8"),
             ("sI .test", "sI .and"),
         ], cwd=work)
+        check_statement(["lake", "env", "lean", "-DwarningAsError=true"], env, "SailMovupsClaims", [
+            ("== 0x10#8", "== 0x11#8"),
+            ("== 0x11#8", "== 0x10#8"),
+            ("(h.rm bs (h.k + 1)).vop 128])", "(h.rm bs (h.k + 1)).vop 256])"),
+            (".v (reg4 h.r (regF bs (h.k + 1))) 128])", ".v (reg4 h.b (regF bs (h.k + 1))) 128])"),
+            ("(h.rm bs (h.k + 1)).vop 128,", "(h.rm bs h.k).vop 128,"),
+            ("(h.rm bs (h.k + 1)).vop 128])", "(h.rm bs (h.k + 1)).vop 128] 1)"),
+        ], cwd=work)
     if args.exporter:
-        claims = ["SailX86.cmpImmByte", "SailX86.testRegByte"]
-        export = work / "byte-claims.ndjson"
+        claims = ["SailX86.cmpImmByte", "SailX86.testRegByte", "SailX86.movupsLoad", "SailX86.movupsStore"]
+        export = work / "extension-claims.ndjson"
         with export.open("wb") as stream:
-            subprocess.run(["lake", "env", args.exporter.resolve(), "SailX86.AluInc", "--", *claims],
+            subprocess.run(["lake", "env", args.exporter.resolve(), "SailX86.CompiledMove", "--", *claims],
                            cwd=work, env=env, stdout=stream, check=True)
         check_exported(export, claims)
         subprocess.run(["con-leche", "--verified", "--jobs=2", export], check=True)

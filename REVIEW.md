@@ -77,21 +77,26 @@ and the rest of `_start` remain separate obligations.
 Before extending these proofs to another routine, consult the
 [independent coverage audit](PROCESSOR.md). It checks all 97 code lists
 used by the ELF tests. The pinned baseline records gaps in 37 lists; the
-separate byte `CMP`/`TEST` extension reduces that to 28.
+reviewed `CMP`/`TEST`/`MOVUPS` extension reduces that to six.
 For each claim, trace `scan` from the exact literal bytes to either full
 consumption or the first rejected encoding. A supported prefix proves
 neither the semantics of its unexamined suffix nor a complete execution.
 The representative protected statements reject altered byte and
 instruction counts and any change between completion and a decoder gap.
 
-Review the four-file [byte patch](tests/processor.patch) separately
-from the pristine upstream tree. Follow its two new decoder rows through
-the general Sail family proofs, `legacyAlu_ok`, and `SailX86.simulates`.
+Review the seven-file [processor patch](tests/processor.patch) separately
+from the pristine upstream tree. Follow its four new decoder rows through
+the general Sail family proofs, `legacyAlu_ok`, `legacyCompiled_ok`, and
+`SailX86.simulates`.
 The existing semantics, state relation and upstream theorem statements
 are unchanged. [ProcessorByteClaims](tests/ProcessorByteClaims.lean) and
 [SailByteClaims](tests/SailByteClaims.lean) protect the byte aliases,
 immediates, lengths and flag-only effects. The runners reject nine and six
-altered statements respectively. Compare both coverage records: a newly
+altered byte statements respectively. [ProcessorMovupsClaims](tests/ProcessorMovupsClaims.lean)
+and [SailMovupsClaims](tests/SailMovupsClaims.lean) add twelve and six mutations
+for both MOVUPS opcode directions, addressing, 16-byte unaligned transfers
+and preservation of upper vector lanes. Three additional coverage mutations
+protect `EnterCode.pushCode`. Compare both coverage records: a newly
 complete list has a decoding proof, not a new whole-routine execution proof.
 
 ## Trace a claim

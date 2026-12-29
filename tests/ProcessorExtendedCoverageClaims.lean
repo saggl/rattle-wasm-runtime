@@ -8,3 +8,5 @@ example : scan Arguments_code.length Arguments_code = (93, 32, .complete) :=
   @checked_Arguments_code
 example : scan Unary_code.length Unary_code = (59, 19, .decode) :=
   @checked_Unary_code
+example : scan EnterCode_pushCode.length EnterCode_pushCode = (825, 145, .complete) :=
+  @checked_EnterCode_pushCode

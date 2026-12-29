@@ -9,7 +9,7 @@ meaning with the project's handwritten block semantics.
 The baseline model revision is `a9d52cd52f439085d5bcb306a8c318cd258878e9`,
 checked with Lean 4.34.1. The [runner](tests/processor_proof.py) requires
 that exact revision and a clean processor-note source tree. The optional
-[byte extension](tests/processor.patch) is applied to an exported Git
+[processor extension](tests/processor.patch) is applied to an exported Git
 tree in a separate cache, whose sources are checked byte-for-byte before
 each build. Linux CI checks both versions and retains its
 existing toolchain pins. [Apple Silicon instructions](MACOS.md) reproduce
@@ -55,45 +55,64 @@ aliases and immediate boundaries. Two general theorems specify the full
 micro-operation for every byte register: only CF, OF, ZF and SF are updated,
 with no operand write, memory access, jump or undefined model value. The
 model does not represent AF or PF. Nine new statement mutations protect
-these claims, bringing the extended processor suite to 29 mutations.
+these claims, bringing the byte-only suite to 29 mutations.
+
+## MOVUPS extension
+
+Two further rows decode legacy SSE `MOVUPS` (`0F 10 /r` and `0F 11 /r`),
+including register-to-register and memory forms. They reuse the existing
+`sseMove` semantics without modification: a 16-byte unaligned transfer,
+with the upper vector lanes preserved. REX, SIB and displacement decoding
+remain owned by the existing field decoder.
+
+[ProcessorMovups](tests/ProcessorMovups.lean) checks 14 exact encodings and
+13 rejected sequences. Three general equalities specify the entire load,
+store and register-move micro-effects, including width, alignment, lane
+order and absence of additional register writes. The
+[expanded statements](tests/ProcessorMovupsClaims.lean) have twelve
+mutations covering register extension, direction, signed displacement,
+index selection, RIP-relative addressing, truncation, width, alignment,
+lane order and upper-lane preservation. Three further coverage mutations
+protect the now-complete `EnterCode.pushCode` list. Together with the
+existing checks, the extended processor suite rejects 44 mutations.
 
 The [extended coverage record](tests/processor_extended_coverage.tsv) proves
-all 97 outcomes again. It finds 3,366 instructions in 14,916 supported
-bytes; 69 lists totaling 10,225 bytes decode completely. Nine more lists
-are complete than in the baseline. Four other lists reach later gaps.
-All 106 exported claims and their 5,604 declarations pass con-leche in
-verified mode. These counts establish decoder coverage and the two
-previous execution proofs, not execution correctness of the other lists.
+all 97 outcomes again. It finds 5,012 instructions in 24,269 supported
+bytes; 91 lists totaling 23,353 bytes decode completely. All 22 lists
+previously blocked by MOVUPS are complete. The six other gaps are unchanged.
+All 111 exported processor claims and their 5,619 declarations pass con-leche
+in verified mode. These counts establish decoder coverage and preserve the
+two previous execution proofs; they do not prove execution correctness of the other lists.
 
-The patch also proves `SailX86.cmpImmByte` and `testRegByte`, installs their
-row-soundness proofs, and rebuilds the general `decode_refines`, `simulates`
-and `walks` chain. The generated Sail models remain unchanged. The separate
+The patch proves `SailX86.cmpImmByte`, `testRegByte`, `movupsLoad` and
+`movupsStore`, installs their row-soundness proofs, and rebuilds the general
+`decode_refines`, `simulates` and `walks` chain. The generated Sail models
+remain unchanged. The separate
 [statement/axiom record](tests/sail-extended-report.txt) preserves the eleven
-upstream statements and records the two new ones, 82 legacy decoder rows,
-and the extended sample-encoding hash. Six Sail statement mutations protect
-the group selector, length, immediate extension, operand width, high-byte
-mapping and flag-only operation. Sail's system, state-relation, access and
-feature premises still apply.
+upstream statements and records the four additions, 84 legacy decoder rows,
+and the extended sample-encoding hash. Twelve Sail statement mutations
+protect the byte and MOVUPS family statements. Sail's system, state-relation,
+access and feature premises still apply.
 
-Con-leche independently accepts the two Sail family proofs and all 8,927
-exported declarations in verified mode. The larger export including
-`simulates` and `walks` hits the pinned checker's fixed reduction-fuel limit
-at the existing `SailX86.Fp.components` theorem. That full replay is not an
-independent-kernel success. All 138 extended Compose/SailX86 modules do
-pass Lean-checker replay, which uses Lean's own kernel.
-Nanoda also overflows its stack on the full export, including in its
-single-thread mode with the maximum macOS process stack.
+Con-leche independently accepts the four added Sail family proofs and all
+9,454 exported declarations in verified mode. All 138 extended Compose/SailX86
+modules also pass Lean-checker replay, which uses Lean's own kernel.
+
+Full independent replay remains open. The earlier export including
+`simulates` and `walks` hit the pinned con-leche checker's fixed reduction-fuel
+limit at the existing `SailX86.Fp.components` theorem. Nanoda also overflowed
+its stack on that export, including in single-thread mode with the maximum
+macOS process stack. Neither attempt is a successful proof replay.
 
 ## Remaining decoder gaps with the extension
 
-These are the first gaps in the 28 incomplete lists, grouped by encoding.
+These are the first gaps in the six incomplete lists, grouped by encoding.
 Instruction names were inspected with Apple's LLVM disassembler; the
 formal evidence is the extended Lean decoder's rejection of the actual
 bytes. Later gaps may remain after these are addressed.
 
 | Encoding family | Lists | Examples: code list and byte offset |
 |---|---:|---|
-| SSE `MOVUPS` | 22 | `Evaluate.code + 26`, `EnterCode.splitCode + 310`, `Run.code + 523` |
 | AVX `VMOVUPS` | 2 | `Clone.code + 365`, `IndirectCode.runsCode + 85` |
 | `TZCNT` | 1 | `Compare.code + 207` |
 | `UD2` | 1 | `Clone.slotsCode + 175` |

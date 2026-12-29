@@ -18,6 +18,8 @@ ROOT = Path(__file__).resolve().parents[1]
 THEOREMS = ["argumentsDecoded", "relocationDecoded", "ProcessorRun.run_loaded",
             "ProcessorArguments.result", "ProcessorRelocate.result"]
 BYTE_THEOREMS = [f"ProcessorByte.{name}" for name in ("decoded", "rejects", "cmp_effect", "test_effect")]
+MOVUPS_THEOREMS = [f"ProcessorMovups.{name}" for name in
+                   ("decoded", "rejects", "load_effect", "store_effect", "register_effect")]
 
 
 def coverage(extended=False):
@@ -83,17 +85,18 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
         inventory, coverage_claims = coverage(extended)
-        theorems = [*THEOREMS, *coverage_claims, *(BYTE_THEOREMS if extended else [])]
+        additions = [("ProcessorByte", BYTE_THEOREMS), ("ProcessorMovups", MOVUPS_THEOREMS)] if extended else []
+        theorems = [*THEOREMS, *coverage_claims, *[name for _, names in additions for name in names]]
         (work / "ProcessorCoverage.lean").write_text(inventory)
         (work / "Processor.lean").write_text(source.replace("-- INPUTS\n", "\n".join(literals) + "\n"))
         for module in ["ProcessorRun", "ProcessorMemory", "ProcessorRelocate"]:
             (work / f"{module}.lean").write_text((ROOT / f"tests/{module}.lean").read_text())
         (work / "Relocate.lean").write_text((ROOT / "lean/Relocate.lean").read_text())
-        if extended:
-            (work / "ProcessorByte.lean").write_text((ROOT / "tests/ProcessorByte.lean").read_text())
+        for module, _ in additions:
+            (work / f"{module}.lean").write_text((ROOT / f"tests/{module}.lean").read_text())
         (work / "ProcessorSuite.lean").write_text(
             "import ProcessorArguments\nimport ProcessorRelocate\nimport ProcessorCoverage\n" +
-            ("import ProcessorByte\n" if extended else ""))
+            "".join(f"import {module}\n" for module, _ in additions))
         arguments = (ROOT / "tests/ProcessorArguments.lean").read_text()
         if arguments.count("-- ARGUMENT SPECIFICATION\n") != 1:
             raise ValueError("Missing or duplicate argument specification marker")
@@ -111,7 +114,7 @@ def main():
                                ("ProcessorMemory", []),
                                ("ProcessorRelocate", ["ProcessorRelocate.result"]),
                                ("ProcessorCoverage", coverage_claims),
-                               *([("ProcessorByte", BYTE_THEOREMS)] if extended else []),
+                               *additions,
                                ("ProcessorSuite", [])]:
             checked = subprocess.run([*lean, "-o", work / f"{module}.olean", work / f"{module}.lean"],
                                      env=env, text=True, stdout=subprocess.PIPE, check=True)
@@ -155,6 +158,9 @@ def check_claims(lean, env, extended):
         ("(93, 32, .complete)", "(93, 32, .decode)"),
         (("(59, 19, .decode)", "(59, 19, .complete)") if extended else
          ("(4, 1, .decode)", "(4, 1, .complete)")),
+        *([("(825, 145, .complete)", "(824, 145, .complete)"),
+           ("(825, 145, .complete)", "(825, 144, .complete)"),
+           ("(825, 145, .complete)", "(825, 145, .decode)")] if extended else []),
     ])
     if extended:
         check_statement(lean, env, "ProcessorByteClaims", [
@@ -167,6 +173,20 @@ def check_claims(lean, env, extended):
             ("subFlags 8", "subFlags 32"),
             ("logicFlags 8", "logicFlags 64"),
             ("(.and (byteReg n) (byteReg m))", "(.or (byteReg n) (byteReg m))"),
+        ])
+        check_statement(lean, env, "ProcessorMovupsClaims", [
+            ("[.v 15 128, .v 9 128]", "[.v 7 128, .v 1 128]"),
+            ("[.v 1 128, .v 0 128]", "[.v 0 128, .v 1 128]"),
+            ("disp := -16", "disp := 240"),
+            ("index := some (12,4), disp := 1", "index := some (4,4), disp := 1"),
+            ("rel := true, disp := -4", "rel := false, disp := -4"),
+            ("(p.2, p.1.length)", "(p.2, 3)"),
+            ("decode bs = none", "decode bs = some (sI .nop [], bs.length)"),
+            ("size := 16, align := 1, load := true", "size := 8, align := 1, load := true"),
+            ("size := 16, align := 1, load := false", "size := 16, align := 16, load := false"),
+            ("(Loc.v d 1, .m 1)", "(Loc.v d 1, .m 0)"),
+            ("store := [.reg (Loc.v a 0), .reg (Loc.v a 1)]", "store := [.reg (Loc.v a 1), .reg (Loc.v a 0)]"),
+            ("(Loc.v d 1, .reg (Loc.v a 1))]", "(Loc.v d 1, .reg (Loc.v a 1)), (Loc.v d 2, .c 0)]"),
         ])
 
 
