@@ -222,11 +222,6 @@ private theorem later_access (base : W) (s : State) (n : Nat)
     change ((e.addr-(s.reg 0+64+(if e.isStore then s.reg 1 else s.reg 3))).toNat+64)%2^64+32 ≤ 64*(n+1)
     omega
 
-private theorem mapRun {env : Env} {s out : State} {P Q : Event → Prop}
-    (run : RunWith P env s out) (allows : ∀ e, P e → Q e) : RunWith Q env s out := by
-  intro u
-  obtain ⟨n,es,ran,safe⟩ := run u
-  exact ⟨n,es,ran,fun e he => allows e (safe e he)⟩
 
 theorem iterate_run (base : W) (s : State) (n : Nat) (pc : s.rip = base+408)
     (positive : 0 < n) (bound : (s.reg 0).toNat+64*n < 2^64)
@@ -236,7 +231,7 @@ theorem iterate_run (base : W) (s : State) (n : Nat) (pc : s.rip = base+408)
   induction n generalizing s with
   | zero => omega
   | succ n ih =>
-    have first := mapRun (run base s pc) (pair_access s (n+1) positive)
+    have first := RunWith.map (run base s pc) (pair_access s (n+1) positive)
     cases n with
     | zero => exact first
     | succ k =>
@@ -253,7 +248,7 @@ theorem iterate_run (base : W) (s : State) (n : Nat) (pc : s.rip = base+408)
       have tail : ((pair base s).reg 2).toNat = (s.reg 2).toNat := by rw [pair_register base s 2 (by decide)]
       have rest := ih (pair base s) next (by omega) (by rw [value]; omega)
         (by rw [value,tail]; omega) (by rw [value,tail]; omega)
-      exact RunWith.trans first (mapRun rest (later_access base s (k+1)))
+      exact RunWith.trans first (RunWith.map rest (later_access base s (k+1)))
 
 theorem iterate_next (base : W) (s : State) (n : Nat)
     (positive : 0 < n) (bound : (s.reg 0).toNat+64*n < 2^64)

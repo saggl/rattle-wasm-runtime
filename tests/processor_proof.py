@@ -139,7 +139,8 @@ def vector_copy_sources():
 
 def large_copy_sources():
     return {name: (ROOT / f"tests/{name}.lean").read_text()
-            for name in ("ProcessorCopyLarge", "ProcessorCopyLoopMachine", "ProcessorCopyLoop")}
+            for name in ("ProcessorCopyLarge", "ProcessorCopyLoopMachine", "ProcessorCopyLoop",
+                         "ProcessorCopyWideMachine", "ProcessorCopyWideSpec", "ProcessorCopyWide", "ProcessorCopyWideBody")}
 
 
 def copy_return_sources():
@@ -320,14 +321,23 @@ def main():
                      ("ProcessorComparisonMachine", []), ("ProcessorComparisonSpec", []),
                      ("ProcessorComparison", COMPARISON_THEOREMS),
                      ("ProcessorCopyVector", ["ProcessorCopyVector.result", "ProcessorCopyVector.memory_spec"]),
-                     ("ProcessorCopyLarge", ["ProcessorCopyLarge.result", "ProcessorCopyLarge.memory_spec"]),
+                     ("ProcessorCopyLarge", ["ProcessorCopyLarge.result", "ProcessorCopyLarge.memory_spec",
+                                             "ProcessorCopyLarge.prepare_run", "ProcessorCopyLarge.finish_run"]),
                      ("ProcessorCopyLoopMachine", ["ProcessorCopyLoopMachine.pair_registers", "ProcessorCopyLoopMachine.pair_memory",
                                                    "ProcessorCopyLoopMachine.pair_next", "ProcessorCopyLoopMachine.iterate_zero",
                                                    "ProcessorCopyLoopMachine.iterate_succ", "ProcessorCopyLoopMachine.iterate_run",
                                                    "ProcessorCopyLoopMachine.iterate_next"]),
                      ("ProcessorCopyLoop", ["ProcessorCopyLoop.iterate_memory", "ProcessorCopyLoop.result"]),
+                     ("ProcessorCopyWideMachine", ["ProcessorCopyWideMachine.alignment_state", "ProcessorCopyWideMachine.setup_run",
+                                                   "ProcessorCopyWideMachine.setup_index", "ProcessorCopyWideMachine.count_bounds"]),
+                     ("ProcessorCopyWideSpec", ["ProcessorCopyWideSpec.memory"]),
+                     ("ProcessorCopyWide", ["ProcessorCopyWide.result", "ProcessorCopyWide.run", "ProcessorCopyWide.loop_memory",
+                                            "ProcessorCopyWide.memory_spec", "ProcessorCopyWide.loop_counter", "ProcessorCopyWide.output_memory"]),
+                     ("ProcessorCopyWideBody", ["ProcessorCopyWideBody.result"]),
                      ("ProcessorCopyBody", ["ProcessorCopyBody.result"]),
-                     ("ProcessorCloneWithin", ["ProcessorCloneWithin.result", "ProcessorCloneWithin.footprint"])] if extended else []
+                     ("ProcessorCloneWithin", ["ProcessorCloneWithin.result", "ProcessorCloneWithin.footprint",
+                                               "ProcessorCloneWithin.byte_count_bounded"]),
+                     ("ProcessorCloneWide", ["ProcessorCloneWide.result"])] if extended else []
         theorems = [*THEOREMS, *coverage_claims, *[name for _, names in additions for name in names]]
         (work / "ProcessorCoverage.lean").write_text(inventory)
         for module, source in relocation_sources().items():
@@ -416,8 +426,11 @@ def check_claims(lean, env, extended):
         check_vector_copy_claims(lean, env)
         check_large_copy_claims(lean, env)
         check_copy_loop_claims(lean, env)
+        check_copy_wide_claims(lean, env)
+        check_copy_wide_body_claims(lean, env)
         check_copy_body_claims(lean, env)
         check_clone_within_claims(lean, env)
+        check_clone_wide_claims(lean, env)
     check_slots_allocate_claims(lean, env)
     check_resize_wrapper_claims(lean, env)
     check_heap_claims(lean, env, extended)
@@ -2333,6 +2346,142 @@ def check_copy_loop_claims(lean, env):
         ('s.mem.word (s.reg 0+s.reg 3) 32 0', 's.mem.word (s.reg 0+s.reg 3) 32 1'),
         ('s.mem.word (s.reg 0+s.reg 3+32) 32 3', 's.mem.word (s.reg 0+s.reg 3+32) 32 2'),
     ])
+
+
+def copy_wide_statement_mutations():
+    return [('(_pc : s.rip = base+361)', '(_pc : s.rip = base+362)'),
+ ('(_large : 128 < (s.reg 0).toNat)', '(_large : 128 ≤ (s.reg 0).toNat)'),
+ ('(_apart : ∀ j < (s.reg 0).toNat,', '(_apart : ∀ j < (s.reg 0).toNat-1,'),
+ ('(s.reg 0).toNat ≤ (s.reg 3+BitVec.ofNat 64 j-', '(s.reg 0).toNat-1 ≤ (s.reg 3+BitVec.ofNat 64 j-'),
+ ('(_image :', '(_bounded : (s.reg 0).toNat ≤ 4096) (_image :'),
+ ('bs[i]?', 'bs[i+1]?'),
+ ('(s.reg 0).toNat-1-(64-', '(s.reg 0).toNat-(64-'),
+ ('(64-(s.reg 1).toNat%32)', '(32-(s.reg 1).toNat%32)'),
+ ('(s.reg 1).toNat%32', '(s.reg 1).toNat%16'),
+ ('%32))/64)', '%32))/32)'),
+ ('e.size = 0 ∧ e.isStore = false', 'e.size = 0'),
+ ('e.size = 32 ∧', 'e.size = 16 ∧'),
+ ('if e.isStore then s.reg 1 else s.reg 3', 'if e.isStore then s.reg 3 else s.reg 1'),
+ (').toNat+32 ≤ (s.reg 0).toNat)', ').toNat ≤ (s.reg 0).toNat)'),
+ ('Observer.standard', '[]'),
+ ('out = copied', 'out = s'),
+ ('out.rip = base+300', 'out.rip = base+301'),
+ ('out.reg 4 = s.reg 4', 'out.reg 4 = s.reg 4+8'),
+ ('< (s.reg 0).toNat then', '≤ (s.reg 0).toNat then'),
+ ('s.mem (s.reg 3+(a-s.reg 1))', 'out.mem (s.reg 3+(a-s.reg 1))'),
+ ('else s.mem a', 'else 0')]
+
+
+def copy_wide_code_mutations():
+    return [('(_code : ∀ i < 518,', '(_code : ∀ i < 517,'),
+ ('(s.reg 0).toNat ≤ (base+BitVec.ofNat 64 i-', '(s.reg 0).toNat-1 ≤ (base+BitVec.ofNat 64 i-')]
+
+
+def check_copy_wide_claims(lean, env):
+    check_statement(lean, env, 'ProcessorCopyWideClaims', copy_wide_statement_mutations() + copy_wide_code_mutations() + [('some (out,es)', 'some (s,es)'),
+ ('(e.rip-base).toNat < 518', '(e.rip-base).toNat < 517'),
+ ('footprint e ∧', 'True ∧')])
+    check_statement(lean, env, 'ProcessorCopyWideAlignmentClaims', [('W.ext (s.reg 1) 0 32', 'W.ext (s.reg 3) 0 32'),
+ ('&&& 31) 0 32', '&&& 15) 0 32'),
+ ('&&& 31) 0 32', '&&& 31) 0 16'),
+ ('let x := 64-q', 'let x := 32-q'),
+ ('(7,q)', '(6,q)'),
+ ('(0,x)', '(1,x)'),
+ ('(16,Op.eval', '(15,Op.eval'),
+ ('(.borrow 64) 64 q 0', '(.borrow 32) 64 q 0'),
+ ('(19,Op.eval', '(20,Op.eval'),
+ ('(.ovfSub 64) 64 q 0', '(.ovfSub 32) 64 q 0'),
+ ('(17,W.ofBool (x=0))', '(17,W.ofBool (x=1))'),
+ ('(18,W.ext x 63 1)', '(18,W.ext x 31 1)'),
+ ('mem := s.mem', 'mem := fun _ => 0'),
+ ('rip := base+408', 'rip := base+407')])
+    check_statement(lean, env, 'ProcessorCopyWideCountClaims', [('reg 0).toNat = 64-', 'reg 0).toNat = 32-'),
+ ('reg 0).toNat = 64-(s.reg 1).toNat%32', 'reg 0).toNat = 64-(s.reg 1).toNat%16'),
+ ('let off := 64-', 'let off := 32-'),
+ ('let n := ((s.reg 0).toNat-1-off)/64', 'let n := ((s.reg 0).toNat-off)/64'),
+ ('-1-off)/64', '-1-off)/32'),
+ ('(_large : 128 <', '(_large : 128 ≤'),
+ ('0 < n ∧', '1 < n ∧'),
+ ('off+64*n < (s.reg 0).toNat', 'off+64*n ≤ (s.reg 0).toNat'),
+ ('off+64*(n-1) <', 'off+64*n <'),
+ ('(s.reg 0).toNat-64 ≤ off+64*n', '(s.reg 0).toNat-64 < off+64*n')])
+
+
+def copy_wide_body_statement_mutations():
+    return [('(_image : ∀ i v, bs[i]? = some v → s.mem (base+BitVec.ofNat 64 i) = v)', '(_image : True)'),
+ ('(_pc : s.rip = base+131)', '(_pc : s.rip = base+132)'),
+ ('(_stack : ∀ a ∈ [s.reg 4+32,s.reg 4+40,s.reg 4+48,s.reg 4+136,s.reg 4+144,s.reg 4+152],',
+  '(_stack : ∀ a ∈ [s.reg 4+32,s.reg 4+40,s.reg 4+48,s.reg 4+136,s.reg 4+144],'),
+ ('∀ j < 8, (s.reg 0).toNat ≤', '∀ j < 7, (s.reg 0).toNat ≤'),
+ ('(a+BitVec.ofNat 64 j-s.reg 1).toNat)', '(a+BitVec.ofNat 64 j-s.reg 3).toNat)'),
+ ('out = ProcessorCopyReturn.output copied ∧', 'out = copied ∧'),
+ ('out.reg 4 = s.reg 4+160', 'out.reg 4 = s.reg 4+152'),
+ ('out.rip = s.mem.word (s.reg 4+152) 8 0', 'out.rip = s.mem.word (s.reg 4+144) 8 0'),
+ ('out.reg 0 = s.mem.word (s.reg 4+32) 8 0', 'out.reg 0 = s.mem.word (s.reg 4+32) 4 0'),
+ ('out.reg 2 = s.mem.word (s.reg 4+40) 8 0', 'out.reg 2 = s.mem.word (s.reg 4+32) 8 0'),
+ ('out.reg 1 = s.mem.word (s.reg 4+48) 8 0', 'out.reg 1 = s.mem.word (s.reg 4+40) 8 0'),
+ ('out.reg 5 = s.mem.word (s.reg 4+136) 8 0', 'out.reg 5 = s.mem.word (s.reg 4+144) 8 0'),
+ ('out.reg 3 = s.mem.word (s.reg 4+144) 8 0', 'out.reg 3 = s.mem.word (s.reg 4+136) 8 0'),
+ ('if (a-s.reg 1).toNat < (s.reg 0).toNat then', 'if (a-s.reg 1).toNat ≤ (s.reg 0).toNat then'),
+ ('s.mem (s.reg 3+(a-s.reg 1)) else s.mem a', 's.mem (s.reg 3+(a-s.reg 1)+1) else s.mem a'),
+ ('s.mem (s.reg 3+(a-s.reg 1)) else s.mem a', 's.mem (s.reg 3+(a-s.reg 1)) else 0'),
+ ('e.size = 0 ∧ e.isStore = false', 'e.size = 0 ∧ True'),
+ ('if e.isStore then s.reg 1 else s.reg 3', 'if e.isStore then s.reg 3 else s.reg 1'),
+ ('e.isStore = false ∧ (e.size = 0', 'True ∧ (e.size = 0'),
+ ('e.size = 0 ∨ e.size = 8', 'e.size = 0 ∨ e.size = 4'),
+ ('e.addr ∈ [s.reg 4+32,s.reg 4+40,s.reg 4+48,s.reg 4+136,s.reg 4+144,s.reg 4+152]',
+  'e.addr ∈ [s.reg 4+32,s.reg 4+40,s.reg 4+48,s.reg 4+136,s.reg 4+144]'),
+ ('Observer.standard', '[]'),
+ ('(_large : 128 < (s.reg 0).toNat)', '(_large : 128 ≤ (s.reg 0).toNat)'),
+ ('(_apart : ∀ j < (s.reg 0).toNat,', '(_apart : ∀ j < (s.reg 0).toNat-1,'),
+ ('(s.reg 0).toNat ≤ (s.reg 3+BitVec.ofNat 64 j-', '(s.reg 0).toNat-1 ≤ (s.reg 3+BitVec.ofNat 64 j-'),
+ ('(_image :', '(_fixed : base = 0) (_image :'),
+ ('ProcessorCopyWide.output base chosen', 'ProcessorCopyLarge.output base chosen'),
+ ('e.size = 32 ∧', 'e.size = 16 ∧'),
+ ('.toNat+32 ≤ (s.reg 0).toNat)', '.toNat ≤ (s.reg 0).toNat)')]
+
+
+def check_copy_wide_body_claims(lean, env):
+    check_statement(lean, env, "ProcessorCopyWideBodyClaims", copy_wide_body_statement_mutations() + [('(_code : ∀ i < 518,', '(_code : ∀ i < 517,'),
+ ('(_code : ∀ i < 518, (s.reg 0).toNat ≤', '(_code : ∀ i < 518, (s.reg 0).toNat-1 ≤'),
+ ('(base+BitVec.ofNat 64 i-s.reg 1).toNat)', '(base+BitVec.ofNat 64 i-s.reg 3).toNat)'),
+ ('some (out,es)', 'some (s,es)'),
+ ('∀ e ∈ es, footprint e', '∀ e ∈ es, True'),
+ ('∧ (e.rip-base).toNat < 518', '∧ (e.rip-base).toNat < 517')])
+
+
+def clone_wide_statement_mutations():
+    # The short path's size bounds are replaced by the loop branch condition.
+    bounds = {"(_lo : 1 ≤", "(_hi : (s.reg 2).toNat ≤ 16)"}
+    common = [(a, b) for a, b in clone_within_statement_mutations() if a not in bounds]
+    return common + [('(_large : 16 < (s.reg 2).toNat)', '(_large : 16 ≤ (s.reg 2).toNat)'),
+ ('(_apart : ∀ j < size,', '(_apart : ∀ j < size-1,'),
+ ('size ≤ (s.reg 6+BitVec.ofNat 64 j-dst)', 'size-1 ≤ (s.reg 6+BitVec.ofNat 64 j-dst)')]
+
+
+def clone_size_mutations():
+    return [('(_fits : (s.reg 2).toNat < 2^61)', '(_fits : (s.reg 2).toNat ≤ 2^61)')]
+
+
+def check_clone_wide_claims(lean, env):
+    check_statement(lean, env, "ProcessorCloneWideClaims", clone_wide_statement_mutations() + clone_size_mutations() + [('(_stack : 160 ≤', '(_stack : 152 ≤'),
+ ('(s.reg 4).toNat < 2^63', '(s.reg 4).toNat < 2^64'),
+ ('(s.reg 15).toNat ≤ (s.reg 4).toNat-152', '(s.reg 15).toNat ≤ (s.reg 4).toNat-144'),
+ ('∀ i < 518, 8 ≤', '∀ i < 517, 8 ≤'),
+ ('∀ i < 518, 8 ≤', '∀ i < 518, 7 ≤'),
+ ('∀ i < 177, 8 ≤', '∀ i < 176, 8 ≤'),
+ ('∀ i < 177, 8 ≤', '∀ i < 177, 7 ≤'),
+ ('(_copyCode : ∀ i < 518,', '(_copyCode : ∀ i < 517,'),
+ ('size ≤ (base+BitVec.ofNat 64 i-dst)', 'size-1 ≤ (base+BitVec.ofNat 64 i-dst)'),
+ ('some (out,es)', 'some (s,es)'),
+ ('footprint e ∧', 'True ∧'),
+ ('ProcessorCopyWideBody.Outcome base (ProcessorCloneResume.output base (ProcessorCloneReserve.output base '
+  's) v) out ∧',
+  'True ∧')])
+    check_statement(lean, env, "ProcessorCloneCountClaims", [('< 2^61', '≤ 2^61'),
+ ('s.reg 2 <<< (3 : Nat)', 's.reg 2 <<< (2 : Nat)'),
+ ('(s.reg 2).toNat*8', '(s.reg 2).toNat*4'),
+ ('(_fits :', '(_positive : 0 < (s.reg 2).toNat) (_fits :')])
 
 
 def check_statement(lean, env, module, mutations, cwd=None):

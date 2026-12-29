@@ -11,7 +11,7 @@ attribute [local irreducible] Mem.word Mem.write
 abbrev reserved := ProcessorCloneReserve.output
 abbrev prepared (base : W) (s : State) (v : W) := ProcessorCloneResume.output base (reserved base s) v
 
-private theorem selected_values (base : W) (s : State) :
+theorem selected_values (base : W) (s : State) :
     ProcessorCloneResume.amount (reserved base s) = s.reg 2 ∧
     ProcessorCloneResume.requested (reserved base s) = s.reg 2 ∧
     ProcessorCloneResume.pointer (reserved base s) = field s 0 := by
@@ -43,17 +43,21 @@ def StackSeparate (s : State) : Prop :=
   ∀ a ∈ [s.reg 4-120,s.reg 4-112,s.reg 4-104,s.reg 4-16,s.reg 4-8,s.reg 4],
     ∀ j < 8, length s ≤ (a+BitVec.ofNat 64 j-destination s).toNat
 
-theorem byte_count (s : State) (hi : (s.reg 2).toNat ≤ 16) :
+theorem byte_count_bounded (s : State) (fits : (s.reg 2).toNat < 2^61) :
     (s.reg 2 <<< (3 : Nat)).toNat = length s := by
   simp only [BitVec.toNat_shiftLeft,length]
   omega
 
-private theorem copy_separate (base : W) (s : State) (v : W)
-    (hi : (s.reg 2).toNat ≤ 16) (code : CodeSeparate base s) (stack : StackSeparate s) :
+theorem byte_count (s : State) (hi : (s.reg 2).toNat ≤ 16) :
+    (s.reg 2 <<< (3 : Nat)).toNat = length s :=
+  byte_count_bounded s (by omega)
+
+theorem copy_separate_bounded (base : W) (s : State) (v : W)
+    (fits : (s.reg 2).toNat < 2^61) (code : CodeSeparate base s) (stack : StackSeparate s) :
     ProcessorCopyBody.Separate base (prepared base s v) ∧
     ProcessorCopyFinish.StackSeparate (prepared base s v) := by
   have p := prepared_values base s v
-  have n := byte_count s hi
+  have n := byte_count_bounded s fits
   constructor
   · intro i bound
     rw [p.1,p.2.1,n]
@@ -69,6 +73,12 @@ private theorem copy_separate (base : W) (s : State) (v : W)
     have a152 : s.reg 4-152+152 = s.reg 4 := by bv_omega
     rw [a32,a40,a48,a136,a144,a152] at ha
     exact stack a ha j hj
+
+private theorem copy_separate (base : W) (s : State) (v : W)
+    (hi : (s.reg 2).toNat ≤ 16) (code : CodeSeparate base s) (stack : StackSeparate s) :
+    ProcessorCopyBody.Separate base (prepared base s v) ∧
+    ProcessorCopyFinish.StackSeparate (prepared base s v) :=
+  copy_separate_bounded base s v (by omega) code stack
 
 def Trace (base : W) (s : State) (e : Event) : Prop :=
   (ProcessorCloneEnter.Access s e ∧ (ProcessorRun.image ProcessorCopy.bs).Runs base e) ∨
@@ -118,23 +128,6 @@ private theorem executes (base : W) (s : State) (u : Nat → Loc → W)
 def SourceSeparate (s : State) : Prop :=
   ∀ j < length s, ∀ a ∈ addresses s, 8 ≤ (s.reg 6+BitVec.ofNat 64 j-a).toNat
 
-private theorem original_byte (base : W) (s : State) (a : W)
-    (separate : ∀ p ∈ addresses s, 8 ≤ (a-p).toNat) :
-    (reserved base s).mem a = s.mem a := by
-  change (ProcessorCloneReserve.memory base s) a = s.mem a
-  unfold ProcessorCloneReserve.memory ProcessorCloneEnter.memory ProcessorCloneEnter.words ProcessorCloneEnter.saved
-  simp only [Mem.write]
-  rw [ite_eq_right (Nat.not_lt.mpr (separate (s.reg 4-104) (by simp [addresses]))) ]
-  rw [ite_eq_right (Nat.not_lt.mpr (separate (s.reg 4-160) (by simp [addresses]))) ]
-  rw [ite_eq_right (Nat.not_lt.mpr (separate (s.reg 4-104) (by simp [addresses]))) ]
-  rw [ite_eq_right (Nat.not_lt.mpr (separate (s.reg 4-112) (by simp [addresses]))) ]
-  rw [ite_eq_right (Nat.not_lt.mpr (separate (s.reg 4-120) (by simp [addresses]))) ]
-  rw [ite_eq_right (Nat.not_lt.mpr (separate (s.reg 4-136) (by simp [addresses]))) ]
-  rw [ite_eq_right (Nat.not_lt.mpr (separate (s.reg 4-144) (by simp [addresses]))) ]
-  rw [ite_eq_right (Nat.not_lt.mpr (separate (s.reg 4-152) (by simp [addresses]))) ]
-  rw [ite_eq_right (Nat.not_lt.mpr (separate (s.reg 4-24) (by simp [addresses]))) ]
-  rw [ite_eq_right (Nat.not_lt.mpr (separate (s.reg 4-16) (by simp [addresses]))) ]
-  rw [ite_eq_right (Nat.not_lt.mpr (separate (s.reg 4-8) (by simp [addresses]))) ]
 
 def Outcome (base : W) (s out : State) : Prop :=
   out.reg 4 = s.reg 4+8 ∧ out.rip = s.mem.word (s.reg 4) 8 0 ∧
@@ -143,10 +136,10 @@ def Outcome (base : W) (s out : State) : Prop :=
   ∀ a, out.mem a = if (a-destination s).toNat < length s then
     s.mem (s.reg 6+(a-destination s)) else (ProcessorCloneReserve.memory base s) a
 
-private theorem outcome (base : W) (s out : State) (v : W) (hi : (s.reg 2).toNat ≤ 16)
-    (source : SourceSeparate s) (h : ProcessorCopyBody.Outcome base (prepared base s v) out) :
+theorem copied_outcome (base : W) (s out : State) (v : W) (fits : (s.reg 2).toNat < 2^61)
+    (source : SourceSeparate s) (h : ProcessorCopyFinish.Copied (prepared base s v) out) :
     Outcome base s out := by
-  obtain ⟨_,sp,ret,r0,r2,r1,r5,r3,mem⟩ := h
+  obtain ⟨sp,ret,r0,r2,r1,r5,r3,mem⟩ := h
   have p := prepared_values base s v
   have sameSp : (prepared base s v).reg 4 = (reserved base s).reg 4 := rfl
   have saved := ProcessorCloneReserve.stack base s
@@ -160,17 +153,22 @@ private theorem outcome (base : W) (s out : State) (v : W) (hi : (s.reg 2).toNat
   refine ⟨sp,ret,r0,r2,r1,r5,r3,?_⟩
   intro a
   have moved := mem a
-  rw [p.1,p.2.1,p.2.2.1,p.2.2.2.2,byte_count s hi] at moved
+  rw [p.1,p.2.1,p.2.2.1,p.2.2.2.2,byte_count_bounded s fits] at moved
   change out.mem a = if (a-destination s).toNat < length s then
     (reserved base s).mem (s.reg 6+(a-destination s)) else (ProcessorCloneReserve.memory base s) a at moved
   rw [moved]
   split
   · rename_i inside
-    apply original_byte
+    apply ProcessorCloneReserve.original_byte
     intro q hq
     have sep := source (a-destination s).toNat inside q hq
     simpa only [BitVec.ofNat_toNat,BitVec.setWidth_eq] using sep
   · rfl
+
+private theorem outcome (base : W) (s out : State) (v : W) (hi : (s.reg 2).toNat ≤ 16)
+    (source : SourceSeparate s) (h : ProcessorCopyBody.Outcome base (prepared base s v) out) :
+    Outcome base s out :=
+  copied_outcome base s out v (by omega) source h.2
 
 private theorem execution (base : W) (s : State) (u : Nat → Loc → W)
     (loaded : (ProcessorRun.image ProcessorCopy.bs).In base s.mem) (pc : s.rip = base)
@@ -194,7 +192,7 @@ def Footprint (s : State) (e : Event) : Prop :=
   (e.size = 8 ∧ e.addr ∈ if e.isStore then addresses s else reads s) ∨
   (0 < e.size ∧ e.size ≤ 32 ∧ (e.addr-(if e.isStore then destination s else s.reg 6)).toNat+e.size ≤ length s)
 
-theorem footprint (base : W) (s : State) (e : Event) (hi : (s.reg 2).toNat ≤ 16)
+theorem footprint_bounded (base : W) (s : State) (e : Event) (fits : (s.reg 2).toNat < 2^61)
     (trace : Trace base s e) : Footprint s e := by
   have p := prepared_values base s 0
   have frame32 : s.reg 4-152+32 = s.reg 4-120 := by bv_omega
@@ -237,7 +235,7 @@ theorem footprint (base : W) (s : State) (e : Event) (hi : (s.reg 2).toNat ≤ 1
     · rcases copying with zero | ⟨lo,upper,span⟩
       · exact Or.inl zero
       · apply Or.inr; apply Or.inr; refine ⟨lo,upper,?_⟩
-        rw [p.1,p.2.1,p.2.2.1,byte_count s hi] at span
+        rw [p.1,p.2.1,p.2.2.1,byte_count_bounded s fits] at span
         exact span
     · obtain ⟨store,zero | ⟨size,addr⟩⟩ := returning
       · exact Or.inl ⟨zero,store⟩
@@ -247,6 +245,11 @@ theorem footprint (base : W) (s : State) (e : Event) (hi : (s.reg 2).toNat ≤ 1
         simp only [Bool.false_eq_true,↓reduceIte]
         simp only [List.mem_cons,List.not_mem_nil,or_false] at addr
         rcases addr with eq | eq | eq | eq | eq | eq <;> simp [reads,eq]
+
+
+theorem footprint (base : W) (s : State) (e : Event) (hi : (s.reg 2).toNat ≤ 16)
+    (trace : Trace base s e) : Footprint s e :=
+  footprint_bounded base s e (by omega) trace
 
 
 theorem result (base : W) (s : State) (u : Nat → Loc → W)
@@ -265,4 +268,5 @@ theorem result (base : W) (s : State) (u : Nat → Loc → W)
 
 #print axioms result
 #print axioms footprint
+#print axioms byte_count_bounded
 end ProcessorCloneWithin

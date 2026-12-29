@@ -148,6 +148,12 @@ theorem RunWith.trans {allowed : Event → Prop} {env : Env} {s mid out : State}
   exact ⟨n+k, xs++ys, Isa.Abi.run_append env n k u s mid out xs ys ha hb,
     fun e he => (List.mem_append.mp he).elim (sa e) (sb e)⟩
 
+theorem RunWith.map {env : Env} {s out : State} {P Q : Event → Prop}
+    (run : RunWith P env s out) (allows : ∀ e, P e → Q e) : RunWith Q env s out := by
+  intro u
+  obtain ⟨n,es,ran,safe⟩ := run u
+  exact ⟨n,es,ran,fun e he => allows e (safe e he)⟩
+
 abbrev ReadOnlyRun := RunWith (fun e => e.isStore = false)
 
 theorem ReadOnlyRun.one {env : Env} {s out : State} {e : Event}

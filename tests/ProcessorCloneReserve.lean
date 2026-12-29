@@ -157,6 +157,24 @@ theorem loaded_image (base : W) (s : State)
   rw [ite_eq_right (Nat.not_lt.mpr (code _ (by simp [addresses]) i bound))]
   exact ProcessorCloneEnter.loaded_image base s image code i v hv
 
+theorem original_byte (base : W) (s : State) (a : W)
+    (separate : ∀ p ∈ addresses s, 8 ≤ (a-p).toNat) :
+    (output base s).mem a = s.mem a := by
+  change (ProcessorCloneReserve.memory base s) a = s.mem a
+  unfold ProcessorCloneReserve.memory ProcessorCloneEnter.memory ProcessorCloneEnter.words ProcessorCloneEnter.saved
+  simp only [Mem.write]
+  rw [ite_eq_right (Nat.not_lt.mpr (separate (s.reg 4-104) (by simp [addresses]))) ]
+  rw [ite_eq_right (Nat.not_lt.mpr (separate (s.reg 4-160) (by simp [addresses]))) ]
+  rw [ite_eq_right (Nat.not_lt.mpr (separate (s.reg 4-104) (by simp [addresses]))) ]
+  rw [ite_eq_right (Nat.not_lt.mpr (separate (s.reg 4-112) (by simp [addresses]))) ]
+  rw [ite_eq_right (Nat.not_lt.mpr (separate (s.reg 4-120) (by simp [addresses]))) ]
+  rw [ite_eq_right (Nat.not_lt.mpr (separate (s.reg 4-136) (by simp [addresses]))) ]
+  rw [ite_eq_right (Nat.not_lt.mpr (separate (s.reg 4-144) (by simp [addresses]))) ]
+  rw [ite_eq_right (Nat.not_lt.mpr (separate (s.reg 4-152) (by simp [addresses]))) ]
+  rw [ite_eq_right (Nat.not_lt.mpr (separate (s.reg 4-24) (by simp [addresses]))) ]
+  rw [ite_eq_right (Nat.not_lt.mpr (separate (s.reg 4-16) (by simp [addresses]))) ]
+  rw [ite_eq_right (Nat.not_lt.mpr (separate (s.reg 4-8) (by simp [addresses]))) ]
+
 #print axioms result
 #print axioms stack
 #print axioms loaded_image

@@ -160,6 +160,33 @@ def raw (base : W) (s : State) : State :=
   let e := stored true 2 d (base+459) (d.reg 2+(d.reg 1+32))
   {e with rip := base+300}
 
+def finished (base : W) (s : State) : State :=
+  let a := stored true 5 s (base+443) (s.reg 1+0)
+  let b := stored true 4 a (base+448) (a.reg 1+32)
+  let c := stored true 3 b (base+453) (b.reg 2+(b.reg 1+0))
+  let d := stored true 2 c (base+459) (c.reg 2+(c.reg 1+32))
+  {d with rip := base+300}
+
+def FinishAccess (s : State) (e : Event) : Prop :=
+  (e.size = 0 ∧ e.isStore = false) ∨ (e.size = 32 ∧ e.isStore = true ∧
+    e.addr ∈ [s.reg 1,s.reg 1+32,s.reg 2+s.reg 1,s.reg 2+(s.reg 1+32)])
+
+theorem prepare_run (base : W) (s : State) (pc : s.rip = base+361) :
+    RunWith (Access s) (env base) s (prepared base s) := by
+  apply RunWith.trans (RunWith.one (fun u => step361 base _ u pc) (Or.inl ⟨rfl,rfl⟩))
+  apply RunWith.trans (RunWith.one (fun u => step365 base _ u rfl) (Or.inr ⟨rfl,by simp [shifted,setAll]⟩))
+  apply RunWith.trans (RunWith.one (fun u => step369 base _ u rfl) (Or.inr ⟨rfl,by simp [loaded,shifted,setAll,Loc.v]⟩))
+  apply RunWith.trans (RunWith.one (fun u => step374 base _ u rfl) (Or.inr ⟨rfl,by simp [loaded,shifted,tail,setAll,Loc.v]⟩))
+  exact RunWith.one (fun u => step379 base _ u rfl) (Or.inr ⟨rfl,by simp [loaded,shifted,tail,setAll,Loc.v]⟩)
+
+theorem finish_run (base : W) (s : State) (pc : s.rip = base+439) :
+    RunWith (FinishAccess s) (env base) s (finished base s) := by
+  apply RunWith.trans (RunWith.one (fun u => step439 base _ u pc) (Or.inr ⟨rfl,rfl,by simp⟩))
+  apply RunWith.trans (RunWith.one (fun u => step443 base _ u rfl) (Or.inr ⟨rfl,rfl,by simp [stored]⟩))
+  apply RunWith.trans (RunWith.one (fun u => step448 base _ u rfl) (Or.inr ⟨rfl,rfl,by simp [stored]⟩))
+  apply RunWith.trans (RunWith.one (fun u => step453 base _ u rfl) (Or.inr ⟨rfl,rfl,by simp [stored]⟩))
+  exact RunWith.one (fun u => step459 base _ u rfl) (Or.inl ⟨rfl,rfl⟩)
+
 private theorem raw_exact (base : W) (s : State) : raw base s = output base s := by
   simp [raw,output,prepared,shifted,compared,loaded,stored,memory,words,tail,setAll,Loc.v,ProcessorCopyVector.width]
 
@@ -292,4 +319,6 @@ theorem result (base : W) (s : State) (u : Nat → Loc → W)
 
 #print axioms result
 #print axioms memory_spec
+#print axioms prepare_run
+#print axioms finish_run
 end ProcessorCopyLarge

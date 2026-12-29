@@ -11,13 +11,7 @@ set_option maxRecDepth 8192
 attribute [local irreducible] Mem.word Mem.write
 
 abbrev selected (base : W) (s : State) := ProcessorCopySelect.output base s
-private theorem low (base : W) (s : State) (l : Loc) (h : l < 16) :
-    (selected base s).reg l = s.reg l := by
-  have a : l ≠ 16 := by intro eq; subst l; exact (by decide : ¬ (16 : Loc) < 16) h
-  have b : l ≠ 17 := by intro eq; subst l; exact (by decide : ¬ (17 : Loc) < 16) h
-  have c : l ≠ 18 := by intro eq; subst l; exact (by decide : ¬ (18 : Loc) < 16) h
-  have d : l ≠ 19 := by intro eq; subst l; exact (by decide : ¬ (19 : Loc) < 16) h
-  simp [selected,ProcessorCopySelect.output,ProcessorRun.compareState,setAll,a,b,c,d]
+open ProcessorCopySelect (low)
 attribute [local simp] low
 
 def copied (base : W) (s : State) : State :=
@@ -232,14 +226,7 @@ private theorem stack_word (base : W) (s : State)
 
 def Outcome (base : W) (s out : State) : Prop :=
   out = ProcessorCopyReturn.output (copied base s) ∧
-  out.reg 4 = s.reg 4+160 ∧ out.rip = s.mem.word (s.reg 4+152) 8 0 ∧
-  out.reg 0 = s.mem.word (s.reg 4+32) 8 0 ∧
-  out.reg 2 = s.mem.word (s.reg 4+40) 8 0 ∧
-  out.reg 1 = s.mem.word (s.reg 4+48) 8 0 ∧
-  out.reg 5 = s.mem.word (s.reg 4+136) 8 0 ∧
-  out.reg 3 = s.mem.word (s.reg 4+144) 8 0 ∧
-  ∀ a, out.mem a = if (a-s.reg 1).toNat < (s.reg 0).toNat then
-    s.mem (s.reg 3+(a-s.reg 1)) else s.mem a
+  ProcessorCopyFinish.Copied s out
 
 private theorem outcome (base : W) (s : State)
     (lo : 8 ≤ (s.reg 0).toNat) (hi : (s.reg 0).toNat ≤ 128)

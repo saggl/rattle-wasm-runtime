@@ -33,8 +33,7 @@ private theorem stack_word (s : State) (lo : 8 ≤ (s.reg 0).toNat) (hi : (s.reg
   simp only [Nat.mul_zero,Nat.zero_add]
   rw [ProcessorCopy.memory_spec s lo hi,ite_eq_right (Nat.not_lt.mpr (stack a addr j hj))]
 
-def Outcome (base : W) (s out : State) : Prop :=
-  out = ProcessorCopyReturn.output (ProcessorCopy.output base s) ∧
+def Copied (s out : State) : Prop :=
   out.reg 4 = s.reg 4+160 ∧ out.rip = s.mem.word (s.reg 4+152) 8 0 ∧
   out.reg 0 = s.mem.word (s.reg 4+32) 8 0 ∧
   out.reg 2 = s.mem.word (s.reg 4+40) 8 0 ∧
@@ -43,6 +42,10 @@ def Outcome (base : W) (s out : State) : Prop :=
   out.reg 3 = s.mem.word (s.reg 4+144) 8 0 ∧
   ∀ a, out.mem a = if (a-s.reg 1).toNat < (s.reg 0).toNat then
     s.mem (s.reg 3+(a-s.reg 1)) else s.mem a
+
+def Outcome (base : W) (s out : State) : Prop :=
+  out = ProcessorCopyReturn.output (ProcessorCopy.output base s) ∧
+  Copied s out
 
 private theorem outcome (base : W) (s : State) (lo : 8 ≤ (s.reg 0).toNat) (hi : (s.reg 0).toNat ≤ 16)
     (stack : StackSeparate s) : Outcome base s (ProcessorCopyReturn.output (ProcessorCopy.output base s)) := by

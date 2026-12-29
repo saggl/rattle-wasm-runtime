@@ -409,8 +409,8 @@ original source, which supplies code preservation and all saved stack words.
 `runM_append` carries the actual states and shifted unknown-value streams
 through both joins. Forty processor and 97 Sail mutations protect these
 properties and the explicit setup conditions. The following proofs supply
-frame construction and existing-capacity reservation. Allocation growth and
-the loop for larger copies remain open; the zero-length exit is proved below.
+frame construction, existing-capacity reservation, the zero-length exit and
+the larger-copy path. Allocation growth remains open.
 
 
 [ProcessorCloneEnter](tests/ProcessorCloneEnter.lean) derives the actual clone
@@ -472,8 +472,36 @@ identities only reorganize modular addresses; they add no alignment premise.
 The register frame preserves the endpoint vectors needed by the surrounding
 path. Seventy-one processor and 73 Sail mutations protect these statements,
 including recursion, code separation, full access spans, state relations and
-bounded setup witnesses. The loop ends at byte 439; its caller's alignment
-setup, endpoint stores and complete clone composition are still separate work.
+bounded setup witnesses. The loop ends at byte 439.
+
+[ProcessorCopyWideMachine](tests/ProcessorCopyWideMachine.lean) connects the
+preloaded endpoint vectors and actual alignment instructions to that loop.
+Check `count_bounds` at both alignment extremes and at lengths just above
+128. [ProcessorCopyWideSpec.memory](tests/ProcessorCopyWideSpec.lean) proves
+coverage by the middle copies and saved endpoint stores. It reasons about
+modular intervals, without adding a non-wrapping address premise.
+[ProcessorCopyWide](tests/ProcessorCopyWide.lean) combines the byte equation,
+execution trace and code preservation. Fifty processor and 67 Sail mutations
+protect the setup, count, result and bounded witness.
+
+[ProcessorCopyWideBody](tests/ProcessorCopyWideBody.lean) follows the actual
+size selector through copying and the shared return. Check that stack-word
+preservation is derived from copy separation and that the caller return word
+comes from the original entry memory. Its 35 processor and 87 Sail mutations
+protect the final state, result words, restored registers and all access spans.
+`ProcessorCopyFinish.Copied` names the normalized copy/return contract shared
+with the existing short-copy proofs; their protected statements remain identical.
+
+[ProcessorCloneWide](tests/ProcessorCloneWide.lean) composes the real prologue,
+reservation call, continuation, large copy and return. The request must exceed
+16 elements and be below `2^61`; existing capacity must contain it. Trace the
+byte-count conversion and distinguish source separation from the prologue's
+frame writes from source/destination disjointness during copying. The final
+memory equation uses the original source and retains the exact frame writes
+outside the destination. Seventy processor and 147 Sail mutations protect
+these claims. The bounded Sail witness derives the size bound from its memory
+limit. Its shared transfer and setup proofs preserve the existing short-path
+statements. Allocation growth remains outside this composition.
 
 [ProcessorUnary.result](tests/ProcessorUnary.lean) proves the complete
 278-byte, 87-instruction unary routine with the reviewed processor extension.
@@ -584,7 +612,7 @@ fuel failure in the original arithmetic certificate. Its exponent premise
 and arbitrary mantissa must remain unchanged. Six
 [SailFloatClaims](tests/SailFloatClaims.lean) mutations protect the statement.
 The Sail runner exports all 23 names in its checked statement/axiom record
-and the sixty runtime execution and witness claims. Con-leche accepts their 34,676
+and the sixty-six runtime execution and witness claims. Con-leche accepts their 34,843
 declarations in verified mode, including `simulates`, `walks`, state witnesses
 and call-contract corollaries. The feature vocabulary now also includes LZCNT;
 review its meaning and the extended enabled/disabled witnesses. The new TZCNT

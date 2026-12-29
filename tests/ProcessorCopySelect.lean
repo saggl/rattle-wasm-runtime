@@ -216,6 +216,14 @@ def limit (s : State) : W :=
 def output (base : W) (s : State) : State :=
   compareState s (base+BitVec.ofNat 64 (target s)) 64 (s.reg 0) (limit s)
 
+theorem low (base : W) (s : State) (l : Loc) (h : l < 16) :
+    (output base s).reg l = s.reg l := by
+  have a : l ≠ 16 := by intro eq; subst l; exact (by decide : ¬ (16 : Loc) < 16) h
+  have b : l ≠ 17 := by intro eq; subst l; exact (by decide : ¬ (17 : Loc) < 16) h
+  have c : l ≠ 18 := by intro eq; subst l; exact (by decide : ¬ (18 : Loc) < 16) h
+  have d : l ≠ 19 := by intro eq; subst l; exact (by decide : ¬ (19 : Loc) < 16) h
+  simp [output,ProcessorRun.compareState,setAll,a,b,c,d]
+
 private theorem run (base : W) (s : State) (pc : s.rip = base+131)
     (lo : 8 ≤ (s.reg 0).toNat) : RunWith Access (env base) s (output base s) := by
   by_cases small : (s.reg 0).toNat ≤ 16

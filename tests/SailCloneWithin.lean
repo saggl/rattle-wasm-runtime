@@ -27,14 +27,12 @@ private theorem inside (base : W) (s : State) (e : Event) (h : Trace base s e) :
   · change (e.rip-base).toNat < 518 at pos
     omega
 
-theorem result (base : W) (s : State) (T : SailX86.Setup) (σ : SailX86.St)
-    (loaded : (ProcessorRun.image ProcessorCopy.bs).In base s.mem) (pc : s.rip = base)
-    (stack : ProcessorCloneEnter.StackRoom s) (descriptor : ProcessorCloneEnter.DescriptorSeparate s)
-    (code : ProcessorCloneEnter.Separate base s)
-    (slots : (ProcessorRun.image ProcessorSlots.bs).In (base+992) s.mem)
-    (slotsCode : ProcessorCloneReserve.Separate base s) (room : ProcessorCloneReserve.Room s)
-    (lo : 1 ≤ (s.reg 2).toNat) (hi : (s.reg 2).toNat ≤ 16)
-    (copyCode : CodeSeparate base s) (copyStack : StackSeparate s) (source : SourceSeparate s)
+def Execution (base : W) (s : State) : Prop :=
+  ∀ u, ∃ n out es, runM X86.fetch Observer.standard n u s = some (out,es) ∧
+    Outcome base s out ∧ ∀ e ∈ es, Footprint s e ∧ Trace base s e
+
+theorem transfer (base : W) (s : State) (T : SailX86.Setup) (σ : SailX86.St)
+    (executes : Execution base s)
     (relation : SailX86.Rel T s σ) (pages : SailX86.Pages T (img base s) base)
     (features : ∀ a, (a-base).toNat < 1169 → SailX86.Has σ s.mem a)
     (readable : ∀ a ∈ reads s, ∀ j < 8, T.can (·.r) (a+BitVec.ofNat 64 j))
@@ -65,8 +63,7 @@ theorem result (base : W) (s : State) (T : SailX86.Setup) (σ : SailX86.St)
   have runs u : ∃ n out es, runM X86.fetch Observer.standard n u s = some (out,es) ∧
       (Outcome base s out ∧ ∀ e ∈ es, (img base s).Runs base e) ∧
       ∀ e ∈ es, Footprint s e ∧ (img base s).Runs base e := by
-    obtain ⟨n,_,out,es,ran,_,answer,safe⟩ := ProcessorCloneWithin.result base s u loaded pc stack descriptor code
-      slots slotsCode room lo hi copyCode copyStack source
+    obtain ⟨n,out,es,ran,answer,safe⟩ := executes u
     exact ⟨n,out,es,ran,⟨answer,fun e he => inside base s e (safe e he).2⟩,
       fun e he => ⟨(safe e he).1,inside base s e (safe e he).2⟩⟩
   obtain ⟨τ,out,es,goes,answer,_⟩ := SailX86.carry SailX86.walks
@@ -78,12 +75,33 @@ theorem result (base : W) (s : State) (T : SailX86.Setup) (σ : SailX86.St)
   exact ⟨τ,out,es,goes,SailReturn.related goes,answer⟩
 
 
-theorem hosted (base : W) (s : State)
+theorem result (base : W) (s : State) (T : SailX86.Setup) (σ : SailX86.St)
     (loaded : (ProcessorRun.image ProcessorCopy.bs).In base s.mem) (pc : s.rip = base)
-    (descriptor : ProcessorCloneEnter.DescriptorSeparate s)
-    (slots : (ProcessorRun.image ProcessorSlots.bs).In (base+992) s.mem) (room : ProcessorCloneReserve.Room s)
+    (stack : ProcessorCloneEnter.StackRoom s) (descriptor : ProcessorCloneEnter.DescriptorSeparate s)
+    (code : ProcessorCloneEnter.Separate base s)
+    (slots : (ProcessorRun.image ProcessorSlots.bs).In (base+992) s.mem)
+    (slotsCode : ProcessorCloneReserve.Separate base s) (room : ProcessorCloneReserve.Room s)
     (lo : 1 ≤ (s.reg 2).toNat) (hi : (s.reg 2).toNat ≤ 16)
-    (copyStack : StackSeparate s) (source : SourceSeparate s)
+    (copyCode : CodeSeparate base s) (copyStack : StackSeparate s) (source : SourceSeparate s)
+    (relation : SailX86.Rel T s σ) (pages : SailX86.Pages T (img base s) base)
+    (features : ∀ a, (a-base).toNat < 1169 → SailX86.Has σ s.mem a)
+    (readable : ∀ a ∈ reads s, ∀ j < 8, T.can (·.r) (a+BitVec.ofNat 64 j))
+    (writable : ∀ a ∈ addresses s, ∀ j < 8, T.can (·.w) (a+BitVec.ofNat 64 j))
+    (copyReads : ∀ j < length s, T.can (·.r) (s.reg 6+BitVec.ofNat 64 j))
+    (copyWrites : ∀ j < length s, T.can (·.w) (destination s+BitVec.ofNat 64 j)) :
+    ∃ τ out es, SailX86.Goes T Observer.standard (img base s) base s.mem (Footprint s) s σ es out τ ∧
+      SailX86.Rel T out τ ∧ Outcome base s out := by
+  have executes : Execution base s := by
+    intro u
+    obtain ⟨n,_,out,es,ran,_,answer,safe⟩ := ProcessorCloneWithin.result base s u loaded pc stack descriptor code
+      slots slotsCode room lo hi copyCode copyStack source
+    exact ⟨n,out,es,ran,answer,safe⟩
+  exact transfer base s T σ executes relation pages features readable writable copyReads copyWrites
+
+
+theorem hosted_execution (base : W) (s : State)
+    (executes : ProcessorCloneEnter.StackRoom s → ProcessorCloneEnter.Separate base s →
+      ProcessorCloneReserve.Separate base s → CodeSeparate base s → Execution base s)
     (codeRoom : base.toNat+1169+14 ≤ 2^21)
     (readRoom : (s.reg 7).toNat+24 ≤ 2^22)
     (stackRoom : 2^21+160 ≤ (s.reg 4).toNat ∧ (s.reg 4).toNat+8 ≤ 2^22)
@@ -162,9 +180,33 @@ theorem hosted (base : W) (s : State)
     rw [BitVec.toNat_sub,BitVec.toNat_add,BitVec.toNat_ofNat]
     have := (destination s).isLt
     omega
-  obtain ⟨τ,out,es,goes,related,answer⟩ := result base s T σ loaded pc stack descriptor code slots slotsCode room lo hi
-    copyCode copyStack source relation pages (fun a _ => features a) readable writable copyReads copyWrites
+  obtain ⟨τ,out,es,goes,related,answer⟩ := transfer base s T σ
+    (executes stack code slotsCode copyCode) relation pages (fun a _ => features a) readable writable copyReads copyWrites
   exact ⟨T,σ,τ,out,es,relation,pages,goes,related,answer⟩
+
+
+theorem hosted (base : W) (s : State)
+    (loaded : (ProcessorRun.image ProcessorCopy.bs).In base s.mem) (pc : s.rip = base)
+    (descriptor : ProcessorCloneEnter.DescriptorSeparate s)
+    (slots : (ProcessorRun.image ProcessorSlots.bs).In (base+992) s.mem) (room : ProcessorCloneReserve.Room s)
+    (lo : 1 ≤ (s.reg 2).toNat) (hi : (s.reg 2).toNat ≤ 16)
+    (copyStack : StackSeparate s) (source : SourceSeparate s)
+    (codeRoom : base.toNat+1169+14 ≤ 2^21)
+    (readRoom : (s.reg 7).toNat+24 ≤ 2^22)
+    (stackRoom : 2^21+160 ≤ (s.reg 4).toNat ∧ (s.reg 4).toNat+8 ≤ 2^22)
+    (limit : (s.reg 15).toNat ≤ (s.reg 4).toNat-152)
+    (sourceRoom : (s.reg 6).toNat+length s ≤ 2^22)
+    (writeRoom : 2^21 ≤ (destination s).toNat ∧ (destination s).toNat+length s ≤ 2^22)
+    (flags : ∀ l ∈ [Loc.cf,Loc.zf,Loc.sf,Loc.of], (s.reg l).toNat < 2)
+    (mxcsr : (s.reg Loc.mxcsr).toNat < 2^16) :
+    ∃ T σ τ out es, SailX86.Rel T s σ ∧ SailX86.Pages T (img base s) base ∧
+      SailX86.Goes T Observer.standard (img base s) base s.mem (Footprint s) s σ es out τ ∧
+      SailX86.Rel T out τ ∧ Outcome base s out := by
+  apply hosted_execution base s ?_ codeRoom readRoom stackRoom limit sourceRoom writeRoom flags mxcsr
+  intro stack code slotsCode copyCode u
+  obtain ⟨n,_,out,es,ran,_,answer,safe⟩ := ProcessorCloneWithin.result base s u loaded pc stack descriptor code
+    slots slotsCode room lo hi copyCode copyStack source
+  exact ⟨n,out,es,ran,answer,safe⟩
 
 #print axioms result
 #print axioms hosted
