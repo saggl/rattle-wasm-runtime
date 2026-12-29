@@ -66,7 +66,7 @@ def report(model, models, work, env, expected_path, extended):
         groups.append(["SailX86.MvDqu", "SailX86", "vexUpsLoad", "vexUpsStore"])
         groups.append(["SailX86.MixedOther", "SailX86", "vAndps"])
         groups.append(["SailX86.CompiledMul", "SailX86", "div32"])
-        groups.append(["SailX86.RarePop", "SailX86", "tzcnt64"])
+        groups.append(["SailX86.RarePop", "SailX86", "tzcnt64", "lzcntF"])
         groups.append(["SailX86.MasksMsk", "SailX86", "vMovmskpd"])
     names = [f"{space}.{name}" for _, space, *ns in groups for name in ns]
     parts.append(lean("import SailX86.Closing\nimport SailX86.Encodings\n"
@@ -179,9 +179,19 @@ def main():
             ("reg4 h.r", "reg4 h.b"),
             ("(h.rm bs).vop h.vl", "(h.rm bs).vop 128"),
         ], cwd=work)
+        check_statement(["lake", "env", "lean", "-DwarningAsError=true"], env, "SailLzcntClaims", [
+            ("!h.f2 && h.f3", "!h.f2 && !h.f3"),
+            ("== 0xbd#8", "== 0xbc#8"),
+            ("Executes bs [.lzcnt]", "Executes bs []"),
+            ("reg4 h.r", "reg4 h.b"),
+            ("(h.rm bs (h.k + 1)).op h.os", "(h.rm bs (h.k + 1)).op 32"),
+            (".fin) = true", ".fin + 1) = true"),
+            ("Register.has_lzcnt", "Register.has_bmi1"),
+            ("= [.lzcnt] :=", "= [] :="),
+        ], cwd=work)
     if args.exporter:
         claims = ["SailX86.cmpImmByte", "SailX86.testRegByte", "SailX86.movupsLoad", "SailX86.movupsStore",
-                  "SailX86.vexUpsLoad", "SailX86.vexUpsStore", "SailX86.vAndps", "SailX86.div32", "SailX86.tzcnt64", "SailX86.vMovmskpd"]
+                  "SailX86.vexUpsLoad", "SailX86.vexUpsStore", "SailX86.vAndps", "SailX86.div32", "SailX86.tzcnt64", "SailX86.vMovmskpd", "SailX86.lzcntF"]
         export = work / "extension-claims.ndjson"
         with export.open("wb") as stream:
             subprocess.run(["lake", "env", args.exporter.resolve(), "SailX86.All", "--", *claims],

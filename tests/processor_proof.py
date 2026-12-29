@@ -28,6 +28,7 @@ VANDPS_THEOREMS = [f"ProcessorVandps.{name}" for name in
 DIV32_THEOREMS = [f"ProcessorDiv32.{name}" for name in ("decoded", "rejects", "effect", "bound_exact")]
 TZCNT_THEOREMS = [f"ProcessorTzcnt.{name}" for name in ("decoded", "rejects", "register_effect", "memory_effect")]
 MOVMSKPD_THEOREMS = [f"ProcessorMovmskpd.{name}" for name in ("decoded", "rejects", "effect")]
+LZCNT_THEOREMS = [f"ProcessorLzcnt.{name}" for name in ("decoded", "rejects", "register_effect", "memory_effect")]
 
 
 def coverage(extended=False):
@@ -96,7 +97,8 @@ def main():
         additions = [("ProcessorByte", BYTE_THEOREMS), ("ProcessorMovups", MOVUPS_THEOREMS),
                      ("ProcessorVmovups", VMOVUPS_THEOREMS), ("ProcessorVandps", VANDPS_THEOREMS),
                      ("ProcessorDiv32", DIV32_THEOREMS), ("ProcessorTzcnt", TZCNT_THEOREMS),
-                     ("ProcessorMovmskpd", MOVMSKPD_THEOREMS)] if extended else []
+                     ("ProcessorMovmskpd", MOVMSKPD_THEOREMS),
+                     ("ProcessorLzcnt", LZCNT_THEOREMS)] if extended else []
         theorems = [*THEOREMS, *coverage_claims, *[name for _, names in additions for name in names]]
         (work / "ProcessorCoverage.lean").write_text(inventory)
         (work / "Processor.lean").write_text(source.replace("-- INPUTS\n", "\n".join(literals) + "\n"))
@@ -198,7 +200,7 @@ def check_claims(lean, env, extended):
         ("(93, 32, .complete)", "(92, 32, .complete)"),
         ("(93, 32, .complete)", "(93, 31, .complete)"),
         ("(93, 32, .complete)", "(93, 32, .decode)"),
-        (("(59, 19, .decode)", "(59, 19, .complete)") if extended else
+        (("(175, 43, .decode)", "(175, 43, .complete)") if extended else
          ("(4, 1, .decode)", "(4, 1, .complete)")),
         *([("(825, 145, .complete)", "(824, 145, .complete)"),
            ("(825, 145, .complete)", "(825, 144, .complete)"),
@@ -211,7 +213,10 @@ def check_claims(lean, env, extended):
            ("(232, 80, .complete)", "(232, 80, .decode)"),
            ("(486, 112, .complete)", "(485, 112, .complete)"),
            ("(486, 112, .complete)", "(486, 111, .complete)"),
-           ("(486, 112, .complete)", "(486, 112, .decode)")] if extended else []),
+           ("(486, 112, .complete)", "(486, 112, .decode)"),
+           ("(278, 87, .complete)", "(277, 87, .complete)"),
+           ("(278, 87, .complete)", "(278, 86, .complete)"),
+           ("(278, 87, .complete)", "(278, 87, .decode)")] if extended else []),
     ])
     if extended:
         check_statement(lean, env, "ProcessorByteClaims", [
@@ -332,6 +337,35 @@ def check_claims(lean, env, extended):
             ("(Loc.v a 3)).ext 63 1", "(Loc.v a 2)).ext 63 1"),
             (".shl 2)", ".shl 1)"),
             (".shl 3)", ".shl 4)"),
+        ])
+        check_statement(lean, env, "ProcessorLzcntClaims", [
+            ("sI .lzcnt [.r 8 32, .r 1 32]", "sI .lzcnt [.r 0 32, .r 1 32]"),
+            ("sI .lzcnt [.r 7 64, .r 6 64]", "sI .lzcnt [.r 7 32, .r 6 32]"),
+            ("sI .lzcnt [.r 0 32, .r 8 32]", "sI .lzcnt [.r 0 32, .r 0 32]"),
+            ("size := 4, base := some 13, index := some (12,4), disp := -16",
+             "size := 4, base := some 13, index := some (4,4), disp := -16"),
+            ("size := 8, rel := true, disp := -4", "size := 8, rel := true, disp := 4"),
+            ("(p.2, p.1.length)", "(p.2, 1)"),
+            ("[0x0f,0xbd,0xc1]", "[0xf3,0x0f,0xbd,0xc1]"),
+            ("[0x48,0x0f,0xbd,0xc1]", "[0xf3,0x48,0x0f,0xbd,0xc1]"),
+            ("let src := if wide then E.reg a else (E.reg a).ext 0 32",
+             "let src := E.reg a"),
+            (".sub (.op1 .lzcnt src) (.nat 32)", ".sub (.op1 .lzcnt src) (.nat 31)"),
+            ("({ sets := [(d, if wide then count else count.ext 0 32)", "({ sets := [(d, count)"),
+            ("({ sets := [(d, if wide then count else count.ext 0 32)",
+             "({ sets := [(a, if wide then count else count.ext 0 32)"),
+            ("(Loc.cf, .op1 .eqz src)", "(Loc.cf, .op1 .eqz count)"),
+            ("(Loc.cf, .op1 .eqz src), (Loc.zf, .op1 .eqz count)",
+             "(Loc.cf, .op1 .eqz src), (Loc.zf, .op1 .eqz src)"),
+            ("undef := [.sf, .of] } : Micro) :=\n  @register_effect",
+             "undef := [] } : Micro) :=\n  @register_effect"),
+            ("m.size = (if wide then 8 else 4) →", "m.size = 8 →"),
+            ("size := if wide then 8 else 4, load := true", "size := 8, load := true"),
+            ("size := if wide then 8 else 4, load := true",
+             "size := if wide then 8 else 4, align := 4, load := true"),
+            ("(Loc.cf, .op1 .eqz (.m 0))", "(Loc.cf, .op1 .eqz (.m 1))"),
+            ("undef := [.sf, .of] } : Micro) :=\n  @memory_effect",
+             "undef := [] } : Micro) :=\n  @memory_effect"),
         ])
 
 

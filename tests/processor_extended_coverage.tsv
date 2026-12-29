@@ -91,7 +91,7 @@ Transfer.argsCode	110	110	18	complete
 Transfer.setupCode	384	384	78	complete
 Transfer.cleanupCode	90	90	19	complete
 Transfer.abortCode	10	10	2	complete
-Unary.code	278	59	19	decode
+Unary.code	278	278	87	complete
 Wrapper.code	378	378	91	complete
 Write.putCode	255	255	58	complete
 Write.code	201	201	62	complete

@@ -1902,9 +1902,9 @@ workflow runs two additional checks inspired by
   for the other native routines remain open.
   The [coverage audit](PROCESSOR.md) additionally checks all 97 native
   code lists: the pinned baseline fully decodes 60 lists. A separately built
-  reviewed processor extension fully decodes 95, with two first decoder gaps
-  remaining. Its supported prefixes contain 5,252 instructions with defined
-  semantics. Con-leche replays both suites. The extension includes Sail
+  reviewed processor extension fully decodes 96, with the final `UD2` trap
+  in one list still unsupported. Its supported prefixes contain 5,320
+  instructions with defined semantics. Con-leche replays both suites. The extension includes Sail
   instruction correspondence and rebuilds its general simulation proof;
   runtime-specific Sail premises remain open. Decoder coverage does not
   prove execution of those routines.

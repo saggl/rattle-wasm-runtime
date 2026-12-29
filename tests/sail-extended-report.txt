@@ -1,11 +1,11 @@
 4f9ae53dfc66e56974a03f18506f36d59a51c32e8a0e43523127d2f2f0e42ed6  X86Ext.lean
 27030befbf0b40a5d27d87b93b45c7d6cc87993e13ec8a1e32ef4206650005dd  SailX86/WP.lean
-f59f34aae8ffa58b16c498707a964de6e2b294e5aa9f6d72c879342911d23099  SailX86/Relation.lean
-d44c800578eb3b0727e6ef487af44f87bf3b29590e874edc42711451acba8a39  SailX86/Step.lean
+7c2377f9260bcc86124a7c5afb4951e6ce49659dbc22bf3e1e09ff76e86d6066  SailX86/Relation.lean
+9b536af95be8cc292d8fe3d3d8ba44e5e98958adef65957e631f46f190cd9c03  SailX86/Step.lean
 bbc506f36bb1acc73c73ded259064a40ecea3ee805dd3acad82f6f9f71019949  SailX86/Whole.lean
 9fc6fb851f1533521fb6f6e2e63f3c47c1135409f23901d75a3cfe7807f5c8dd  SailX86/Call.lean
 18b909198c352f4d0a2305c64fd27f1f9edd50055274b35c44678edd9516b5ac  SailX86/Reads.lean
-856e947bca8af29223bbf3c3147fe31722be6c6000c53161da4b1f3a2f864d1f  SailX86/encodings.txt
+6ba7433959762f0d8b29ed6e205efc9ebc874de764350949505642fbad166d18  SailX86/encodings.txt
 .lake/models/x86/X86/CoreTypes.lean:3
 .lake/models/x86/X86/Defs.lean:1
 .lake/models/x86/X86/InsnBaseline.lean:1
@@ -18,7 +18,7 @@ bbc506f36bb1acc73c73ded259064a40ecea3ee805dd3acad82f6f9f71019949  SailX86/Whole.
 .lake/models/x86/X86/Vmx.lean:8
 .lake/models/x86/X86/VmxVmcs.lean:246
 .lake/models/x86/X86/X86Ext.lean:2
-(86, 192, 149)
+(87, 192, 149)
 def SailX86.twoBlocks : SailX86.Setup :=
 {
   page := fun p =>
@@ -123,6 +123,14 @@ SailX86.tzcnt64 (bs : Isa.X86.Dec.Bytes) (h : Isa.X86.Dec.Hd) (H : Isa.X86.Dec.h
   SailX86.Executes bs [SailX86.Need.bmi]
     (Isa.X86.Dec.sI Isa.X86.SMn.tzcnt
       [Isa.Core.Operand.r (Isa.X86.Dec.reg4 h.r (Isa.X86.Dec.regF bs (h.k + 1))) 64, (h.rm bs (h.k + 1)).op 64])
+SailX86.lzcntF (bs : Isa.X86.Dec.Bytes) (h : Isa.X86.Dec.Hd) (H : Isa.X86.Dec.hd bs = some h)
+  (ok :
+    (!h.o66 && !h.f2 && h.f3 && h.op == 15#8 && List.getD bs h.k 0#8 == 189#8 &&
+        List.length bs == (h.rm bs (h.k + 1)).fin) =
+      true) :
+  SailX86.Executes bs [SailX86.Need.lzcnt]
+    (Isa.X86.Dec.sI Isa.X86.SMn.lzcnt
+      [Isa.Core.Operand.r (Isa.X86.Dec.reg4 h.r (Isa.X86.Dec.regF bs (h.k + 1))) h.os, (h.rm bs (h.k + 1)).op h.os])
 SailX86.vMovmskpd (bs : Isa.X86.Dec.Bytes) (h : Isa.X86.Dec.VH) (H : Isa.X86.Dec.vhd bs = some h)
   (ok : SailX86.mskOk (1#2) (80#8) bs h = true) :
   SailX86.Executes bs []
@@ -148,4 +156,5 @@ SailX86.vMovmskpd (bs : Isa.X86.Dec.Bytes) (h : Isa.X86.Dec.VH) (H : Isa.X86.Dec
 'SailX86.vAndps' depends on axioms: [propext, Classical.choice, Quot.sound]
 'SailX86.div32' depends on axioms: [propext, Classical.choice, Quot.sound]
 'SailX86.tzcnt64' depends on axioms: [propext, Classical.choice, Quot.sound]
+'SailX86.lzcntF' depends on axioms: [propext, Classical.choice, Quot.sound]
 'SailX86.vMovmskpd' depends on axioms: [propext, Classical.choice, Quot.sound]

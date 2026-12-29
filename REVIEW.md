@@ -87,19 +87,21 @@ boundary and layout. The surrounding call path still needs composition.
 Before extending these proofs to another routine, consult the
 [independent coverage audit](PROCESSOR.md). It checks all 97 code lists
 used by the ELF tests. The pinned baseline records gaps in 37 lists; the
-reviewed processor extension reduces that to two.
+reviewed processor extension reduces that to one.
 For each claim, trace `scan` from the exact literal bytes to either full
 consumption or the first rejected encoding. A supported prefix proves
 neither the semantics of its unexamined suffix nor a complete execution.
 The representative protected statements reject altered byte and
 instruction counts and any change between completion and a decoder gap.
 
-Review the eighteen-file [processor patch](tests/processor.patch) separately
-from the pristine upstream tree. Follow its ten new decoder rows through
+Review the twenty-one-file [processor patch](tests/processor.patch) separately
+from the pristine upstream tree. Follow its eleven new decoder rows through
 the general Sail family proofs, `legacyAlu_ok`, `legacyCompiled_ok`,
 `legacyRare_ok`, `vexVMoves_ok`, `vexOther_ok`, `vexMasks_ok`, and `SailX86.simulates`.
-The existing semantics, state relation and upstream theorem statements
-are unchanged. The new TZCNT form uses the existing `.bmi` feature premise;
+The existing instruction semantics, register/memory relation and upstream
+theorem types are unchanged. The feature vocabulary now also includes LZCNT;
+review its meaning and the extended enabled/disabled witnesses. The new TZCNT
+form uses the existing `.bmi` feature premise;
 review its added `needs` case alongside the decoder row. [ProcessorByteClaims](tests/ProcessorByteClaims.lean) and
 [SailByteClaims](tests/SailByteClaims.lean) protect the byte aliases,
 immediates, lengths and flag-only effects. The runners reject nine and six
@@ -132,6 +134,12 @@ Trace the popcount/count identity, especially its zero-input case.
 [SailMovmskpdClaims](tests/SailMovmskpdClaims.lean) add eleven and six mutations
 for sign-bit extraction, lane order, output width and VEX restrictions. Three
 coverage mutations protect the complete `Compare.code` list.
+[ProcessorLzcntClaims](tests/ProcessorLzcntClaims.lean) and
+[SailLzcntClaims](tests/SailLzcntClaims.lean) add twenty and eight mutations
+for both widths, aliases, zero extension, flags, memory reads and the explicit
+LZCNT feature. Trace the smear/popcount identity for zero and nonzero inputs,
+and check `Need.holds`, `needs`, `boot` and `bare` together. Three coverage
+mutations protect the complete `Unary.code` list.
 Compare both coverage records: a newly complete list has a decoding proof, not a new whole-routine execution proof.
 
 ## Trace a claim
