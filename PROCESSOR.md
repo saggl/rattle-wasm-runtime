@@ -22,11 +22,12 @@ the same checks with native ARM64 proof checkers.
 | `ProcessorArguments.result` | Complete fetched-byte execution of the 93-byte `wasm::execute::accepts`, against the AnTT argument equations, with return and frame conditions. |
 | `ProcessorRelocate.result` | Complete fetched-byte execution of the 55-byte startup relocation loop, against the existing ordered-update specification, with code preservation and bounded stores. |
 | `ProcessorResolution.resolves` | Fetched-byte execution of the 65-byte function-address block, against the AnTT `func_addr` equations, with explicit table layout, next-PC and frame conditions. |
+| `ProcessorGlobal.reads` | Fetched-byte execution of the 71-byte global-read block, against the AnTT `read_global` equations, with both bounds checks, explicit layouts, success/failure exits and frame conditions. |
 | Original decoder claims | All 44 instructions in those two routines match the reviewed operations, operands and instruction lengths. |
 | [Coverage claims](tests/ProcessorCoverage.lean) | The exact supported prefix of every one of the 97 literal code lists used by the ELF checks: 2,690 instructions and 12,584 bytes. |
 | Complete lists | 60 lists, totaling 7,506 bytes, decode completely and each decoded instruction has defined semantics. These include whole routines and individual blocks. |
 | Incomplete lists | 37 lists stop at a decoder gap. Their remaining suffixes are unexamined by this audit. |
-| Independent replay | All 104 processor claims and their dependencies: 5,696 declarations accepted by con-leche in verified mode. |
+| Independent replay | All 106 processor claims and their dependencies: 5,777 declarations accepted by con-leche in verified mode. |
 
 The [coverage record](tests/processor_coverage.tsv) gives each list's total
 size, supported prefix length, instruction count and stopping reason.
@@ -38,8 +39,8 @@ of every byte before reporting `complete`.
 
 Four additional statement mutations distinguish a complete body from an
 unsupported suffix and protect the prefix length and instruction count.
-Together with the argument, relocation and function-address claims, the
-baseline processor runner rejects 37 altered statements. The original 143 runtime theorems and their
+Together with the argument, relocation, function-address and global-read claims,
+the baseline processor runner rejects 64 altered statements. The original 143 runtime theorems and their
 six statement mutations remain a separate check.
 
 ## Function-address execution
@@ -65,6 +66,28 @@ count and both words of each entry. It does not establish mapped pages,
 read permissions, a nonwrapping allocation or the surrounding wrapper's
 initialization. This is a block execution proof, not another complete
 routine proof or a proof of the whole call path.
+
+## Global-read execution
+
+[ProcessorGlobal](tests/ProcessorGlobal.lean) follows all 16 instructions in
+`Resolution.readCode`. It first checks the requested reference index, then
+the global index loaded from that reference. An out-of-range index exits
+at `base + 71` with R13 unchanged. Success loads the global value into R13
+and jumps to `base + 233`. `reads` proves agreement with the generated AnTT
+`read_global` equations, including both failure cases.
+
+The `Layout` premise identifies the reference table's 16-byte entries and
+the value table's 8-byte entries. It retains the reference metadata in the
+specification; this block reads only the global index. The proof preserves
+all memory and every register location outside RAX, RCX, RDX, RBP, RSI, RDI,
+R11, R13 and the four modelled flags. Twenty-seven
+[statement mutations](tests/ProcessorGlobalClaims.lean) protect both bounds
+checks, stack slots, table fields, strides, output, exits, frame and observer.
+
+Like the function-address proof, this starts from an already loaded code
+image and total byte memory. It does not establish page permissions,
+nonwrapping allocations, the caller's layout initialization or execution
+of either successor block. Those remain composition obligations.
 
 ## Byte CMP and TEST extension
 
@@ -187,7 +210,7 @@ bits zero. It has no vector, flag or memory writes. Eleven
 [Sail mutations](tests/SailMovmskpdClaims.lean) protect the encoding, operands,
 widths, reserved fields, bit positions and complete effect. Three coverage
 mutations protect the now-complete `Compare.code` list. The cumulative
-processor suite now rejects 170 statement mutations, including the LZCNT checks below.
+processor suite now rejects 197 statement mutations, including the LZCNT checks below.
 
 ## LZCNT extension
 
@@ -221,9 +244,9 @@ bytes; 96 lists totaling 25,230 bytes decode completely. All 22 lists
 previously blocked by MOVUPS are complete. VMOVUPS also completes `Clone.code`,
 VANDPS completes `IndirectCode.runsCode`, 32-bit DIV completes `Division.code32`,
 TZCNT plus VMOVMSKPD complete `Compare.code`, and LZCNT completes `Unary.code`.
-All 137 exported processor claims and their 5,830 declarations pass con-leche
+All 139 exported processor claims and their 5,911 declarations pass con-leche
 in verified mode. These counts establish decoder coverage and preserve the
-two routine execution proofs and the function-address block proof; they
+two routine execution proofs and the function-address and global-read block proofs; they
 do not prove execution correctness of the other lists.
 
 The patch proves `SailX86.cmpImmByte`, `testRegByte`, `movupsLoad`,

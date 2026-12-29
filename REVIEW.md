@@ -84,6 +84,17 @@ frame, and uses the generated AnTT `func_addr` specification. Seventeen
 [statement mutations](tests/ProcessorResolutionClaims.lean) protect that
 boundary and layout. The surrounding call path still needs composition.
 
+[ProcessorGlobal.reads](tests/ProcessorGlobal.lean) follows both bounds checks
+in the internal global-read block. Trace the stack-loaded instance position
+to the reference pointer/count at offsets 144/160, then the global-value
+pointer/count at RBX offsets 32/48. Check the 16-byte reference and 8-byte
+value strides. Failure must preserve R13 and exit at `base + 71`; success
+must load R13 and exit at `base + 233`. The layout preserves the reference
+metadata in the specification, although this block reads only its index.
+Twenty-seven [statement mutations](tests/ProcessorGlobalClaims.lean) protect
+these premises and conclusions. Memory is unchanged and no store events
+occur. Page permissions and the successor blocks remain unproved here.
+
 Before extending these proofs to another routine, consult the
 [independent coverage audit](PROCESSOR.md). It checks all 97 code lists
 used by the ELF tests. The pinned baseline records gaps in 37 lists; the

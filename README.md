@@ -1877,6 +1877,9 @@ preservation, final pointer and PC, store extent and observer.
 the function-address block and table layout with seventeen mutations,
 including the result registers, imported-table stride, exit PC, memory
 preservation and register frame.
+[ProcessorGlobalClaims.lean](tests/ProcessorGlobalClaims.lean) protects the
+global-read block with twenty-seven mutations covering its two bounds checks,
+layouts, success/failure exits, result register, memory and register frame.
 
 The manual [Independent Lean checks](.github/workflows/independent.yml)
 workflow runs two additional checks inspired by
@@ -1897,6 +1900,9 @@ workflow runs two additional checks inspired by
   [ProcessorResolution](tests/ProcessorResolution.lean) follows the 65-byte
   function-address block through both branches to the next block. Its result
   agrees with the AnTT `func_addr` equations for the specified table layout.
+  [ProcessorGlobal](tests/ProcessorGlobal.lean) follows the 71-byte global-read
+  block through both bounds checks, agreeing with AnTT `read_global` on the
+  returned value or failure exit under explicit reference/value layouts.
   Con-leche replays these claims in verified mode. The normal build
   matches the byte lists against the ELF. Independent execution proofs
   for the other native routines remain open.

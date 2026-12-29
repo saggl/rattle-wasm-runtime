@@ -17,7 +17,8 @@ from processor_model import baseline, extension
 ROOT = Path(__file__).resolve().parents[1]
 THEOREMS = ["argumentsDecoded", "relocationDecoded", "ProcessorRun.run_loaded",
             "ProcessorArguments.result", "ProcessorRelocate.result",
-            "ProcessorResolution.result", "ProcessorResolution.resolves"]
+            "ProcessorResolution.result", "ProcessorResolution.resolves",
+            "ProcessorGlobal.result", "ProcessorGlobal.reads"]
 BYTE_THEOREMS = [f"ProcessorByte.{name}" for name in ("decoded", "rejects", "cmp_effect", "test_effect")]
 MOVUPS_THEOREMS = [f"ProcessorMovups.{name}" for name in
                    ("decoded", "rejects", "load_effect", "store_effect", "register_effect")]
@@ -108,24 +109,29 @@ def main():
         for module, _ in additions:
             (work / f"{module}.lean").write_text((ROOT / f"tests/{module}.lean").read_text())
         (work / "ProcessorSuite.lean").write_text(
-            "import ProcessorArguments\nimport ProcessorRelocate\nimport ProcessorResolution\nimport ProcessorCoverage\n" +
+            "import ProcessorArguments\nimport ProcessorRelocate\nimport ProcessorResolution\nimport ProcessorGlobal\nimport ProcessorCoverage\n" +
             "".join(f"import {module}\n" for module, _ in additions))
         arguments = (ROOT / "tests/ProcessorArguments.lean").read_text()
         if arguments.count("-- ARGUMENT SPECIFICATION\n") != 1:
             raise ValueError("Missing or duplicate argument specification marker")
         (work / "ProcessorArguments.lean").write_text(
             arguments.replace("-- ARGUMENT SPECIFICATION", argument_cases()))
-        resolution = (ROOT / "tests/ProcessorResolution.lean").read_text()
-        if resolution.count("-- INPUTS\n") != 1 or resolution.count("-- FUNCTION ADDRESS SPECIFICATION\n") != 1:
-            raise ValueError("Missing or duplicate resolution proof marker")
-        # Reuse the existing AnTT translator for at_index and func_addr.
+        # Reuse the AnTT translator for function addresses and global reads.
         specification = batch()
-        if specification.count("\ndef read_global") != 1:
-            raise ValueError("Missing or duplicate function-address specification boundary")
-        data = lean_bytes((ROOT / "lean/Resolution.lean").read_text(), "addressCode")
-        (work / "ProcessorResolution.lean").write_text(
-            resolution.replace("-- INPUTS", f"def address : List Nat := [{', '.join(map(str, data))}]")
-            .replace("-- FUNCTION ADDRESS SPECIFICATION", specification.split("\ndef read_global")[0].strip()))
+        for module, literal, name, marker, end in [
+            ("ProcessorResolution", "addressCode", "address", "FUNCTION ADDRESS", "\ndef read_global"),
+            ("ProcessorGlobal", "readCode", "globalRead", "GLOBAL READ", "\ndef requests"),
+        ]:
+            source = (ROOT / f"tests/{module}.lean").read_text()
+            marker = f"-- {marker} SPECIFICATION"
+            if source.count("-- INPUTS\n") != 1 or source.count(marker + "\n") != 1:
+                raise ValueError(f"Missing or duplicate {module} proof marker")
+            if specification.count(end) != 1:
+                raise ValueError(f"Missing or duplicate {module} specification boundary")
+            data = lean_bytes((ROOT / "lean/Resolution.lean").read_text(), literal)
+            (work / f"{module}.lean").write_text(
+                source.replace("-- INPUTS", f"def {name} : List Nat := [{', '.join(map(str, data))}]")
+                .replace(marker, specification.split(end)[0].strip()))
         env = {**os.environ, "LEAN_PATH": os.pathsep.join([tmp, str(model / ".lake/build/lib/lean")])}
         lean = ["lean", "-DwarningAsError=true", f"--root={work}"]
         # Recheck the unchanged 4.15 specification with 4.34. Only deprecated
@@ -138,6 +144,7 @@ def main():
                                ("ProcessorMemory", []),
                                ("ProcessorRelocate", ["ProcessorRelocate.result"]),
                                ("ProcessorResolution", ["ProcessorResolution.result", "ProcessorResolution.resolves"]),
+                               ("ProcessorGlobal", ["ProcessorGlobal.result", "ProcessorGlobal.reads"]),
                                ("ProcessorCoverage", coverage_claims),
                                *additions,
                                ("ProcessorSuite", [])]:
@@ -195,6 +202,35 @@ def check_claims(lean, env, extended):
         ("∀ e ∈ es, e.isStore = false", "True"),
         ("xs[i]? = some p", "xs[i+1]? = some p"),
         ("(16*i)) 8 0 = p.1", "(8*i)) 8 0 = p.1"),
+    ])
+    check_statement(lean, env, "ProcessorGlobalClaims", [
+        ('if (s.reg 5).toNat <', 'if (s.reg 5).toNat ≤'),
+        ('if j.toNat <', 'if j.toNat ≤'),
+        ('position s+160', 'position s+152'),
+        ('position s+144', 'position s+136'),
+        ('s.reg 3+48', 's.reg 3+40'),
+        ('s.reg 3+32', 's.reg 3+24'),
+        ('(s.reg 5 <<< 1)*8', '(s.reg 5 <<< 2)*8'),
+        ('j*8+s.mem.word', 'j*16+s.mem.word'),
+        ('(s.reg 4+112)', '(s.reg 4+104)'),
+        ('(s.reg 4+16)', '(s.reg 4+24)'),
+        ('rs.length < 2^64', 'rs.length ≤ 2^64'),
+        ('vs.length < 2^64', 'vs.length ≤ 2^64'),
+        ('BitVec.ofNat 64 rs.length →', 'BitVec.ofNat 64 (rs.length+1) →'),
+        ('BitVec.ofNat 64 vs.length →', 'BitVec.ofNat 64 (vs.length+1) →'),
+        ('(16*i)) 8 0 = g.1', '(8*i)) 8 0 = g.1'),
+        ('(8*i)) 8 0 = x', '(16*i)) 8 0 = x'),
+        ('vs[i]? = some x', 'vs[i+1]? = some x'),
+        ('(_pc :', '(_fixed : base = 0) (_pc :'),
+        ('base+71', 'base+70'),
+        ('base+233', 'base+232'),
+        ('(s.reg 13).toNat)', '(s.reg 0).toNat)'),
+        ('(out.reg 13).toNat)', '(out.reg 12).toNat)'),
+        ('(vs.map BitVec.toNat) (s.reg 5).toNat', '(vs.map BitVec.toNat) (s.reg 1).toNat'),
+        ('out.mem = s.mem', 'True'),
+        ('[0,1,2,5,6,7,11,13,16,17,18,19]', '[0,1,2,4,5,6,7,11,13,16,17,18,19]'),
+        ('Observer.standard', '[]'),
+        ('∀ e ∈ es, e.isStore = false', 'True'),
     ])
     check_statement(lean, env, "ProcessorExtendedCoverageClaims" if extended else "ProcessorCoverageClaims", [
         ("(93, 32, .complete)", "(92, 32, .complete)"),
