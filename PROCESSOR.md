@@ -210,7 +210,7 @@ bits zero. It has no vector, flag or memory writes. Eleven
 [Sail mutations](tests/SailMovmskpdClaims.lean) protect the encoding, operands,
 widths, reserved fields, bit positions and complete effect. Three coverage
 mutations protect the now-complete `Compare.code` list. The cumulative
-processor suite now rejects 197 statement mutations, including the LZCNT checks below.
+processor suite now rejects 216 statement mutations, including the LZCNT and unary-execution checks below.
 
 ## LZCNT extension
 
@@ -236,6 +236,37 @@ unavailable. Eight [Sail mutations](tests/SailLzcntClaims.lean) protect the
 row, its feature premise, the feature's definition and its classification.
 Existing instruction semantics and system/page premises remain unchanged.
 
+## Complete integer-unary execution
+
+[ProcessorUnary.result](tests/ProcessorUnary.lean) proves fetched-byte
+execution of the 278-byte, 87-instruction `wasm::integer::unary` routine.
+The result agrees with the current AnTT `unary_integer` equations for
+every 64-bit RSI input and every low opcode byte of RDI. It covers both
+zero tests, six count operations, wrapping, signed and unsigned extension,
+and rejection of every other opcode. This is a third complete routine
+execution proof, alongside `accepts` and relocation.
+
+The [machine proof](tests/ProcessorUnaryMachine.lean) reuses the independent
+model's proved symbolic executor. Fifteen certificates cover every feasible
+path. Each certificate is checked in Lean's kernel against the program
+decoded from the byte list used by the ELF checks. `Link.valid` transfers
+the result to instruction fetch from memory. The certificates are proof
+inputs checked against the code, not trusted block semantics or test traces.
+The [arithmetic proof](tests/ProcessorUnarySpec.lean) connects the extracted
+word functions to the generated AnTT equations, including 32-bit truncation
+and the processor's population-count and leading-zero definitions.
+
+The theorem requires the loaded image, entry RIP, a nonwrapping code range
+and a nonwrapping eight-byte return slot. It returns to the original stack
+word, advances RSP by eight, preserves all memory and all register locations
+outside RAX, RCX, RDX, RSP, RDI, R8, R9, R11 and the four modelled flags.
+Every nonempty data event is a read within that return slot. Zero-size events
+retain the upstream safety predicate; no exact trace or unconditional
+event-store-flag theorem is claimed. Nineteen
+[statement mutations](tests/ProcessorUnaryClaims.lean) protect this boundary.
+Mapped pages, instruction features, Sail system configuration and the
+surrounding caller remain open composition obligations.
+
 ## Extended coverage and correspondence
 
 The [extended coverage record](tests/processor_extended_coverage.tsv) proves
@@ -244,9 +275,9 @@ bytes; 96 lists totaling 25,230 bytes decode completely. All 22 lists
 previously blocked by MOVUPS are complete. VMOVUPS also completes `Clone.code`,
 VANDPS completes `IndirectCode.runsCode`, 32-bit DIV completes `Division.code32`,
 TZCNT plus VMOVMSKPD complete `Compare.code`, and LZCNT completes `Unary.code`.
-All 139 exported processor claims and their 5,911 declarations pass con-leche
+All 140 exported processor claims and their 10,018 declarations pass con-leche
 in verified mode. These counts establish decoder coverage and preserve the
-two routine execution proofs and the function-address and global-read block proofs; they
+three routine execution proofs and the function-address and global-read block proofs; they
 do not prove execution correctness of the other lists.
 
 The patch proves `SailX86.cmpImmByte`, `testRegByte`, `movupsLoad`,

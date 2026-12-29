@@ -1903,6 +1903,12 @@ workflow runs two additional checks inspired by
   [ProcessorGlobal](tests/ProcessorGlobal.lean) follows the 71-byte global-read
   block through both bounds checks, agreeing with AnTT `read_global` on the
   returned value or failure exit under explicit reference/value layouts.
+  With the reviewed processor extension, [ProcessorUnary](tests/ProcessorUnary.lean)
+  proves the complete 278-byte integer-unary routine against AnTT
+  `unary_integer`. It covers every opcode byte and 64-bit input value,
+  including rejection, and proves return, stack, memory and register-frame
+  conditions. The model's proved symbolic executor checks all fifteen paths
+  against the fetched bytes; no handwritten block semantics replace them.
   Con-leche replays these claims in verified mode. The normal build
   matches the byte lists against the ELF. Independent execution proofs
   for the other native routines remain open.
