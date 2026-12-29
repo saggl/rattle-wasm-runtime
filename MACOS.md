@@ -233,24 +233,26 @@ PATH="$LEAN434/bin:$PATH" python3.14 -B tests/sail_proof.py \
   --exporter "$cache/sources/exporter-4.34/.lake/build/bin/lean4export"
 ```
 
-The extended processor suite checks 142 claims, rejects 268 statement
-mutations, and replays 10,419 declarations with con-leche in verified mode.
+The extended processor suite checks 143 claims, rejects 296 statement
+mutations, and replays 10,636 declarations with con-leche in verified mode.
 The extended Sail build matches its separate 23-theorem statement/axiom
-record and additionally checks six runtime-specific unary/division claims.
-It rejects 185 statement mutations and replays all 138 Compose/SailX86 modules
-and fourteen runtime proof modules with Lean's checker. Its generated-file hashes are identical
+record and additionally checks eight runtime-specific unary/division/comparison claims.
+It rejects 233 statement mutations and replays all 138 Compose/SailX86 modules
+and eighteen runtime proof modules with Lean's checker. Its generated-file hashes are identical
 to the baseline. This establishes correspondence for the eleven added
 instruction forms under the stated Sail premises, including the added LZCNT
-feature requirement. The unary and division execution theorems retain explicit
+feature requirement. The unary, division and comparison execution theorems retain explicit
 system, page, feature and initial-state premises. Their separate witnesses
 construct satisfying Sail setups within stated address limits. It does not establish
 Linux process setup or supply native x86 hardware tests.
 
 `--exporter` exports all 23 reported Sail claims, including `simulates`,
-`walks`, the state witnesses and call-contract corollaries, plus the six
-unary/division claims. Con-leche accepts all 32,253 declarations in verified mode.
-The 956 MiB export, mutation checks and 152 module replays took 831 seconds
-with two workers and a cached build, peaking at 17.9 GiB resident memory.
+`walks`, the state witnesses and call-contract corollaries, plus the eight
+unary/division/comparison claims. Con-leche accepts all 32,474 declarations in verified mode.
+The 963 MiB export, mutation checks and 156 module replays took 930 seconds
+with two workers and a cached build, peaking at 19.3 GiB resident memory.
+The preceding 956 MiB division export, mutation checks and 152 module replays
+took 831 seconds with two workers and a cached build, peaking at 17.9 GiB.
 The preceding 954 MiB export,
 mutation checks and 147 module replays took 765 seconds
 with two workers and a cached build, peaking at 17.9 GiB resident memory.

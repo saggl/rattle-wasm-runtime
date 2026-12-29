@@ -1918,8 +1918,12 @@ workflow runs two additional checks inspired by
   [ProcessorDivision64](tests/ProcessorDivision64.lean) proves the corresponding
   279-byte helper for unrestricted 64-bit operands and additionally preserves
   RSI. The two helpers share the generated AnTT equations.
-  [SailUnary](tests/SailUnary.lean), [SailDivision32](tests/SailDivision32.lean)
-  and [SailDivision64](tests/SailDivision64.lean)
+  [ProcessorComparison](tests/ProcessorComparison.lean) proves the complete
+  296-byte comparison helper against AnTT `compare`, for every input word,
+  opcode byte and sign threshold. Its 24 checked paths return the Boolean
+  result in RAX, preserve RDX/RDI and establish the same return-slot boundary.
+  [SailUnary](tests/SailUnary.lean), [SailDivision32](tests/SailDivision32.lean),
+  [SailDivision64](tests/SailDivision64.lean) and [SailComparison](tests/SailComparison.lean)
   carry these results to Sail execution under explicit system, page, feature
   and state-relation premises. Separate theorems construct satisfying Sail
   setups within stated address limits; Linux loading remains outside the proof.
@@ -1932,7 +1936,7 @@ workflow runs two additional checks inspired by
   in one list still unsupported. Its supported prefixes contain 5,320
   instructions with defined semantics. Con-leche replays both suites. The extension includes Sail
   instruction correspondence. The native Mac checks also replay all 23 reported
-  Sail claims plus six unary/division claims and their 32,253 declarations
+  Sail claims plus eight unary/division/comparison claims and their 32,474 declarations
   with con-leche, including the complete general simulation proof. Establishing
   Sail's setup premises for the actual process remains open. Decoder coverage does not
   prove execution of those routines.

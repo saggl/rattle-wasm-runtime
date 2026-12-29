@@ -12,7 +12,7 @@ import subprocess
 
 from lean_proof import check_assumptions
 from processor_model import baseline, extension
-from processor_proof import check_statement, division_sources, unary_sources
+from processor_proof import check_statement, comparison_sources, division_sources, unary_sources
 from replay import check_exported
 
 
@@ -119,9 +119,9 @@ def main():
     for name in ("Compose", "SailX86"):
         config.append(f'\n[[lean_lib]]\nname = "{name}"\nglobs = ["{name}.+"]')
     runtime = {}
-    runtime_modules = ["SailUnary", "SailDivision32", "SailDivision64"] if args.extension else []
+    runtime_modules = ["SailUnary", "SailDivision32", "SailDivision64", "SailComparison"] if args.extension else []
     if args.extension:
-        runtime = {**unary_sources(), **division_sources(),
+        runtime = {**unary_sources(), **division_sources(), **comparison_sources(),
                    **{name: Path(__file__).with_name(f"{name}.lean").read_text()
                       for name in ["SailReturn", *runtime_modules]}}
         for name, source in runtime.items():
@@ -282,6 +282,58 @@ def main():
             ('Observer.standard', '[]'),
             ('SailX86.Rel T out τ ∧', 'True ∧'),
             ('(out.reg 2).toNat = v', '(out.reg 1).toNat = v'),
+            ('out.mem = s.mem', 'True'),
+        ], cwd=work)
+        check_statement(["lake", "env", "lean", "-DwarningAsError=true"], env, "SailComparisonClaims", [
+            ('bs[k]?', 'bs[k+1]?'),
+            ('(_pc :', '(_fixed : base = 0) (_pc :'),
+            ('(_pc :', '(_validOp : 70 ≤ (s.reg 7).toNat % 256 ∧ (s.reg 7).toNat % 256 < 80) (_pc :'),
+            ('(_pc :', '(_sign : (s.reg 1).toNat = 2^31) (_pc :'),
+            ('(_pc :', '(_small : (s.reg 6).toNat < 2^32) (_pc :'),
+            ('(_pc : s.rip = base)', '(_pc : s.rip = base+1)'),
+            ('base.toNat + 296', 'base.toNat + 295'),
+            ('(_stackRoom : (s.reg 4).toNat + 8', '(_stackRoom : (s.reg 4).toNat + 7'),
+            ('((s.reg 7).toNat % 256)', '((s.reg 7).toNat % 128)'),
+            ('(s.reg 6).toNat', '(s.reg 7).toNat'),
+            ('(s.reg 2).toNat', '(s.reg 1).toNat'),
+            ('(s.reg 1).toNat', '(s.reg 3).toNat'),
+            ('(s.reg 6).toNat', '((s.reg 6).toNat % 2^32)'),
+            ('(s.reg 2).toNat', '((s.reg 2).toNat % 2^32)'),
+            ('(s.reg 1).toNat', '((s.reg 1).toNat % 2^32)'),
+            ('(out.reg 0).toNat =', '(out.reg 2).toNat ='),
+            ('(out.reg 0).toNat =', '0 ='),
+            ('s.mem.word (s.reg 4) 8 0', 's.mem.word (s.reg 4) 4 0'),
+            ('out.reg 4 = s.reg 4+8', 'out.reg 4 = s.reg 4+16'),
+            ('out.mem = s.mem', 'True'),
+            ('[0,1,4,6,8,9,16,17,18,19]', '[0,1,2,4,6,8,9,16,17,18,19]'),
+            ('[0,1,4,6,8,9,16,17,18,19]', '[0,1,4,6,7,8,9,16,17,18,19]'),
+            ('Observer.standard', '[]'),
+            ('e.isStore = false', 'True'),
+            ('(s.reg 4).toNat ≤ e.addr.toNat', 'True'),
+            ('e.addr.toNat+e.size ≤', 'e.addr.toNat ≤'),
+            ('(_relation : SailX86.Rel T s σ)', '(_relation : True)'),
+            ('k < 296+14', 'k < 296'),
+            ('T.can (·.x)', 'T.can (·.r)'),
+            ('(a-base).toNat < 296', '(a-base).toNat < 295'),
+            ('SailX86.Has σ s.mem a)', 'True)'),
+            ('→ T.can (·.r) a)', '→ T.can (·.x) a)'),
+            ('SailX86.Rel T out τ ∧', 'True ∧'),
+        ], cwd=work)
+        check_statement(["lake", "env", "lean", "-DwarningAsError=true"], env, "SailComparisonHostedClaims", [
+            ('bs[k]?', 'bs[k+1]?'),
+            ('(_pc :', '(_fixed : base = 0) (_pc :'),
+            ('(_pc :', '(_sign : (s.reg 1).toNat = 2^31) (_pc :'),
+            ('base.toNat + 296 + 14', 'base.toNat + 296'),
+            ('≤ 2^21)', '≤ 2^22)'),
+            ('(_stackRoom : (s.reg 4).toNat + 8', '(_stackRoom : (s.reg 4).toNat + 7'),
+            ('≤ 2^22)', '≤ 2^23)'),
+            ('[Loc.cf,Loc.zf,Loc.sf,Loc.of]', '[Loc.cf,Loc.zf,Loc.sf]'),
+            ('< 2^16)', '< 2^17)'),
+            ('SailX86.Rel T s σ ∧', 'True ∧'),
+            ('k < 296+14', 'k < 296'),
+            ('Observer.standard', '[]'),
+            ('SailX86.Rel T out τ ∧', 'True ∧'),
+            ('(out.reg 0).toNat =', '(out.reg 2).toNat ='),
             ('out.mem = s.mem', 'True'),
         ], cwd=work)
         check_statement(["lake", "env", "lean", "-DwarningAsError=true"], env, "SailByteClaims", [

@@ -210,7 +210,7 @@ bits zero. It has no vector, flag or memory writes. Eleven
 [Sail mutations](tests/SailMovmskpdClaims.lean) protect the encoding, operands,
 widths, reserved fields, bit positions and complete effect. Three coverage
 mutations protect the now-complete `Compare.code` list. The cumulative
-processor suite now rejects 268 statement mutations, including the LZCNT, unary and division checks below.
+processor suite now rejects 296 statement mutations, including the LZCNT, unary, division and comparison checks below.
 
 ## LZCNT extension
 
@@ -370,6 +370,40 @@ boundaries. Actual Linux process setup and caller composition remain open.
 This is the fifth complete routine proof under the independent processor
 model and the third routine with these Sail execution and witness theorems.
 
+## Complete integer-comparison execution
+
+[ProcessorComparison.result](tests/ProcessorComparison.lean) proves fetched-byte
+execution of the 296-byte, 94-instruction `wasm::integer::compare` helper.
+RAX contains the Boolean result of the current AnTT `compare` equations
+for the low opcode byte of RDI, the full RSI/RDX operands and the full RCX
+sign threshold. The theorem covers every input word and opcode byte; it does
+not restrict RCX to 2³¹ or 2⁶³. Opcode bytes outside 70–78 use the helper's
+unsigned greater-or-equal fallback, including the normal code 79. This
+routine returns a Boolean, not a success/failure tag.
+
+Twenty-four certificates in [the machine proof](tests/ProcessorComparisonMachine.lean)
+cover both sign-comparison branches and every operation path. `condition_chosen`
+proves input coverage, `pre_path` discharges each symbolic precondition, and
+`value_path` connects the computed register value to AnTT. The proof checks
+the decoded bytes with the independent symbolic executor and assumes no
+callees. It returns through the original eight-byte stack word, advances
+RSP by eight and preserves memory, RDX, RDI and all registers outside the
+explicit clobber list. Nonempty data events read only that return slot;
+every instruction event belongs to the loaded image. Twenty-eight
+[statement mutations](tests/ProcessorComparisonClaims.lean) protect input
+generality, the sign threshold, result, return and access boundaries.
+
+[SailComparison](tests/SailComparison.lean) carries the result through the
+shared return-slot bridge. Its conditional theorem and hosted witness retain
+the same explicit system, page, feature, address, flag and MXCSR limits as
+the other leaf proofs. Forty-eight additional
+[conditional](tests/SailComparisonClaims.lean) and
+[witness](tests/SailComparisonHostedClaims.lean) mutations protect those
+statements. The caller must still establish its operand width, sign threshold
+and normalized comparison opcode; its surrounding execution is not proved
+here. This is the sixth complete native routine/loop proof and the fourth
+routine with these Sail execution and witness theorems.
+
 ## Extended coverage and correspondence
 
 The [extended coverage record](tests/processor_extended_coverage.tsv) proves
@@ -378,9 +412,9 @@ bytes; 96 lists totaling 25,230 bytes decode completely. All 22 lists
 previously blocked by MOVUPS are complete. VMOVUPS also completes `Clone.code`,
 VANDPS completes `IndirectCode.runsCode`, 32-bit DIV completes `Division.code32`,
 TZCNT plus VMOVMSKPD complete `Compare.code`, and LZCNT completes `Unary.code`.
-All 142 exported processor claims and their 10,419 declarations pass con-leche
+All 143 exported processor claims and their 10,636 declarations pass con-leche
 in verified mode. These counts establish decoder coverage and preserve the
-five routine execution proofs and the function-address and global-read block proofs; they
+six routine/loop execution proofs and the function-address and global-read block proofs; they
 do not prove execution correctness of the other lists.
 
 The patch proves `SailX86.cmpImmByte`, `testRegByte`, `movupsLoad`,
@@ -396,14 +430,14 @@ rows, and the extended sample-encoding hash. Fifty-seven Sail statement
 mutations protect the added families and the packing theorem. Sail's system, state-relation,
 access and feature premises still apply.
 
-Con-leche independently accepts all 23 reported claims, the six unary/division claims
-and their 32,253 declarations in verified mode. These include the general `simulates` and
+Con-leche independently accepts all 23 reported claims, the eight unary/division/comparison claims
+and their 32,474 declarations in verified mode. These include the general `simulates` and
 `walks` theorems, decoder refinement, enabled/disabled state witnesses,
 encoding checks, and call-contract corollaries. The runner exports the names
 from the checked statement/axiom record and the runtime modules, including
-every dependency. All 138 extended Compose/SailX86 modules and fourteen runtime
+every dependency. All 138 extended Compose/SailX86 modules and eighteen runtime
 proof modules also pass Lean-checker replay, which uses Lean's own kernel.
-The combined Sail suite rejects 185 statement mutations. Each runtime witness
+The combined Sail suite rejects 233 statement mutations. Each runtime witness
 discharges its premises for a constructed model setup; establishing the
 correspondence for the actual Linux process remains open.
 

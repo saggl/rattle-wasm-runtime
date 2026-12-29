@@ -170,6 +170,19 @@ the previously protected 32-bit statement is unchanged.
 hosted-witness results with forty-five further statement mutations. Its
 setup and loader limitations match the other two Sail routine proofs.
 
+[ProcessorComparison.result](tests/ProcessorComparison.lean) proves the entire
+296-byte, 94-instruction comparison helper. Follow its 24 checked certificates
+through the sign-branch and opcode selection in `condition_chosen`, then the
+precondition and value lemmas. RDI contributes only its low opcode byte;
+RSI, RDX and the RCX sign threshold remain unrestricted 64-bit words. RAX
+returns the Boolean AnTT result. Codes outside 70–78 follow the unsigned
+greater-or-equal fallback, rather than a failure path. Check RDX and RDI
+preservation in `shapes` and `execute_path`. Twenty-eight
+[processor statement mutations](tests/ProcessorComparisonClaims.lean) and
+forty-eight Sail statement mutations protect these guarantees and the
+conditional/hosted Sail boundaries. Caller normalization and process setup
+remain separate obligations.
+
 Before extending these proofs to another routine, consult the
 [independent coverage audit](PROCESSOR.md). It checks all 97 code lists
 used by the ELF tests. The pinned baseline records gaps in 37 lists; the
@@ -191,7 +204,7 @@ fuel failure in the original arithmetic certificate. Its exponent premise
 and arbitrary mantissa must remain unchanged. Six
 [SailFloatClaims](tests/SailFloatClaims.lean) mutations protect the statement.
 The Sail runner exports all 23 names in its checked statement/axiom record
-and the six runtime-specific unary/division claims. Con-leche accepts their 32,253
+and the eight runtime-specific unary/division/comparison claims. Con-leche accepts their 32,474
 declarations in verified mode, including `simulates`, `walks`, state witnesses
 and call-contract corollaries. The feature vocabulary now also includes LZCNT;
 review its meaning and the extended enabled/disabled witnesses. The new TZCNT
