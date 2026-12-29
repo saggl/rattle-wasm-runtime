@@ -1909,6 +1909,10 @@ workflow runs two additional checks inspired by
   including rejection, and proves return, stack, memory and register-frame
   conditions. The model's proved symbolic executor checks all fifteen paths
   against the fetched bytes; no handwritten block semantics replace them.
+  [SailUnary](tests/SailUnary.lean) carries this result to Sail execution
+  under explicit system, page, feature and state-relation premises. A
+  separate theorem constructs a satisfying Sail setup within stated
+  address limits; Linux loading remains outside the proof.
   Con-leche replays these claims in verified mode. The normal build
   matches the byte lists against the ELF. Independent execution proofs
   for the other native routines remain open.

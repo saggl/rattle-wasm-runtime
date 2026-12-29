@@ -661,6 +661,31 @@ theorem output_path (i : Fin 15) (x op ret : W) (h : condition i x op) : Output 
 theorem output_chosen (x op ret : W) : Output x op ret (choose x op) :=
   output_path _ x op ret (condition_chosen x op)
 
+theorem result_in_image (base : W) (s : State) (u : Nat → Loc → W)
+    (loaded : img.In base s.mem) (pc : s.rip = base)
+    (codeRoom : base.toNat + bs.length ≤ 2^64)
+    (stackRoom : (s.reg 4).toNat + 8 ≤ 2^64) :
+    ∃ n out es, runM X86.fetch Observer.standard n u s = some (out,es) ∧
+      (match RuntimeUnary.unary_integer ((s.reg 7).toNat % 256) (s.reg 6).toNat with
+       | none => out.reg 0 = 0
+       | some v => out.reg 0 = 1 ∧ (out.reg 2).toNat = v) ∧
+      out.rip = s.mem.word (s.reg 4) 8 0 ∧ out.reg 4 = s.reg 4+8 ∧
+      out.mem = s.mem ∧
+      (∀ l, l ∉ [0,1,2,4,7,8,9,11,16,17,18,19] → out.reg l = s.reg l) ∧
+      (∀ e ∈ es, e.size = 0 ∨
+        (e.isStore = false ∧ (s.reg 4).toNat ≤ e.addr.toNat ∧ e.addr.toNat+e.size ≤ (s.reg 4).toNat+8)) ∧
+      (∀ e ∈ es, img.Runs base e) := by
+  obtain ⟨n,out,es,ran,rax,rdx,pc',sp,mem,regs,safe,runs⟩ :=
+    execute_path (choose (s.reg 6) (s.reg 7)) base s u loaded pc codeRoom stackRoom
+      (pre_chosen (s.reg 6) (s.reg 7) (s.mem.word (s.reg 4) 8 0))
+  refine ⟨n,out,es,ran,?_,pc',sp,mem,regs,safe,runs⟩
+  have answer := output_chosen (s.reg 6) (s.reg 7) (s.mem.word (s.reg 4) 8 0)
+  unfold Output at answer
+  rw [← rax,← rdx] at answer
+  cases h : RuntimeUnary.unary_integer ((s.reg 7).toNat % 256) (s.reg 6).toNat with
+  | none => simpa only [h,Agrees] using answer
+  | some v => simpa only [h,Agrees] using answer
+
 theorem result (base : W) (s : State) (u : Nat → Loc → W)
     (loaded : img.In base s.mem) (pc : s.rip = base)
     (codeRoom : base.toNat + bs.length ≤ 2^64)
@@ -674,16 +699,9 @@ theorem result (base : W) (s : State) (u : Nat → Loc → W)
       (∀ l, l ∉ [0,1,2,4,7,8,9,11,16,17,18,19] → out.reg l = s.reg l) ∧
       (∀ e ∈ es, e.size = 0 ∨
         (e.isStore = false ∧ (s.reg 4).toNat ≤ e.addr.toNat ∧ e.addr.toNat+e.size ≤ (s.reg 4).toNat+8)) := by
-  obtain ⟨n,out,es,ran,rax,rdx,pc',sp,mem,regs,safe⟩ :=
-    execute_path (choose (s.reg 6) (s.reg 7)) base s u loaded pc codeRoom stackRoom
-      (pre_chosen (s.reg 6) (s.reg 7) (s.mem.word (s.reg 4) 8 0))
-  refine ⟨n,out,es,ran,?_,pc',sp,mem,regs,safe⟩
-  have answer := output_chosen (s.reg 6) (s.reg 7) (s.mem.word (s.reg 4) 8 0)
-  unfold Output at answer
-  rw [← rax,← rdx] at answer
-  cases h : RuntimeUnary.unary_integer ((s.reg 7).toNat % 256) (s.reg 6).toNat with
-  | none => simpa only [h,Agrees] using answer
-  | some v => simpa only [h,Agrees] using answer
+  obtain ⟨n,out,es,ran,answer,pc',sp,mem,regs,safe,_⟩ :=
+    result_in_image base s u loaded pc codeRoom stackRoom
+  exact ⟨n,out,es,ran,answer,pc',sp,mem,regs,safe⟩
 #print axioms result
 
 end ProcessorUnary

@@ -780,7 +780,8 @@ theorem execute_path (i : Fin 15) (base : W) (s : State) (u : Nat → Loc → W)
       out.mem = s.mem ∧
       (∀ l, l ∉ clobbers → out.reg l = s.reg l) ∧
       (∀ e ∈ es, e.size = 0 ∨
-        (e.isStore = false ∧ (s.reg 4).toNat ≤ e.addr.toNat ∧ e.addr.toNat+e.size ≤ (s.reg 4).toNat+8)) := by
+        (e.isStore = false ∧ (s.reg 4).toNat ≤ e.addr.toNat ∧ e.addr.toNat+e.size ≤ (s.reg 4).toNat+8)) ∧
+      (∀ e ∈ es, img.Runs base e) := by
   obtain ⟨entry,regions,aligns,inputs,exit,places,touched⟩ := shapes i
   have place p (hp : p ∈ [(.reg 0,.out 0),(.reg 2,.out 1),(.reg 4,.ptr 0 8),(.reg 6,.inp 0)]) :
       p ∈ (cert i).1.post := List.contains_iff_mem.mp (List.all_eq_true.mp places p hp)
@@ -828,7 +829,7 @@ theorem execute_path (i : Fin 15) (base : W) (s : State) (u : Nat → Loc → W)
     have : r = ⟨0,0,8,false⟩ := by simpa [job] using hr
     subst r
     cases writable)
-  refine ⟨n,out,es,ran,?_,?_,?_,?_,?_,?_,?_⟩
+  refine ⟨n,out,es,ran,?_,?_,?_,?_,?_,?_,?_,fun e he => (safe e he).2⟩
   · exact post.places (.reg 0,.out 0) (place (.reg 0,.out 0) (by decide))
   · exact post.places (.reg 2,.out 1) (place (.reg 2,.out 1) (by decide))
   · have := post.rip

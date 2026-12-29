@@ -234,19 +234,26 @@ PATH="$LEAN434/bin:$PATH" python3.14 -B tests/sail_proof.py \
 ```
 
 The extended processor suite checks 140 claims, rejects 216 statement
-mutations, and replays 10,018 declarations with con-leche in verified mode.
+mutations, and replays 10,019 declarations with con-leche in verified mode.
 The extended Sail build matches its separate 23-theorem statement/axiom
-record, rejects fifty-seven statement mutations, and replays all 138 Compose and
-SailX86 modules with Lean's checker. Its generated-file hashes are identical
+record and additionally checks the two runtime-specific unary claims.
+It rejects 95 statement mutations and replays all 138 Compose/SailX86 modules
+and four runtime proof modules with Lean's checker. Its generated-file hashes are identical
 to the baseline. This establishes correspondence for the eleven added
 instruction forms under the stated Sail premises, including the added LZCNT
-feature requirement. It does not establish
-those premises for a runtime invocation or supply native x86 hardware tests.
+feature requirement. The unary execution theorem retains explicit system,
+page, feature and initial-state premises. Its separate witness constructs a
+satisfying Sail setup within stated address limits. It does not establish
+Linux process setup or supply native x86 hardware tests.
 
 `--exporter` exports all 23 reported Sail claims, including `simulates`,
-`walks`, the state witnesses and call-contract corollaries. Con-leche accepts
-all 28,452 declarations in verified mode. The full export is 888 MiB. The cached-build run, including statement and
-mutation checks, export, con-leche and 138 Lean-checker replays, took 581
+`walks`, the state witnesses and call-contract corollaries, plus the two
+unary claims. Con-leche accepts all 31,834 declarations in verified mode.
+The 950 MiB export, mutation checks and 142 module replays took 666 seconds
+with the cached build and two workers, peaking at 17.8 GiB resident memory.
+Before adding the unary proofs, the 23-claim export contained 28,452
+declarations and occupied 888 MiB. That cached-build run, including statement
+and mutation checks, export, con-leche and 138 Lean-checker replays, took 581
 seconds and reported 17.8 GiB maximum resident memory.
 The earlier reduction-fuel failure at `SailX86.Fp.components` is resolved by
 a proof-only rewrite in the reviewed patch. Its exact statement, axioms and

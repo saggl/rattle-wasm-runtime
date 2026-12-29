@@ -12,7 +12,7 @@ import subprocess
 
 from lean_proof import check_assumptions
 from processor_model import baseline, extension
-from processor_proof import check_statement
+from processor_proof import check_statement, unary_sources
 from replay import check_exported
 
 
@@ -118,12 +118,71 @@ def main():
         config.append(f"\n[[require]]\nname = {json.dumps(name)}\npath = {json.dumps(str(path))}")
     for name in ("Compose", "SailX86"):
         config.append(f'\n[[lean_lib]]\nname = "{name}"\nglobs = ["{name}.+"]')
+    runtime = {}
+    if args.extension:
+        runtime = {**unary_sources(),
+                   "SailUnary": Path(__file__).with_name("SailUnary.lean").read_text()}
+        for name, source in runtime.items():
+            (work / f"{name}.lean").write_text(source)
+        config.append('\n[[lean_lib]]\nname = "SailUnary"\n' +
+                      f'globs = {json.dumps(list(runtime))}\n' +
+                      'leanOptions = {warningAsError = true}')
     (work / "lakefile.toml").write_text("\n".join(config) + "\n")
     env = {**os.environ, "LEAN_NUM_THREADS": "2", "LEAN_STACK_SIZE_KB": "65520",
            "LAKE_ARTIFACT_CACHE": "false"}
-    subprocess.run(["lake", "--no-cache", "build", "Compose", "SailX86"], cwd=work, env=env, check=True)
+    targets = ["Compose", "SailX86", *(["SailUnary"] if runtime else [])]
+    subprocess.run(["lake", "--no-cache", "build", *targets], cwd=work, env=env, check=True)
     claims = report(model, models, work, env, expected, bool(args.extension))
     if args.extension:
+        runtime_claims = ["SailUnary.result", "SailUnary.hosted"]
+        assumptions = subprocess.check_output(
+            ["lake", "env", "lean", "--stdin"], cwd=work, env=env, text=True,
+            input="import SailUnary\n" + "".join(f"#print axioms {n}\n" for n in runtime_claims))
+        check_assumptions(runtime_claims, assumptions)
+        print(assumptions, end="", flush=True)
+        claims += runtime_claims
+        check_statement(["lake", "env", "lean", "-DwarningAsError=true"], env, "SailUnaryClaims", [
+            ("bs[k]?", "bs[k+1]?"),
+            ("(_pc :", "(_fixed : base = 0) (_pc :"),
+            ("(_pc :", "(_small : (s.reg 6).toNat < 2^32) (_pc :"),
+            ("base.toNat + 278", "base.toNat + 277"),
+            ("(_stackRoom : (s.reg 4).toNat + 8", "(_stackRoom : (s.reg 4).toNat + 7"),
+            ("(_relation : SailX86.Rel T s σ)", "(_relation : True)"),
+            ("k < 278+14", "k < 278"),
+            ("T.can (·.x)", "T.can (·.r)"),
+            ("(a-base).toNat < 278", "(a-base).toNat < 277"),
+            ("SailX86.Has σ s.mem a)", "True)"),
+            ("→ T.can (·.r) a)", "→ T.can (·.x) a)"),
+            ("Observer.standard", "[]"),
+            ("e.isStore = false", "True"),
+            ("e.addr.toNat+e.size ≤", "e.addr.toNat ≤"),
+            ("SailX86.Rel T out τ ∧", "True ∧"),
+            ("((s.reg 7).toNat % 256)", "((s.reg 7).toNat % 128)"),
+            ("(s.reg 6).toNat with", "(s.reg 7).toNat with"),
+            ("| none => out.reg 0 = 0", "| none => True"),
+            ("| some v => out.reg 0 = 1", "| some v => out.reg 0 = 0"),
+            ("(out.reg 2).toNat = v", "(out.reg 1).toNat = v"),
+            ("s.mem.word (s.reg 4) 8 0", "s.mem.word (s.reg 4) 4 0"),
+            ("out.reg 4 = s.reg 4+8", "out.reg 4 = s.reg 4+16"),
+            ("out.mem = s.mem", "True"),
+            ("[0,1,2,4,7,8,9,11,16,17,18,19]", "[0,1,2,4,6,7,8,9,11,16,17,18,19]"),
+        ], cwd=work)
+        check_statement(["lake", "env", "lean", "-DwarningAsError=true"], env, "SailUnaryHostedClaims", [
+            ("bs[k]?", "bs[k+1]?"),
+            ("(_pc :", "(_fixed : base = 0) (_pc :"),
+            ("base.toNat + 278 + 14", "base.toNat + 278"),
+            ("≤ 2^21)", "≤ 2^22)"),
+            ("(_stackRoom : (s.reg 4).toNat + 8", "(_stackRoom : (s.reg 4).toNat + 7"),
+            ("≤ 2^22)", "≤ 2^23)"),
+            ("[Loc.cf,Loc.zf,Loc.sf,Loc.of]", "[Loc.cf,Loc.zf,Loc.sf]"),
+            ("< 2^16)", "< 2^17)"),
+            ("SailX86.Rel T s σ ∧", "True ∧"),
+            ("k < 278+14", "k < 278"),
+            ("Observer.standard", "[]"),
+            ("SailX86.Rel T out τ ∧", "True ∧"),
+            ("(out.reg 2).toNat = v", "(out.reg 1).toNat = v"),
+            ("out.mem = s.mem", "True"),
+        ], cwd=work)
         check_statement(["lake", "env", "lean", "-DwarningAsError=true"], env, "SailByteClaims", [
             ("regF bs h.k == 7#3", "regF bs h.k == 6#3"),
             (".fin + 1", ".fin + 2"),
@@ -202,13 +261,14 @@ def main():
     if args.exporter:
         export = work / "sail-claims.ndjson"
         with export.open("wb") as stream:
-            subprocess.run(["lake", "env", args.exporter.resolve(), "SailX86.Closing", "SailX86.Encodings", "--", *claims],
+            subprocess.run(["lake", "env", args.exporter.resolve(), "SailX86.Closing", "SailX86.Encodings", "SailUnary", "--", *claims],
                            cwd=work, env=env, stdout=stream, check=True)
         check_exported(export, claims)
         subprocess.run(["con-leche", "--verified", "--jobs=2", export], check=True)
     if args.replay:
         modules = [f"{folder}.{p.stem}" for folder in ("Compose", "SailX86")
                    for p in sorted((work / folder).glob("*.lean"))]
+        modules += list(runtime)
 
         def replay(module):
             subprocess.run(["lake", "env", "leanchecker", module], cwd=work, env=env, check=True)
@@ -216,7 +276,8 @@ def main():
 
         with ThreadPoolExecutor(max_workers=2) as pool:
             list(pool.map(replay, modules))
-        print(f"Replayed all {len(modules)} Compose and SailX86 modules", flush=True)
+        kinds = "Compose, SailX86 and runtime" if runtime else "Compose and SailX86"
+        print(f"Replayed all {len(modules)} {kinds} modules", flush=True)
 
 
 if __name__ == "__main__":

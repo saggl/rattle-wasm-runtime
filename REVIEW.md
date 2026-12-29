@@ -119,6 +119,17 @@ does not constrain the store flag of zero-size events or prove an exact
 trace. Sail page, feature and system premises and the caller's establishment
 of the entry conditions remain separate obligations.
 
+[SailUnary.result](tests/SailUnary.lean) applies the Sail correspondence to
+this routine. Review the retained `Image.Runs` facts in `result_in_image`,
+the readable-return-slot argument and the application of `SailX86.carry`.
+`Goes` records the related steps and absence of faults; the final `Rel`
+connects the abstract register and memory result to Sail. The hypotheses
+still require the initial relation, readable/executable image plus fourteen
+bytes, instruction features and readable return slot. `SailUnary.hosted`
+constructs a satisfying model setup under explicit 2 MiB/4 MiB address,
+flag and MXCSR limits. It does not construct an operating-system process.
+Thirty-eight additional statement mutations protect these two boundaries.
+
 Before extending these proofs to another routine, consult the
 [independent coverage audit](PROCESSOR.md). It checks all 97 code lists
 used by the ELF tests. The pinned baseline records gaps in 37 lists; the
@@ -139,9 +150,10 @@ uses the natural value of a bit-vector concatenation, avoiding the reduction
 fuel failure in the original arithmetic certificate. Its exponent premise
 and arbitrary mantissa must remain unchanged. Six
 [SailFloatClaims](tests/SailFloatClaims.lean) mutations protect the statement.
-The Sail runner exports all 23 names in its checked statement/axiom record;
-con-leche accepts their 28,452 declarations in verified mode, including
-`simulates`, `walks`, state witnesses and call-contract corollaries. The feature vocabulary now also includes LZCNT;
+The Sail runner exports all 23 names in its checked statement/axiom record
+and the two runtime-specific unary claims. Con-leche accepts their 31,834
+declarations in verified mode, including `simulates`, `walks`, state witnesses
+and call-contract corollaries. The feature vocabulary now also includes LZCNT;
 review its meaning and the extended enabled/disabled witnesses. The new TZCNT
 form uses the existing `.bmi` feature premise;
 review its added `needs` case alongside the decoder row. [ProcessorByteClaims](tests/ProcessorByteClaims.lean) and

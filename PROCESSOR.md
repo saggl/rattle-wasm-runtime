@@ -267,6 +267,35 @@ event-store-flag theorem is claimed. Nineteen
 Mapped pages, instruction features, Sail system configuration and the
 surrounding caller remain open composition obligations.
 
+## Unary execution on Sail
+
+[SailUnary.result](tests/SailUnary.lean) transfers the complete unary result
+to the generated x86 Sail model. It uses the independently checked `walks`
+and `carry` correspondence. The processor proof now retains instruction
+membership for every event; its previously exported result is unchanged.
+The resulting `Goes` derivation follows Sail steps without a fault and
+relates the final Sail state to the state satisfying the AnTT result,
+return, stack, memory and register-frame conditions. Its data-access
+predicate permits only reads within the original return slot, with the
+same exception for zero-size events.
+
+The initial Sail state must satisfy `Rel`, which includes the system
+configuration, address translation, registers and readable memory. The
+image plus fourteen trailing bytes must occupy readable, executable pages.
+The processor must supply the features needed at every address in the
+image, and each byte of the return slot must be readable. These are explicit
+premises, not conclusions about the Linux process.
+
+`SailUnary.hosted` proves these conditions can hold: for each loaded input
+state with the code and fourteen-byte padding below 2 MiB, the return slot
+below 4 MiB, bit-valued flags and a 16-bit MXCSR, it constructs related Sail
+initial and final states and a successful execution with the same result.
+It reuses the upstream page-table and feature witness. This is a concrete
+model construction, not an ELF-loading or physical-hardware theorem.
+The expanded [conditional statement](tests/SailUnaryClaims.lean) and
+[witness statement](tests/SailUnaryHostedClaims.lean) have thirty-eight
+mutations protecting their assumptions, state relation and results.
+
 ## Extended coverage and correspondence
 
 The [extended coverage record](tests/processor_extended_coverage.tsv) proves
@@ -275,7 +304,7 @@ bytes; 96 lists totaling 25,230 bytes decode completely. All 22 lists
 previously blocked by MOVUPS are complete. VMOVUPS also completes `Clone.code`,
 VANDPS completes `IndirectCode.runsCode`, 32-bit DIV completes `Division.code32`,
 TZCNT plus VMOVMSKPD complete `Compare.code`, and LZCNT completes `Unary.code`.
-All 140 exported processor claims and their 10,018 declarations pass con-leche
+All 140 exported processor claims and their 10,019 declarations pass con-leche
 in verified mode. These counts establish decoder coverage and preserve the
 three routine execution proofs and the function-address and global-read block proofs; they
 do not prove execution correctness of the other lists.
@@ -293,13 +322,16 @@ rows, and the extended sample-encoding hash. Fifty-seven Sail statement
 mutations protect the added families and the packing theorem. Sail's system, state-relation,
 access and feature premises still apply.
 
-Con-leche independently accepts all 23 reported claims and their 28,452
-declarations in verified mode. These include the general `simulates` and
+Con-leche independently accepts all 23 reported claims, the two unary claims
+and their 31,834 declarations in verified mode. These include the general `simulates` and
 `walks` theorems, decoder refinement, enabled/disabled state witnesses,
 encoding checks, and call-contract corollaries. The runner exports the names
-from the checked statement/axiom record, including every dependency. All 138
-extended Compose/SailX86 modules also pass Lean-checker replay, which uses
-Lean's own kernel. Neither replay discharges the runtime-specific premises.
+from the checked statement/axiom record and the runtime module, including
+every dependency. All 138 extended Compose/SailX86 modules and four runtime
+proof modules also pass Lean-checker replay, which uses Lean's own kernel.
+The combined Sail suite rejects 95 statement mutations. The unary witness
+discharges its premises for a constructed model setup; establishing the
+correspondence for the actual Linux process remains open.
 
 The full export originally exhausted con-leche's fixed reduction fuel at
 `SailX86.Fp.components`. The patch now changes only that theorem's proof:
