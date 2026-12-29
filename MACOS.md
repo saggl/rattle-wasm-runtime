@@ -5,6 +5,68 @@ x86-64-v3 Linux. Keep the pinned compiler, executable byte checks and
 Linux CI as the evidence for that target. An ARM64 proof-checker build
 does not turn the runtime into an ARM64 executable.
 
+## Optional Linux execution with Colima and Rosetta
+
+The complete pinned Linux build and conformance suite also passed on this Mac
+in an existing ARM64 Colima VM with Rosetta enabled and 4 KiB Linux pages.
+The executable's SHA-256 was
+`8ce261666efae99a7d3ebccb554a76c4d6f3bef817c21b84d4702dba02d5aac4`,
+identical to Linux x86-64 CI. The run took 606 seconds. Rosetta supplies
+execution-test evidence; it does not prove physical x86 execution or replace CI.
+
+The optional [container recipe](macos/linux.Dockerfile) keeps Bash, Python,
+binutils and bubblewrap native to ARM64, with the two amd64 runtime libraries
+needed by the pinned compiler and WABT tools. The Ubuntu base image is pinned;
+APT host-package versions are resolved when the image is built. The compiler,
+WABT and fixture archives retain the checksums in `check`.
+
+Use a Linux filesystem directory in the VM with at least 6 GiB free.
+Extracting the compiler onto the macOS shared filesystem failed on its
+read-only archive directories. The commands below use the existing `colima`
+Docker context explicitly; they do not change the default context or VM settings.
+Place these cached downloads in `$cache/linux-build` first:
+
+- `rattle-3237c1496.tar.gz`
+- `wabt-1.0.42-linux-x64.tar.gz`
+- `spec-977f97014c962f7bd1291fcc6d28b41a924882bf.tar.gz`
+
+`check` verifies all three before extraction. From the repository root:
+
+```sh
+docker --context colima build --platform linux/arm64 \
+  -f macos/linux.Dockerfile -t rattle-local-build:ubuntu26-arm64 macos
+colima ssh -- mkdir -p rattle-wasm-runtime-build
+vm_build=$(colima ssh -- realpath rattle-wasm-runtime-build)
+docker --context colima run --name rattle-wasm-check --platform linux/arm64 \
+  --network none --cpus 2 --memory 6g --pids-limit 512 \
+  --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
+  --security-opt systempaths=unconfined --cap-add SYS_ADMIN \
+  --mount type=bind,src="$PWD",dst=/project,readonly \
+  --mount type=bind,src="$vm_build",dst=/build \
+  --mount type=bind,src="$cache/linux-build",dst=/downloads,readonly \
+  rattle-local-build:ubuntu26-arm64 bash -ec '
+    cp /downloads/rattle-3237c1496.tar.gz /downloads/wabt-1.0.42-linux-x64.tar.gz \
+      /downloads/spec-977f97014c962f7bd1291fcc6d28b41a924882bf.tar.gz /build/
+    ./check /build
+  '
+docker --context colima cp rattle-wasm-check:/build/leb128 "$cache/linux-build/leb128"
+shasum -a 256 "$cache/linux-build/leb128"
+```
+
+The additional container permissions were necessary for bubblewrap's namespace
+setup under this VM, including with native ARM64 bubblewrap. They relax the
+outer container's isolation; the unchanged inner build/test sandbox still runs
+without network access. The container has no credentials, a read-only project
+mount and a dedicated writable build directory. Use a fresh container name on
+subsequent runs or remove only this task's stopped container after collecting
+its result.
+
+The offline `tests/wasmcert.py --archive` comparison also passed against this
+executable in the same image: 13 matching examples, one expected depth limit,
+two boundary calls, 123 numeric signatures, 123 preserved prefixes, 445
+rejections and 32 function bodies. These are execution comparisons, separate
+from the native ARM64 Coq proof checks below.
+
 ## Lean and independent kernels
 
 Install the Xcode command-line tools, GitHub CLI, Python 3.11 or newer
