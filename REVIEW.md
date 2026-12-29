@@ -210,8 +210,23 @@ request's word value. Forty-four processor mutations protect this boundary.
 The Sail setup and witness add fifty-two mutations. Their footprint includes
 the call's return-address write; their page premises retain the complete image
 and padding. The target's first instruction is outside these executions.
-This establishes setup for an empty descriptor, leaving nonzero-capacity
-growth, allocation behavior and caller/callee composition open.
+This establishes setup for an empty descriptor, leaving allocation behavior
+and caller/callee composition open.
+
+The [general growth setup](tests/ProcessorSlotsEnterGrowthClaims.lean) adds
+valid nonzero-capacity descriptors. Review the three `GrowthRoom` inequalities:
+count fits in capacity, the request exceeds spare capacity, and count addition
+does not wrap. `growth_branch` and `growth_carry` derive the machine guards from
+these inequalities. `full_capacity_exact` follows the conditional moves, and
+the [capacity statement](tests/ProcessorSlotsGrowthCapacityClaims.lean) fixes the
+maximum of four, the required count and saturating capacity doubling. RDX must
+retain the original capacity. The empty-vector theorem keeps its original type;
+its capacity effect now follows from the shared general proof.
+
+Forty-seven processor and fifty Sail mutations protect this extension. Both
+Sail statements retain the original page, feature and access requirements.
+These are call-setup results; they do not discharge the allocator's contract
+or its possible failure paths.
 
 [ProcessorUnary.result](tests/ProcessorUnary.lean) proves the complete
 278-byte, 87-instruction unary routine with the reviewed processor extension.
@@ -322,7 +337,7 @@ fuel failure in the original arithmetic certificate. Its exponent premise
 and arbitrary mantissa must remain unchanged. Six
 [SailFloatClaims](tests/SailFloatClaims.lean) mutations protect the statement.
 The Sail runner exports all 23 names in its checked statement/axiom record
-and the twenty-six runtime execution and witness claims. Con-leche accepts their 33,294
+and the twenty-eight runtime execution and witness claims. Con-leche accepts their 33,306
 declarations in verified mode, including `simulates`, `walks`, state witnesses
 and call-contract corollaries. The feature vocabulary now also includes LZCNT;
 review its meaning and the extended enabled/disabled witnesses. The new TZCNT

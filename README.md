@@ -1950,8 +1950,11 @@ workflow runs two additional checks inspired by
   The separate `enters` theorem covers setup through `CALL` for a nonzero
   request on an empty vector, proving the capacity is `max 4 request`, the
   allocator arguments, stack writes and return address. It also has a Sail
-  transfer and bounded model witness. It stops before the allocator executes;
-  growth from a nonzero capacity and complete call composition remain open.
+  transfer and bounded model witness. `enters_growth` extends this setup to
+  valid nonzero capacities when count addition fits in 64 bits, with a proved
+  saturating capacity-growth formula and corresponding Sail theorems. Both
+  stop before the allocator executes; allocation and complete call composition
+  remain open.
   With the reviewed processor extension, [ProcessorUnary](tests/ProcessorUnary.lean)
   proves the complete 278-byte integer-unary routine against AnTT
   `unary_integer`. It covers every opcode byte and 64-bit input value,
@@ -1985,7 +1988,7 @@ workflow runs two additional checks inspired by
   in one list still unsupported. Its supported prefixes contain 5,320
   instructions with defined semantics. Con-leche replays both suites. The extension includes Sail
   instruction correspondence. The native Mac checks also replay all 23 reported
-  Sail claims plus twenty-six runtime execution and witness claims and their 33,294 declarations
+  Sail claims plus twenty-eight runtime execution and witness claims and their 33,306 declarations
   with con-leche, including the complete general simulation proof. Establishing
   Sail's setup premises for the actual process remains open. Decoder coverage does not
   prove execution of those routines.

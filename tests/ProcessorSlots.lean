@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: Apache-2.0
--- add_slots paths: existing capacity, empty-vector call setup and resize continuation.
+-- add_slots paths: existing capacity, resize-call setup and resize continuation.
 -- The allocator body and overflow paths remain outside these proofs.
 import ProcessorRun
 open Isa Isa.Core Isa.X86
@@ -505,7 +505,7 @@ theorem resumed_growth (s : State) (room : ResumeRoom s) :
     rw [ProcessorRun.word_write,BitVec.toNat_add,Nat.mod_eq_of_lt (by omega)]
   · exact bound
 
--- Resize-call setup for a nonempty request on an empty vector.
+-- Resize-call setup, including capacity growth and the empty-vector specialization.
 def addRegister (s : State) (nx : W) (dst : Loc) (a b : W) : State :=
   {s with reg := setAll s.reg [(dst,a+b),(16,Op.eval (.carry 64) a b 0),
     (19,Op.eval (.ovfAdd 64) a b 0),(17,W.ofBool (a+b = 0)),(18,W.ext (a+b) 63 1)],rip := nx}
@@ -813,6 +813,58 @@ def entryRaw (base : W) (s : State) : State :=
 
 def wanted (s : State) : W := if (s.reg 6).toNat < 4 then 4 else s.reg 6
 
+
+def doubled (s : State) : W :=
+  if (capacity s+capacity s).toNat < (capacity s).toNat then -1 else capacity s+capacity s
+
+def demanded (s : State) : W := count s+s.reg 6
+
+def growing (s : State) : W :=
+  if (demanded s).toNat < (doubled s).toNat then doubled s else demanded s
+
+def growthWanted (s : State) : W := if (growing s).toNat < 4 then 4 else growing s
+
+private theorem doubled_size (s : State) :
+    (doubled s).toNat = min (2^64-1) (2*(capacity s).toNat) := by
+  have bound := (capacity s).isLt
+  unfold doubled
+  rw [BitVec.toNat_add]
+  split
+  · rename_i h
+    have big : 2^64 ≤ 2*(capacity s).toNat := by omega
+    rw [Nat.min_eq_left (by omega)]
+    decide
+  · rename_i h
+    have small : 2*(capacity s).toNat < 2^64 := by omega
+    rw [BitVec.toNat_add,Nat.mod_eq_of_lt (by omega),Nat.min_eq_right (by omega)]
+    omega
+
+private theorem growing_size (s : State) :
+    (growing s).toNat = max (demanded s).toNat (doubled s).toNat := by
+  unfold growing
+  split
+  · rename_i h
+    rw [Nat.max_eq_right (by omega)]
+  · rename_i h
+    rw [Nat.max_eq_left (by omega)]
+
+theorem growth_wanted_size (s : State)
+    (room : (count s).toNat+(s.reg 6).toNat < 2^64) :
+    (growthWanted s).toNat =
+      max 4 (max ((count s).toNat+(s.reg 6).toNat) (min (2^64-1) (2*(capacity s).toNat))) := by
+  have required : (demanded s).toNat = (count s).toNat+(s.reg 6).toNat := by
+    exact Nat.mod_eq_of_lt room
+  have want : (growthWanted s).toNat = max 4 (growing s).toNat := by
+    unfold growthWanted
+    split
+    · rename_i h
+      rw [Nat.max_eq_left (by omega)]
+      rfl
+    · rename_i h
+      rw [Nat.max_eq_right (by omega)]
+  rw [want,growing_size,required,doubled_size]
+
+
 def entrySaved (s : State) : Mem :=
   (s.mem.write (s.reg 4-16) 8 [s.reg 6]).write (s.reg 4-8) 8 [s.reg 7]
 
@@ -838,6 +890,34 @@ private theorem empty_carry (base : W) (s : State) (empty : Empty s) :
   simp [addRegister,setAll,empty.1,Op.eval,W.ofBool,Nat.mod_eq_of_lt bound]
   exact bound
 
+private theorem cmov_borrow (a b x y : W) :
+    (if Op.eval (.borrow 64) a b 0 = 0 then x else y) =
+      if a.toNat < b.toNat then y else x := by
+  by_cases h : a.toNat < b.toNat <;>
+    simp [Op.eval,W.ofBool,Nat.mod_eq_of_lt a.isLt,Nat.mod_eq_of_lt b.isLt,h]
+
+private theorem full_capacity_exact (base : W) (s : State) :
+    entryCapacity base s =
+      {reg := setAll s.reg [(0,4),(1,demanded s),(2,capacity s),(4,s.reg 4-40),(8,growthWanted s),
+        (16,Op.eval (.borrow 64) (growing s) 4 0),
+        (19,Op.eval (.ovfSub 64) (growing s) 4 0),
+        (17,W.ofBool (growing s-4 = 0)),(18,W.ext (growing s-4) 63 1)],
+       mem := entrySaved s,rip := base+85} := by
+  have n40 : s.reg 4+(-40) = s.reg 4-40 := by bv_omega
+  have n24 : s.reg 4-40+24 = s.reg 4-16 := by bv_omega
+  have n32 : s.reg 4-40+32 = s.reg 4-8 := by bv_omega
+  simp only [entryCapacity,entryCount,prepared,subtract,compareState,move,store,addRegister,cmovBelow,
+    count,capacity,setAll,Nat.reduceEqDiff,↓reduceIte]
+  simp only [trunc,n24,n32,n40]
+  simp only [cmov_borrow]
+  change ({reg := _,mem := entrySaved s,rip := base+85} : State) = _
+  congr 1
+  funext l
+  by_cases h0 : l = 0 <;> by_cases h1 : l = 1 <;> by_cases h2 : l = 2 <;> by_cases h4 : l = 4 <;>
+    by_cases h8 : l = 8 <;> by_cases h16 : l = 16 <;> by_cases h17 : l = 17 <;> by_cases h18 : l = 18 <;>
+    by_cases h19 : l = 19 <;> simp_all [doubled,demanded,growing,growthWanted,count,capacity]
+  all_goals rfl
+
 private theorem capacity_exact (base : W) (s : State) (empty : Empty s) :
     entryCapacity base s =
       {reg := setAll s.reg [(0,4),(1,s.reg 6),(2,0),(4,s.reg 4-40),(8,wanted s),
@@ -845,23 +925,8 @@ private theorem capacity_exact (base : W) (s : State) (empty : Empty s) :
         (19,Op.eval (.ovfSub 64) (s.reg 6) 4 0),
         (17,W.ofBool (s.reg 6-4 = 0)),(18,W.ext (s.reg 6-4) 63 1)],
        mem := entrySaved s,rip := base+85} := by
-  have en := empty.1
-  have ec := empty.2
-  simp only [count,capacity] at en ec
-  have bound := (s.reg 6).isLt
-  have n40 : s.reg 4+(-40) = s.reg 4-40 := by bv_omega
-  have n24 : s.reg 4-40+24 = s.reg 4-16 := by bv_omega
-  have n32 : s.reg 4-40+32 = s.reg 4-8 := by bv_omega
-  simp only [entryCapacity,entryCount,prepared,subtract,compareState,move,store,addRegister,cmovBelow,
-    count,capacity,setAll,Nat.reduceEqDiff,↓reduceIte,en,ec]
-  simp only [trunc]
-  simp only [n24,n32,n40]
-  simp [Op.eval,W.ofBool,Nat.mod_eq_of_lt bound,wanted,entrySaved]
-  funext l
-  by_cases h0 : l = 0 <;> by_cases h1 : l = 1 <;> by_cases h2 : l = 2 <;> by_cases h4 : l = 4 <;>
-    by_cases h8 : l = 8 <;> by_cases h16 : l = 16 <;> by_cases h17 : l = 17 <;> by_cases h18 : l = 18 <;>
-    by_cases h19 : l = 19 <;> simp_all
-  by_cases h : (s.reg 6).toNat < 4 <;> simp_all <;> omega
+  rw [full_capacity_exact]
+  simp [demanded,doubled,growing,growthWanted,wanted,empty.1,empty.2]
 
 -- A nonnegative ordered subtraction has neither a negative result nor signed overflow.
 private theorem comparison_safe (a b : W) (small : a.toNat < 2^63) (le : b.toNat ≤ a.toNat) :
@@ -891,10 +956,10 @@ private theorem comparison_safe (a b : W) (small : a.toNat < 2^63) (le : b.toNat
 def StackRoom (s : State) : Prop :=
   48 ≤ (s.reg 4).toNat ∧ (s.reg 4).toNat < 2^63 ∧ (s.reg 15).toNat ≤ (s.reg 4).toNat-40
 
-private theorem stack_ready (base : W) (s : State) (empty : Empty s) (room : StackRoom s) :
+private theorem stack_ready (base : W) (s : State) (room : StackRoom s) :
     (entryChecked base s).reg 18 ^^^ (entryChecked base s).reg 19 = 0 := by
   unfold entryChecked
-  rw [capacity_exact base s empty]
+  rw [full_capacity_exact base s]
   simp only [compareState,move,store,setAll,Nat.reduceEqDiff,↓reduceIte]
   change W.ext (s.reg 4-40-s.reg 15) 63 1 ^^^ Op.eval (.ovfSub 64) (s.reg 4-40) (s.reg 15) 0 = 0
   have val : (s.reg 4-40).toNat = (s.reg 4).toNat-40 := by
@@ -920,93 +985,66 @@ private theorem inside126 (base : W) (k : Nat) (small : k < 126) :
   simp only [sub,BitVec.toNat_ofNat,Nat.mod_eq_of_lt (by omega : k < 2^64)]
   exact small
 
-private theorem count_run (base : W) (s : State) (pc : s.rip = base) (empty : Empty s) (nonzero : s.reg 6 ≠ 0) :
+private theorem count_run_flags (base : W) (s : State) (pc : s.rip = base) (branch : (prepared base s).reg 16 ≠ 0)
+    (carry : (addRegister (move {prepared base s with rip := base+24} (base+29) 4 (s.reg 4+(-40)))
+      (base+32) 1 (count s) (s.reg 6)).reg 16 = 0) :
     RunWith (fun e => EntryAccess s e ∧ (e.rip-base).toNat < 126) (env base) (s) (entryCount base s) := by
-
   apply RunWith.trans (RunWith.one (fun u => step0 base _ u (by simpa using pc)) ⟨Or.inr ⟨rfl,List.Mem.head _⟩,by simp [pc]⟩)
-
   apply RunWith.trans (RunWith.one (fun u => step4 base _ u rfl) ⟨Or.inr ⟨rfl,List.Mem.tail _ (List.Mem.head _)⟩,inside126 base 4 (by decide)⟩)
-
   apply RunWith.trans (RunWith.one (fun u => step8 base _ u rfl) ⟨Or.inl ⟨rfl,rfl⟩,inside126 base 8 (by decide)⟩)
-
   apply RunWith.trans (RunWith.one (fun u => step11 base _ u rfl) ⟨Or.inl ⟨rfl,rfl⟩,inside126 base 11 (by decide)⟩)
-
   apply RunWith.trans (RunWith.one (fun u => step14 base _ u rfl) ⟨Or.inl ⟨rfl,rfl⟩,inside126 base 14 (by decide)⟩)
-
-  apply RunWith.trans (RunWith.one (fun u => step17_taken base _ u rfl (empty_branch base s empty nonzero)) ⟨Or.inl ⟨rfl,rfl⟩,inside126 base 17 (by decide)⟩)
-
+  apply RunWith.trans (RunWith.one (fun u => step17_taken base _ u rfl branch) ⟨Or.inl ⟨rfl,rfl⟩,inside126 base 17 (by decide)⟩)
   apply RunWith.trans (RunWith.one (fun u => step24 base _ u rfl) ⟨Or.inl ⟨rfl,rfl⟩,inside126 base 24 (by decide)⟩)
-
   apply RunWith.trans (RunWith.one (fun u => step29 base _ u rfl) ⟨Or.inl ⟨rfl,rfl⟩,inside126 base 29 (by decide)⟩)
-
-  exact RunWith.one (fun u => step32 base _ u rfl (empty_carry base s empty)) ⟨Or.inl ⟨rfl,rfl⟩,inside126 base 32 (by decide)⟩
+  exact RunWith.one (fun u => step32 base _ u rfl carry) ⟨Or.inl ⟨rfl,rfl⟩,inside126 base 32 (by decide)⟩
 
 private theorem capacity_run (base : W) (s : State) :
     RunWith (fun e => EntryAccess s e ∧ (e.rip-base).toNat < 126) (env base) (entryCount base s) (entryCapacity base s) := by
-
   apply RunWith.trans (RunWith.one (fun u => step34 base _ u rfl) ⟨by
       apply Or.inr; refine ⟨rfl,?_⟩
       change s.reg 4+(-40)+24 ∈ _
       rw [show s.reg 4+(-40)+24 = s.reg 4-16 by bv_omega]
       exact List.Mem.head _,inside126 base 34 (by decide)⟩)
-
   apply RunWith.trans (RunWith.one (fun u => step39 base _ u rfl) ⟨by
       apply Or.inr; refine ⟨rfl,?_⟩
       change s.reg 4+(-40)+32 ∈ _
       rw [show s.reg 4+(-40)+32 = s.reg 4-8 by bv_omega]
       exact List.Mem.tail _ (List.Mem.head _),inside126 base 39 (by decide)⟩)
-
   apply RunWith.trans (RunWith.one (fun u => step44 base _ u rfl) ⟨Or.inl ⟨rfl,rfl⟩,inside126 base 44 (by decide)⟩)
-
   apply RunWith.trans (RunWith.one (fun u => step48 base _ u rfl) ⟨Or.inl ⟨rfl,rfl⟩,inside126 base 48 (by decide)⟩)
-
   apply RunWith.trans (RunWith.one (fun u => step51 base _ u rfl) ⟨Or.inl ⟨rfl,rfl⟩,inside126 base 51 (by decide)⟩)
-
   apply RunWith.trans (RunWith.one (fun u => step58 base _ u rfl) ⟨Or.inl ⟨rfl,rfl⟩,inside126 base 58 (by decide)⟩)
-
   apply RunWith.trans (RunWith.one (fun u => step62 base _ u rfl) ⟨Or.inl ⟨rfl,rfl⟩,inside126 base 62 (by decide)⟩)
-
   apply RunWith.trans (RunWith.one (fun u => step65 base _ u rfl) ⟨Or.inl ⟨rfl,rfl⟩,inside126 base 65 (by decide)⟩)
-
   apply RunWith.trans (RunWith.one (fun u => step68 base _ u rfl) ⟨Or.inl ⟨rfl,rfl⟩,inside126 base 68 (by decide)⟩)
-
   apply RunWith.trans (RunWith.one (fun u => step72 base _ u rfl) ⟨Or.inl ⟨rfl,rfl⟩,inside126 base 72 (by decide)⟩)
-
   apply RunWith.trans (RunWith.one (fun u => step76 base _ u rfl) ⟨Or.inl ⟨rfl,rfl⟩,inside126 base 76 (by decide)⟩)
-
   exact RunWith.one (fun u => step81 base _ u rfl) ⟨Or.inl ⟨rfl,rfl⟩,inside126 base 81 (by decide)⟩
 
-private theorem call_run (base : W) (s : State) (empty : Empty s) (room : StackRoom s) :
+private theorem call_run (base : W) (s : State) (room : StackRoom s) :
     RunWith (fun e => EntryAccess s e ∧ (e.rip-base).toNat < 126) (env base) (entryCapacity base s) (entryRaw base s) := by
 
-  have ready := stack_ready base s empty room
+  have ready := stack_ready base s room
   unfold entryRaw entryChecked at ready ⊢
-  rw [capacity_exact base s empty] at ready ⊢
+  rw [full_capacity_exact base s] at ready ⊢
 
   apply RunWith.trans (RunWith.one (fun u => step85 base _ u rfl) ⟨by
       apply Or.inr; refine ⟨rfl,?_⟩
       change s.reg 4-40+16 ∈ _
       rw [show s.reg 4-40+16 = s.reg 4-24 by bv_omega]
       exact List.Mem.tail _ (List.Mem.tail _ (List.Mem.head _)),inside126 base 85 (by decide)⟩)
-
   apply RunWith.trans (RunWith.one (fun u => step90 base _ u rfl) ⟨by
       apply Or.inr; refine ⟨rfl,?_⟩
       change s.reg 7+0 ∈ _
       rw [show s.reg 7+0 = s.reg 7 by bv_omega]
       exact List.Mem.tail _ (List.Mem.tail _ (List.Mem.head _)),inside126 base 90 (by decide)⟩)
-
   apply RunWith.trans (RunWith.one (fun u => step93 base _ u rfl) ⟨Or.inl ⟨rfl,rfl⟩,inside126 base 93 (by decide)⟩)
-
   apply RunWith.trans (RunWith.one (fun u => step97 base _ u rfl) ⟨Or.inl ⟨rfl,rfl⟩,inside126 base 97 (by decide)⟩)
-
   apply RunWith.trans (RunWith.one (fun u => step100 base _ u rfl) ⟨Or.inl ⟨rfl,rfl⟩,inside126 base 100 (by decide)⟩)
-
   apply RunWith.trans (RunWith.one (fun u => step106 base _ u rfl) ⟨Or.inl ⟨rfl,rfl⟩,inside126 base 106 (by decide)⟩)
-
   apply RunWith.trans (RunWith.one (fun u => step112 base _ u rfl) ⟨Or.inl ⟨rfl,rfl⟩,inside126 base 112 (by decide)⟩)
-
   apply RunWith.trans (RunWith.one (fun u => step115 base _ u rfl ready) ⟨Or.inl ⟨rfl,rfl⟩,inside126 base 115 (by decide)⟩)
-
   exact RunWith.one (fun u => step121 base _ u rfl) ⟨by
       apply Or.inr; refine ⟨rfl,?_⟩
       change s.reg 4-40-8 ∈ _
@@ -1016,8 +1054,8 @@ private theorem call_run (base : W) (s : State) (empty : Empty s) (room : StackR
 private theorem entry_run (base : W) (s : State) (pc : s.rip = base)
     (empty : Empty s) (nonzero : s.reg 6 ≠ 0) (room : StackRoom s) :
     RunWith (fun e => EntryAccess s e ∧ (e.rip-base).toNat < 126) (env base) s (entryRaw base s) :=
-  RunWith.trans (count_run base s pc empty nonzero)
-    (RunWith.trans (capacity_run base s) (call_run base s empty room))
+  RunWith.trans (count_run_flags base s pc (empty_branch base s empty nonzero) (empty_carry base s empty))
+    (RunWith.trans (capacity_run base s) (call_run base s room))
 
 def PointerSeparate (s : State) : Prop :=
   ∀ a ∈ [s.reg 4-16,s.reg 4-8,s.reg 4-24], ∀ j < 8,
@@ -1124,10 +1162,116 @@ theorem wanted_size (s : State) :
     rw [Nat.max_eq_right (by omega)]
     exact ⟨rfl,Nat.le_refl _,by omega⟩
 
+def GrowthRoom (s : State) : Prop :=
+  (count s).toNat ≤ (capacity s).toNat ∧
+  (capacity s).toNat-(count s).toNat < (s.reg 6).toNat ∧
+  (count s).toNat+(s.reg 6).toNat < 2^64
+
+private theorem growth_branch (base : W) (s : State) (room : GrowthRoom s) :
+    (prepared base s).reg 16 ≠ 0 := by
+  have sub : (capacity s-count s).toNat = (capacity s).toNat-(count s).toNat := by
+    rw [BitVec.toNat_sub]
+    have := (capacity s).isLt
+    have := (count s).isLt
+    rcases room with ⟨le,_,_⟩
+    omega
+  simp only [prepared,subtract,compareState,move,setAll,count,capacity,Nat.reduceEqDiff,↓reduceIte]
+  change Op.eval (.borrow 64) (capacity s-count s) (s.reg 6) 0 ≠ 0
+  simp [Op.eval,W.ofBool,Nat.mod_eq_of_lt (s.reg 6).isLt,sub]
+  have := (capacity s).isLt
+  have := room.2.1
+  omega
+
+private theorem growth_carry (base : W) (s : State) (room : GrowthRoom s) :
+    (addRegister (move {prepared base s with rip := base+24} (base+29) 4 (s.reg 4+(-40)))
+      (base+32) 1 (count s) (s.reg 6)).reg 16 = 0 := by
+  simp [addRegister,setAll,Op.eval,W.ofBool,Nat.mod_eq_of_lt (count s).isLt,
+    Nat.mod_eq_of_lt (s.reg 6).isLt,Nat.not_le.mpr room.2.2]
+def growthWords (s : State) : Mem :=
+  (entrySaved s).write (s.reg 4-24) 8 [growthWanted s]
+
+private theorem growth_pointer (s : State) (sep : PointerSeparate s) :
+    (growthWords s).word (s.reg 7) 8 0 = s.mem.word (s.reg 7) 8 0 := by
+  unfold growthWords entrySaved
+  rw [ProcessorRun.word_outside _ _ _ _ (sep _ (List.Mem.tail _ (List.Mem.tail _ (List.Mem.head _)))),
+    ProcessorRun.word_outside _ _ _ _ (sep _ (List.Mem.tail _ (List.Mem.head _))),
+    ProcessorRun.word_outside _ _ _ _ (sep _ (List.Mem.head _))]
+
+def growthMemory (base : W) (s : State) : Mem :=
+  (growthWords s).write (s.reg 4-48) 8 [base+126]
+
+def growthOutput (base : W) (s : State) : State :=
+  {reg := setAll s.reg [(0,4),(1,growthWanted s),(2,capacity s),(4,s.reg 4-48),
+      (6,s.mem.word (s.reg 7) 8 0),(7,s.reg 4-40),(8,8),(9,8),
+      (16,Op.eval (.borrow 64) (s.reg 4-40) (s.reg 15) 0),
+      (19,Op.eval (.ovfSub 64) (s.reg 4-40) (s.reg 15) 0),
+      (17,W.ofBool (s.reg 4-40-s.reg 15 = 0)),(18,W.ext (s.reg 4-40-s.reg 15) 63 1)]
+   mem := growthMemory base s
+   rip := base+(-21808)}
+
+private theorem growth_exact (base : W) (s : State) (sep : PointerSeparate s) :
+    entryRaw base s = growthOutput base s := by
+  have pointer := growth_pointer s sep
+  unfold growthWords at pointer
+  have n16 : s.reg 4-40+16 = s.reg 4-24 := by bv_omega
+  have n48 : s.reg 4-40-8 = s.reg 4-48 := by bv_omega
+  have z7 : s.reg 7+0 = s.reg 7 := by bv_omega
+  have z4 : s.reg 4-40+0 = s.reg 4-40 := by bv_omega
+  unfold entryRaw entryChecked
+  rw [full_capacity_exact base s]
+  simp only [move,store,compareState,resizeCalled,setAll,Nat.reduceEqDiff,↓reduceIte]
+  simp only [n16,n48,z7,z4,trunc]
+  rw [pointer]
+  unfold growthOutput growthMemory growthWords
+  congr 1
+  funext l
+  simp only [setAll]
+  by_cases h0 : l = 0
+  · simp [h0]
+  by_cases h1 : l = 1
+  · simp [h1]
+  by_cases h2 : l = 2
+  · simp [h2]
+  by_cases h4 : l = 4
+  · simp [h4]
+  by_cases h6 : l = 6
+  · simp [h6]
+  by_cases h7 : l = 7
+  · simp [h7]
+  by_cases h8 : l = 8
+  · simp [h8]
+  by_cases h9 : l = 9
+  · simp [h9]
+  by_cases h16 : l = 16
+  · simp [h16]
+  by_cases h17 : l = 17
+  · simp [h17]
+  by_cases h18 : l = 18
+  · simp [h18]
+  by_cases h19 : l = 19
+  · simp [h19]
+  simp [h0,h1,h2,h4,h6,h7,h8,h9,h16,h17,h18,h19]
+
+theorem enters_growth (base : W) (s : State) (u : Nat → Loc → W)
+    (loaded : (ProcessorRun.image bs).In base s.mem) (pc : s.rip = base)
+    (growth : GrowthRoom s) (room : StackRoom s)
+    (pointer : PointerSeparate s) (code : EntrySeparate base s) :
+    ∃ n es, runM X86.fetch Observer.standard n u s = some (growthOutput base s,es) ∧
+      ∀ e ∈ es, EntryAccess s e ∧ (e.rip-base).toNat < 126 := by
+  have ran := RunWith.trans (count_run_flags base s pc (growth_branch base s growth) (growth_carry base s growth))
+    (RunWith.trans (capacity_run base s) (call_run base s room))
+  obtain ⟨n,es,ran,safe⟩ := ran u
+  refine ⟨n,es,?_,safe⟩
+  rw [← growth_exact base s pointer]
+  exact ProcessorRun.run_loaded bs base Observer.standard n u s _ es loaded ran
+    (fun e he => entryMisses base s code e (safe e he).1)
+
 #print axioms result
 #print axioms growth
 #print axioms resumes
 #print axioms resumed_growth
 #print axioms enters
 #print axioms wanted_size
+#print axioms enters_growth
+#print axioms growth_wanted_size
 end ProcessorSlots
