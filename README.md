@@ -1894,6 +1894,11 @@ workflow runs two additional checks inspired by
   proves the complete `accepts` execution, and
   [ProcessorRun.run_loaded](tests/ProcessorRun.lean) transfers finite
   decoded-code runs to memory-fetching runs when stores preserve the code.
+  The argument checker's trace proof bounds all reads to the original parameter
+  bytes, argument words and return slot, and keeps instructions inside the
+  loaded image. [SailArguments](tests/SailArguments.lean) carries its result,
+  return and frame through Sail, with explicit buffer/page premises and a
+  bounded model witness. The caller's actual setup remains open.
   [ProcessorRelocate](tests/ProcessorRelocate.lean) proves the relocation
   loop against the existing ordered-update specification, using
   [ProcessorMemory](tests/ProcessorMemory.lean) to relate the byte models.
@@ -1941,7 +1946,7 @@ workflow runs two additional checks inspired by
   in one list still unsupported. Its supported prefixes contain 5,320
   instructions with defined semantics. Con-leche replays both suites. The extension includes Sail
   instruction correspondence. The native Mac checks also replay all 23 reported
-  Sail claims plus ten runtime execution and witness claims and their 32,622 declarations
+  Sail claims plus twelve runtime execution and witness claims and their 32,785 declarations
   with con-leche, including the complete general simulation proof. Establishing
   Sail's setup premises for the actual process remains open. Decoder coverage does not
   prove execution of those routines.

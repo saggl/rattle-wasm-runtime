@@ -233,22 +233,22 @@ PATH="$LEAN434/bin:$PATH" python3.14 -B tests/sail_proof.py \
   --exporter "$cache/sources/exporter-4.34/.lake/build/bin/lean4export"
 ```
 
-The extended processor suite checks 145 claims, rejects 320 statement
-mutations, and replays 10,646 declarations with con-leche in verified mode.
+The extended processor suite checks 146 claims, rejects 344 statement
+mutations, and replays 10,657 declarations with con-leche in verified mode.
 The extended Sail build matches its separate 23-theorem statement/axiom
-record and additionally checks ten runtime execution and witness claims.
-It rejects 286 statement mutations and replays all 138 Compose/SailX86 modules
-and twenty-four runtime proof modules with Lean's checker. Its generated-file hashes are identical
+record and additionally checks twelve runtime execution and witness claims.
+It rejects 348 statement mutations and replays all 138 Compose/SailX86 modules
+and twenty-six runtime proof modules with Lean's checker. Its generated-file hashes are identical
 to the baseline. This establishes correspondence for the eleven added
 instruction forms under the stated Sail premises, including the added LZCNT
-feature requirement. The unary, division, comparison and relocation execution theorems retain explicit
+feature requirement. The unary, division, comparison, relocation and argument execution theorems retain explicit
 system, page, feature and initial-state premises. Their separate witnesses
 construct satisfying Sail setups within stated address limits. It does not establish
 Linux process setup or supply native x86 hardware tests.
 
 `--exporter` exports all 23 reported Sail claims, including `simulates`,
-`walks`, the state witnesses and call-contract corollaries, plus the ten
-runtime execution and witness claims. Con-leche accepts all 32,622 declarations in verified mode.
+`walks`, the state witnesses and call-contract corollaries, plus the twelve
+runtime execution and witness claims. Con-leche accepts all 32,785 declarations in verified mode.
 Measured cached-build runs include mutation checks, export, con-leche and
 Lean-checker replay, with two workers:
 
@@ -260,6 +260,7 @@ Lean-checker replay, with two workers:
 | Both division widths | 956 MiB | 152 | 831 | 17.9 GiB |
 | Comparison added | 963 MiB | 156 | 930 | 19.3 GiB |
 | Relocation added | 966 MiB | 162 | 1,027 | 19.2 GiB |
+| Argument checker added | 970 MiB | 164 | 1,125 | 19.2 GiB |
 
 Before adding runtime proofs, the 23-claim export contained 28,452 declarations.
 The earlier reduction-fuel failure at `SailX86.Fp.components` is resolved by

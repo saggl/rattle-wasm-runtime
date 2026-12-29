@@ -307,7 +307,21 @@ private theorem mov89 (base : W) (s : State) (u : Loc → W) (pc : s.rip = base 
   rw [← pc]
   rfl
 
-open ProcessorRun (ReadOnlyRun)
+open ProcessorRun (RunWith)
+
+-- A read permission can be instantiated with concrete Sail page permissions.
+def ReadEvent (r : W → Nat → Prop) (e : Event) : Prop :=
+  e.isStore = false ∧ (e.size = 0 ∨ r e.addr e.size)
+abbrev ReadRun (r : W → Nat → Prop) := RunWith (ReadEvent r)
+
+theorem ReadRun.one {r : W → Nat → Prop} {env : Env} {s out : State} {e : Event}
+    (h : ∀ u, step env u s = some (out,e)) (ok : ReadEvent r e) : ReadRun r env s out :=
+  RunWith.one h ok
+
+def Readable (r : W → Nat → Prop) (width : Nat) (ptr : W) : Nat → Prop
+  | 0 => True
+  | n+1 => r ptr width ∧ Readable r width (ptr + BitVec.ofNat 64 width) n
+
 open ProcessorRun (zeroState retState)
 
 def Frame (s out : State) : Prop :=
@@ -335,33 +349,36 @@ private theorem ret92 (base : W) (s : State) (u : Loc → W) (pc : s.rip = base 
   change (env base).code (base + 92) = some ({mn := .s .ret}, base + 93) at h
   exact ProcessorRun.ret (env base) s u (base + 93) (pc ▸ h)
 
-private theorem reject33 (base : W) (s : State) (pc : s.rip = base + 33) :
-    ∃ out, ReadOnlyRun (env base) s out ∧ Returned s 0 out := by
+private theorem reject33 (r : W → Nat → Prop) (base : W) (s : State) (pc : s.rip = base + 33)
+    (stack : r (s.reg 4) 8) :
+    ∃ out, ReadRun r (env base) s out ∧ Returned s 0 out := by
   have h := decoded_at base 33 2 {mn := .s .xor, ops := [.r 0 32, .r 0 32]} (by decide) (by decide +kernel)
   change (env base).code (base + 33) = some ({mn := .s .xor, ops := [.r 0 32, .r 0 32]}, base + 35) at h
-  have a := ReadOnlyRun.one (fun u => ProcessorRun.xor0 (env base) s u (base + 35) (pc ▸ h)) rfl
-  have b := ReadOnlyRun.one (fun u => ret35 base (zeroState s (base + 35)) u rfl) rfl
+  have a := ReadRun.one (r := r) (fun u => ProcessorRun.xor0 (env base) s u (base + 35) (pc ▸ h)) ⟨rfl,Or.inl rfl⟩
+  have b := ReadRun.one (r := r) (fun u => ret35 base (zeroState s (base + 35)) u rfl) ⟨rfl,Or.inr (by simpa [zeroState] using stack)⟩
   exact ⟨_, a.trans b, by simp [Returned, retState, zeroState]⟩
 
-private theorem reject67 (base : W) (s : State) (pc : s.rip = base + 67) :
-    ∃ out, ReadOnlyRun (env base) s out ∧ Returned s 0 out := by
+private theorem reject67 (r : W → Nat → Prop) (base : W) (s : State) (pc : s.rip = base + 67)
+    (stack : r (s.reg 4) 8) :
+    ∃ out, ReadRun r (env base) s out ∧ Returned s 0 out := by
   have h := decoded_at base 67 2 {mn := .s .xor, ops := [.r 0 32, .r 0 32]} (by decide) (by decide +kernel)
   change (env base).code (base + 67) = some ({mn := .s .xor, ops := [.r 0 32, .r 0 32]}, base + 69) at h
-  have a := ReadOnlyRun.one (fun u => ProcessorRun.xor0 (env base) s u (base + 69) (pc ▸ h)) rfl
-  have b := ReadOnlyRun.one (fun u => ret69 base (zeroState s (base + 69)) u rfl) rfl
+  have a := ReadRun.one (r := r) (fun u => ProcessorRun.xor0 (env base) s u (base + 69) (pc ▸ h)) ⟨rfl,Or.inl rfl⟩
+  have b := ReadRun.one (r := r) (fun u => ret69 base (zeroState s (base + 69)) u rfl) ⟨rfl,Or.inr (by simpa [zeroState] using stack)⟩
   exact ⟨_, a.trans b, by simp [Returned, retState, zeroState]⟩
 
-private theorem finish (base : W) (s : State) (pc : s.rip = base + 78) :
-    ∃ out, ReadOnlyRun (env base) s out ∧ Returned s (W.ofBool (s.reg 1 = 0)) out := by
+private theorem finish (r : W → Nat → Prop) (base : W) (s : State) (pc : s.rip = base + 78)
+    (stack : r (s.reg 4) 8) :
+    ∃ out, ReadRun r (env base) s out ∧ Returned s (W.ofBool (s.reg 1 = 0)) out := by
   let s1 := testState s (base + 81)
   let s2 := move s1 (base + 86) 1 0
   let s3 := move s2 (base + 89) 1 (((s2.reg 1 >>> 8) <<< 8) ||| W.ext (s2.reg 17) 0 8)
   let s4 := move s3 (base + 92) 0 (s3.reg 1)
-  have a : ReadOnlyRun (env base) s s1 := .one (fun u => test78 base s u pc) rfl
-  have b : ReadOnlyRun (env base) s1 s2 := .one (fun u => imm81 base s1 u rfl) rfl
-  have c : ReadOnlyRun (env base) s2 s3 := .one (fun u => set86 base s2 u rfl) rfl
-  have d : ReadOnlyRun (env base) s3 s4 := .one (fun u => mov89 base s3 u rfl) rfl
-  have e := ReadOnlyRun.one (fun u => ret92 base s4 u rfl) rfl
+  have a : ReadRun r (env base) s s1 := .one (fun u => test78 base s u pc) ⟨rfl,Or.inl rfl⟩
+  have b : ReadRun r (env base) s1 s2 := .one (fun u => imm81 base s1 u rfl) ⟨rfl,Or.inl rfl⟩
+  have c : ReadRun r (env base) s2 s3 := .one (fun u => set86 base s2 u rfl) ⟨rfl,Or.inl rfl⟩
+  have d : ReadRun r (env base) s3 s4 := .one (fun u => mov89 base s3 u rfl) ⟨rfl,Or.inl rfl⟩
+  have e := ReadRun.one (r := r) (fun u => ret92 base s4 u rfl) ⟨rfl,Or.inr (by simpa [s4,s3,s2,s1,move,testState,setAll] using stack)⟩
   refine ⟨_, a.trans (b.trans (c.trans (d.trans e))), ?_⟩
   by_cases z : s.reg 1 = 0#64 <;>
     simp [Returned, s4, s3, s2, s1, move, testState, retState, setAll, W.ofBool, W.ext, z]
@@ -379,17 +396,17 @@ private theorem Returned.before {s mid out : State} {value : W}
       · exact List.mem_cons.mpr (Or.inl h3)
       · exact List.mem_cons_of_mem 3 (List.mem_cons_of_mem 4 rest)))⟩
 
-private theorem start (base : W) (s : State) (pc : s.rip = base) :
-    ∃ out, ReadOnlyRun (env base) s out ∧ Frame s out ∧ out.reg 9 = 0 ∧ out.reg 1 = s.reg 1 ∧ out.reg 2 = s.reg 2 ∧
+private theorem start (r : W → Nat → Prop) (base : W) (s : State) (pc : s.rip = base) :
+    ∃ out, ReadRun r (env base) s out ∧ Frame s out ∧ out.reg 9 = 0 ∧ out.reg 1 = s.reg 1 ∧ out.reg 2 = s.reg 2 ∧
       out.rip = (if s.reg 6 = 0 then base + 78 else base + 11) := by
   let s1 : State := ⟨setAll s.reg [(8,0),(16,0),(19,0),(17,1),(18,0)], s.mem, base+3⟩
   let s2 := move s1 (base+6) 9 (s1.reg 8)
   let s3 := compareState s2 (base+9) 64 (s2.reg 9) (s2.reg 6)
   let out : State := {s3 with rip := if s3.reg 16 = 0 then base+78 else base+11}
-  have a : ReadOnlyRun (env base) s s1 := .one (fun u => xor8 base s u pc) rfl
-  have b : ReadOnlyRun (env base) s1 s2 := .one (fun u => mov9 base s1 u rfl) rfl
-  have c : ReadOnlyRun (env base) s2 s3 := .one (fun u => cmp9 base s2 u rfl) rfl
-  have d : ReadOnlyRun (env base) s3 out := .one (fun u => jae base s3 u rfl) rfl
+  have a : ReadRun r (env base) s s1 := .one (fun u => xor8 base s u pc) ⟨rfl,Or.inl rfl⟩
+  have b : ReadRun r (env base) s1 s2 := .one (fun u => mov9 base s1 u rfl) ⟨rfl,Or.inl rfl⟩
+  have c : ReadRun r (env base) s2 s3 := .one (fun u => cmp9 base s2 u rfl) ⟨rfl,Or.inl rfl⟩
+  have d : ReadRun r (env base) s3 out := .one (fun u => jae base s3 u rfl) ⟨rfl,Or.inl rfl⟩
   refine ⟨out, a.trans (b.trans (c.trans d)), ?_, ?_, ?_, ?_, ?_⟩
   · simp [Frame, out, s3, s2, s1, move, compareState, setAll]
   · simp [out, s3, s2, s1, move, compareState, setAll]
@@ -406,32 +423,32 @@ private theorem start (base : W) (s : State) (pc : s.rip = base) :
       simp [out, s3, s2, s1, move, compareState, setAll, Op.eval, W.ofBool,
         Nat.mod_eq_of_lt bound, pos, z]
 
-private theorem next (base : W) (s : State) (pc : s.rip = base + 11) :
-    ∃ out, ReadOnlyRun (env base) s out ∧ Frame s out ∧ out.reg 8 = s.reg 9 + 1 ∧
+private theorem next (r : W → Nat → Prop) (base : W) (s : State) (pc : s.rip = base + 11) :
+    ∃ out, ReadRun r (env base) s out ∧ Frame s out ∧ out.reg 8 = s.reg 9 + 1 ∧
       out.reg 9 = s.reg 9 ∧ out.reg 10 = s.reg 2 ∧ out.reg 2 = s.reg 2 ∧
       out.reg 1 = s.reg 1 ∧ out.rip = (if s.reg 1 = 0 then base + 33 else base + 23) := by
   let s1 := move s (base + 15) 8 (s.reg 9 + 1)
   let s2 := move s1 (base + 18) 10 (s1.reg 2)
   let s3 := testState s2 (base + 21)
   let out : State := {s3 with rip := if s3.reg 17 = 0 then base + 23 else base + 33}
-  have a : ReadOnlyRun (env base) s s1 := .one (fun u => lea8 base s u pc) rfl
-  have b : ReadOnlyRun (env base) s1 s2 := .one (fun u => mov10 base s1 u rfl) rfl
-  have c : ReadOnlyRun (env base) s2 s3 := .one (fun u => test1 base s2 u rfl) rfl
-  have d : ReadOnlyRun (env base) s3 out := .one (fun u => je21 base s3 u rfl) rfl
+  have a : ReadRun r (env base) s s1 := .one (fun u => lea8 base s u pc) ⟨rfl,Or.inl rfl⟩
+  have b : ReadRun r (env base) s1 s2 := .one (fun u => mov10 base s1 u rfl) ⟨rfl,Or.inl rfl⟩
+  have c : ReadRun r (env base) s2 s3 := .one (fun u => test1 base s2 u rfl) ⟨rfl,Or.inl rfl⟩
+  have d : ReadRun r (env base) s3 out := .one (fun u => je21 base s3 u rfl) ⟨rfl,Or.inl rfl⟩
   refine ⟨out, a.trans (b.trans (c.trans d)), ?_⟩
   by_cases z : s.reg 1 = 0#64 <;>
     simp [Frame, out, s3, s2, s1, move, testState, setAll, W.ofBool, z]
 
-private theorem advance (base : W) (s : State) (pc : s.rip = base + 23) :
-    ∃ out, ReadOnlyRun (env base) s out ∧ Frame s out ∧ out.rip = base + 36 ∧
+private theorem advance (r : W → Nat → Prop) (base : W) (s : State) (pc : s.rip = base + 23) :
+    ∃ out, ReadRun r (env base) s out ∧ Frame s out ∧ out.rip = base + 36 ∧
       out.reg 8 = s.reg 8 ∧ out.reg 9 = s.reg 9 ∧ out.reg 10 = s.reg 10 ∧
       out.reg 2 = s.reg 10 + 8 ∧ out.reg 1 = s.reg 1 + (-1) := by
   let s1 := move s (base + 27) 2 (s.reg 10 + 8)
   let s2 := move s1 (base + 31) 1 (s1.reg 1 + (-1))
   let out : State := {s2 with rip := base + 36}
-  have a : ReadOnlyRun (env base) s s1 := .one (fun u => lea2 base s u pc) rfl
-  have b : ReadOnlyRun (env base) s1 s2 := .one (fun u => lea1 base s1 u rfl) rfl
-  have c : ReadOnlyRun (env base) s2 out := .one (fun u => jmp31 base s2 u rfl) rfl
+  have a : ReadRun r (env base) s s1 := .one (fun u => lea2 base s u pc) ⟨rfl,Or.inl rfl⟩
+  have b : ReadRun r (env base) s1 s2 := .one (fun u => lea1 base s1 u rfl) ⟨rfl,Or.inl rfl⟩
+  have c : ReadRun r (env base) s2 out := .one (fun u => jmp31 base s2 u rfl) ⟨rfl,Or.inl rfl⟩
   exact ⟨out, a.trans (b.trans c), by simp [Frame, out, s2, s1, move]⟩
 
 private theorem byte_compare (t : Byte) (k : W) (small : k.toNat < 256) :
@@ -447,17 +464,18 @@ def Stable (s out : State) : Prop :=
 private theorem Stable.trans {s mid out : State} (a : Stable s mid) (b : Stable mid out) : Stable s out :=
   ⟨a.1.trans b.1, b.2.1.trans a.2.1, b.2.2.1.trans a.2.2.1, b.2.2.2.trans a.2.2.2⟩
 
-private theorem tag (base : W) (s : State) (pc : s.rip = base + 36) :
-    ∃ out, ReadOnlyRun (env base) s out ∧ Stable s out ∧ out.reg 10 = s.reg 10 ∧
+private theorem tag (r : W → Nat → Prop) (base : W) (s : State) (pc : s.rip = base + 36)
+    (tagPermit : r (s.reg 7 + s.reg 9) 1) :
+    ∃ out, ReadRun r (env base) s out ∧ Stable s out ∧ out.reg 10 = s.reg 10 ∧
       out.rip = (if (s.mem (s.reg 7 + s.reg 9)).toNat = 127 ∨
         (s.mem (s.reg 7 + s.reg 9)).toNat = 125 then base + 53 else base + 70) := by
   let t := s.mem (s.reg 7 + s.reg 9)
   let s1 := move s (base + 41) 9 (BitVec.ofNat 64 t.toNat)
   let s2 := compareState s1 (base + 45) 32 (W.ext (s1.reg 9) 0 32) 127
   let s3 : State := {s2 with rip := if s2.reg 17 = 0 then base + 47 else base + 53}
-  have a : ReadOnlyRun (env base) s s1 := .one (fun u => tag36 base s u pc) rfl
-  have b : ReadOnlyRun (env base) s1 s2 := .one (fun u => cmp41 base s1 u rfl) rfl
-  have c : ReadOnlyRun (env base) s2 s3 := .one (fun u => je45 base s2 u rfl) rfl
+  have a : ReadRun r (env base) s s1 := .one (fun u => tag36 base s u pc) ⟨rfl,Or.inr (by simpa using tagPermit)⟩
+  have b : ReadRun r (env base) s1 s2 := .one (fun u => cmp41 base s1 u rfl) ⟨rfl,Or.inl rfl⟩
+  have c : ReadRun r (env base) s2 s3 := .one (fun u => je45 base s2 u rfl) ⟨rfl,Or.inl rfl⟩
   have first := a.trans (b.trans c)
   have st : Stable s s3 := by simp [Stable, Frame, s3, s2, s1, move, compareState, setAll]
   have flag : s2.reg 17 = W.ofBool (t.toNat = 127) := by
@@ -470,8 +488,8 @@ private theorem tag (base : W) (s : State) (pc : s.rip = base + 36) :
   · have pc3 : s3.rip = base + 47 := by simp [s3, flag, W.ofBool, same]
     let s4 := compareState s3 (base + 51) 32 (W.ext (s3.reg 9) 0 32) 125
     let s5 : State := {s4 with rip := if s4.reg 17 ≠ 0 then base + 53 else base + 70}
-    have d : ReadOnlyRun (env base) s3 s4 := .one (fun u => cmp47 base s3 u pc3) rfl
-    have e : ReadOnlyRun (env base) s4 s5 := .one (fun u => jne51 base s4 u rfl) rfl
+    have d : ReadRun r (env base) s3 s4 := .one (fun u => cmp47 base s3 u pc3) ⟨rfl,Or.inl rfl⟩
+    have e : ReadRun r (env base) s4 s5 := .one (fun u => jne51 base s4 u rfl) ⟨rfl,Or.inl rfl⟩
     refine ⟨s5, first.trans (d.trans e), ?_, ?_, ?_⟩
     · simp [Stable, Frame, s5, s4, s3, s2, s1, move, compareState, setAll]
     · simp [s5, s4, s3, s2, s1, move, compareState, setAll]
@@ -487,18 +505,19 @@ private theorem word_ext (x : W) : W.ext x 0 64 = x := by
 private theorem word_compare (x y : W) : W.ext (x-y) 0 64 = 0#64 ↔ x.toNat = y.toNat := by
   rw [word_ext, BitVec.sub_eq_iff_eq_add, BitVec.zero_add, BitVec.toNat_inj]
 
-private theorem narrow (base : W) (s : State) (pc : s.rip = base + 53) :
-    ∃ out, ReadOnlyRun (env base) s out ∧ Stable s out ∧
+private theorem narrow (r : W → Nat → Prop) (base : W) (s : State) (pc : s.rip = base + 53)
+    (argPermit : r (s.reg 10) 8) :
+    ∃ out, ReadRun r (env base) s out ∧ Stable s out ∧
       out.rip = (if (s.mem.word (s.reg 10) 8 0).toNat < 2^32 then base + 70 else base + 67) := by
   let x := s.mem.word (s.reg 10) 8 0
   let s1 := move s (base + 56) 10 x
   let s2 := move s1 (base + 62) 11 0xffffffff
   let s3 := compareState s2 (base + 65) 64 (s2.reg 10) (s2.reg 11)
   let out : State := {s3 with rip := if s3.reg 16 ||| s3.reg 17 = 0 then base + 67 else base + 70}
-  have a : ReadOnlyRun (env base) s s1 := .one (fun u => load53 base s u pc) rfl
-  have b : ReadOnlyRun (env base) s1 s2 := .one (fun u => imm56 base s1 u rfl) rfl
-  have c : ReadOnlyRun (env base) s2 s3 := .one (fun u => cmp62 base s2 u rfl) rfl
-  have d : ReadOnlyRun (env base) s3 out := .one (fun u => jbe65 base s3 u rfl) rfl
+  have a : ReadRun r (env base) s s1 := .one (fun u => load53 base s u pc) ⟨rfl,Or.inr (by simpa using argPermit)⟩
+  have b : ReadRun r (env base) s1 s2 := .one (fun u => imm56 base s1 u rfl) ⟨rfl,Or.inl rfl⟩
+  have c : ReadRun r (env base) s2 s3 := .one (fun u => cmp62 base s2 u rfl) ⟨rfl,Or.inl rfl⟩
+  have d : ReadRun r (env base) s3 out := .one (fun u => jbe65 base s3 u rfl) ⟨rfl,Or.inl rfl⟩
   refine ⟨out, a.trans (b.trans (c.trans d)), ?_, ?_⟩
   · simp [Stable, Frame, out, s3, s2, s1, move, compareState, setAll]
   · have carry : s3.reg 16 = W.ofBool (x.toNat < 4294967295) := by
@@ -517,15 +536,15 @@ private theorem narrow (base : W) (s : State) (pc : s.rip = base + 53) :
       · have bad : ¬ x.toNat < 2^32 := by omega
         simp [W.ofBool, lt, eq, bad]
 
-private theorem again (base : W) (s : State) (pc : s.rip = base + 70) :
-    ∃ out, ReadOnlyRun (env base) s out ∧ Stable s out ∧ out.reg 9 = s.reg 8 ∧
+private theorem again (r : W → Nat → Prop) (base : W) (s : State) (pc : s.rip = base + 70) :
+    ∃ out, ReadRun r (env base) s out ∧ Stable s out ∧ out.reg 9 = s.reg 8 ∧
       out.rip = (if (s.reg 8).toNat < (s.reg 6).toNat then base + 11 else base + 78) := by
   let s1 := move s (base + 73) 9 (s.reg 8)
   let s2 := compareState s1 (base + 76) 64 (s1.reg 9) (s1.reg 6)
   let out : State := {s2 with rip := if s2.reg 16 = 0 then base + 78 else base + 11}
-  have a : ReadOnlyRun (env base) s s1 := .one (fun u => mov70 base s u pc) rfl
-  have b : ReadOnlyRun (env base) s1 s2 := .one (fun u => cmp73 base s1 u rfl) rfl
-  have c : ReadOnlyRun (env base) s2 out := .one (fun u => jb76 base s2 u rfl) rfl
+  have a : ReadRun r (env base) s s1 := .one (fun u => mov70 base s u pc) ⟨rfl,Or.inl rfl⟩
+  have b : ReadRun r (env base) s1 s2 := .one (fun u => cmp73 base s1 u rfl) ⟨rfl,Or.inl rfl⟩
+  have c : ReadRun r (env base) s2 out := .one (fun u => jb76 base s2 u rfl) ⟨rfl,Or.inl rfl⟩
   refine ⟨out, a.trans (b.trans c), ?_, ?_, ?_⟩
   · simp [Stable, Frame, out, s2, s1, move, compareState, setAll]
   · simp [out, s2, s1, move, compareState, setAll]
@@ -537,15 +556,16 @@ private theorem again (base : W) (s : State) (pc : s.rip = base + 70) :
 def fits (t : Byte) (x : W) : Bool :=
   if t.toNat = 127 ∨ t.toNat = 125 then decide (x.toNat < 2^32) else true
 
-private theorem probe (base : W) (s : State) (pc : s.rip = base + 36) :
-    ∃ out, ReadOnlyRun (env base) s out ∧ Stable s out ∧
+private theorem probe (r : W → Nat → Prop) (base : W) (s : State) (pc : s.rip = base + 36)
+    (tagPermit : r (s.reg 7 + s.reg 9) 1) (argPermit : r (s.reg 10) 8) :
+    ∃ out, ReadRun r (env base) s out ∧ Stable s out ∧
       out.rip = (if fits (s.mem (s.reg 7 + s.reg 9)) (s.mem.word (s.reg 10) 8 0)
         then base + 70 else base + 67) := by
-  obtain ⟨s1, run, stable, arg, pc1⟩ := tag base s pc
+  obtain ⟨s1, run, stable, arg, pc1⟩ := tag r base s pc tagPermit
   by_cases narrowTag : (s.mem (s.reg 7 + s.reg 9)).toNat = 127 ∨
       (s.mem (s.reg 7 + s.reg 9)).toNat = 125
   · have entry : s1.rip = base + 53 := by simpa [narrowTag] using pc1
-    obtain ⟨s2, step, rest, pc2⟩ := narrow base s1 entry
+    obtain ⟨s2, step, rest, pc2⟩ := narrow r base s1 entry (by simpa [arg] using argPermit)
     exact ⟨s2, run.trans step, stable.trans rest,
       by simpa [fits, narrowTag, stable.1.1, arg] using pc2⟩
   · exact ⟨s1, run, stable, by simpa [fits, narrowTag] using pc1⟩
@@ -586,20 +606,23 @@ private theorem word_pred (n : Nat) : BitVec.ofNat 64 (n+1) + (-1) = BitVec.ofNa
   rw [word_succ, BitVec.add_assoc]
   simp
 
-private theorem scan (base ptr : W) (count i : Nat) (s : State)
+private theorem scan (r : W → Nat → Prop) (base ptr : W) (count i : Nat) (s : State)
     (ts : List Byte) (xs : List W) (arg : W)
     (lengths : i + ts.length = count) (bound : count < 2^64) (argBound : xs.length < 2^64)
     (entry : s.rip = if i < count then base + 11 else base + 78)
     (index : s.reg 9 = BitVec.ofNat 64 i) (limit : s.reg 6 = BitVec.ofNat 64 count)
     (paramsPtr : s.reg 7 = ptr) (argsPtr : s.reg 2 = arg)
     (argsLen : s.reg 1 = BitVec.ofNat 64 xs.length)
-    (params : bytesAt s.mem (ptr + BitVec.ofNat 64 i) ts) (args : wordsAt s.mem arg xs) :
-    ∃ out, ReadOnlyRun (env base) s out ∧ Returned s (BitVec.ofNat 64 (accepts ts xs).toNat) out := by
+    (params : bytesAt s.mem (ptr + BitVec.ofNat 64 i) ts) (args : wordsAt s.mem arg xs)
+    (stack : r (s.reg 4) 8)
+    (paramReads : Readable r 1 (ptr + BitVec.ofNat 64 i) ts.length)
+    (argReads : Readable r 8 arg xs.length) :
+    ∃ out, ReadRun r (env base) s out ∧ Returned s (BitVec.ofNat 64 (accepts ts xs).toNat) out := by
   induction ts generalizing i s xs arg with
   | nil =>
     have done : i = count := by simpa using lengths
     have endPc : s.rip = base + 78 := by simpa [done] using entry
-    obtain ⟨out, run, ret⟩ := finish base s endPc
+    obtain ⟨out, run, ret⟩ := finish r base s endPc stack
     refine ⟨out, run, ?_⟩
     have value : W.ofBool (s.reg 1 = 0) = BitVec.ofNat 64 (accepts [] xs).toNat := by
       have zero : s.reg 1 = 0#64 ↔ xs.length = 0 := by rw [argsLen]; exact word_zero _ argBound
@@ -608,11 +631,11 @@ private theorem scan (base ptr : W) (count i : Nat) (s : State)
   | cons t ts ih =>
     have inside : i < count := by simp only [List.length_cons] at lengths; omega
     have pc : s.rip = base + 11 := by simpa [inside] using entry
-    obtain ⟨s1, run1, frame1, r8, r9, r10, r2, r1, pc1⟩ := next base s pc
+    obtain ⟨s1, run1, frame1, r8, r9, r10, r2, r1, pc1⟩ := next r base s pc
     cases xs with
     | nil =>
       have rejectPc : s1.rip = base + 33 := by simpa [argsLen] using pc1
-      obtain ⟨out, run, ret⟩ := reject33 base s1 rejectPc
+      obtain ⟨out, run, ret⟩ := reject33 r base s1 rejectPc (by simpa [frame1.2 4 (by simp)] using stack)
       exact ⟨out, run1.trans run, by simpa [accepts] using Returned.before frame1 ret⟩
     | cons x xs =>
       have nonzero : s.reg 1 ≠ 0#64 := by
@@ -621,8 +644,10 @@ private theorem scan (base ptr : W) (count i : Nat) (s : State)
         have impossible := (word_zero _ argBound).mp z
         simp at impossible
       have advancePc : s1.rip = base + 23 := by simpa [nonzero] using pc1
-      obtain ⟨s2, run2, frame2, pc2, r8', r9', r10', r2', r1'⟩ := advance base s1 advancePc
-      obtain ⟨s3, run3, stable3, pc3⟩ := probe base s2 pc2
+      obtain ⟨s2, run2, frame2, pc2, r8', r9', r10', r2', r1'⟩ := advance r base s1 advancePc
+      obtain ⟨s3, run3, stable3, pc3⟩ := probe r base s2 pc2 (by
+        simpa [frame2.2 7 (by simp),frame1.2 7 (by simp),r9',r9,index,paramsPtr] using paramReads.1)
+        (by simpa [r10',r10,argsPtr] using argReads.1)
       have tagRead : s2.mem (s2.reg 7 + s2.reg 9) = t := by
         simpa [frame2.1, frame1.1, frame2.2 7 (by simp), frame1.2 7 (by simp),
           r9', r9, index, paramsPtr] using params.1
@@ -634,11 +659,11 @@ private theorem scan (base ptr : W) (count i : Nat) (s : State)
       cases good : fits t x with
       | false =>
         have rejectPc : s3.rip = base + 67 := by simpa [good] using pc3
-        obtain ⟨out, run, ret⟩ := reject67 base s3 rejectPc
+        obtain ⟨out, run, ret⟩ := reject67 r base s3 rejectPc (by simpa [frames.2 4 (by simp)] using stack)
         exact ⟨out, first.trans run, by simpa [accepts, good] using Returned.before frames ret⟩
       | true =>
         have againPc : s3.rip = base + 70 := by simpa [good] using pc3
-        obtain ⟨s4, run4, stable4, idx4, pc4⟩ := again base s3 againPc
+        obtain ⟨s4, run4, stable4, idx4, pc4⟩ := again r base s3 againPc
         have frame := frames.trans stable4.1
         have newIndex : s3.reg 8 = BitVec.ofNat 64 (i+1) := by
           rw [stable3.2.2.2, r8', r8, index, word_succ]
@@ -659,29 +684,77 @@ private theorem scan (base ptr : W) (count i : Nat) (s : State)
         have nextWords : wordsAt s4.mem (arg+8) xs := by rw [frame.1]; exact args.2
         obtain ⟨out, run, ret⟩ := ih (i+1) s4 xs (arg+8) (by simp only [List.length_cons] at lengths; omega)
           (by simp only [List.length_cons] at argBound; omega) nextPc nextIndex nextLimit nextParams
-          nextArgs nextLen nextBytes nextWords
+          nextArgs nextLen nextBytes nextWords (by simpa [frame.2 4 (by simp)] using stack)
+          (by rw [word_succ,← BitVec.add_assoc]; exact paramReads.2) argReads.2
         exact ⟨out, first.trans (run4.trans run), by simpa [accepts, good] using Returned.before frame ret⟩
 
 -- Every input list represented by the machine state terminates with the
 -- specification's Boolean, without stores, and returns through the caller's stack.
-private theorem native (base : W) (s : State) (ts : List Byte) (xs : List W)
+private theorem native (r : W → Nat → Prop) (base : W) (s : State) (ts : List Byte) (xs : List W)
+    (loaded : (ProcessorRun.image bs).In base s.mem) (pc : s.rip = base)
+    (params : bytesAt s.mem (s.reg 7) ts) (args : wordsAt s.mem (s.reg 2) xs)
+    (paramsLen : s.reg 6 = BitVec.ofNat 64 ts.length) (argsLen : s.reg 1 = BitVec.ofNat 64 xs.length)
+    (paramBound : ts.length < 2^64) (argBound : xs.length < 2^64)
+    (stack : r (s.reg 4) 8)
+    (paramReads : Readable r 1 (s.reg 7) ts.length)
+    (argReads : Readable r 8 (s.reg 2) xs.length) (u : Nat → Loc → W) :
+    ∃ n out es, runM X86.fetch Observer.standard n u s = some (out, es) ∧
+      Returned s (BitVec.ofNat 64 (accepts ts xs).toNat) out ∧ ∀ e ∈ es, ReadEvent r e ∧ (ProcessorRun.image bs).Runs base e := by
+  obtain ⟨mid, first, frame, idx, r1, r2, entry⟩ := start r base s pc
+  have zero : s.reg 6 = 0#64 ↔ ts.length = 0 := by rw [paramsLen]; exact word_zero _ paramBound
+  have nextPc : mid.rip = if 0 < ts.length then base + 11 else base + 78 := by
+    by_cases z : ts.length = 0 <;> simpa [zero, z, Nat.pos_iff_ne_zero] using entry
+  obtain ⟨out, rest, ret⟩ := scan r base (s.reg 7) ts.length 0 mid ts xs (s.reg 2)
+    (by simp) paramBound argBound nextPc idx ((frame.2 6 (by simp)).trans paramsLen)
+    (frame.2 7 (by simp)) r2 (r1.trans argsLen)
+    (by simpa [frame.1] using params) (by simpa [frame.1] using args)
+    (by simpa [frame.2 4 (by simp)] using stack) (by simpa using paramReads) argReads
+  obtain ⟨n, es, execution, readonly⟩ := (first.trans rest) u
+  exact ⟨n, out, es, ProcessorRun.run_loaded bs base Observer.standard n u s out es loaded execution
+    (fun e he => by simp [Isa.Link.Misses, ((readonly e he).1)]), Returned.before frame ret,
+    fun e he => ⟨readonly e he,ProcessorRun.run_inside bs base Observer.standard n u s out es execution e he⟩⟩
+
+-- Read rights for an indexed array, with processor-word address arithmetic.
+private theorem readable_of_index (r : W → Nat → Prop) (width : Nat) (ptr : W) (n : Nat)
+    (rights : ∀ j < n, r (ptr + BitVec.ofNat 64 (width*j)) width) :
+    Readable r width ptr n := by
+  induction n generalizing ptr with
+  | zero => trivial
+  | succ n ih =>
+    refine ⟨by simpa using rights 0 (by omega), ?_⟩
+    apply ih
+    intro j hj
+    have h := rights (j+1) (by omega)
+    have address : ptr + BitVec.ofNat 64 (width*(j+1)) =
+        (ptr+BitVec.ofNat 64 width)+BitVec.ofNat 64 (width*j) := by
+      rw [show width*(j+1) = width+width*j by simp [Nat.mul_add,Nat.add_comm], BitVec.ofNat_add,BitVec.add_assoc]
+    simpa only [address] using h
+
+-- Exactly the caller's return word, parameter bytes and argument words.
+def Reads (s : State) (params args : Nat) (a : W) (size : Nat) : Prop :=
+  (a = s.reg 4 ∧ size = 8) ∨
+  (∃ j < params, a = s.reg 7 + BitVec.ofNat 64 j ∧ size = 1) ∨
+  (∃ j < args, a = s.reg 2 + BitVec.ofNat 64 (8*j) ∧ size = 8)
+
+theorem traced (base : W) (s : State) (ts : List Byte) (xs : List W)
     (loaded : (ProcessorRun.image bs).In base s.mem) (pc : s.rip = base)
     (params : bytesAt s.mem (s.reg 7) ts) (args : wordsAt s.mem (s.reg 2) xs)
     (paramsLen : s.reg 6 = BitVec.ofNat 64 ts.length) (argsLen : s.reg 1 = BitVec.ofNat 64 xs.length)
     (paramBound : ts.length < 2^64) (argBound : xs.length < 2^64) (u : Nat → Loc → W) :
     ∃ n out es, runM X86.fetch Observer.standard n u s = some (out, es) ∧
-      Returned s (BitVec.ofNat 64 (accepts ts xs).toNat) out ∧ ∀ e ∈ es, e.isStore = false := by
-  obtain ⟨mid, first, frame, idx, r1, r2, entry⟩ := start base s pc
-  have zero : s.reg 6 = 0#64 ↔ ts.length = 0 := by rw [paramsLen]; exact word_zero _ paramBound
-  have nextPc : mid.rip = if 0 < ts.length then base + 11 else base + 78 := by
-    by_cases z : ts.length = 0 <;> simpa [zero, z, Nat.pos_iff_ne_zero] using entry
-  obtain ⟨out, rest, ret⟩ := scan base (s.reg 7) ts.length 0 mid ts xs (s.reg 2)
-    (by simp) paramBound argBound nextPc idx ((frame.2 6 (by simp)).trans paramsLen)
-    (frame.2 7 (by simp)) r2 (r1.trans argsLen)
-    (by simpa [frame.1] using params) (by simpa [frame.1] using args)
-  obtain ⟨n, es, execution, readonly⟩ := (first.trans rest) u
-  exact ⟨n, out, es, ProcessorRun.run_loaded bs base Observer.standard n u s out es loaded execution
-    (fun e he => by simp [Isa.Link.Misses, readonly e he]), Returned.before frame ret, readonly⟩
+      Returned s (BitVec.ofNat 64 (RuntimeArguments.accepts (ts.map BitVec.toNat)
+        (xs.map BitVec.toNat)).toNat) out ∧ ∀ e ∈ es, ReadEvent (Reads s ts.length xs.length) e ∧ (ProcessorRun.image bs).Runs base e := by
+  have stack : Reads s ts.length xs.length (s.reg 4) 8 := Or.inl ⟨rfl,rfl⟩
+  have parameters : Readable (Reads s ts.length xs.length) 1 (s.reg 7) ts.length := by
+    apply readable_of_index
+    intro j hj
+    exact Or.inr (Or.inl ⟨j,hj,by simp,rfl⟩)
+  have arguments : Readable (Reads s ts.length xs.length) 8 (s.reg 2) xs.length := by
+    apply readable_of_index
+    intro j hj
+    exact Or.inr (Or.inr ⟨j,hj,rfl,rfl⟩)
+  simpa only [accepts_eq] using native (Reads s ts.length xs.length) base s ts xs loaded pc params args
+    paramsLen argsLen paramBound argBound stack parameters arguments u
 
 theorem result (base : W) (s : State) (ts : List Byte) (xs : List W)
     (loaded : (ProcessorRun.image bs).In base s.mem) (pc : s.rip = base)
@@ -691,7 +764,10 @@ theorem result (base : W) (s : State) (ts : List Byte) (xs : List W)
     ∃ n out es, runM X86.fetch Observer.standard n u s = some (out, es) ∧
       Returned s (BitVec.ofNat 64 (RuntimeArguments.accepts (ts.map BitVec.toNat)
         (xs.map BitVec.toNat)).toNat) out ∧ ∀ e ∈ es, e.isStore = false := by
-  simpa only [accepts_eq] using native base s ts xs loaded pc params args paramsLen argsLen paramBound argBound u
+  obtain ⟨n,out,es,ran,ret,safe⟩ := traced base s ts xs loaded pc params args
+    paramsLen argsLen paramBound argBound u
+  exact ⟨n,out,es,ran,ret,fun e he => (safe e he).1.1⟩
 
+#print axioms traced
 #print axioms result
 end ProcessorArguments

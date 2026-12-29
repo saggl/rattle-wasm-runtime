@@ -43,16 +43,28 @@ the expanded [protected statement](tests/ProcessorClaims.lean) includes
 memory, RSP and saved-register preservation. Seven altered statements
 are rejected, and con-leche checks the theorem's exported dependencies.
 
+`ProcessorArguments.traced` retains the same premises and adds the exact
+permitted read locations and instruction-image membership. Follow `Readable`
+through `scan`: each consumed parameter permits one byte read, each consumed
+argument permits an eight-byte read, and every return uses the original stack
+slot. `readable_of_index` connects those slices to the public `Reads` footprint.
+Twenty-four [trace mutations](tests/ProcessorArgumentsTraceClaims.lean) protect
+the footprint, input representation, result, return and saved registers.
+
 The model has total byte memory and modular addresses. Input lists must
 match that memory, and their lengths must fit the 64-bit counters. Mapped
 pages, canonical addresses, ELF loading and the caller's establishment of
 these premises are separate obligations. The older `Arguments` proof's
 exact read trace has not yet been connected to this independent trace.
 
-The [native Sail build](MACOS.md#native-x86-correspondence-checks) checks
-the pinned upstream x86 correspondence and its statement/axiom record.
-It does not yet discharge the runtime-specific system and access premises.
-The remaining native execution proofs are open.
+[SailArguments](tests/SailArguments.lean) carries this result through the
+independently replayed Sail simulation. Check that the input and return-slot
+page premises cover every byte of the proved footprint. Its separate witness
+constructs a related Sail state with code below 2 MiB and readable input/stack
+ranges below 4 MiB, retaining the flag and MXCSR constraints. Thirty-one
+conditional and thirty-one hosted-statement mutations protect the setup and
+result. The original argument theorem remains unchanged, and the witness does
+not establish those premises for a Linux process.
 
 [ProcessorRelocate.result](tests/ProcessorRelocate.lean) now follows all
 12 instructions of the startup relocation loop from the loaded bytes.
@@ -217,7 +229,7 @@ fuel failure in the original arithmetic certificate. Its exponent premise
 and arbitrary mantissa must remain unchanged. Six
 [SailFloatClaims](tests/SailFloatClaims.lean) mutations protect the statement.
 The Sail runner exports all 23 names in its checked statement/axiom record
-and the ten runtime execution and witness claims. Con-leche accepts their 32,622
+and the twelve runtime execution and witness claims. Con-leche accepts their 32,785
 declarations in verified mode, including `simulates`, `walks`, state witnesses
 and call-contract corollaries. The feature vocabulary now also includes LZCNT;
 review its meaning and the extended enabled/disabled witnesses. The new TZCNT

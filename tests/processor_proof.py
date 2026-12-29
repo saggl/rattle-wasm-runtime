@@ -16,7 +16,7 @@ from processor_model import baseline, extension
 
 ROOT = Path(__file__).resolve().parents[1]
 THEOREMS = ["argumentsDecoded", "relocationDecoded", "ProcessorRun.run_loaded", "ProcessorRun.run_inside",
-            "ProcessorArguments.result", "ProcessorRelocate.result", "ProcessorRelocate.traced",
+            "ProcessorArguments.result", "ProcessorArguments.traced", "ProcessorRelocate.result", "ProcessorRelocate.traced",
             "ProcessorResolution.result", "ProcessorResolution.resolves",
             "ProcessorGlobal.result", "ProcessorGlobal.reads"]
 BYTE_THEOREMS = [f"ProcessorByte.{name}" for name in ("decoded", "rejects", "cmp_effect", "test_effect")]
@@ -44,6 +44,14 @@ def integer_specification(namespace):
     prelude = source.split("-- Begin AnTT equations\n")[0]
     prelude = prelude.replace("namespace Integer", f"namespace {namespace}").replace("private def", "def")
     return prelude + definitions() + f"\nend {namespace}\n"
+
+
+def argument_sources():
+    """Share the current AnTT argument equations with the processor and Sail proofs."""
+    source = (ROOT / "tests/ProcessorArguments.lean").read_text()
+    if source.count("-- ARGUMENT SPECIFICATION\n") != 1:
+        raise ValueError("Missing or duplicate argument specification marker")
+    return {"ProcessorArguments": source.replace("-- ARGUMENT SPECIFICATION", argument_cases())}
 
 
 def relocation_sources():
@@ -202,11 +210,8 @@ def main():
         (work / "ProcessorSuite.lean").write_text(
             "import ProcessorArguments\nimport ProcessorRelocate\nimport ProcessorResolution\nimport ProcessorGlobal\nimport ProcessorCoverage\n" +
             "".join(f"import {module}\n" for module, _ in additions))
-        arguments = (ROOT / "tests/ProcessorArguments.lean").read_text()
-        if arguments.count("-- ARGUMENT SPECIFICATION\n") != 1:
-            raise ValueError("Missing or duplicate argument specification marker")
-        (work / "ProcessorArguments.lean").write_text(
-            arguments.replace("-- ARGUMENT SPECIFICATION", argument_cases()))
+        for module, source in argument_sources().items():
+            (work / f"{module}.lean").write_text(source)
         # Reuse the AnTT translator for function addresses and global reads.
         specification = batch()
         for module, literal, name, marker, end in [
@@ -231,7 +236,7 @@ def main():
                         work / "Relocate.lean"], env=env, check=True)
         for module, claims in [("Processor", ["relocationDecoded", "argumentsDecoded"]),
                                ("ProcessorRun", ["ProcessorRun.run_loaded", "ProcessorRun.run_inside"]),
-                               ("ProcessorArguments", ["ProcessorArguments.result"]),
+                               ("ProcessorArguments", ["ProcessorArguments.traced", "ProcessorArguments.result"]),
                                ("ProcessorMemory", []),
                                ("ProcessorRelocate", ["ProcessorRelocate.traced", "ProcessorRelocate.result"]),
                                ("ProcessorResolution", ["ProcessorResolution.result", "ProcessorResolution.resolves"]),
@@ -270,6 +275,32 @@ def check_claims(lean, env, extended):
         ("∀ e ∈ es, e.isStore = false", "True"),
         ("Observer.standard", "[]"),
         ("RuntimeArguments.accepts (ts.map BitVec.toNat)", "RuntimeArguments.accepts []"),
+    ])
+    check_statement(lean, env, "ProcessorArgumentsTraceClaims", [
+        ('(_params :', '(_same : ts.length = xs.length) (_params :'),
+        ('(_pc :', '(_fixed : base = 0) (_pc :'),
+        ('out.mem = s.mem', 'True'),
+        ('s.mem.word (s.reg 4) 8 0', 's.mem.word (s.reg 4) 4 0'),
+        ('s.reg 4 + 8', 's.reg 4 + 16'),
+        ('e.isStore = false', 'True'),
+        ('Observer.standard', '[]'),
+        ('RuntimeArguments.accepts (ts.map BitVec.toNat)', 'RuntimeArguments.accepts []'),
+        ('bytesAt s.mem (s.reg 7) ts', 'bytesAt s.mem (s.reg 6) ts'),
+        ('wordsAt s.mem (s.reg 2) xs', 'wordsAt s.mem (s.reg 3) xs'),
+        ('s.reg 6 = BitVec.ofNat 64 ts.length', 's.reg 7 = BitVec.ofNat 64 ts.length'),
+        ('s.reg 1 = BitVec.ofNat 64 xs.length', 's.reg 2 = BitVec.ofNat 64 xs.length'),
+        ('e.addr = s.reg 4 ∧ e.size = 8', 'e.addr = s.reg 4+8 ∧ e.size = 8'),
+        ('∧ e.size = 1)', '∧ e.size = 2)'),
+        ('BitVec.ofNat 64 (8*j) ∧ e.size = 8', 'BitVec.ofNat 64 (8*j) ∧ e.size = 4'),
+        ('∃ j < ts.length', '∃ j ≤ ts.length'),
+        ('∃ j < xs.length', '∃ j ≤ xs.length'),
+        ('BitVec.ofNat 64 (8*j)', 'BitVec.ofNat 64 (4*j)'),
+        ('e.size = 0 ∨', 'True ∨'),
+        ('[3,5,6,7,12,13,14,15]', '[3,5,6,7,12,13,14]'),
+        ('(e.rip-base).toNat < 93', '(e.rip-base).toNat < 92'),
+        ('(e.rip-base).toNat', '(e.addr-base).toNat'),
+        ('ts.length < 2^64', 'ts.length ≤ 2^64'),
+        ('xs.length < 2^64', 'xs.length ≤ 2^64'),
     ])
     check_statement(lean, env, "ProcessorRelocateClaims", [
         ("(_valid :", "(_fixed : base = 0) (_valid :"),

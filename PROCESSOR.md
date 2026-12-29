@@ -71,10 +71,41 @@ writable segment within 2–4 MiB, retaining the flag and MXCSR constraints.
 Twenty-eight [conditional](tests/SailRelocateClaims.lean) and twenty-five
 [hosted](tests/SailRelocateHostedClaims.lean) mutations protect these statements.
 
-This is the fifth routine/loop with Sail execution and witness proofs. The
-argument checker still lacks a Sail execution theorem. Neither relocation
-theorem establishes how Linux loads the ELF, initializes the table or reaches
-this loop; the remaining startup code and actual process setup are open.
+Neither relocation theorem establishes how Linux loads the ELF, initializes
+the table or reaches this loop; the remaining startup code and actual process
+setup are open.
+
+## Argument-checker trace and Sail execution
+
+[ProcessorArguments.traced](tests/ProcessorArguments.lean) preserves the original
+argument theorem and adds an exact description of the permitted read locations.
+Every nonempty data event reads a parameter byte, an eight-byte argument word,
+or the original eight-byte return slot. All events are non-stores, and every
+instruction event lies inside the 93-byte image. Addresses use the processor's
+64-bit word arithmetic. The theorem adds no premises to the original result:
+unequal list lengths, arbitrary parameter bytes and arbitrary argument words
+remain covered by the current AnTT `accepts` equations.
+
+The loop proof threads read permissions through its parameter and argument
+slices. Its public trace theorem instantiates those permissions with the
+original input locations. Twenty-four
+[trace mutations](tests/ProcessorArgumentsTraceClaims.lean) protect that
+footprint, result, input representation and register frame. The original seven
+argument-statement mutations remain unchanged.
+
+[SailArguments](tests/SailArguments.lean) uses the read footprint to transfer
+the computation, return and frame through Sail. Its conditional theorem requires
+the initial state relation, executable/readable code including fourteen trailing
+bytes, instruction features and read permission for the input buffers and return
+slot. Its hosted witness constructs a model with code below 2 MiB and those
+readable ranges below 4 MiB, under the stated flag and MXCSR constraints.
+Thirty-one [conditional](tests/SailArgumentsClaims.lean) and thirty-one
+[hosted](tests/SailArgumentsHostedClaims.lean) mutations protect the boundary.
+
+All six scoped routine/loop execution proofs now have Sail execution and model
+witness theorems. The function-address and global-read blocks still need Sail
+execution correspondence. Actual caller initialization, Linux loading and
+whole-executable composition remain open.
 
 ## Function-address execution
 
@@ -243,7 +274,7 @@ bits zero. It has no vector, flag or memory writes. Eleven
 [Sail mutations](tests/SailMovmskpdClaims.lean) protect the encoding, operands,
 widths, reserved fields, bit positions and complete effect. Three coverage
 mutations protect the now-complete `Compare.code` list. The cumulative
-processor suite now rejects 320 statement mutations, including the trace, LZCNT, unary, division and comparison checks.
+processor suite now rejects 344 statement mutations, including the trace, LZCNT, unary, division and comparison checks.
 
 ## LZCNT extension
 
@@ -445,7 +476,7 @@ bytes; 96 lists totaling 25,230 bytes decode completely. All 22 lists
 previously blocked by MOVUPS are complete. VMOVUPS also completes `Clone.code`,
 VANDPS completes `IndirectCode.runsCode`, 32-bit DIV completes `Division.code32`,
 TZCNT plus VMOVMSKPD complete `Compare.code`, and LZCNT completes `Unary.code`.
-All 145 exported processor claims and their 10,646 declarations pass con-leche
+All 146 exported processor claims and their 10,657 declarations pass con-leche
 in verified mode. These counts establish decoder coverage and preserve the
 six routine/loop execution proofs and the function-address and global-read block proofs; they
 do not prove execution correctness of the other lists.
@@ -463,14 +494,14 @@ rows, and the extended sample-encoding hash. Fifty-seven Sail statement
 mutations protect the added families and the packing theorem. Sail's system, state-relation,
 access and feature premises still apply.
 
-Con-leche independently accepts all 23 reported claims, the ten runtime execution and witness claims
-and their 32,622 declarations in verified mode. These include the general `simulates` and
+Con-leche independently accepts all 23 reported claims, the twelve runtime execution and witness claims
+and their 32,785 declarations in verified mode. These include the general `simulates` and
 `walks` theorems, decoder refinement, enabled/disabled state witnesses,
 encoding checks, and call-contract corollaries. The runner exports the names
 from the checked statement/axiom record and the runtime modules, including
-every dependency. All 138 extended Compose/SailX86 modules and twenty-four runtime
+every dependency. All 138 extended Compose/SailX86 modules and twenty-six runtime
 proof modules also pass Lean-checker replay, which uses Lean's own kernel.
-The combined Sail suite rejects 286 statement mutations. Each runtime witness
+The combined Sail suite rejects 348 statement mutations. Each runtime witness
 discharges its premises for a constructed model setup; establishing the
 correspondence for the actual Linux process remains open.
 
@@ -507,10 +538,11 @@ block effect would not discharge these obligations.
 
 The native execution proofs start with code and inputs already in
 the model's total byte memory. The caller must establish the input
-representations and bounds. `accepts` still needs its exact read trace
-connected to the older `Arguments` proof. Relocation assumes the initial
-ELF image, valid relative records, and a writable segment disjoint from
-code and the table.
+representations and bounds. The independent `accepts` proof establishes the
+AnTT result and permitted read locations; it does not identify its entire
+ordered trace with the older block model. Relocation assumes the initial ELF
+image, valid relative records, and a writable segment disjoint from code and
+the table.
 
 The native Mac Sail checks reproduce the pinned baseline and reviewed
 extension, including generated-file digests, exact statement/axiom reports
