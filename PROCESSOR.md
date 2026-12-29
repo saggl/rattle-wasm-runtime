@@ -20,14 +20,14 @@ the same checks with native ARM64 proof checkers.
 | Check | Established result |
 |---|---|
 | `ProcessorArguments.result` | Complete fetched-byte execution of the 93-byte `wasm::execute::accepts`, against the AnTT argument equations, with return and frame conditions. |
-| `ProcessorRelocate.result` | Complete fetched-byte execution of the 55-byte startup relocation loop, against the existing ordered-update specification, with code preservation and bounded stores. |
+| `ProcessorRelocate.result` / `traced` | Complete fetched-byte execution of the 55-byte startup relocation loop, against the existing ordered-update specification, with code preservation, bounded stores, table-only reads and instruction-image membership. |
 | `ProcessorResolution.resolves` | Fetched-byte execution of the 65-byte function-address block, against the AnTT `func_addr` equations, with explicit table layout, next-PC and frame conditions. |
 | `ProcessorGlobal.reads` | Fetched-byte execution of the 71-byte global-read block, against the AnTT `read_global` equations, with both bounds checks, explicit layouts, success/failure exits and frame conditions. |
 | Original decoder claims | All 44 instructions in those two routines match the reviewed operations, operands and instruction lengths. |
 | [Coverage claims](tests/ProcessorCoverage.lean) | The exact supported prefix of every one of the 97 literal code lists used by the ELF checks: 2,690 instructions and 12,584 bytes. |
 | Complete lists | 60 lists, totaling 7,506 bytes, decode completely and each decoded instruction has defined semantics. These include whole routines and individual blocks. |
 | Incomplete lists | 37 lists stop at a decoder gap. Their remaining suffixes are unexamined by this audit. |
-| Independent replay | All 106 processor claims and their dependencies: 5,777 declarations accepted by con-leche in verified mode. |
+| Independent replay | All 108 processor claims and their dependencies: 5,793 declarations accepted by con-leche in verified mode. |
 
 The [coverage record](tests/processor_coverage.tsv) gives each list's total
 size, supported prefix length, instruction count and stopping reason.
@@ -40,8 +40,41 @@ of every byte before reporting `complete`.
 Four additional statement mutations distinguish a complete body from an
 unsupported suffix and protect the prefix length and instruction count.
 Together with the argument, relocation, function-address and global-read claims,
-the baseline processor runner rejects 64 altered statements. The original 143 runtime theorems and their
+the baseline processor runner rejects 88 altered statements. The original 143 runtime theorems and their
 six statement mutations remain a separate check.
+
+## Relocation trace and Sail execution
+
+[ProcessorRelocate.traced](tests/ProcessorRelocate.lean) strengthens the existing
+relocation proof without changing `result` or its protected statement. Every
+nonempty read stays within the original relocation table, from `base + first`
+through `base + stop`. Stores retain their full-byte bounds within the writable
+segment. The loop applies the original rows in order, preserves memory outside
+that segment, keeps the stated register frame and exits at the first instruction
+after the 55-byte loop.
+
+[ProcessorRun.run_inside](tests/ProcessorRun.lean) establishes instruction-image
+membership for any successful run through the finite byte decoder. It follows
+from successful decoding and the processor's event semantics, without assuming
+code membership. The relocation theorem carries this property through the
+loaded-byte transfer. Six [generic trace mutations](tests/ProcessorRunClaims.lean)
+and eighteen [relocation trace mutations](tests/ProcessorRelocateTraceClaims.lean)
+protect the new guarantees; the original nine relocation mutations remain.
+
+[SailRelocate](tests/SailRelocate.lean) carries the loop through the complete Sail
+simulation. The conditional theorem requires a related starting state, readable
+and executable code pages including fourteen trailing bytes, the instruction
+features, readable table bytes and writable destination bytes. The result
+preserves the ordered memory update, frame and exit. It makes no callee assumption.
+Its separate hosted theorem constructs a model with code below 2 MiB and the
+writable segment within 2–4 MiB, retaining the flag and MXCSR constraints.
+Twenty-eight [conditional](tests/SailRelocateClaims.lean) and twenty-five
+[hosted](tests/SailRelocateHostedClaims.lean) mutations protect these statements.
+
+This is the fifth routine/loop with Sail execution and witness proofs. The
+argument checker still lacks a Sail execution theorem. Neither relocation
+theorem establishes how Linux loads the ELF, initializes the table or reaches
+this loop; the remaining startup code and actual process setup are open.
 
 ## Function-address execution
 
@@ -210,7 +243,7 @@ bits zero. It has no vector, flag or memory writes. Eleven
 [Sail mutations](tests/SailMovmskpdClaims.lean) protect the encoding, operands,
 widths, reserved fields, bit positions and complete effect. Three coverage
 mutations protect the now-complete `Compare.code` list. The cumulative
-processor suite now rejects 296 statement mutations, including the LZCNT, unary, division and comparison checks below.
+processor suite now rejects 320 statement mutations, including the trace, LZCNT, unary, division and comparison checks.
 
 ## LZCNT extension
 
@@ -412,7 +445,7 @@ bytes; 96 lists totaling 25,230 bytes decode completely. All 22 lists
 previously blocked by MOVUPS are complete. VMOVUPS also completes `Clone.code`,
 VANDPS completes `IndirectCode.runsCode`, 32-bit DIV completes `Division.code32`,
 TZCNT plus VMOVMSKPD complete `Compare.code`, and LZCNT completes `Unary.code`.
-All 143 exported processor claims and their 10,636 declarations pass con-leche
+All 145 exported processor claims and their 10,646 declarations pass con-leche
 in verified mode. These counts establish decoder coverage and preserve the
 six routine/loop execution proofs and the function-address and global-read block proofs; they
 do not prove execution correctness of the other lists.
@@ -430,14 +463,14 @@ rows, and the extended sample-encoding hash. Fifty-seven Sail statement
 mutations protect the added families and the packing theorem. Sail's system, state-relation,
 access and feature premises still apply.
 
-Con-leche independently accepts all 23 reported claims, the eight unary/division/comparison claims
-and their 32,474 declarations in verified mode. These include the general `simulates` and
+Con-leche independently accepts all 23 reported claims, the ten runtime execution and witness claims
+and their 32,622 declarations in verified mode. These include the general `simulates` and
 `walks` theorems, decoder refinement, enabled/disabled state witnesses,
 encoding checks, and call-contract corollaries. The runner exports the names
 from the checked statement/axiom record and the runtime modules, including
-every dependency. All 138 extended Compose/SailX86 modules and eighteen runtime
+every dependency. All 138 extended Compose/SailX86 modules and twenty-four runtime
 proof modules also pass Lean-checker replay, which uses Lean's own kernel.
-The combined Sail suite rejects 233 statement mutations. Each runtime witness
+The combined Sail suite rejects 286 statement mutations. Each runtime witness
 discharges its premises for a constructed model setup; establishing the
 correspondence for the actual Linux process remains open.
 
@@ -479,11 +512,12 @@ connected to the older `Arguments` proof. Relocation assumes the initial
 ELF image, valid relative records, and a writable segment disjoint from
 code and the table.
 
-The native Mac Sail run reproduces the pinned upstream correspondence,
-including generated-file digests, 11 statement and axiom reports, and
-Lean-checker replay of 138 modules. It does not supply the runtime-specific
-page permissions, system configuration, instruction-feature premises or
-state relation. Extending decoder coverage must preserve that distinction.
+The native Mac Sail checks reproduce the pinned baseline and reviewed
+extension, including generated-file digests, exact statement/axiom reports
+and independent replay. The runtime execution theorems retain explicit
+page permissions, system configuration, instruction features and initial
+state relations. Their hosted witnesses construct bounded model setups;
+establishing those conditions for the actual process remains open.
 
 Linux loading, physical processor behavior, process I/O, allocation,
 cleanup, the remaining native routines and the compiler's documented

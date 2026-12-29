@@ -70,9 +70,22 @@ the loop preserves every byte fetched as an instruction. The expanded
 [relocation statement](tests/ProcessorRelocateClaims.lean) protects the
 load-bias generality, record stride and order, unchanged bytes, register
 frame, final RSI and RIP, whole-store bound and observer. Nine altered
-types are rejected, and con-leche replays all five processor claims in
+types are rejected, and con-leche replays these processor claims in
 verified mode. Mapped pages, canonical addresses, the initial ELF image,
 and the rest of `_start` remain separate obligations.
+
+The stronger [relocation trace](tests/ProcessorRelocateTraceClaims.lean) preserves
+that statement and adds table-only nonempty reads and instruction-image membership.
+Review `Accesses`, the two loads in `body`, the advancing table interval in `scan`,
+and the generic `ProcessorRun.run_inside` proof. Eighteen trace mutations and six
+generic image-membership mutations protect the added results.
+[SailRelocate](tests/SailRelocate.lean) uses these bounds to discharge Sail's
+per-access permissions from readable table and writable segment premises.
+Its result retains the exact ordered update, memory frame, register frame and
+exit. The hosted witness puts code below 2 MiB and writable destinations within
+2–4 MiB, with the usual flag and MXCSR constraints. Fifty-three Sail statement
+mutations protect the conditional result and witness. This supplies a model
+witness, not a Linux loader proof or execution of the rest of `_start`.
 
 [ProcessorResolution.resolves](tests/ProcessorResolution.lean) follows both
 branches of the internal function-address block. Trace the loaded stack
@@ -204,7 +217,7 @@ fuel failure in the original arithmetic certificate. Its exponent premise
 and arbitrary mantissa must remain unchanged. Six
 [SailFloatClaims](tests/SailFloatClaims.lean) mutations protect the statement.
 The Sail runner exports all 23 names in its checked statement/axiom record
-and the eight runtime-specific unary/division/comparison claims. Con-leche accepts their 32,474
+and the ten runtime execution and witness claims. Con-leche accepts their 32,622
 declarations in verified mode, including `simulates`, `walks`, state witnesses
 and call-contract corollaries. The feature vocabulary now also includes LZCNT;
 review its meaning and the extended enabled/disabled witnesses. The new TZCNT

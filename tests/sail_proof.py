@@ -12,7 +12,7 @@ import subprocess
 
 from lean_proof import check_assumptions
 from processor_model import baseline, extension
-from processor_proof import check_statement, comparison_sources, division_sources, unary_sources
+from processor_proof import check_statement, comparison_sources, division_sources, relocation_sources, unary_sources
 from replay import check_exported
 
 
@@ -119,9 +119,9 @@ def main():
     for name in ("Compose", "SailX86"):
         config.append(f'\n[[lean_lib]]\nname = "{name}"\nglobs = ["{name}.+"]')
     runtime = {}
-    runtime_modules = ["SailUnary", "SailDivision32", "SailDivision64", "SailComparison"] if args.extension else []
+    runtime_modules = ["SailUnary", "SailDivision32", "SailDivision64", "SailComparison", "SailRelocate"] if args.extension else []
     if args.extension:
-        runtime = {**unary_sources(), **division_sources(), **comparison_sources(),
+        runtime = {**unary_sources(), **division_sources(), **comparison_sources(), **relocation_sources(),
                    **{name: Path(__file__).with_name(f"{name}.lean").read_text()
                       for name in ["SailReturn", *runtime_modules]}}
         for name, source in runtime.items():
@@ -335,6 +335,63 @@ def main():
             ('SailX86.Rel T out τ ∧', 'True ∧'),
             ('(out.reg 0).toNat =', '(out.reg 2).toNat ='),
             ('out.mem = s.mem', 'True'),
+        ], cwd=work)
+        check_statement(["lake", "env", "lean", "-DwarningAsError=true"], env, "SailRelocateClaims", [
+            ('(_valid :', '(_fixed : base = 0) (_valid :'),
+            ('24 * rows.length', '16 * rows.length'),
+            ('rows a.toNat', 'rows.reverse a.toNat'),
+            ('out.mem a = s.mem a', 'True'),
+            ('[2,4,5,8,9,10,11,12,13,14,15]', '[2,4,5,8,9,10,11,12,13,14]'),
+            ('out.reg 6 = BitVec.ofNat 64 (base+Relocate.stop)', 'out.reg 6 = BitVec.ofNat 64 Relocate.stop'),
+            ('+ 55 :=', '+ 50 :='),
+            ('e.addr.toNat + e.size ≤ base+hi', 'e.addr.toNat ≤ base+hi'),
+            ('Observer.standard', '[]'),
+            ('(_ordered : lo ≤ hi)', '(_ordered : lo < hi)'),
+            ('e.isStore = false →', 'e.isStore = true →'),
+            ('e.size = 0 ∨', 'True ∨'),
+            ('.toNat+Relocate.first ≤ e.addr.toNat', '.toNat+Relocate.stop ≤ e.addr.toNat'),
+            ('e.addr.toNat+e.size ≤', 'e.addr.toNat ≤'),
+            ('.toNat+Relocate.stop)))', '.toNat+Relocate.stop+8)))'),
+            ('SailX86.Rel T out τ ∧', 'True ∧'),
+            ('(_fits : base+hi ≤ 2^64)', '(_fits : base+hi < 2^64)'),
+            ('(_relation : SailX86.Rel T s σ)', '(_relation : True)'),
+            ('k < 55+14', 'k < 55'),
+            ('T.can (·.x)', 'T.can (·.r)'),
+            ('.toNat < 55 →', '.toNat < 54 →'),
+            ('SailX86.Has σ s.mem a)', 'True)'),
+            ('→ T.can (·.r) a)', '→ T.can (·.x) a)'),
+            ('→ T.can (·.w) a)', '→ T.can (·.r) a)'),
+            ('base+Relocate.first ≤ a.toNat', 'base+Relocate.first+8 ≤ a.toNat'),
+            ('a.toNat < base+Relocate.stop', 'a.toNat < base+Relocate.stop-8'),
+            ('base+lo ≤ a.toNat', 'base+lo+8 ≤ a.toNat'),
+            ('a.toNat < base+hi', 'a.toNat < base+hi-8'),
+        ], cwd=work)
+        check_statement(["lake", "env", "lean", "-DwarningAsError=true"], env, "SailRelocateHostedClaims", [
+            ('(_valid :', '(_fixed : base = 0) (_valid :'),
+            ('24 * rows.length', '16 * rows.length'),
+            ('rows a.toNat', 'rows.reverse a.toNat'),
+            ('out.mem a = s.mem a', 'True'),
+            ('[2,4,5,8,9,10,11,12,13,14,15]', '[2,4,5,8,9,10,11,12,13,14]'),
+            ('out.reg 6 = BitVec.ofNat 64 (base+Relocate.stop)', 'out.reg 6 = BitVec.ofNat 64 Relocate.stop'),
+            ('+ 55 :=', '+ 50 :='),
+            ('e.addr.toNat + e.size ≤ base+hi', 'e.addr.toNat ≤ base+hi'),
+            ('Observer.standard', '[]'),
+            ('(_ordered : lo ≤ hi)', '(_ordered : lo < hi)'),
+            ('e.isStore = false →', 'e.isStore = true →'),
+            ('e.size = 0 ∨', 'True ∨'),
+            ('.toNat+Relocate.first ≤ e.addr.toNat', '.toNat+Relocate.stop ≤ e.addr.toNat'),
+            ('e.addr.toNat+e.size ≤', 'e.addr.toNat ≤'),
+            ('.toNat+Relocate.stop)))', '.toNat+Relocate.stop+8)))'),
+            ('SailX86.Rel T out τ ∧', 'True ∧'),
+            ('+ 55 + 14 ≤', '+ 55 ≤'),
+            ('+ 55 + 14 ≤ 2^21', '+ 55 + 14 ≤ 2^22'),
+            ('(_writableStart : 2^21 ≤ base+lo)', '(_writableStart : 2^20 ≤ base+lo)'),
+            ('(_dataRoom : base+hi ≤ 2^22)', '(_dataRoom : base+hi ≤ 2^23)'),
+            ('[Loc.cf,Loc.zf,Loc.sf,Loc.of]', '[Loc.cf,Loc.zf,Loc.sf]'),
+            ('< 2^16)', '< 2^17)'),
+            ('SailX86.Rel T s σ ∧', 'True ∧'),
+            ('k < 55+14', 'k < 55'),
+            ('T.can (·.x)', 'T.can (·.r)'),
         ], cwd=work)
         check_statement(["lake", "env", "lean", "-DwarningAsError=true"], env, "SailByteClaims", [
             ("regF bs h.k == 7#3", "regF bs h.k == 6#3"),

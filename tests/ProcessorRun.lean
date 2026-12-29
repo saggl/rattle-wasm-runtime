@@ -81,6 +81,56 @@ theorem run_loaded (bs : List Byte) (base : W) (o : Observer) (n : Nat)
         exact Isa.Link.runM_cons st.1
           (ih _ _ _ (st.2 (stores e (by simp))) b (fun x hx => stores x (by simp [hx])))
 
+-- Every successful decoded step is inside the finite source image.
+
+theorem step_inside (bs : List Byte) (base : W) (o : Observer)
+    (s out : State) (e : Event) (u : Loc → W)
+    (h : step ((codeEnv bs base).seenBy o) u s = some (out,e)) :
+    (image bs).Runs base e := by
+  cases c : (codeEnv bs base).code s.rip with
+  | none => simp [step, Env.seenBy, c] at h
+  | some p =>
+    obtain ⟨i,nx⟩ := p
+    obtain ⟨⟨inst,n⟩,dec,eq⟩ := Option.map_eq_some_iff.mp c
+    cases eq
+    cases semEq : sem (inst.seenBy o) with
+    | none => simp [step, Env.seenBy, c, semEq] at h
+    | some μ =>
+      simp only [step, Env.seenBy, c, Option.map_some, semEq] at h
+      change (e.rip-base).toNat < bs.length
+      rw [(Isa.Link.step_mem h).1]
+      apply Nat.lt_of_not_le
+      intro outside
+      rw [List.drop_eq_nil_of_le outside] at dec
+      cases dec
+
+theorem run_inside (bs : List Byte) (base : W) (o : Observer) (n : Nat)
+    (u : Nat → Loc → W) (s out : State) (es : List Event)
+    (h : run ((codeEnv bs base).seenBy o) n u s = some (out,es)) :
+    ∀ e ∈ es, (image bs).Runs base e := by
+  induction n generalizing u s es with
+  | zero =>
+    simp only [run,Option.some.injEq,Prod.mk.injEq] at h
+    rcases h with ⟨rfl,rfl⟩
+    simp
+  | succ n ih =>
+    simp only [run] at h
+    cases a : step ((codeEnv bs base).seenBy o) (u 0) s with
+    | none => simp [a] at h
+    | some p =>
+      obtain ⟨s1,e⟩ := p
+      simp only [a] at h
+      cases b : run ((codeEnv bs base).seenBy o) n (fun t => u (t+1)) s1 with
+      | none => simp [b] at h
+      | some q =>
+        obtain ⟨s2,rest⟩ := q
+        simp only [b,Option.some.injEq,Prod.mk.injEq] at h
+        rcases h with ⟨rfl,rfl⟩
+        intro x hx
+        rcases List.mem_cons.mp hx with rfl | hx
+        · exact step_inside bs base o s s1 x (u 0) a
+        · exact ih _ _ _ b x hx
+
 -- Finite executions with a proved event property, for every choice of unspecified values.
 def RunWith (allowed : Event → Prop) (env : Env) (s out : State) : Prop :=
   ∀ u, ∃ n es, run env n u s = some (out, es) ∧ ∀ e ∈ es, allowed e
@@ -153,4 +203,5 @@ theorem ret (env : Env) (s : State) (u : Loc → W) (nx : W)
 
 
 #print axioms run_loaded
+#print axioms run_inside
 end ProcessorRun

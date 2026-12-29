@@ -1897,6 +1897,11 @@ workflow runs two additional checks inspired by
   [ProcessorRelocate](tests/ProcessorRelocate.lean) proves the relocation
   loop against the existing ordered-update specification, using
   [ProcessorMemory](tests/ProcessorMemory.lean) to relate the byte models.
+  Its stronger trace theorem bounds reads to the relocation table and writes
+  to the writable segment, with every instruction event inside the loop image.
+  [SailRelocate](tests/SailRelocate.lean) transfers that execution to Sail under
+  explicit page, state and feature premises, and constructs a bounded model
+  witness. The actual ELF loading and remaining startup code stay open.
   [ProcessorResolution](tests/ProcessorResolution.lean) follows the 65-byte
   function-address block through both branches to the next block. Its result
   agrees with the AnTT `func_addr` equations for the specified table layout.
@@ -1936,7 +1941,7 @@ workflow runs two additional checks inspired by
   in one list still unsupported. Its supported prefixes contain 5,320
   instructions with defined semantics. Con-leche replays both suites. The extension includes Sail
   instruction correspondence. The native Mac checks also replay all 23 reported
-  Sail claims plus eight unary/division/comparison claims and their 32,474 declarations
+  Sail claims plus ten runtime execution and witness claims and their 32,622 declarations
   with con-leche, including the complete general simulation proof. Establishing
   Sail's setup premises for the actual process remains open. Decoder coverage does not
   prove execution of those routines.

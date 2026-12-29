@@ -15,8 +15,8 @@ from processor_model import baseline, extension
 
 
 ROOT = Path(__file__).resolve().parents[1]
-THEOREMS = ["argumentsDecoded", "relocationDecoded", "ProcessorRun.run_loaded",
-            "ProcessorArguments.result", "ProcessorRelocate.result",
+THEOREMS = ["argumentsDecoded", "relocationDecoded", "ProcessorRun.run_loaded", "ProcessorRun.run_inside",
+            "ProcessorArguments.result", "ProcessorRelocate.result", "ProcessorRelocate.traced",
             "ProcessorResolution.result", "ProcessorResolution.resolves",
             "ProcessorGlobal.result", "ProcessorGlobal.reads"]
 BYTE_THEOREMS = [f"ProcessorByte.{name}" for name in ("decoded", "rejects", "cmp_effect", "test_effect")]
@@ -44,6 +44,23 @@ def integer_specification(namespace):
     prelude = source.split("-- Begin AnTT equations\n")[0]
     prelude = prelude.replace("namespace Integer", f"namespace {namespace}").replace("private def", "def")
     return prelude + definitions() + f"\nend {namespace}\n"
+
+
+def relocation_sources():
+    """Share the checked byte lists and unchanged relocation specification."""
+    literals = []
+    for module, name in [("Arguments", "arguments"), ("Relocate", "relocation")]:
+        data = lean_bytes((ROOT / f"lean/{module}.lean").read_text(), "code")
+        literals.append(f"def {name} : List Nat := [{', '.join(map(str, data))}]")
+    source = (ROOT / "tests/Processor.lean").read_text()
+    if source.count("-- INPUTS\n") != 1:
+        raise ValueError("Missing or duplicate processor input marker")
+    sources = {"Processor": source.replace("-- INPUTS\n", "\n".join(literals) + "\n")}
+    for module in ["ProcessorRun", "ProcessorMemory", "ProcessorRelocate"]:
+        sources[module] = (ROOT / f"tests/{module}.lean").read_text()
+    # The pinned 4.15 specification uses deprecated tactic aliases in 4.34.
+    sources["Relocate"] = "set_option linter.deprecated false\n" + (ROOT / "lean/Relocate.lean").read_text()
+    return sources
 
 
 def unary_sources():
@@ -157,13 +174,6 @@ def main():
     if extended:
         targets += ["+Isa.Sym.Sound:olean", "+Isa.FnTerm:olean"]
     subprocess.run(["lake", "build", *targets], cwd=model, check=True)
-    literals = []
-    for module, name in [("Arguments", "arguments"), ("Relocate", "relocation")]:
-        data = lean_bytes((ROOT / f"lean/{module}.lean").read_text(), "code")
-        literals.append(f"def {name} : List Nat := [{', '.join(map(str, data))}]")
-    source = (ROOT / "tests/Processor.lean").read_text()
-    if source.count("-- INPUTS\n") != 1:
-        raise ValueError("Missing or duplicate processor input marker")
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
         inventory, coverage_claims = coverage(extended)
@@ -182,10 +192,8 @@ def main():
                      ("ProcessorComparison", COMPARISON_THEOREMS)] if extended else []
         theorems = [*THEOREMS, *coverage_claims, *[name for _, names in additions for name in names]]
         (work / "ProcessorCoverage.lean").write_text(inventory)
-        (work / "Processor.lean").write_text(source.replace("-- INPUTS\n", "\n".join(literals) + "\n"))
-        for module in ["ProcessorRun", "ProcessorMemory", "ProcessorRelocate"]:
-            (work / f"{module}.lean").write_text((ROOT / f"tests/{module}.lean").read_text())
-        (work / "Relocate.lean").write_text((ROOT / "lean/Relocate.lean").read_text())
+        for module, source in relocation_sources().items():
+            (work / f"{module}.lean").write_text(source)
         for module, _ in additions:
             (work / f"{module}.lean").write_text((ROOT / f"tests/{module}.lean").read_text())
         if extended:
@@ -219,13 +227,13 @@ def main():
         lean = ["lean", "-DwarningAsError=true", f"--root={work}"]
         # Recheck the unchanged 4.15 specification with 4.34. Only deprecated
         # tactic aliases in that source are exempt from the warning check.
-        subprocess.run([*lean, "-Dlinter.deprecated=false", "-o", work / "Relocate.olean",
+        subprocess.run([*lean, "-o", work / "Relocate.olean",
                         work / "Relocate.lean"], env=env, check=True)
         for module, claims in [("Processor", ["relocationDecoded", "argumentsDecoded"]),
-                               ("ProcessorRun", ["ProcessorRun.run_loaded"]),
+                               ("ProcessorRun", ["ProcessorRun.run_loaded", "ProcessorRun.run_inside"]),
                                ("ProcessorArguments", ["ProcessorArguments.result"]),
                                ("ProcessorMemory", []),
-                               ("ProcessorRelocate", ["ProcessorRelocate.result"]),
+                               ("ProcessorRelocate", ["ProcessorRelocate.traced", "ProcessorRelocate.result"]),
                                ("ProcessorResolution", ["ProcessorResolution.result", "ProcessorResolution.resolves"]),
                                ("ProcessorGlobal", ["ProcessorGlobal.result", "ProcessorGlobal.reads"]),
                                ("ProcessorCoverage", coverage_claims),
@@ -246,6 +254,14 @@ def main():
 
 
 def check_claims(lean, env, extended):
+    check_statement(lean, env, "ProcessorRunClaims", [
+        ("(e.rip-base).toNat", "(e.addr-base).toNat"),
+        ("< bs.length", "≤ bs.length"),
+        ("< bs.length", "< bs.length+1"),
+        (".seenBy o", ".seenBy []"),
+        ("n u s = some", "n u out = some"),
+        ("(_run :", "(_fixed : base = 0) (_run :"),
+    ])
     check_statement(lean, env, "ProcessorClaims", [
         ("(_params :", "(_same : ts.length = xs.length) (_params :"),
         ("out.mem = s.mem", "True"),
@@ -265,6 +281,26 @@ def check_claims(lean, env, extended):
         ("+ 55 ∧", "+ 50 ∧"),
         ("e.addr.toNat + e.size ≤ base+hi", "e.addr.toNat ≤ base+hi"),
         ("Observer.standard", "[]"),
+    ])
+    check_statement(lean, env, "ProcessorRelocateTraceClaims", [
+        ("(_valid :", "(_fixed : base = 0) (_valid :"),
+        ("24 * rows.length", "16 * rows.length"),
+        ("rows a.toNat", "rows.reverse a.toNat"),
+        ("out.mem a = s.mem a", "True"),
+        ("[2,4,5,8,9,10,11,12,13,14,15]", "[2,4,5,8,9,10,11,12,13,14]"),
+        ("out.reg 6 = BitVec.ofNat 64 (base+Relocate.stop)", "out.reg 6 = BitVec.ofNat 64 Relocate.stop"),
+        ("+ 55 ∧", "+ 50 ∧"),
+        ("e.addr.toNat + e.size ≤ base+hi", "e.addr.toNat ≤ base+hi"),
+        ("Observer.standard", "[]"),
+        ("(_ordered : lo ≤ hi)", "(_ordered : lo < hi)"),
+        ("(_fits : base+hi ≤ 2^64)", "(_fits : base+hi < 2^64)"),
+        ("e.isStore = false →", "e.isStore = true →"),
+        ("e.size = 0 ∨", "True ∨"),
+        (".toNat+Relocate.first ≤ e.addr.toNat", ".toNat+Relocate.stop ≤ e.addr.toNat"),
+        ("e.addr.toNat+e.size ≤", "e.addr.toNat ≤"),
+        (".toNat+Relocate.stop)))", ".toNat+Relocate.stop+8)))"),
+        ("(e.rip-", "(e.addr-"),
+        (".toNat < 55", ".toNat < 54"),
     ])
 
     check_statement(lean, env, "ProcessorResolutionClaims", [
