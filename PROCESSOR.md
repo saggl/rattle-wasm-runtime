@@ -210,7 +210,7 @@ bits zero. It has no vector, flag or memory writes. Eleven
 [Sail mutations](tests/SailMovmskpdClaims.lean) protect the encoding, operands,
 widths, reserved fields, bit positions and complete effect. Three coverage
 mutations protect the now-complete `Compare.code` list. The cumulative
-processor suite now rejects 242 statement mutations, including the LZCNT, unary and division checks below.
+processor suite now rejects 268 statement mutations, including the LZCNT, unary and division checks below.
 
 ## LZCNT extension
 
@@ -312,9 +312,9 @@ and `values_chosen` cover every pair of 64-bit input registers and every
 opcode byte. The [arithmetic proof](tests/ProcessorDivision32Spec.lean)
 connects the unsigned hardware quotient/remainder and sign adjustments to
 the generated AnTT equations. There are no assumed callees, nonzero-divisor
-premises or restrictions on the upper input bits. Successful execution of
-the independent processor model excludes a hardware division fault on all
-paths, including the paths that return the runtime's failure tag.
+premises or restrictions on the upper input bits. Every modeled DIV guard
+is proved from the input cases; it is not added as an assumption. The proof
+also covers the paths that return the runtime's failure tag.
 
 The theorem assumes a loaded image, entry RIP and nonwrapping code and
 return-slot ranges. It returns to the original eight-byte stack word,
@@ -341,6 +341,35 @@ boundary, including availability when the divisor is zero.
 argument and application of `carry` for unary and division. The two expanded
 unary theorem statements and their thirty-eight mutations are unchanged.
 
+## Complete 64-bit division execution
+
+[ProcessorDivision64.result](tests/ProcessorDivision64.lean) proves the
+279-byte, 85-instruction `Division.code64` helper against AnTT `divide`
+with width 64 and sign threshold 2⁶³. It consumes the entire RSI and RDX
+words and the low byte of RDI. The normalized helper opcode convention,
+zero-divisor failure, signed-overflow failure and signed-remainder fallback
+are the same as for the 32-bit helper.
+
+Ten independently checked path certificates establish the complete fetched-byte
+execution with no assumed callees or restrictions on the operands. The result
+includes the exact success payload, failure tag, return address, stack advance,
+memory preservation, register frame and image membership. RSI is preserved on
+every path. Every nonempty data event reads within the original eight-byte
+return slot. Twenty-six [statement mutations](tests/ProcessorDivision64Claims.lean)
+protect these guarantees, including full-width inputs, the 2⁶³ sign threshold
+and RSI preservation. Both division proofs share the exact generated AnTT
+equations through [ProcessorDivisionSpec](tests/ProcessorDivisionSpec.lean).
+
+[SailDivision64](tests/SailDivision64.lean) uses the same return-slot bridge
+as unary and 32-bit division. It proves conditional Sail execution and a
+constructed model witness under the explicit page, feature, state, address,
+flag and MXCSR premises described above. Forty-five additional
+[conditional](tests/SailDivision64Claims.lean) and
+[witness](tests/SailDivision64HostedClaims.lean) mutations protect these
+boundaries. Actual Linux process setup and caller composition remain open.
+This is the fifth complete routine proof under the independent processor
+model and the third routine with these Sail execution and witness theorems.
+
 ## Extended coverage and correspondence
 
 The [extended coverage record](tests/processor_extended_coverage.tsv) proves
@@ -349,9 +378,9 @@ bytes; 96 lists totaling 25,230 bytes decode completely. All 22 lists
 previously blocked by MOVUPS are complete. VMOVUPS also completes `Clone.code`,
 VANDPS completes `IndirectCode.runsCode`, 32-bit DIV completes `Division.code32`,
 TZCNT plus VMOVMSKPD complete `Compare.code`, and LZCNT completes `Unary.code`.
-All 141 exported processor claims and their 10,231 declarations pass con-leche
+All 142 exported processor claims and their 10,419 declarations pass con-leche
 in verified mode. These counts establish decoder coverage and preserve the
-four routine execution proofs and the function-address and global-read block proofs; they
+five routine execution proofs and the function-address and global-read block proofs; they
 do not prove execution correctness of the other lists.
 
 The patch proves `SailX86.cmpImmByte`, `testRegByte`, `movupsLoad`,
@@ -367,14 +396,14 @@ rows, and the extended sample-encoding hash. Fifty-seven Sail statement
 mutations protect the added families and the packing theorem. Sail's system, state-relation,
 access and feature premises still apply.
 
-Con-leche independently accepts all 23 reported claims, the four unary/division claims
-and their 32,057 declarations in verified mode. These include the general `simulates` and
+Con-leche independently accepts all 23 reported claims, the six unary/division claims
+and their 32,253 declarations in verified mode. These include the general `simulates` and
 `walks` theorems, decoder refinement, enabled/disabled state witnesses,
 encoding checks, and call-contract corollaries. The runner exports the names
 from the checked statement/axiom record and the runtime modules, including
-every dependency. All 138 extended Compose/SailX86 modules and nine runtime
+every dependency. All 138 extended Compose/SailX86 modules and fourteen runtime
 proof modules also pass Lean-checker replay, which uses Lean's own kernel.
-The combined Sail suite rejects 140 statement mutations. Each runtime witness
+The combined Sail suite rejects 185 statement mutations. Each runtime witness
 discharges its premises for a constructed model setup; establishing the
 correspondence for the actual Linux process remains open.
 

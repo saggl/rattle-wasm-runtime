@@ -32,6 +32,7 @@ MOVMSKPD_THEOREMS = [f"ProcessorMovmskpd.{name}" for name in ("decoded", "reject
 LZCNT_THEOREMS = [f"ProcessorLzcnt.{name}" for name in ("decoded", "rejects", "register_effect", "memory_effect")]
 UNARY_THEOREMS = ["ProcessorUnary.result"]
 DIVISION32_THEOREMS = ["ProcessorDivision32.result"]
+DIVISION64_THEOREMS = ["ProcessorDivision64.result"]
 
 
 def integer_specification(namespace):
@@ -63,20 +64,24 @@ def unary_sources():
     }
 
 
-def division32_sources():
-    machine = (ROOT / "tests/ProcessorDivision32Machine.lean").read_text()
-    specification = (ROOT / "tests/ProcessorDivision32Spec.lean").read_text()
-    if (machine.count("-- INPUTS\n") != 1 or
-            specification.count("-- INTEGER SPECIFICATION\n") != 1):
-        raise ValueError("Missing or duplicate division proof marker")
-    data = lean_bytes((ROOT / "lean/Division.lean").read_text(), "code32")
-    return {
-        "ProcessorDivision32Machine": machine.replace("-- INPUTS",
-            f"def bs : List Byte := [{', '.join(map(str, data))}].map (BitVec.ofNat 8)"),
-        "ProcessorDivision32Spec": specification.replace("-- INTEGER SPECIFICATION",
-            integer_specification("RuntimeDivision")),
-        "ProcessorDivision32": (ROOT / "tests/ProcessorDivision32.lean").read_text(),
-    }
+def division_sources():
+    """The two helpers share the current AnTT equations and arithmetic prelude."""
+    specification = (ROOT / "tests/ProcessorDivisionSpec.lean").read_text()
+    if specification.count("-- INTEGER SPECIFICATION\n") != 1:
+        raise ValueError("Missing or duplicate division specification marker")
+    sources = {"ProcessorDivisionSpec": specification.replace("-- INTEGER SPECIFICATION",
+        integer_specification("RuntimeDivision"))}
+    for bits in (32, 64):
+        module = f"ProcessorDivision{bits}"
+        machine = (ROOT / f"tests/{module}Machine.lean").read_text()
+        if machine.count("-- INPUTS\n") != 1:
+            raise ValueError(f"Missing or duplicate {module} proof marker")
+        data = lean_bytes((ROOT / "lean/Division.lean").read_text(), f"code{bits}")
+        sources[f"{module}Machine"] = machine.replace("-- INPUTS",
+            f"def bs : List Byte := [{', '.join(map(str, data))}].map (BitVec.ofNat 8)")
+        for suffix in ("Spec", ""):
+            sources[f"{module}{suffix}"] = (ROOT / f"tests/{module}{suffix}.lean").read_text()
+    return sources
 
 
 def coverage(extended=False):
@@ -152,8 +157,10 @@ def main():
                      ("ProcessorLzcnt", LZCNT_THEOREMS),
                      ("ProcessorUnaryMachine", []), ("ProcessorUnarySpec", []),
                      ("ProcessorUnary", UNARY_THEOREMS),
-                     ("ProcessorDivision32Machine", []), ("ProcessorDivision32Spec", []),
-                     ("ProcessorDivision32", DIVISION32_THEOREMS)] if extended else []
+                     ("ProcessorDivisionSpec", []), ("ProcessorDivision32Machine", []), ("ProcessorDivision32Spec", []),
+                     ("ProcessorDivision32", DIVISION32_THEOREMS),
+                     ("ProcessorDivision64Machine", []), ("ProcessorDivision64Spec", []),
+                     ("ProcessorDivision64", DIVISION64_THEOREMS)] if extended else []
         theorems = [*THEOREMS, *coverage_claims, *[name for _, names in additions for name in names]]
         (work / "ProcessorCoverage.lean").write_text(inventory)
         (work / "Processor.lean").write_text(source.replace("-- INPUTS\n", "\n".join(literals) + "\n"))
@@ -163,7 +170,7 @@ def main():
         for module, _ in additions:
             (work / f"{module}.lean").write_text((ROOT / f"tests/{module}.lean").read_text())
         if extended:
-            for module, source in {**unary_sources(), **division32_sources()}.items():
+            for module, source in {**unary_sources(), **division_sources()}.items():
                 (work / f"{module}.lean").write_text(source)
         (work / "ProcessorSuite.lean").write_text(
             "import ProcessorArguments\nimport ProcessorRelocate\nimport ProcessorResolution\nimport ProcessorGlobal\nimport ProcessorCoverage\n" +
@@ -339,6 +346,34 @@ def check_claims(lean, env, extended):
             ("e.addr.toNat+e.size ≤", "e.addr.toNat ≤"),
             ("(e.rip-base).toNat < 232", "(e.rip-base).toNat < 231"),
             ("(e.rip-base).toNat < 232", "True"),
+        ])
+        check_statement(lean, env, "ProcessorDivision64Claims", [
+            ('bs[k]?', 'bs[k+1]?'),
+            ('(_pc :', '(_fixed : base = 0) (_pc :'),
+            ('(_pc :', '(_nonzero : (s.reg 2).toNat ≠ 0) (_pc :'),
+            ('(_pc :', '(_small : (s.reg 6).toNat < 2^32) (_pc :'),
+            ('base.toNat + 279', 'base.toNat + 278'),
+            ('(_stackRoom : (s.reg 4).toNat + 8', '(_stackRoom : (s.reg 4).toNat + 7'),
+            ('RuntimeDivision.divide 64', 'RuntimeDivision.divide 32'),
+            ('(2^63)', '(2^62)'),
+            ('((s.reg 7).toNat % 256)', '((s.reg 7).toNat % 128)'),
+            ('(s.reg 6).toNat', '(s.reg 7).toNat'),
+            ('(s.reg 2).toNat', '(s.reg 1).toNat'),
+            ('(s.reg 6).toNat', '((s.reg 6).toNat % 2^32)'),
+            ('(s.reg 2).toNat', '((s.reg 2).toNat % 2^32)'),
+            ('| none => out.reg 0 = 0', '| none => True'),
+            ('| some v => out.reg 0 = 1', '| some v => out.reg 0 = 0'),
+            ('(out.reg 2).toNat = v', '(out.reg 1).toNat = v'),
+            ('s.mem.word (s.reg 4) 8 0', 's.mem.word (s.reg 4) 4 0'),
+            ('out.reg 4 = s.reg 4+8', 'out.reg 4 = s.reg 4+16'),
+            ('out.mem = s.mem', 'True'),
+            ('[0,1,2,4,7,8,9,11,16,17,18,19]', '[0,1,2,4,6,7,8,9,11,16,17,18,19]'),
+            ('Observer.standard', '[]'),
+            ('e.isStore = false', 'True'),
+            ('(s.reg 4).toNat ≤ e.addr.toNat', 'True'),
+            ('e.addr.toNat+e.size ≤', 'e.addr.toNat ≤'),
+            ('(e.rip-base).toNat < 279', '(e.rip-base).toNat < 278'),
+            ('(e.rip-base).toNat < 279', 'True'),
         ])
         check_statement(lean, env, "ProcessorUnaryClaims", [
             ("bs[k]?", "bs[k+1]?"),

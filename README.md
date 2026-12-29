@@ -1915,7 +1915,11 @@ workflow runs two additional checks inspired by
   overflow, quotients, remainders and the helper's signed-remainder fallback
   for other opcode bytes. It proves return, stack, memory, register-frame and
   access conditions with no assumed callees or nonzero-divisor premise.
-  [SailUnary](tests/SailUnary.lean) and [SailDivision32](tests/SailDivision32.lean)
+  [ProcessorDivision64](tests/ProcessorDivision64.lean) proves the corresponding
+  279-byte helper for unrestricted 64-bit operands and additionally preserves
+  RSI. The two helpers share the generated AnTT equations.
+  [SailUnary](tests/SailUnary.lean), [SailDivision32](tests/SailDivision32.lean)
+  and [SailDivision64](tests/SailDivision64.lean)
   carry these results to Sail execution under explicit system, page, feature
   and state-relation premises. Separate theorems construct satisfying Sail
   setups within stated address limits; Linux loading remains outside the proof.
@@ -1928,7 +1932,7 @@ workflow runs two additional checks inspired by
   in one list still unsupported. Its supported prefixes contain 5,320
   instructions with defined semantics. Con-leche replays both suites. The extension includes Sail
   instruction correspondence. The native Mac checks also replay all 23 reported
-  Sail claims plus four unary/division claims and their 32,057 declarations
+  Sail claims plus six unary/division claims and their 32,253 declarations
   with con-leche, including the complete general simulation proof. Establishing
   Sail's setup premises for the actual process remains open. Decoder coverage does not
   prove execution of those routines.

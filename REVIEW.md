@@ -156,6 +156,20 @@ statement mutations protect both theorem boundaries, including the absence
 of a nonzero-divisor premise. The bridge refactor preserves both expanded
 unary statements and their existing mutation checks.
 
+[ProcessorDivision64.result](tests/ProcessorDivision64.lean) extends that
+coverage to the complete 279-byte, 85-instruction helper with unrestricted
+64-bit operands. Its ten certificates follow the same branch structure,
+but all magnitude and sign-correction arithmetic is 64-bit. Check the 2⁶³
+threshold and full-width inputs in the [expanded statement](tests/ProcessorDivision64Claims.lean).
+RSI is preserved: `shapes` checks its input-valued postcondition on every
+certificate, and `execute_path` includes it in the register frame.
+Twenty-six new mutations protect the processor result. Both widths now
+import one [generated AnTT specification](tests/ProcessorDivisionSpec.lean);
+the previously protected 32-bit statement is unchanged.
+[SailDivision64](tests/SailDivision64.lean) adds conditional execution and
+hosted-witness results with forty-five further statement mutations. Its
+setup and loader limitations match the other two Sail routine proofs.
+
 Before extending these proofs to another routine, consult the
 [independent coverage audit](PROCESSOR.md). It checks all 97 code lists
 used by the ELF tests. The pinned baseline records gaps in 37 lists; the
@@ -177,7 +191,7 @@ fuel failure in the original arithmetic certificate. Its exponent premise
 and arbitrary mantissa must remain unchanged. Six
 [SailFloatClaims](tests/SailFloatClaims.lean) mutations protect the statement.
 The Sail runner exports all 23 names in its checked statement/axiom record
-and the four runtime-specific unary/division claims. Con-leche accepts their 32,057
+and the six runtime-specific unary/division claims. Con-leche accepts their 32,253
 declarations in verified mode, including `simulates`, `walks`, state witnesses
 and call-contract corollaries. The feature vocabulary now also includes LZCNT;
 review its meaning and the extended enabled/disabled witnesses. The new TZCNT

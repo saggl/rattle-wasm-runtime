@@ -1,7 +1,5 @@
 -- SPDX-License-Identifier: Apache-2.0
-import Isa.Word
-
--- INTEGER SPECIFICATION
+import ProcessorDivisionSpec
 
 namespace ProcessorDivision32
 open Isa
