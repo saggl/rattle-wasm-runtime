@@ -364,12 +364,12 @@ PATH="$LEAN434/bin:$PATH" python3.14 -B tests/sail_proof.py \
   --exporter "$cache/sources/exporter-4.34/.lake/build/bin/lean4export"
 ```
 
-The extended processor suite checks 249 claims, rejects 2,090 statement
-mutations, and replays 12,503 declarations with con-leche in verified mode.
+The extended processor suite checks 252 claims, rejects 2,117 statement
+mutations, and replays 12,510 declarations with con-leche in verified mode.
 The extended Sail build matches its separate 23-theorem statement/axiom
 record and additionally checks seventy runtime execution and witness claims.
 It rejects 3,085 statement mutations and replays all 138 Compose/SailX86 modules
-and eighty-six runtime proof modules with Lean's checker. Its generated-file hashes are identical
+and eighty-seven runtime proof modules with Lean's checker. Its generated-file hashes are identical
 to the baseline. This establishes correspondence for the eleven added
 instruction forms under the stated Sail premises, including the added LZCNT
 feature requirement. The routine/loop, internal-block, reservation, resize and

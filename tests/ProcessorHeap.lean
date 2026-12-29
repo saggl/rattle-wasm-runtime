@@ -735,4 +735,38 @@ theorem metadata (base : W) (s : State) (count : (used base s).toNat < 2^64-1) :
 #print axioms bin_spec
 #print axioms metadata
 
+-- The five words determining the small-bin metadata reads.
+def metadataReads (base : W) (s : State) : List W :=
+  [tlsAddress base s,binAddress base s,page base s+16,block base s,page base s+24]
+
+theorem metadata_congr (base : W) (s t : State)
+    (tls : s.reg 14 = t.reg 14) (size : s.reg 6 = t.reg 6)
+    (same : ∀ a ∈ metadataReads base t, s.mem.word a 8 0 = t.mem.word a 8 0) :
+    localHeap base s = localHeap base t ∧ page base s = page base t ∧
+    block base s = block base t ∧ nextBlock base s = nextBlock base t ∧
+    used base s = used base t := by
+  have localEq : localHeap base s = localHeap base t := by
+    unfold localHeap tlsAddress
+    rw [tls]
+    exact same _ (by simp [metadataReads,tlsAddress])
+  have binEq : binAddress base s = binAddress base t := by
+    simp only [binAddress,bin,size,localEq]
+  have pageEq : page base s = page base t := by
+    unfold page
+    rw [binEq]
+    exact same _ (by simp [metadataReads])
+  have blockEq : block base s = block base t := by
+    unfold block
+    rw [pageEq]
+    exact same _ (by simp [metadataReads])
+  refine ⟨localEq,pageEq,blockEq,?_,?_⟩
+  · unfold nextBlock
+    rw [blockEq]
+    exact same _ (by simp [metadataReads])
+  · unfold used
+    rw [pageEq]
+    exact same _ (by simp [metadataReads])
+
+#print axioms metadata_congr
+
 end ProcessorHeap

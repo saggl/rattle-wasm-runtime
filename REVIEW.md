@@ -553,6 +553,15 @@ images and distinguish the wrapper-entry state from the inner-call state.
 The earlier execution statements remain unchanged; this does not establish
 Linux loading or the heap's structural invariants.
 
+[ProcessorCloneMetadata](tests/ProcessorCloneMetadata.lean) applies the same
+frame-byte proof to all eight bytes of the five metadata words. Check the
+dependent lookup order in `ProcessorHeap.metadata_congr`: TLS pointer, bin entry,
+page free-list head, the selected block's link and page usage. Its reference
+state retains the computed allocator registers and substitutes only the original
+memory. Twenty-seven mutations protect the registers, offsets, widths, complete
+read/store sets and returned equalities. No nonzero, ownership or free-list
+validity fact follows merely from preserving these values.
+
 [ProcessorUnary.result](tests/ProcessorUnary.lean) proves the complete
 278-byte, 87-instruction unary routine with the reviewed processor extension.
 In [the machine proof](tests/ProcessorUnaryMachine.lean), `linked` connects

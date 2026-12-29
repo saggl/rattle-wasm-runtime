@@ -914,6 +914,16 @@ mutations protect the original images, all store addresses, code lengths and
 the intermediate states. Heap validity and Linux executable loading remain
 separate obligations.
 
+[ProcessorCloneMetadata.metadata](tests/ProcessorCloneMetadata.lean) likewise
+derives the five allocator metadata values from original memory: the local heap,
+bin page, selected block, next free block and usage count. Its premise requires
+each byte of those five words to miss the same fifteen frame stores. The heap
+model owns the general `metadata_congr` lemma: equal TLS/size inputs and equality
+of these five words suffice, even when other memory differs. Twenty-seven
+mutations protect this comparison and the clone-frame word preservation.
+This establishes preservation of the supplied metadata, not its validity or
+ownership of the selected block.
+
 `ProcessorRun.runM_memory` derives byte preservation outside all recorded stores
 from the processor's step semantics, for arbitrary fetch functions, observers,
 step counts and unspecified-value choices. `ProcessorSlotsAllocate` now owns
@@ -1055,7 +1065,7 @@ bits zero. It has no vector, flag or memory writes. Eleven
 [Sail mutations](tests/SailMovmskpdClaims.lean) protect the encoding, operands,
 widths, reserved fields, bit positions and complete effect. Three coverage
 mutations protect the now-complete `Compare.code` list. The cumulative
-processor suite now rejects 2,090 statement mutations, including the trace, LZCNT, unary, division, comparison, saved-state and resize checks.
+processor suite now rejects 2,117 statement mutations, including the trace, LZCNT, unary, division, comparison, saved-state and resize checks.
 
 ## LZCNT extension
 
@@ -1257,7 +1267,7 @@ bytes; 98 lists totaling 25,794 bytes decode completely. All 22 lists
 previously blocked by MOVUPS are complete. VMOVUPS also completes `Clone.code`,
 VANDPS completes `IndirectCode.runsCode`, 32-bit DIV completes `Division.code32`,
 TZCNT plus VMOVMSKPD complete `Compare.code`, and LZCNT completes `Unary.code`.
-All 249 exported processor claims and their 12,503 declarations pass con-leche
+All 252 exported processor claims and their 12,510 declarations pass con-leche
 in verified mode. These counts establish decoder coverage and preserve the
 six routine/loop execution proofs and the function-address, global-read, call-boundary
 and reservation, resize and small-bin heap paths; they do not prove execution
@@ -1281,7 +1291,7 @@ and their 35,005 declarations in verified mode. These include the general `simul
 `walks` theorems, decoder refinement, enabled/disabled state witnesses,
 encoding checks, and call-contract corollaries. The runner exports the names
 from the checked statement/axiom record and the runtime modules, including
-every dependency. All 138 extended Compose/SailX86 modules and eighty-six runtime
+every dependency. All 138 extended Compose/SailX86 modules and eighty-seven runtime
 proof modules also pass Lean-checker replay, which uses Lean's own kernel.
 The combined Sail suite rejects 3,085 statement mutations. Each runtime witness
 discharges its premises for a constructed model setup; establishing the

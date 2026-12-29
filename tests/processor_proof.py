@@ -32,9 +32,9 @@ THEOREMS = ["argumentsDecoded", "relocationDecoded", "ProcessorRun.run_loaded", 
             "ProcessorSlots.growth_count", "ProcessorSlots.returned_inputs",
             "ProcessorSlots.returned_growth", "ProcessorSlots.resumes_saved", "ProcessorSlots.growth_byte",
             "ProcessorResize.rejects", "ProcessorResizeEnter.enters",
-            "ProcessorHeap.result", "ProcessorHeap.bin_spec", "ProcessorHeap.metadata", "ProcessorResizeHeap.result",
+            "ProcessorHeap.result", "ProcessorHeap.bin_spec", "ProcessorHeap.metadata", "ProcessorHeap.metadata_congr", "ProcessorResizeHeap.result",
             "ProcessorResizeOrAbort.enters", "ProcessorResizeOrAbort.resumes", "ProcessorResizeOrAbort.entry_register", "ProcessorResizeOrAbort.entry_sp", "ProcessorResizeOrAbort.entry_memory", "ProcessorResizeOrAbort.entry_return", "ProcessorResizeOrAbort.entry_outer_return", "ProcessorResizeOrAbort.entry_loaded",
-            "ProcessorResizeOrAbortAllocate.result", "ProcessorSlotsAllocate.allocated", "ProcessorSlotsAllocate.result", "ProcessorSlotsAllocate.final_words", "ProcessorCopy.result", "ProcessorCopy.memory_spec", "ProcessorCopyReturn.result", "ProcessorCopyFinish.result", "ProcessorCopySelect.result", "ProcessorCloneEnter.enters", "ProcessorCloneEnter.stack", "ProcessorCloneEnter.loaded_image", "ProcessorCloneEnter.image_preserved", "ProcessorCloneImages.allocation_images", "ProcessorCloneImages.wrapper_image", "ProcessorCloneImages.inner_image", "ProcessorCloneReserve.result", "ProcessorCloneResume.result", "ProcessorCloneReserve.stack", "ProcessorCloneReserve.loaded_image", "ProcessorCloneResume.zero", "ProcessorCloneZero.exact_state", "ProcessorCloneZero.restores", "ProcessorCloneZero.result"]
+            "ProcessorResizeOrAbortAllocate.result", "ProcessorSlotsAllocate.allocated", "ProcessorSlotsAllocate.result", "ProcessorSlotsAllocate.final_words", "ProcessorCopy.result", "ProcessorCopy.memory_spec", "ProcessorCopyReturn.result", "ProcessorCopyFinish.result", "ProcessorCopySelect.result", "ProcessorCloneEnter.enters", "ProcessorCloneEnter.stack", "ProcessorCloneEnter.loaded_image", "ProcessorCloneEnter.image_preserved", "ProcessorCloneImages.allocation_images", "ProcessorCloneImages.wrapper_image", "ProcessorCloneImages.inner_image", "ProcessorCloneMetadata.word_preserved", "ProcessorCloneMetadata.metadata", "ProcessorCloneReserve.result", "ProcessorCloneResume.result", "ProcessorCloneReserve.stack", "ProcessorCloneReserve.loaded_image", "ProcessorCloneResume.zero", "ProcessorCloneZero.exact_state", "ProcessorCloneZero.restores", "ProcessorCloneZero.result"]
 BYTE_THEOREMS = [f"ProcessorByte.{name}" for name in ("decoded", "rejects", "cmp_effect", "test_effect")]
 MOVUPS_THEOREMS = [f"ProcessorMovups.{name}" for name in
                    ("decoded", "rejects", "load_effect", "store_effect", "register_effect")]
@@ -129,6 +129,7 @@ def copy_sources():
             "ProcessorCopySelect": (ROOT / "tests/ProcessorCopySelect.lean").read_text(),
             "ProcessorCloneEnter": (ROOT / "tests/ProcessorCloneEnter.lean").read_text(),
             "ProcessorCloneImages": (ROOT / "tests/ProcessorCloneImages.lean").read_text(),
+            "ProcessorCloneMetadata": (ROOT / "tests/ProcessorCloneMetadata.lean").read_text(),
             "ProcessorCloneReserve": (ROOT / "tests/ProcessorCloneReserve.lean").read_text(),
             "ProcessorCloneResume": (ROOT / "tests/ProcessorCloneResume.lean").read_text(),
             "ProcessorCloneZero": (ROOT / "tests/ProcessorCloneZero.lean").read_text()}
@@ -353,7 +354,7 @@ def main():
             for module, source in {**unary_sources(), **division_sources(), **comparison_sources(), **vector_copy_sources(), **large_copy_sources()}.items():
                 (work / f"{module}.lean").write_text(source)
         (work / "ProcessorSuite.lean").write_text(
-            "import ProcessorArguments\nimport ProcessorRelocate\nimport ProcessorResolution\nimport ProcessorGlobal\nimport ProcessorCall\nimport ProcessorSlots\nimport ProcessorResize\nimport ProcessorResizeEnter\nimport ProcessorHeap\nimport ProcessorResizeHeap\nimport ProcessorResizeOrAbortAllocate\nimport ProcessorSlotsAllocate\nimport ProcessorCopy\nimport ProcessorCopySelect\nimport ProcessorCloneEnter\nimport ProcessorCloneImages\nimport ProcessorCloneReserve\nimport ProcessorCloneResume\nimport ProcessorCloneZero\nimport ProcessorCopyReturn\nimport ProcessorCopyFinish\nimport ProcessorCoverage\n" +
+            "import ProcessorArguments\nimport ProcessorRelocate\nimport ProcessorResolution\nimport ProcessorGlobal\nimport ProcessorCall\nimport ProcessorSlots\nimport ProcessorResize\nimport ProcessorResizeEnter\nimport ProcessorHeap\nimport ProcessorResizeHeap\nimport ProcessorResizeOrAbortAllocate\nimport ProcessorSlotsAllocate\nimport ProcessorCopy\nimport ProcessorCopySelect\nimport ProcessorCloneEnter\nimport ProcessorCloneImages\nimport ProcessorCloneMetadata\nimport ProcessorCloneReserve\nimport ProcessorCloneResume\nimport ProcessorCloneZero\nimport ProcessorCopyReturn\nimport ProcessorCopyFinish\nimport ProcessorCoverage\n" +
             "".join(f"import {module}\n" for module, _ in additions))
         for module, source in argument_sources().items():
             (work / f"{module}.lean").write_text(source)
@@ -387,7 +388,7 @@ def main():
                                ("ProcessorResize", ["ProcessorResize.rejects"]),
                                ("ProcessorResizeEnterMachine", []),
                                ("ProcessorResizeEnter", ["ProcessorResizeEnter.enters"]),
-                               ("ProcessorHeap", ["ProcessorHeap.result", "ProcessorHeap.bin_spec", "ProcessorHeap.metadata"]),
+                               ("ProcessorHeap", ["ProcessorHeap.result", "ProcessorHeap.bin_spec", "ProcessorHeap.metadata", "ProcessorHeap.metadata_congr"]),
                                ("ProcessorResizeHeap", ["ProcessorResizeHeap.result"]),
                                ("ProcessorResizeOrAbort", ['ProcessorResizeOrAbort.enters', 'ProcessorResizeOrAbort.resumes', 'ProcessorResizeOrAbort.entry_register', 'ProcessorResizeOrAbort.entry_sp', 'ProcessorResizeOrAbort.entry_memory', 'ProcessorResizeOrAbort.entry_return', 'ProcessorResizeOrAbort.entry_outer_return', 'ProcessorResizeOrAbort.entry_loaded']),
                                ("ProcessorResizeOrAbortAllocate", ["ProcessorResizeOrAbortAllocate.result"]),
@@ -396,6 +397,7 @@ def main():
                                ("ProcessorCopySelect", ["ProcessorCopySelect.result"]),
                                ("ProcessorCloneEnter", ["ProcessorCloneEnter.enters", "ProcessorCloneEnter.stack", "ProcessorCloneEnter.loaded_image", "ProcessorCloneEnter.image_preserved"]),
                                ("ProcessorCloneImages", ["ProcessorCloneImages.allocation_images", "ProcessorCloneImages.wrapper_image", "ProcessorCloneImages.inner_image"]),
+                               ("ProcessorCloneMetadata", ["ProcessorCloneMetadata.word_preserved", "ProcessorCloneMetadata.metadata"]),
                                ("ProcessorCloneReserve", ["ProcessorCloneReserve.result", "ProcessorCloneReserve.stack", "ProcessorCloneReserve.loaded_image"]),
                                ("ProcessorCloneResume", ["ProcessorCloneResume.result", "ProcessorCloneResume.zero"]),
                                ("ProcessorCopyReturn", ["ProcessorCopyReturn.result"]),
@@ -440,6 +442,7 @@ def check_claims(lean, env, extended):
         check_clone_capacity_claims(lean, env)
         check_clone_allocate_claims(lean, env)
     check_clone_images_claims(lean, env)
+    check_clone_metadata_claims(lean, env)
     check_allocation_memory_claims(lean, env)
     check_slots_allocate_claims(lean, env)
     check_resize_wrapper_claims(lean, env)
@@ -2682,6 +2685,38 @@ def check_clone_images_claims(lean, env):
         ("wrapper.mem (wb+BitVec.ofNat 64 i) = v", "s.mem (wb+BitVec.ofNat 64 i) = v"),
         ("inner.mem (wb+48+BitVec.ofNat 64 i) = v", "wrapper.mem (wb+48+BitVec.ofNat 64 i) = v"),
         ("inner.mem (hb+BitVec.ofNat 64 i) = v", "s.mem (hb+BitVec.ofNat 64 i) = v"),
+    ])
+
+
+def check_clone_metadata_claims(lean, env):
+    check_statement(lean, env, "ProcessorCloneMetadataClaims", [
+        ("∀ (base : W) (s t : State),", "∀ (base : W) (s t : State), s = t →"),
+        ("let tls := t.reg 14+", "let tls := t.reg 15+"),
+        ("base+268825280", "base+268825288"),
+        ("let h := t.mem.word tls 8 0", "let h := s.mem.word tls 8 0"),
+        ("let k := (t.reg 6+15) >>> 4", "let k := (t.reg 6+7) >>> 4"),
+        ("let bin := k*8+(h+32)", "let bin := k*8+(h+24)"),
+        ("let page := t.mem.word bin 8 0", "let page := t.mem.word bin 4 0"),
+        ("let block := t.mem.word (page+16) 8 0", "let block := t.mem.word (page+8) 8 0"),
+        ("let next := t.mem.word block 8 0", "let next := t.mem.word (block+8) 8 0"),
+        ("let used := t.mem.word (page+24) 8 0", "let used := t.mem.word (page+16) 8 0"),
+        ("s.reg 14 = t.reg 14 →", "s.reg 15 = t.reg 15 →"),
+        ("s.reg 6 = t.reg 6 →", "True →"),
+        ("[tls,bin,page+16,block,page+24]", "[tls,bin,page+16,page+24]"),
+        ("s.mem.word a 8 0 = t.mem.word a 8 0", "s.mem.word a 4 0 = t.mem.word a 4 0"),
+        ("ProcessorHeap.localHeap base s = h", "ProcessorHeap.localHeap base s = h+1"),
+        ("ProcessorHeap.page base s = page", "ProcessorHeap.page base s = block"),
+        ("ProcessorHeap.block base s = block", "ProcessorHeap.block base s = page"),
+        ("ProcessorHeap.nextBlock base s = next", "ProcessorHeap.nextBlock base s = next+1"),
+        ("ProcessorHeap.used base s = used", "ProcessorHeap.used base s = used+1"),
+        ("s.reg 4-120,s.reg 4-112,s.reg 4-104,s.reg 4-160,", "s.reg 4-120,s.reg 4-112,s.reg 4-104,"),
+        ("s.reg 4-176,s.reg 4-168,s.reg 4-184,s.reg 4-208,s.reg 4-224]", "s.reg 4-176,s.reg 4-168,s.reg 4-184,s.reg 4-208]"),
+        ("∀ j < 8,", "∀ j < 7,"),
+        ("8 ≤ (a+BitVec.ofNat 64 j-p).toNat", "7 ≤ (a+BitVec.ofNat 64 j-p).toNat"),
+        (".mem.word a 8 0 =\n      s.mem.word a 8 0", ".mem.word a 4 0 =\n      s.mem.word a 4 0"),
+        ("ProcessorCloneMetadata.Separate base s →", "True →"),
+        ("let before := ProcessorCloneMetadata.initial base s", "let before := s"),
+        ("ProcessorHeap.block hb v = ProcessorHeap.block hb before", "ProcessorHeap.block hb v = ProcessorHeap.page hb before"),
     ])
 
 
