@@ -1958,8 +1958,8 @@ workflow runs two additional checks inspired by
   The saved-stack lemmas recover the continuation's inputs when a supplied
   returned state restores RSP and preserves five specified words.
   `resumes_saved` then proves the count update, capacity bound and original
-  caller's return address. The allocator's satisfaction of those preservation
-  conditions remains an explicit obligation.
+  caller's return address. The bounded empty-vector allocation path below now
+  establishes those preservation conditions; the general obligation remains open.
   [ProcessorResize](tests/ProcessorResize.lean) separately proves that the
   native resize helper rejects every count or mathematical byte product
   outside the signed size limit. These paths preserve memory and return
@@ -2011,13 +2011,18 @@ workflow runs two additional checks inspired by
   preserving the caller's stack word and bounding the three memory writes.
   Its Sail transfer keeps the same explicit setup limits; abort and
   stack-overflow handling remain unproved.
+  [ProcessorSlotsAllocate](tests/ProcessorSlotsAllocate.lean) composes slot
+  reservation with that real allocator path for 1–128 slots on an empty vector.
+  It derives the saved-state conditions, executes the final descriptor updates,
+  and proves the count, capacity bound, caller return and all ten memory writes.
+  Its Sail transfer retains explicit heap, stack and process-model premises.
   The [coverage audit](PROCESSOR.md) additionally checks all 100 native
   code lists: the pinned baseline fully decodes 61 lists. A separately built
   reviewed processor extension fully decodes 98, with the final `UD2` trap
   in two lists still unsupported. Its supported prefixes contain 5,477
   instructions with defined semantics. Con-leche replays both suites. The extension includes Sail
   instruction correspondence. The native Mac checks also replay all 23 reported
-  Sail claims plus thirty-eight runtime execution and witness claims and their 33,733 declarations
+  Sail claims plus forty runtime execution and witness claims and their 33,852 declarations
   with con-leche, including the complete general simulation proof. Establishing
   Sail's setup premises for the actual process remains open. Decoder coverage does not
   prove execution of those routines.

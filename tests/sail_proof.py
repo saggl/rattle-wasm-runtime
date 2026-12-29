@@ -16,7 +16,7 @@ from processor_proof import (
     argument_sources, call_sources, check_statement, comparison_sources, division_sources,
     heap_sources, heap_statement_mutations, lookup_sources, relocation_sources, resize_sources,
     resize_heap_statement_mutations, resize_wrapper_sources, resize_wrapper_statement_mutations,
-    slots_sources, unary_sources,
+    slots_sources, slots_allocate_statement_mutations, unary_sources,
 )
 from replay import check_exported
 
@@ -124,7 +124,7 @@ def main():
     for name in ("Compose", "SailX86"):
         config.append(f'\n[[lean_lib]]\nname = "{name}"\nglobs = ["{name}.+"]')
     runtime = {}
-    runtime_modules = ["SailUnary", "SailDivision32", "SailDivision64", "SailComparison", "SailRelocate", "SailArguments", "SailResolution", "SailGlobal", "SailCall", "SailSlots", "SailResize", "SailResizeEnter", "SailHeap", "SailResizeHeap", "SailResizeOrAbortAllocate"] if args.extension else []
+    runtime_modules = ["SailUnary", "SailDivision32", "SailDivision64", "SailComparison", "SailRelocate", "SailArguments", "SailResolution", "SailGlobal", "SailCall", "SailSlots", "SailResize", "SailResizeEnter", "SailHeap", "SailResizeHeap", "SailResizeOrAbortAllocate", "SailSlotsAllocate"] if args.extension else []
     if args.extension:
         runtime = {**unary_sources(), **division_sources(), **comparison_sources(), **relocation_sources(), **argument_sources(), **lookup_sources(), **call_sources(), **slots_sources(), **resize_sources(), **heap_sources(), **resize_wrapper_sources(),
                    **{name: Path(__file__).with_name(f"{name}.lean").read_text()
@@ -154,6 +154,7 @@ def main():
         check_assumptions(runtime_claims, assumptions)
         print(assumptions, end="", flush=True)
         claims += runtime_claims
+        check_slots_allocate_statements(env, work)
         check_resize_wrapper_statements(env, work)
         check_heap_statements(env, work)
         check_slots_statements(env, work)
@@ -814,6 +815,94 @@ def main():
             list(pool.map(replay, modules))
         kinds = "Compose, SailX86 and runtime" if runtime else "Compose and SailX86"
         print(f"Replayed all {len(modules)} {kinds} modules", flush=True)
+
+
+def check_slots_allocate_statements(env, work):
+    lean = ["lake", "env", "lean", "-DwarningAsError=true"]
+    check_statement(lean, env, "SailSlotsAllocateClaims", slots_allocate_statement_mutations() + [
+        ('(_entryCode : ∀ a ∈ [s.reg 4-16,s.reg 4-8,s.reg 4-24,s.reg 4-48],', '(_entryCode : ∀ a ∈ [s.reg 4-16,s.reg 4-8,s.reg 4-24],'),
+        ('(_entryCode : ∀ a ∈ [s.reg 4-16,s.reg 4-8,s.reg 4-24,s.reg 4-48], ∀ i < 177,', '(_entryCode : ∀ a ∈ [s.reg 4-16,s.reg 4-8,s.reg 4-24,s.reg 4-48], ∀ i < 176,'),
+        ('(_wrapperCode : ∀ i < 39, 8 ≤', '(_wrapperCode : ∀ i < 38, 8 ≤'),
+        ('(_wrapperCode : ∀ i < 39, 8 ≤', '(_wrapperCode : ∀ i < 39, 7 ≤'),
+        ('(wb+48).toNat+172 ≤', '(wb+48).toNat+171 ≤'),
+        ('(_heapCode : ∀ a ∈ [p+16,p+24],', '(_heapCode : ∀ a ∈ [p+16],'),
+        ('∀ i < 392, 8 ≤', '∀ i < 391, 8 ≤'),
+        ('∀ i < 392, 8 ≤', '∀ i < 392, 7 ≤'),
+        ('(_keepWrapper : ∀ a ∈ [p+16,p+24],', '(_keepWrapper : ∀ a ∈ [p+16],'),
+        ('(_keepWrapper : ∀ a ∈ [p+16,p+24], ∀ i < 39,', '(_keepWrapper : ∀ a ∈ [p+16,p+24], ∀ i < 38,'),
+        ('(_countSeparate : ∀ a ∈ [s.reg 4-16,s.reg 4-8,s.reg 4-24,s.reg 4-48],', '(_countSeparate : ∀ a ∈ [s.reg 4-16,s.reg 4-8,s.reg 4-24],'),
+        ('(_resumeReads : (∀ j < 8,', '(_resumeReads : (∀ j < 7,'),
+        ('8 ≤ (s.reg 4-24+BitVec.ofNat 64 j-s.reg 7)', '8 ≤ (s.reg 4-16+BitVec.ofNat 64 j-s.reg 7)'),
+        ('(∀ a ∈ [s.reg 7,s.reg 7+8], ∀ j < 8,', '(∀ a ∈ [s.reg 7], ∀ j < 8,'),
+        ('(∀ a ∈ [s.reg 7,s.reg 7+8,s.reg 7+16], ∀ j < 8,', '(∀ a ∈ [s.reg 7,s.reg 7+8], ∀ j < 8,'),
+        ('out.reg 0 = ProcessorSlots.growthWanted s', 'out.reg 0 = s.reg 6'),
+        ('out.reg 2 = s.reg 7', 'out.reg 2 = s.reg 7+8'),
+        ('out.reg 4 = s.reg 4+8', 'out.reg 4 = s.reg 4+16'),
+        ('out.rip = s.mem.word (s.reg 4) 8 0', 'out.rip = s.mem.word (s.reg 4) 4 0'),
+        ('.write (s.reg 7) 8 [b]', '.write (s.reg 7) 8 [p]'),
+        ('(s.reg 7+8) 8 [ProcessorSlots.growthWanted s]', '(s.reg 7+8) 8 [s.reg 6]'),
+        ('.write (s.reg 7+16) 8 [s.reg 6]', '.write (s.reg 7+16) 8 [s.reg 6+1]'),
+        ('(out.mem.word (s.reg 7+16) 8 0).toNat', '(out.mem.word (s.reg 7+8) 8 0).toNat'),
+        ('(s.reg 6).toNat ≤ (out.reg 0).toNat', '(s.reg 6).toNat < (out.reg 0).toNat'),
+        ('[126,131,136,139,144,148,153,156,19,23]', '[126,131,136,139,144,148,153,156,19]'),
+        ('else [s.reg 4-8,s.reg 4-24,s.reg 4-16,s.reg 7+16,s.reg 4]', 'else [s.reg 4-8,s.reg 4-24,s.reg 4-16,s.reg 7+16]'),
+        ('(_slotsCode : ∀ a ∈ [s.reg 4-64,p+16,p+24],', '(_slotsCode : ∀ a ∈ [p+16,p+24],'),
+        ('(_slotsCode : ∀ a ∈ [s.reg 4-64,p+16,p+24], ∀ i < 177,', '(_slotsCode : ∀ a ∈ [s.reg 4-64,p+16,p+24], ∀ i < 176,'),
+        ('(_resumeCode : ∀ a ∈ [s.reg 7,s.reg 7+8,s.reg 7+16],', '(_resumeCode : ∀ a ∈ [s.reg 7,s.reg 7+8],'),
+        ('(_resumeCode : ∀ a ∈ [s.reg 7,s.reg 7+8,s.reg 7+16], ∀ i < 177,', '(_resumeCode : ∀ a ∈ [s.reg 7,s.reg 7+8,s.reg 7+16], ∀ i < 176,'),
+        ('let image := ProcessorRun.image (s.mem.bytes hb 25809)', 'let image := ProcessorRun.image (s.mem.bytes hb 25808)'),
+        ('let image := ProcessorRun.image (s.mem.bytes hb 25809)', 'let image := ProcessorRun.image (s.mem.bytes base 25809)'),
+        ('(s.mem.bytes hb 25809).length+14', '(s.mem.bytes hb 25809).length'),
+        ('T.can (·.x)', 'T.can (·.r)'),
+        ('SailX86.Rel T out τ ∧', 'True ∧'),
+        ('(_relation : SailX86.Rel T s σ)', '(_relation : True)'),
+        ('(_features : ∀ a, (a-hb).toNat < 25809', '(_features : ∀ a, (a-hb).toNat < 25808'),
+        ('SailX86.Has σ s.mem a)', 'True)'),
+        ('∀ j < 8, T.can (·.r)', '∀ j < 7, T.can (·.r)'),
+        ('∀ j < 8, T.can (·.w)', '∀ j < 7, T.can (·.w)'),
+        ('T.can (·.w)', 'T.can (·.r)'),
+        ('(_readable : ∀ a ∈ [s.reg 7,s.reg 7+8,s.reg 7+16,t,k*8+(h+32),p+16,b,p+24,s.reg 4-64,s.reg 4-48,s.reg 4-24,s.reg 4-16,s.reg 4-8,s.reg 4]', '(_readable : ∀ a ∈ [s.reg 7,s.reg 7+8,s.reg 7+16,t,k*8+(h+32),p+16,b,p+24,s.reg 4-48,s.reg 4-24,s.reg 4-16,s.reg 4-8,s.reg 4]'),
+        ('(_readable : ∀ a ∈ [s.reg 7,s.reg 7+8,s.reg 7+16,t,k*8+(h+32),p+16,b,p+24,s.reg 4-64,s.reg 4-48,s.reg 4-24,s.reg 4-16,s.reg 4-8,s.reg 4]', '(_readable : ∀ a ∈ [s.reg 7,s.reg 7+8,s.reg 7+16,t,k*8+(h+32),p+16,b,p+24,s.reg 4-64,s.reg 4-24,s.reg 4-16,s.reg 4-8,s.reg 4]'),
+        ('(_readable : ∀ a ∈ [s.reg 7,s.reg 7+8,s.reg 7+16,t,k*8+(h+32),p+16,b,p+24,s.reg 4-64,s.reg 4-48,s.reg 4-24,s.reg 4-16,s.reg 4-8,s.reg 4]', '(_readable : ∀ a ∈ [s.reg 7,s.reg 7+8,s.reg 7+16,t,k*8+(h+32),p+16,b,p+24,s.reg 4-64,s.reg 4-48,s.reg 4-24,s.reg 4-16,s.reg 4-8]'),
+        ('(_writable : ∀ a ∈ [s.reg 4-16,s.reg 4-8,s.reg 4-24,s.reg 4-48,s.reg 4-64,p+16,p+24,s.reg 7,s.reg 7+8,s.reg 7+16]', '(_writable : ∀ a ∈ [s.reg 4-16,s.reg 4-8,s.reg 4-24,s.reg 4-48,p+16,p+24,s.reg 7,s.reg 7+8,s.reg 7+16]'),
+        ('(_writable : ∀ a ∈ [s.reg 4-16,s.reg 4-8,s.reg 4-24,s.reg 4-48,s.reg 4-64,p+16,p+24,s.reg 7,s.reg 7+8,s.reg 7+16]', '(_writable : ∀ a ∈ [s.reg 4-16,s.reg 4-8,s.reg 4-24,s.reg 4-48,s.reg 4-64,p+16,s.reg 7,s.reg 7+8,s.reg 7+16]'),
+        ('(_writable : ∀ a ∈ [s.reg 4-16,s.reg 4-8,s.reg 4-24,s.reg 4-48,s.reg 4-64,p+16,p+24,s.reg 7,s.reg 7+8,s.reg 7+16]', '(_writable : ∀ a ∈ [s.reg 4-16,s.reg 4-8,s.reg 4-24,s.reg 4-48,s.reg 4-64,p+16,p+24,s.reg 7,s.reg 7+8]'),
+    ], cwd=work)
+    check_statement(lean, env, "SailSlotsAllocateHostedClaims", slots_allocate_statement_mutations() + [
+        ('(_countSeparate : ∀ a ∈ [s.reg 4-16,s.reg 4-8,s.reg 4-24,s.reg 4-48],', '(_countSeparate : ∀ a ∈ [s.reg 4-16,s.reg 4-8,s.reg 4-24],'),
+        ('(_resumeReads : (∀ j < 8,', '(_resumeReads : (∀ j < 7,'),
+        ('8 ≤ (s.reg 4-24+BitVec.ofNat 64 j-s.reg 7)', '8 ≤ (s.reg 4-16+BitVec.ofNat 64 j-s.reg 7)'),
+        ('(∀ a ∈ [s.reg 7,s.reg 7+8], ∀ j < 8,', '(∀ a ∈ [s.reg 7], ∀ j < 8,'),
+        ('(∀ a ∈ [s.reg 7,s.reg 7+8,s.reg 7+16], ∀ j < 8,', '(∀ a ∈ [s.reg 7,s.reg 7+8], ∀ j < 8,'),
+        ('out.reg 0 = ProcessorSlots.growthWanted s', 'out.reg 0 = s.reg 6'),
+        ('out.reg 2 = s.reg 7', 'out.reg 2 = s.reg 7+8'),
+        ('out.reg 4 = s.reg 4+8', 'out.reg 4 = s.reg 4+16'),
+        ('out.rip = s.mem.word (s.reg 4) 8 0', 'out.rip = s.mem.word (s.reg 4) 4 0'),
+        ('.write (s.reg 7) 8 [b]', '.write (s.reg 7) 8 [p]'),
+        ('(s.reg 7+8) 8 [ProcessorSlots.growthWanted s]', '(s.reg 7+8) 8 [s.reg 6]'),
+        ('.write (s.reg 7+16) 8 [s.reg 6]', '.write (s.reg 7+16) 8 [s.reg 6+1]'),
+        ('(out.mem.word (s.reg 7+16) 8 0).toNat', '(out.mem.word (s.reg 7+8) 8 0).toNat'),
+        ('(s.reg 6).toNat ≤ (out.reg 0).toNat', '(s.reg 6).toNat < (out.reg 0).toNat'),
+        ('[126,131,136,139,144,148,153,156,19,23]', '[126,131,136,139,144,148,153,156,19]'),
+        ('else [s.reg 4-8,s.reg 4-24,s.reg 4-16,s.reg 7+16,s.reg 4]', 'else [s.reg 4-8,s.reg 4-24,s.reg 4-16,s.reg 7+16]'),
+        ('let image := ProcessorRun.image (s.mem.bytes hb 25809)', 'let image := ProcessorRun.image (s.mem.bytes hb 25808)'),
+        ('let image := ProcessorRun.image (s.mem.bytes hb 25809)', 'let image := ProcessorRun.image (s.mem.bytes base 25809)'),
+        ('(s.mem.bytes hb 25809).length+14', '(s.mem.bytes hb 25809).length'),
+        ('T.can (·.x)', 'T.can (·.r)'),
+        ('SailX86.Rel T out τ ∧', 'True ∧'),
+        ('hb.toNat+25809+14', 'hb.toNat+25809'),
+        ('≤ 2^21)', '≤ 2^22)'),
+        ('2^21 ≤ a.toNat', '0 ≤ a.toNat'),
+        ('[Loc.cf,Loc.zf,Loc.sf,Loc.of]', '[Loc.cf,Loc.zf,Loc.sf]'),
+        ('< 2^16)', '< 2^17)'),
+        ('SailX86.Rel T s σ ∧', 'True ∧'),
+        ('(_readRoom : ∀ a ∈ [s.reg 7,s.reg 7+8,s.reg 7+16,t,k*8+(h+32),p+16,b,p+24,s.reg 4-64,s.reg 4-48,s.reg 4-24,s.reg 4-16,s.reg 4-8,s.reg 4]', '(_readRoom : ∀ a ∈ [s.reg 7,s.reg 7+8,s.reg 7+16,t,k*8+(h+32),p+16,b,p+24,s.reg 4-48,s.reg 4-24,s.reg 4-16,s.reg 4-8,s.reg 4]'),
+        ('(_readRoom : ∀ a ∈ [s.reg 7,s.reg 7+8,s.reg 7+16,t,k*8+(h+32),p+16,b,p+24,s.reg 4-64,s.reg 4-48,s.reg 4-24,s.reg 4-16,s.reg 4-8,s.reg 4]', '(_readRoom : ∀ a ∈ [s.reg 7,s.reg 7+8,s.reg 7+16,t,k*8+(h+32),p+16,b,p+24,s.reg 4-64,s.reg 4-24,s.reg 4-16,s.reg 4-8,s.reg 4]'),
+        ('(_readRoom : ∀ a ∈ [s.reg 7,s.reg 7+8,s.reg 7+16,t,k*8+(h+32),p+16,b,p+24,s.reg 4-64,s.reg 4-48,s.reg 4-24,s.reg 4-16,s.reg 4-8,s.reg 4]', '(_readRoom : ∀ a ∈ [s.reg 7,s.reg 7+8,s.reg 7+16,t,k*8+(h+32),p+16,b,p+24,s.reg 4-64,s.reg 4-48,s.reg 4-24,s.reg 4-16,s.reg 4-8]'),
+        ('(_writeRoom : ∀ a ∈ [s.reg 4-16,s.reg 4-8,s.reg 4-24,s.reg 4-48,s.reg 4-64,p+16,p+24,s.reg 7,s.reg 7+8,s.reg 7+16]', '(_writeRoom : ∀ a ∈ [s.reg 4-16,s.reg 4-8,s.reg 4-24,s.reg 4-48,p+16,p+24,s.reg 7,s.reg 7+8,s.reg 7+16]'),
+        ('(_writeRoom : ∀ a ∈ [s.reg 4-16,s.reg 4-8,s.reg 4-24,s.reg 4-48,s.reg 4-64,p+16,p+24,s.reg 7,s.reg 7+8,s.reg 7+16]', '(_writeRoom : ∀ a ∈ [s.reg 4-16,s.reg 4-8,s.reg 4-24,s.reg 4-48,s.reg 4-64,p+16,s.reg 7,s.reg 7+8,s.reg 7+16]'),
+        ('(_writeRoom : ∀ a ∈ [s.reg 4-16,s.reg 4-8,s.reg 4-24,s.reg 4-48,s.reg 4-64,p+16,p+24,s.reg 7,s.reg 7+8,s.reg 7+16]', '(_writeRoom : ∀ a ∈ [s.reg 4-16,s.reg 4-8,s.reg 4-24,s.reg 4-48,s.reg 4-64,p+16,p+24,s.reg 7,s.reg 7+8]'),
+    ], cwd=work)
 
 
 def check_resize_wrapper_statements(env, work):

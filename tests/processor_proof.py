@@ -34,7 +34,7 @@ THEOREMS = ["argumentsDecoded", "relocationDecoded", "ProcessorRun.run_loaded", 
             "ProcessorResize.rejects", "ProcessorResizeEnter.enters",
             "ProcessorHeap.result", "ProcessorHeap.bin_spec", "ProcessorHeap.metadata", "ProcessorResizeHeap.result",
             "ProcessorResizeOrAbort.enters", "ProcessorResizeOrAbort.resumes", "ProcessorResizeOrAbort.entry_register", "ProcessorResizeOrAbort.entry_sp", "ProcessorResizeOrAbort.entry_memory", "ProcessorResizeOrAbort.entry_return", "ProcessorResizeOrAbort.entry_outer_return", "ProcessorResizeOrAbort.entry_loaded",
-            "ProcessorResizeOrAbortAllocate.result"]
+            "ProcessorResizeOrAbortAllocate.result", "ProcessorSlotsAllocate.allocated", "ProcessorSlotsAllocate.result"]
 BYTE_THEOREMS = [f"ProcessorByte.{name}" for name in ("decoded", "rejects", "cmp_effect", "test_effect")]
 MOVUPS_THEOREMS = [f"ProcessorMovups.{name}" for name in
                    ("decoded", "rejects", "load_effect", "store_effect", "register_effect")]
@@ -125,7 +125,8 @@ def slots_sources():
         raise ValueError("Missing or duplicate slot-reservation proof marker")
     data = lean_bytes((ROOT / "lean/Clone.lean").read_text(), "slotsCode")
     return {"ProcessorSlots": source.replace("-- INPUTS",
-        f"def bs : List Byte := [{', '.join(map(str, data))}].map (BitVec.ofNat 8)")}
+        f"def bs : List Byte := [{', '.join(map(str, data))}].map (BitVec.ofNat 8)"),
+            "ProcessorSlotsAllocate": (ROOT / "tests/ProcessorSlotsAllocate.lean").read_text()}
 
 
 def resize_sources():
@@ -299,7 +300,7 @@ def main():
             for module, source in {**unary_sources(), **division_sources(), **comparison_sources()}.items():
                 (work / f"{module}.lean").write_text(source)
         (work / "ProcessorSuite.lean").write_text(
-            "import ProcessorArguments\nimport ProcessorRelocate\nimport ProcessorResolution\nimport ProcessorGlobal\nimport ProcessorCall\nimport ProcessorSlots\nimport ProcessorResize\nimport ProcessorResizeEnter\nimport ProcessorHeap\nimport ProcessorResizeHeap\nimport ProcessorResizeOrAbortAllocate\nimport ProcessorCoverage\n" +
+            "import ProcessorArguments\nimport ProcessorRelocate\nimport ProcessorResolution\nimport ProcessorGlobal\nimport ProcessorCall\nimport ProcessorSlots\nimport ProcessorResize\nimport ProcessorResizeEnter\nimport ProcessorHeap\nimport ProcessorResizeHeap\nimport ProcessorResizeOrAbortAllocate\nimport ProcessorSlotsAllocate\nimport ProcessorCoverage\n" +
             "".join(f"import {module}\n" for module, _ in additions))
         for module, source in argument_sources().items():
             (work / f"{module}.lean").write_text(source)
@@ -337,6 +338,7 @@ def main():
                                ("ProcessorResizeHeap", ["ProcessorResizeHeap.result"]),
                                ("ProcessorResizeOrAbort", ['ProcessorResizeOrAbort.enters', 'ProcessorResizeOrAbort.resumes', 'ProcessorResizeOrAbort.entry_register', 'ProcessorResizeOrAbort.entry_sp', 'ProcessorResizeOrAbort.entry_memory', 'ProcessorResizeOrAbort.entry_return', 'ProcessorResizeOrAbort.entry_outer_return', 'ProcessorResizeOrAbort.entry_loaded']),
                                ("ProcessorResizeOrAbortAllocate", ["ProcessorResizeOrAbortAllocate.result"]),
+                               ("ProcessorSlotsAllocate", ["ProcessorSlotsAllocate.allocated", "ProcessorSlotsAllocate.result"]),
                                ("ProcessorCoverage", coverage_claims),
                                *additions,
                                ("ProcessorSuite", [])]:
@@ -355,6 +357,7 @@ def main():
 
 
 def check_claims(lean, env, extended):
+    check_slots_allocate_claims(lean, env)
     check_resize_wrapper_claims(lean, env)
     check_heap_claims(lean, env, extended)
     check_resize_claims(lean, env)
@@ -931,6 +934,121 @@ def check_slots_enter_claims(lean, env):
         ('min (2^64-1)', 'min (2^64-2)'),
         ('(2*(s.mem.word', '(3*(s.mem.word'),
         ('(s.reg 7+8) 8 0).toNat)))', '(s.reg 7+16) 8 0).toNat)))'),
+    ])
+
+
+def slots_allocate_statement_mutations():
+    """Protect the actual allocation path and saved state at each model boundary."""
+    return [
+        ('∀ (_empty :', '∀ (_fixed : base = 0) (_empty :'),
+        ('s.mem.word (s.reg 7+16) 8 0 = 0', 's.mem.word (s.reg 7+16) 8 0 = 1'),
+        ('s.mem.word (s.reg 7+8) 8 0 = 0', 'True'),
+        ('0 < (s.reg 6).toNat', '0 ≤ (s.reg 6).toNat'),
+        ('≤ 128)', '≤ 129)'),
+        ('(_stack : 64 ≤', '(_stack : 63 ≤'),
+        ('< 2^63 ∧', '< 2^64 ∧'),
+        ('(s.reg 4).toNat-56)', '(s.reg 4).toNat-48)'),
+        ('let wb := base-21808', 'let wb := base-21800'),
+        ('let hb := wb+48-3872', 'let hb := wb+47-3872'),
+        ('let hb := wb+48-3872', 'let hb := wb+48-3864'),
+        ('let entered := ProcessorSlots.growthOutput base s', 'let entered := s'),
+        ('let inner := ProcessorResizeOrAbort.entryOutput wb entered', 'let inner := entered'),
+        ('let m := inner.mem', 'let m := entered.mem'),
+        ('let t := inner.reg 14+(hb+268825280)', 'let t := inner.reg 15+(hb+268825280)'),
+        ('let t := inner.reg 14+(hb+268825280)', 'let t := inner.reg 14+(hb+268825288)'),
+        ('let h := m.word t 8 0', 'let h := m.word t 4 0'),
+        ('(inner.reg 1).toNat*8', '(inner.reg 1).toNat*4'),
+        ('+15) >>> 4', '+7) >>> 4'),
+        ('+15) >>> 4', '+15) >>> 3'),
+        ('let p := m.word (k*8+(h+32)) 8 0', 'let p := m.word (k*8+(h+24)) 8 0'),
+        ('let b := m.word (p+16) 8 0', 'let b := m.word (p+8) 8 0'),
+        ('let nxt := m.word b 8 0', 'let nxt := m.word b 4 0'),
+        ('let used := m.word (p+24) 8 0', 'let used := m.word (p+16) 8 0'),
+        ('(_loaded : ∀ i v, ProcessorSlots.bs[i]? = some v → s.mem (base+BitVec.ofNat 64 i) = v)', '(_loaded : True)'),
+        ('(_pc : s.rip = base)', '(_pc : s.rip = base+1)'),
+        ('(_pointer : ∀ a ∈ [s.reg 4-16,s.reg 4-8,s.reg 4-24],', '(_pointer : ∀ a ∈ [s.reg 4-16,s.reg 4-8],'),
+        ('(_wrapperLoaded : ∀ i v, ProcessorResizeOrAbort.bs[i]? = some v → entered.mem (wb+BitVec.ofNat 64 i) = v)', '(_wrapperLoaded : True)'),
+        ('(_resizeLoaded : ∀ i v, ProcessorResizeEnter.bs[i]? = some v → m (wb+48+BitVec.ofNat 64 i) = v)', '(_resizeLoaded : True)'),
+        ('(_heapLoaded : ∀ i v, ProcessorHeap.bs[i]? = some v → m (hb+BitVec.ofNat 64 i) = v)', '(_heapLoaded : True)'),
+        ('(_local : h ≠ 0)', '(_local : True)'),
+        ('(_page : p ≠ 0)', '(_page : True)'),
+        ('(_block : b ≠ 0)', '(_block : True)'),
+        ('(_ret : ∀ a ∈ [p+16,p+24],', '(_ret : ∀ a ∈ [p+16],'),
+        ('(_ret : ∀ a ∈ [p+16,p+24], ∀ j < 8,', '(_ret : ∀ a ∈ [p+16,p+24], ∀ j < 7,'),
+        ('(_keepReturn : ∀ a ∈ [p+16,p+24],', '(_keepReturn : ∀ a ∈ [p+16],'),
+        ('(s.reg 4-48+BitVec.ofNat 64 j-a).toNat)', '(s.reg 4-40+BitVec.ofNat 64 j-a).toNat)'),
+        ('(_savedSeparate : ∀ a ∈ [s.reg 4-64,p+16,p+24],', '(_savedSeparate : ∀ a ∈ [p+16,p+24],'),
+        ('(_savedSeparate : ∀ a ∈ [s.reg 4-64,p+16,p+24],', '(_savedSeparate : ∀ a ∈ [s.reg 4-64,p+16],'),
+        ('∀ b ∈ [s.reg 4-24,s.reg 4-16,s.reg 4-8,s.reg 4,s.reg 7+16],', '∀ b ∈ [s.reg 4-24,s.reg 4-16,s.reg 4-8,s.reg 4],'),
+        ('∀ j < 8, 8 ≤ (b+', '∀ j < 7, 8 ≤ (b+'),
+        ('Observer.standard', '[]'),
+        ('[0,1,2,4,6,7,8,9,10,16,17,18,19]', '[0,1,2,4,6,7,8,9,10,14,16,17,18,19]'),
+        ('else [s.reg 7+16,s.reg 7+8,s.reg 7]', 'else [s.reg 7+16,s.reg 7+8]'),
+        ('∧ (e.rip-base).toNat < 126)', '∧ (e.rip-base).toNat < 125)'),
+        ('e.addr = entered.reg 4-16', 'e.addr = entered.reg 4-8'),
+        ('(e.size = 0 ∧ (e.rip-(wb+48)).toNat < 172)', '(e.size = 8 ∧ (e.rip-(wb+48)).toNat < 172)'),
+        ('(e.rip-(wb+48)).toNat < 172', '(e.rip-(wb+48)).toNat < 171'),
+        ('if e.isStore then e.addr ∈ [p+16,p+24]', 'if e.isStore then True'),
+        ('else e.addr ∈ [t,k*8+(h+32),p+16,b,p+24,inner.reg 4]', 'else True'),
+        ('(e.rip-hb).toNat < 392', '(e.rip-hb).toNat < 391'),
+        ('e.addr = entered.reg 4)', 'e.addr = entered.reg 4+8)'),
+        ('(m.write (p+16) 8 [nxt])', '(m.write (p+16) 4 [nxt])'),
+        ('.write (p+24) 8 [used+1]', '.write (p+24) 8 [used+2]'),
+    ]
+
+
+def check_slots_allocate_claims(lean, env):
+    check_statement(lean, env, "ProcessorSlotsAllocatedClaims", slots_allocate_statement_mutations() + [
+        ('(_entryCode : ∀ a ∈ [s.reg 4-16,s.reg 4-8,s.reg 4-24,s.reg 4-48],', '(_entryCode : ∀ a ∈ [s.reg 4-16,s.reg 4-8,s.reg 4-24],'),
+        ('(_entryCode : ∀ a ∈ [s.reg 4-16,s.reg 4-8,s.reg 4-24,s.reg 4-48], ∀ i < 177,', '(_entryCode : ∀ a ∈ [s.reg 4-16,s.reg 4-8,s.reg 4-24,s.reg 4-48], ∀ i < 176,'),
+        ('(_wrapperCode : ∀ i < 39, 8 ≤', '(_wrapperCode : ∀ i < 38, 8 ≤'),
+        ('(_wrapperCode : ∀ i < 39, 8 ≤', '(_wrapperCode : ∀ i < 39, 7 ≤'),
+        ('(wb+48).toNat+172 ≤', '(wb+48).toNat+171 ≤'),
+        ('(_heapCode : ∀ a ∈ [p+16,p+24],', '(_heapCode : ∀ a ∈ [p+16],'),
+        ('∀ i < 392, 8 ≤', '∀ i < 391, 8 ≤'),
+        ('∀ i < 392, 8 ≤', '∀ i < 392, 7 ≤'),
+        ('(_keepWrapper : ∀ a ∈ [p+16,p+24],', '(_keepWrapper : ∀ a ∈ [p+16],'),
+        ('(_keepWrapper : ∀ a ∈ [p+16,p+24], ∀ i < 39,', '(_keepWrapper : ∀ a ∈ [p+16,p+24], ∀ i < 38,'),
+        ('returned.reg 0 = b', 'returned.reg 0 = p'),
+        ('returned.rip = base+126', 'returned.rip = base+125'),
+        ('returned.reg 4 = entered.reg 4+8', 'returned.reg 4 = entered.reg 4+16'),
+        ('returned.mem.word a 8 0 = entered.mem.word a 8 0', 'returned.mem.word a 4 0 = entered.mem.word a 8 0'),
+        ('returned.mem.word a 8 0 = entered.mem.word a 8 0', 'returned.mem.word a 8 0 = s.mem.word a 8 0'),
+        ('(returned.reg 6).toNat = max 4 (s.reg 6).toNat*8', '(returned.reg 6).toNat = (s.reg 6).toNat*8'),
+        ('(returned.reg 6).toNat = max 4 (s.reg 6).toNat*8', '(returned.reg 6).toNat = max 4 (s.reg 6).toNat*4'),
+        ('∀ e ∈ es, entryAccess e ∨ wrapperAccess e', '∀ e ∈ es, True'),
+    ])
+    check_statement(lean, env, "ProcessorSlotsAllocateClaims", slots_allocate_statement_mutations() + [
+        ('(_entryCode : ∀ a ∈ [s.reg 4-16,s.reg 4-8,s.reg 4-24,s.reg 4-48],', '(_entryCode : ∀ a ∈ [s.reg 4-16,s.reg 4-8,s.reg 4-24],'),
+        ('(_entryCode : ∀ a ∈ [s.reg 4-16,s.reg 4-8,s.reg 4-24,s.reg 4-48], ∀ i < 177,', '(_entryCode : ∀ a ∈ [s.reg 4-16,s.reg 4-8,s.reg 4-24,s.reg 4-48], ∀ i < 176,'),
+        ('(_wrapperCode : ∀ i < 39, 8 ≤', '(_wrapperCode : ∀ i < 38, 8 ≤'),
+        ('(_wrapperCode : ∀ i < 39, 8 ≤', '(_wrapperCode : ∀ i < 39, 7 ≤'),
+        ('(wb+48).toNat+172 ≤', '(wb+48).toNat+171 ≤'),
+        ('(_heapCode : ∀ a ∈ [p+16,p+24],', '(_heapCode : ∀ a ∈ [p+16],'),
+        ('∀ i < 392, 8 ≤', '∀ i < 391, 8 ≤'),
+        ('∀ i < 392, 8 ≤', '∀ i < 392, 7 ≤'),
+        ('(_keepWrapper : ∀ a ∈ [p+16,p+24],', '(_keepWrapper : ∀ a ∈ [p+16],'),
+        ('(_keepWrapper : ∀ a ∈ [p+16,p+24], ∀ i < 39,', '(_keepWrapper : ∀ a ∈ [p+16,p+24], ∀ i < 38,'),
+        ('(_countSeparate : ∀ a ∈ [s.reg 4-16,s.reg 4-8,s.reg 4-24,s.reg 4-48],', '(_countSeparate : ∀ a ∈ [s.reg 4-16,s.reg 4-8,s.reg 4-24],'),
+        ('(_resumeReads : (∀ j < 8,', '(_resumeReads : (∀ j < 7,'),
+        ('8 ≤ (s.reg 4-24+BitVec.ofNat 64 j-s.reg 7)', '8 ≤ (s.reg 4-16+BitVec.ofNat 64 j-s.reg 7)'),
+        ('(∀ a ∈ [s.reg 7,s.reg 7+8], ∀ j < 8,', '(∀ a ∈ [s.reg 7], ∀ j < 8,'),
+        ('(∀ a ∈ [s.reg 7,s.reg 7+8,s.reg 7+16], ∀ j < 8,', '(∀ a ∈ [s.reg 7,s.reg 7+8], ∀ j < 8,'),
+        ('out.reg 0 = ProcessorSlots.growthWanted s', 'out.reg 0 = s.reg 6'),
+        ('out.reg 2 = s.reg 7', 'out.reg 2 = s.reg 7+8'),
+        ('out.reg 4 = s.reg 4+8', 'out.reg 4 = s.reg 4+16'),
+        ('out.rip = s.mem.word (s.reg 4) 8 0', 'out.rip = s.mem.word (s.reg 4) 4 0'),
+        ('.write (s.reg 7) 8 [b]', '.write (s.reg 7) 8 [p]'),
+        ('(s.reg 7+8) 8 [ProcessorSlots.growthWanted s]', '(s.reg 7+8) 8 [s.reg 6]'),
+        ('.write (s.reg 7+16) 8 [s.reg 6]', '.write (s.reg 7+16) 8 [s.reg 6+1]'),
+        ('(out.mem.word (s.reg 7+16) 8 0).toNat', '(out.mem.word (s.reg 7+8) 8 0).toNat'),
+        ('(s.reg 6).toNat ≤ (out.reg 0).toNat', '(s.reg 6).toNat < (out.reg 0).toNat'),
+        ('[126,131,136,139,144,148,153,156,19,23]', '[126,131,136,139,144,148,153,156,19]'),
+        ('else [s.reg 4-8,s.reg 4-24,s.reg 4-16,s.reg 7+16,s.reg 4]', 'else [s.reg 4-8,s.reg 4-24,s.reg 4-16,s.reg 7+16]'),
+        ('(_slotsCode : ∀ a ∈ [s.reg 4-64,p+16,p+24],', '(_slotsCode : ∀ a ∈ [p+16,p+24],'),
+        ('(_slotsCode : ∀ a ∈ [s.reg 4-64,p+16,p+24], ∀ i < 177,', '(_slotsCode : ∀ a ∈ [s.reg 4-64,p+16,p+24], ∀ i < 176,'),
+        ('(_resumeCode : ∀ a ∈ [s.reg 7,s.reg 7+8,s.reg 7+16],', '(_resumeCode : ∀ a ∈ [s.reg 7,s.reg 7+8],'),
+        ('(_resumeCode : ∀ a ∈ [s.reg 7,s.reg 7+8,s.reg 7+16], ∀ i < 177,', '(_resumeCode : ∀ a ∈ [s.reg 7,s.reg 7+8,s.reg 7+16], ∀ i < 176,'),
     ])
 
 

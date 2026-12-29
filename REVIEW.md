@@ -331,6 +331,23 @@ bounded witness. The actual ELF checks match all 39 wrapper bytes and its
 resize, stack-overflow and out-of-memory targets. The two failure paths and
 `UD2` delivery remain unproved; this is still a partial success path.
 
+[ProcessorSlotsAllocate](tests/ProcessorSlotsAllocate.lean) composes reservation,
+the actual resize wrapper and allocator, and the final descriptor updates.
+In `allocated`, check that an empty vector produces a capacity between four
+and 128, the wrapper's stack check is justified, and every saved word survives
+the actual call and heap writes. `SavedSeparate` protects the four saved stack
+words and the descriptor count. The proof establishes `ProcessorSlots.Saved`
+instead of assuming it.
+
+In `result`, follow those facts through `returned_inputs` and `resumes_saved`.
+The final memory includes all ten stores, the descriptor count equals the
+original request, and the original caller's return word is preserved. The
+156 expanded processor mutations protect both statements. The Sail transfer
+uses the original 25,809-byte memory span, with instruction events confined
+to the proved paths; 188 further mutations protect its explicit setup and
+bounded witness. Heap ownership, allocation size/alignment and the remaining
+paths still require proofs.
+
 [ProcessorUnary.result](tests/ProcessorUnary.lean) proves the complete
 278-byte, 87-instruction unary routine with the reviewed processor extension.
 In [the machine proof](tests/ProcessorUnaryMachine.lean), `linked` connects
@@ -440,7 +457,7 @@ fuel failure in the original arithmetic certificate. Its exponent premise
 and arbitrary mantissa must remain unchanged. Six
 [SailFloatClaims](tests/SailFloatClaims.lean) mutations protect the statement.
 The Sail runner exports all 23 names in its checked statement/axiom record
-and the thirty-eight runtime execution and witness claims. Con-leche accepts their 33,733
+and the forty runtime execution and witness claims. Con-leche accepts their 33,852
 declarations in verified mode, including `simulates`, `walks`, state witnesses
 and call-contract corollaries. The feature vocabulary now also includes LZCNT;
 review its meaning and the extended enabled/disabled witnesses. The new TZCNT
